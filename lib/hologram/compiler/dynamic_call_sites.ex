@@ -53,11 +53,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
   module written in the code, a local call when the callee is a function of the clause's module,
   or an apply/3 or a call of a function that runs the one its arguments name, like a spawn (see
   `Hologram.Compiler.MFARunners`), with the module, the function and the argument list written
-  out. An argument is `:literal` when it is an atom written in the code, `{:param, index}` when it
-  is the clause's parameter at that index, and `:other` otherwise. A call in an anonymous function
-  keeps its arguments' kinds, since a closure sees the value its enclosing function was given. An
-  argument the called function puts in front of the list, like the state in `Agent.get/4`, is
-  `:other`, with a variable that has no name as its IR.
+  out, also when it takes them in a tuple. An argument is `:literal` when it is an atom written
+  in the code, `{:param, index}` when it is the clause's parameter at that index, and `:other`
+  otherwise. A call in an anonymous function keeps its arguments' kinds, since a closure sees the
+  value its enclosing function was given. An argument the called function puts in front of the
+  list, like the state in `Agent.get/4`, is `:other`, with a variable that has no name as its IR.
   """
   @spec call_args(IR.FunctionClause.t(), module, mfa) :: [[{arg_kind, IR.t()}]]
   def call_args(%IR.FunctionClause{params: params, guards: guards, body: body}, module, callee) do
@@ -169,8 +169,6 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
-  defp atom_ir?(ir), do: match?(%IR.AtomType{}, ir)
-
   # The argument lists of the calls of the callee, the last found first.
   defp collect_calls(
          %IR.RemoteFunctionCall{
@@ -206,16 +204,19 @@ defmodule Hologram.Compiler.DynamicCallSites do
         do: [caller_args | calls],
         else: calls
 
-    new_calls =
-      case MFARunners.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-         front_args, _other_args}
-        when {module, function, front_args + length(args)} == callee ->
-          [front_placeholders(front_args) ++ args | direct_calls]
+    {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
 
-        _no_call ->
-          direct_calls
-      end
+    new_calls =
+      Enum.reduce(named_calls, direct_calls, fn
+        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+         front_args},
+        acc
+        when {module, function, front_args + length(args)} == callee ->
+          [front_placeholders(front_args) ++ args | acc]
+
+        _other_call, acc ->
+          acc
+      end)
 
     collect_calls(Map.from_struct(ir), clause_module, callee, new_calls)
   end
@@ -317,15 +318,17 @@ defmodule Hologram.Compiler.DynamicCallSites do
          calls
        )
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
-    new_calls =
-      case MFARunners.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {module, %IR.AtomType{value: function}, args, front_args, _other_args} ->
-          all_args = put_front_args(args, front_args)
-          add_indirect_apply(calls, module, function, all_args, params)
+    {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
 
-        _no_call ->
-          calls
-      end
+    new_calls =
+      Enum.reduce(named_calls, calls, fn
+        {module, %IR.AtomType{value: function}, args, front_args}, acc ->
+          all_args = put_front_args(args, front_args)
+          add_indirect_apply(acc, module, function, all_args, params)
+
+        _unnamed_call, acc ->
+          acc
+      end)
 
     collect_indirect_calls(caller_args, params, new_calls)
   end
@@ -403,16 +406,18 @@ defmodule Hologram.Compiler.DynamicCallSites do
          sites
        )
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
+    {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
+
     new_sites =
-      case MFARunners.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {module, %IR.AtomType{value: function}, args, front_args, _other_args}
+      Enum.reduce(named_calls, sites, fn
+        {module, %IR.AtomType{value: function}, args, front_args}, acc
         when function in @names ->
           all_args = put_front_args(args, front_args)
-          add_apply_sites(sites, module, function, all_args, params)
+          add_apply_sites(acc, module, function, all_args, params)
 
-        _no_site ->
-          sites
-      end
+        _other_call, acc ->
+          acc
+      end)
 
     collect_sites(caller_args, params, new_sites)
   end

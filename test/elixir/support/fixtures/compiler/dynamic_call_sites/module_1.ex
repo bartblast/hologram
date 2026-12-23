@@ -79,4 +79,14 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
       :timer.apply_repeatedly(1, module, :__changeset__, [])
     }
   end
+
+  # The entries and the element in front of the args make the first two call __schema__/1 and
+  # __schema__/2.
+  def tuple_functions_with_function_name(module) do
+    {
+      Registry.dispatch(:registry, :key, {module, :__schema__, []}),
+      :rpc.pmap({module, :__schema__}, [:field], [:type]),
+      :rpc.parallel_eval([{module, :__changeset__, []}])
+    }
+  end
 end

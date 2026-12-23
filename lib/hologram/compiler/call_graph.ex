@@ -1258,7 +1258,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Some functions run the function their args name, like a spawn or a hibernate/3 (see
   # Hologram.Compiler.MFARunners). A call of one with the module, the function and the args list
-  # written out gets an edge to the function it names. The edge to the called function stays, unlike
+  # written out gets an edge to each function it names. The edge to the called function stays, unlike
   # with :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
@@ -1272,16 +1272,10 @@ defmodule Hologram.Compiler.CallGraph do
       when is_mfa_runner(runner_module, runner_function, length(args)) do
     add_edge(call_graph, from_vertex, {runner_module, runner_function, length(args)})
 
-    case MFARunners.split(runner_module, runner_function, args, &match?(%IR.AtomType{}, &1)) do
-      {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: named_args},
-       front_args, other_args} ->
-        call_graph
-        |> add_edge(from_vertex, {module, function, front_args + length(named_args)})
-        |> build([other_args, named_args], from_vertex)
+    {named_calls, other_args} = MFARunners.split_ir(runner_module, runner_function, args)
+    Enum.each(named_calls, &build_named_call(call_graph, &1, from_vertex))
 
-      _not_written_out ->
-        build(call_graph, args, from_vertex)
-    end
+    build(call_graph, other_args, from_vertex)
   end
 
   # An :erlang.error/3 raise site with an error_info option makes the runtime
@@ -3261,6 +3255,23 @@ defmodule Hologram.Compiler.CallGraph do
         built_modules ++ frontier_modules
       )
     end
+  end
+
+  # The module and the function of a call with everything written out are left out, since the edge to
+  # the function stands for them.
+  defp build_named_call(
+         call_graph,
+         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+          front_args},
+         from_vertex
+       ) do
+    call_graph
+    |> add_edge(from_vertex, {module, function, front_args + length(args)})
+    |> build(args, from_vertex)
+  end
+
+  defp build_named_call(call_graph, {module, function, args, _front_args}, from_vertex) do
+    build(call_graph, [module, function, args], from_vertex)
   end
 
   # Walks a round, builds the modules it asks for, and goes on until a round asks for none.

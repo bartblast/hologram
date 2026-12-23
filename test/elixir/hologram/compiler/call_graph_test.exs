@@ -2433,15 +2433,27 @@ defmodule Hologram.Compiler.CallGraphTest do
           {{runner_module, runner_function, arity}, named ++ rest, target_arity}
         end
 
+      mfa_tuple = %IR.TupleType{data: [module, function, args]}
+      mf_tuple = %IR.TupleType{data: [module, function]}
+
+      tuple_calls = [
+        {{:rpc, :parallel_eval, 1}, [%IR.ListType{data: [mfa_tuple]}], 1},
+        {{:rpc, :pmap, 3}, [mf_tuple, args, other], 2},
+        {{Registry, :dispatch, 3}, [other, other, mfa_tuple], 2},
+        {{Registry, :dispatch, 4}, [other, other, mfa_tuple, other], 2}
+      ]
+
+      all_calls = calls ++ tuple_calls
+
       tested_mfas =
-        calls
+        all_calls
         |> Enum.map(fn {mfa, _args, _target_arity} -> mfa end)
         |> Enum.uniq()
         |> Enum.sort()
 
       assert tested_mfas == MFARunners.functions()
 
-      for {{runner_mfa, runner_args, target_arity}, index} <- Enum.with_index(calls) do
+      for {{runner_mfa, runner_args, target_arity}, index} <- Enum.with_index(all_calls) do
         {runner_module, runner_function, _arity} = runner_mfa
 
         ir = %IR.RemoteFunctionCall{
@@ -2519,6 +2531,100 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert sorted_edges(call_graph) == [
                {{Module1, :my_fun_1, 4}, {Agent, :get, 4}},
                {{Module1, :my_fun_1, 4}, {DateTime, :to_iso8601, 2}}
+             ]
+    end
+
+    test "remote function call using Registry.dispatch/3, the third argument is not a tuple",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Registry},
+        function: :dispatch,
+        args: [
+          %IR.Variable{name: :registry},
+          %IR.Variable{name: :key},
+          %IR.AnonymousFunctionType{
+            arity: 1,
+            clauses: [
+              %IR.FunctionClause{
+                params: [%IR.Variable{name: :entries}],
+                guards: [],
+                body: %IR.Block{expressions: [%IR.AtomType{value: Calendar.ISO}]}
+              }
+            ]
+          }
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {Registry, :dispatch, 3}}
+             ]
+    end
+
+    test "remote function call using :rpc.pmap/3, extra args are not a list",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :rpc},
+        function: :pmap,
+        args: [
+          %IR.TupleType{data: [%IR.AtomType{value: DateTime}, %IR.AtomType{value: :to_iso8601}]},
+          %IR.Variable{name: :my_args},
+          %IR.Variable{name: :my_list}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:rpc, :pmap, 3}}
+             ]
+    end
+
+    test "remote function call using :rpc.parallel_eval/1, several tuples",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :rpc},
+        function: :parallel_eval,
+        args: [
+          %IR.ListType{
+            data: [
+              %IR.TupleType{
+                data: [
+                  %IR.AtomType{value: DateTime},
+                  %IR.AtomType{value: :utc_now},
+                  %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+                ]
+              },
+              %IR.TupleType{
+                data: [
+                  %IR.AtomType{value: Date},
+                  %IR.AtomType{value: :utc_today},
+                  %IR.ListType{data: []}
+                ]
+              },
+              %IR.TupleType{
+                data: [
+                  %IR.AtomType{value: Time},
+                  %IR.AtomType{value: :utc_now},
+                  %IR.Variable{name: :my_args}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, Time},
+               {{Module1, :my_fun_1, 4}, {Date, :utc_today, 0}},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:rpc, :parallel_eval, 1}}
              ]
     end
 

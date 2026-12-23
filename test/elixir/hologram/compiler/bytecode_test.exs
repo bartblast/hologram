@@ -1680,6 +1680,27 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "calls that take the module, the function and the args list in a tuple" do
+      assert calls("""
+             -export([dispatch/2, dispatch_swapped/3, literal/1, dispatch_fun/2, pmap/2, pmap_args/2, eval/1]).
+             dispatch(R, X) -> 'Elixir.Registry':dispatch(R, k, {m, w, [X]}).
+             dispatch_swapped(K, R, X) -> 'Elixir.Registry':dispatch(R, K, {m, w, [X]}).
+             literal(R) -> 'Elixir.Registry':dispatch(R, k, {m, w, [a]}, []).
+             dispatch_fun(R, F) -> 'Elixir.Registry':dispatch(R, k, F).
+             pmap(X, L) -> rpc:pmap({m, w}, [X, a], L).
+             pmap_args(Args, L) -> rpc:pmap({m, w}, Args, L).
+             eval(X) -> rpc:parallel_eval([{m, w, [X]}, {m, v, [X, {X}]}, {m, u, []}]).
+             """) == %{
+               {:dispatch, 2} => [{Registry, :dispatch, 3}, {:m, :w, 2}],
+               {:dispatch_swapped, 3} => [{Registry, :dispatch, 3}, {:m, :w, 2}],
+               {:literal, 1} => [{Registry, :dispatch, 4}, {:m, :w, 2}],
+               {:dispatch_fun, 2} => [{Registry, :dispatch, 3}],
+               {:pmap, 2} => [{:m, :w, 3}, {:rpc, :pmap, 3}],
+               {:pmap_args, 2} => [{:rpc, :pmap, 3}],
+               {:eval, 1} => [{:m, :u, 0}, {:m, :v, 2}, {:m, :w, 1}, {:rpc, :parallel_eval, 1}]
+             }
+    end
+
     test "the functions gen starts OTP's servers in" do
       gen_calls = stdlib_calls(:gen)
 

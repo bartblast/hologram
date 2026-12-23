@@ -7,12 +7,12 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   # but leaves a call of any of these a call with its args in registers.
   #
   # The scan goes through the instructions in order, keeping what each register is known to hold: an
-  # atom or a list of a known length. An instruction it doesn't know makes it forget everything, and
-  # so does a label, which other code can jump to. Forgetting is always safe: at worst a target
-  # isn't found. erlc usually sets the atoms and builds the list right before the call, so what
-  # comes earlier rarely matters. It leaves out what a register already holds, though, so a target
-  # is missed when that value comes from a list taken apart by a match, a case branch or a call
-  # that always returns it.
+  # atom, a literal, or a list or a tuple with what is known of each element. An instruction it
+  # doesn't know makes it forget everything, and so does a label, which other code can jump to.
+  # Forgetting is always safe: at worst a target isn't found. erlc usually sets the atoms and builds
+  # the list and the tuple right before the call, so what comes earlier rarely matters. It leaves out
+  # what a register already holds, though, so a target is missed when that value comes from a list
+  # taken apart by a match, a case branch or a call that always returns it.
   #
   # Local calls aren't scanned. The timer module passes its own apply_after/4 a send/2 that doesn't
   # exist and that it handles itself, so an edge to it would lead nowhere.
@@ -68,18 +68,18 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
 
   defp scan({opcode, _arity, {:extfunc, module, function, arity}}, known)
        when opcode in [:call_ext, :call_ext_only] and is_mfa_runner(module, function, arity),
-       do: {target({module, function, arity}, known), %{}}
+       do: {targets({module, function, arity}, known), %{}}
 
   defp scan({:call_ext_last, _arity, {:extfunc, module, function, arity}, _dealloc}, known)
        when is_mfa_runner(module, function, arity),
-       do: {target({module, function, arity}, known), %{}}
+       do: {targets({module, function, arity}, known), %{}}
 
   defp scan({:move, src, dst}, known), do: {[], put(known, dst, value(src, known))}
 
-  defp scan({:put_list, _head, tail, dst}, known) do
+  defp scan({:put_list, head, tail, dst}, known) do
     new_value =
-      case value(tail, known) do
-        {:list, length} -> {:list, length + 1}
+      case shape(value(tail, known)) do
+        {:list, elements} -> {:list, [value(head, known) | elements]}
         _other -> nil
       end
 
@@ -92,10 +92,23 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
     do: {[], put_matched(known, left, value(right, known))}
 
   defp scan({:test, :is_nil, _fail, [operand]}, known),
-    do: {[], put_matched(known, operand, {:list, 0})}
+    do: {[], put_matched(known, operand, {:list, []})}
 
-  # erlc builds a tuple in the args list between the cells of the list.
-  defp scan({:put_tuple2, dst, _elements}, known), do: {[], put(known, dst, nil)}
+  # Some functions take the module, the function and the args list in a tuple. erlc also builds a
+  # tuple in the args list between the cells of the list.
+  defp scan({:put_tuple2, dst, {:list, elements}}, known),
+    do: {[], put(known, dst, {:tuple, Enum.map(elements, &value(&1, known))})}
+
+  # erlc can swap two registers between building the args and the call, when the function got them in
+  # the other order.
+  defp scan({:swap, left, right}, known) do
+    new_known =
+      known
+      |> put(left, known[right])
+      |> put(right, known[left])
+
+    {[], new_known}
+  end
 
   # They write the y register that marks the block, and can come after the args list is built.
   defp scan({opcode, dst, _fail}, known) when opcode in [:catch, :try],
@@ -120,26 +133,42 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
 
   defp put_matched(known, register, value), do: put(known, register, value)
 
-  defp target({runner_module, runner_function, runner_arity}, known) do
+  # What a value is, one level deep, since a literal can be big: an atom, or a list or a tuple with
+  # the values of its elements. Nil for anything else.
+  defp shape({:literal, term}) when is_atom(term), do: {:atom, term}
+
+  defp shape({:literal, term}) when is_list(term) do
+    if List.improper?(term), do: nil, else: {:list, Enum.map(term, &{:literal, &1})}
+  end
+
+  defp shape({:literal, term}) when is_tuple(term) do
+    elements = Tuple.to_list(term)
+    {:tuple, Enum.map(elements, &{:literal, &1})}
+  end
+
+  defp shape({:literal, _term}), do: nil
+
+  defp shape(value), do: value
+
+  defp targets({runner_module, runner_function, runner_arity}, known) do
     args = for index <- 0..(runner_arity - 1), do: known[{:x, index}]
 
-    case MFARunners.split(runner_module, runner_function, args, &match?({:atom, _atom}, &1)) do
-      {{:atom, module}, {:atom, function}, {:list, length}, front_args, _other_args} ->
-        [{module, function, front_args + length}]
+    {named_calls, _other_args} = MFARunners.split(runner_module, runner_function, args, &shape/1)
 
-      _unknown ->
-        []
+    for {module, function, named_args, front_args} <- named_calls,
+        {:atom, module_name} <- [shape(module)],
+        {:atom, function_name} <- [shape(function)],
+        {:list, elements} <- [shape(named_args)] do
+      {module_name, function_name, front_args + length(elements)}
     end
   end
 
   # What an operand is known to hold, nil when it isn't.
   defp value({:atom, _atom} = value, _known), do: value
 
-  defp value(nil, _known), do: {:list, 0}
+  defp value(nil, _known), do: {:list, []}
 
-  defp value({:literal, term}, _known) when is_list(term) do
-    if List.improper?(term), do: nil, else: {:list, length(term)}
-  end
+  defp value({:literal, _term} = value, _known), do: value
 
   defp value({:tr, register, _type}, known), do: value(register, known)
 

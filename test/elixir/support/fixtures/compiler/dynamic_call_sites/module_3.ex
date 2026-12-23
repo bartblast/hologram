@@ -65,4 +65,17 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
       :timer.apply_repeatedly(1, __MODULE__, :target, [module, []])
     }
   end
+
+  # The ones that put an argument in front of the args list pass the parameter after it.
+  def tuple_calls(module) do
+    {
+      Registry.dispatch(:registry, :key, {__MODULE__, :target, [module]}),
+      Registry.dispatch(:registry, :key, {__MODULE__, :target, [module, []]}),
+      :rpc.pmap({__MODULE__, :target}, [module], []),
+      :rpc.parallel_eval([
+        {__MODULE__, :target, [module, []]},
+        {__MODULE__, :target, [Module2, []]}
+      ])
+    }
+  end
 end

@@ -81,6 +81,92 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
+    test "functions that take a tuple, as a literal" do
+      for {module, function, arity, setup, targets} <- [
+            {Registry, :dispatch, 3, [{:move, {:literal, {:m, :w, [1]}}, {:x, 2}}],
+             [{:m, :w, 2}]},
+            {Registry, :dispatch, 4, [{:move, {:literal, {:m, :w, [1]}}, {:x, 2}}],
+             [{:m, :w, 2}]},
+            {:rpc, :pmap, 3,
+             [{:move, {:literal, [1, 2]}, {:x, 1}}, {:move, {:literal, {:m, :w}}, {:x, 0}}],
+             [{:m, :w, 3}]},
+            {:rpc, :parallel_eval, 1,
+             [{:move, {:literal, [{:m, :w, [1]}, :other, {:m, :v, []}]}, {:x, 0}}],
+             [{:m, :w, 1}, {:m, :v, 0}]}
+          ] do
+        call = {:call_ext, arity, {:extfunc, module, function, arity}}
+
+        assert list(Enum.concat(setup, [call])) == targets
+      end
+    end
+
+    test "functions that take a tuple, built from registers" do
+      args = {:put_list, {:y, 0}, nil, {:x, 3}}
+      mfa_elements = {:list, [{:atom, :m}, {:atom, :w}, {:x, 3}]}
+
+      assert list([
+               args,
+               {:put_tuple2, {:x, 2}, mfa_elements},
+               {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+             ]) == [{:m, :w, 2}]
+
+      assert list([
+               {:put_list, {:y, 0}, nil, {:x, 1}},
+               {:put_tuple2, {:x, 0}, {:list, [{:atom, :m}, {:atom, :w}]}},
+               {:call_ext, 3, {:extfunc, :rpc, :pmap, 3}}
+             ]) == [{:m, :w, 2}]
+
+      # The second tuple is a literal in the tail.
+      assert list([
+               args,
+               {:put_tuple2, {:x, 3}, mfa_elements},
+               {:put_list, {:x, 3}, {:literal, [{:m, :v, []}]}, {:x, 0}},
+               {:call_ext, 1, {:extfunc, :rpc, :parallel_eval, 1}}
+             ]) == [{:m, :w, 1}, {:m, :v, 0}]
+    end
+
+    test "parallel_eval/1 with a list built from registers, not all known" do
+      call = {:call_ext, 1, {:extfunc, :rpc, :parallel_eval, 1}}
+      tuple = {:put_tuple2, {:x, 3}, {:list, [{:atom, :m}, {:atom, :w}, nil]}}
+
+      assert list([
+               tuple,
+               {:put_list, {:x, 5}, nil, {:x, 0}},
+               {:put_list, {:x, 3}, {:x, 0}, {:x, 0}},
+               call
+             ]) == [{:m, :w, 0}]
+
+      assert list([tuple, {:put_list, {:x, 3}, {:x, 5}, {:x, 0}}, call]) == []
+    end
+
+    test "a tuple keeps what its registers held when it was built" do
+      assert list([
+               {:move, {:atom, :w}, {:x, 1}},
+               {:put_tuple2, {:x, 2}, {:list, [{:atom, :m}, {:x, 1}, nil]}},
+               {:move, {:atom, :other}, {:x, 1}},
+               {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+             ]) == [{:m, :w, 1}]
+    end
+
+    test "functions that take a tuple, with a part that isn't known" do
+      for elements <- [
+            [{:x, 5}, {:atom, :w}, nil],
+            [{:atom, :m}, {:x, 5}, nil],
+            [{:atom, :m}, {:atom, :w}, {:x, 5}],
+            [{:atom, :m}, {:atom, :w}]
+          ] do
+        assert list([
+                 {:put_tuple2, {:x, 2}, {:list, elements}},
+                 {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+               ]) == []
+      end
+
+      assert list([
+               {:move, {:literal, {:m, :w}}, {:x, 0}},
+               {:call_ext, 3, {:extfunc, :rpc, :pmap, 3}}
+             ]) == []
+    end
+
     test "spawn_request/4 whose third argument is unknown" do
       instructions = [
         {:move, {:atom, :m}, {:x, 0}},
@@ -167,6 +253,29 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       ]
 
       assert list(instructions) == [{:m, :w, 0}]
+    end
+
+    test "a register matched with a literal tuple" do
+      instructions = [
+        {:test, :is_eq_exact, {:f, 1}, [{:x, 2}, {:literal, {:m, :w, [1]}}]},
+        {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+      ]
+
+      assert list(instructions) == [{:m, :w, 2}]
+    end
+
+    test "swapped registers" do
+      # The known value goes to the other register, and the unknown one replaces it.
+      assert list_after_setup([{:swap, {:x, 0}, {:x, 5}}, @spawn]) == []
+
+      assert list_after_setup([
+               {:swap, {:x, 0}, {:x, 5}},
+               {:swap, {:x, 5}, {:x, 0}},
+               @spawn
+             ]) == [{:m, :w, 1}]
+
+      assert list_after_setup([{:swap, {:x, 0}, {:x, 1}}, @spawn]) == [{:w, :m, 1}]
+      assert list_after_setup([{:swap, {:x, 5}, {:x, 6}}, @spawn]) == [{:m, :w, 1}]
     end
 
     test "a register matched with an unknown value keeps what's known" do

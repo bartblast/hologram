@@ -132,7 +132,7 @@ defmodule Hologram.Compiler.Bytecode do
        what a constant holds). `list_calls/2` adds the formatter each error_info option names, in
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
-       `erlang:error/3`, the function each call of one in `Hologram.Compiler.MFARunners` names (see
+       `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names (see
        `Hologram.Compiler.Bytecode.NamedTargets`), and the function that starts `kernel_sup` to the
        ones of a function that names it (see `Hologram.Compiler.Bytecode.KernelSupervisor`). An
        atom operand a family reads itself instead of through `Context.operand/2`, like a select_val
@@ -264,7 +264,7 @@ defmodule Hologram.Compiler.Bytecode do
   for a function holding an instruction or a literal that can't be compiled yet. A function that
   calls one that runs the function its args name, like a spawn or a `hibernate/3` (see
   `Hologram.Compiler.MFARunners`), with the module, the function and the args list written out also
-  calls the function it names, when the instructions show it (see
+  calls each function it names, when the instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). With pausable execution on, a

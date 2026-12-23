@@ -96,6 +96,15 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:timer_functions) == List.duplicate([{:param, 0}, :other], 3)
     end
 
+    test "functions that take the module, the function and the argument list in a tuple" do
+      assert call_arg_kinds(:tuple_calls) == [
+               [:other, {:param, 0}],
+               [:other, {:param, 0}],
+               [{:param, 0}, :other],
+               [:literal, :other]
+             ]
+    end
+
     test "call of a spawn function itself" do
       assert [[{:other, _time_ir}, {:literal, module_ir}, {:literal, _function_ir}, _args]] =
                :timer_functions
@@ -230,6 +239,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "timer functions with a function name and an argument list written out" do
       assert list(clause(:timer_functions_with_function_name)) == [
+               {:__changeset__, 0, {:param, 0}},
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
+    test "functions that take a tuple, with a function name written out" do
+      assert list(clause(:tuple_functions_with_function_name)) == [
                {:__changeset__, 0, {:param, 0}},
                {:__schema__, 1, {:param, 0}},
                {:__schema__, 2, {:param, 0}}
@@ -460,6 +477,29 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
                {{nil, :apply_interval, 1}, [{:param, 1}]},
                {{nil, :apply_repeatedly, 1}, [{:param, 1}]}
              ]
+    end
+
+    test "functions that take a tuple, on a literal module" do
+      assert indirect_calls(:tuple_functions_on_literal_module) == []
+
+      assert indirect_calls(:tuple_functions_on_literal_module_with_variable_args) == [
+               {{Module2, :dispatch, nil}, nil},
+               {{Module2, :parallel_eval, nil}, nil},
+               {{Module2, :pmap, nil}, nil}
+             ]
+    end
+
+    test "functions that take a tuple, on a variable" do
+      assert indirect_calls(:tuple_functions_on_variable) == [
+               {{nil, :dispatch, 2}, [:other, {:param, 1}]},
+               {{nil, :parallel_eval_1, 1}, [{:param, 1}]},
+               {{nil, :parallel_eval_2, 2}, [:literal, {:param, 1}]},
+               {{nil, :pmap, 2}, [:other, {:param, 1}]}
+             ]
+    end
+
+    test "functions that take a tuple, with a variable in its place" do
+      assert indirect_calls(:tuple_functions_with_variable_tuple) == []
     end
   end
 end

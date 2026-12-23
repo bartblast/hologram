@@ -11,6 +11,16 @@ defmodule Hologram.Compiler.MFARunners do
   # written out into a call of the function. The Elixir compiler inlines the functions of Kernel,
   # Node and Process below to the ones of :erlang, so only calls from Erlang modules name them.
 
+  alias Hologram.Compiler.IR
+
+  # What the code shows of an argument: an atom, the elements of a list or of a tuple, or nil for
+  # anything else, like a variable.
+  @type shape(arg) :: {:atom, atom} | {:list, [arg]} | {:tuple, [arg]} | nil
+
+  # A function a call names: its module, its name and its args list, as the arguments that hold them,
+  # and the number of front args.
+  @type named_call(arg) :: {arg, arg, arg, non_neg_integer}
+
   # Each function with the index of its module argument and the number of front args: the arguments it
   # puts in front of the args list when it runs the named function. Agent.get/4 puts the agent's state
   # there, and Task.async_stream/4 the element. The value is :by_third_arg for a function that has two
@@ -18,6 +28,11 @@ defmodule Hologram.Compiler.MFARunners do
   # or nodes first, (Node, Module, Function, Args), or something else last,
   # (Module, Function, Args, Options), and the form is the first when the third argument is an atom
   # (erlang.erl, rpc.erl).
+  #
+  # Some functions take a tuple instead, and have the kind of the tuple in front of its index:
+  # :mfa_tuple for {Module, Function, Args}, :mfa_tuples for a list of such tuples, and :mf_tuple for
+  # {Module, Function} with the args list in the next argument. Registry.dispatch/3 puts the
+  # registered entries in front of the args list, and rpc:pmap/3 the element.
   @runners %{
     {:erlang, :hibernate, 3} => {0, 0},
     {:erlang, :spawn, 3} => {0, 0},
@@ -71,6 +86,8 @@ defmodule Hologram.Compiler.MFARunners do
     {:rpc, :multicall, 3} => {0, 0},
     {:rpc, :multicall, 4} => :by_third_arg,
     {:rpc, :multicall, 5} => {1, 0},
+    {:rpc, :parallel_eval, 1} => {:mfa_tuples, 0, 0},
+    {:rpc, :pmap, 3} => {:mf_tuple, 0, 1},
     {:timer, :apply_after, 4} => {1, 0},
     {:timer, :apply_interval, 4} => {1, 0},
     {:timer, :apply_repeatedly, 4} => {1, 0},
@@ -97,6 +114,8 @@ defmodule Hologram.Compiler.MFARunners do
     {Node, :spawn_monitor, 4} => {1, 0},
     {Process, :hibernate, 3} => {0, 0},
     {Process, :spawn, 4} => {0, 0},
+    {Registry, :dispatch, 3} => {:mfa_tuple, 2, 1},
+    {Registry, :dispatch, 4} => {:mfa_tuple, 2, 1},
     {Task, :async, 3} => {0, 0},
     {Task, :async_stream, 4} => {1, 1},
     {Task, :async_stream, 5} => {1, 1},
@@ -131,33 +150,89 @@ defmodule Hologram.Compiler.MFARunners do
   def functions, do: @functions
 
   @doc """
-  Splits the arguments of a call of the given function into its module argument, its function
-  argument, its args list argument, the number of front args and the other arguments, in their
-  order. The front args are the ones the given function puts in front of the args list, so the
-  function it names has that many arguments more than the list. `atom?` tells whether an argument is
-  an atom, which tells the two forms of erlang:spawn_request/4 and rpc:multicall/4 apart. Returns nil
-  for a function that doesn't run the function its args name.
+  Splits the arguments of a call of the given function into the calls it names and the other
+  arguments, in their order. A named call holds the module argument, the function argument, the args
+  list argument and the number of front args. The front args are the ones the given function puts in
+  front of the args list, so the function it names has that many arguments more than the list.
+
+  Most functions name one call. One that takes a tuple names none when the code doesn't show the
+  tuple, and `:rpc.parallel_eval/1` names one for each tuple the code shows in its list. The rest of
+  such a tuple or list is in the other arguments.
+
+  `shape` tells what the code shows of an argument. Returns nil for a function that doesn't run the
+  function its args name.
   """
-  @spec split(module, atom, [arg], (arg -> boolean)) ::
-          {arg, arg, arg, non_neg_integer, [arg]} | nil
+  @spec split(module, atom, [arg], (arg -> shape(arg))) :: {[named_call(arg)], [arg]} | nil
         when arg: term
-  def split(module, function, args, atom?) do
+  def split(module, function, args, shape) do
     case Map.fetch(@runners, {module, function, length(args)}) do
       {:ok, :by_third_arg} ->
         third_arg = Enum.at(args, 2)
-        index = if atom?.(third_arg), do: 1, else: 0
+        index = if match?({:atom, _atom}, shape.(third_arg)), do: 1, else: 0
         split_at(args, index, 0)
 
       {:ok, {index, front_args}} ->
         split_at(args, index, front_args)
+
+      {:ok, {kind, index, front_args}} ->
+        {before, [arg | rest]} = Enum.split(args, index)
+        {named_calls, other_args} = split_tuple(kind, shape.(arg), arg, rest, front_args, shape)
+        {named_calls, before ++ other_args}
 
       :error ->
         nil
     end
   end
 
+  @doc """
+  Splits the arguments of a call of the given function like `split/4`, for arguments that are IR.
+  """
+  @spec split_ir(module, atom, [IR.t()]) :: {[named_call(IR.t())], [IR.t()]} | nil
+  def split_ir(module, function, args), do: split(module, function, args, &ir_shape/1)
+
+  defp ir_shape(%IR.AtomType{value: value}), do: {:atom, value}
+
+  defp ir_shape(%IR.ListType{data: data}), do: {:list, data}
+
+  defp ir_shape(%IR.TupleType{data: data}), do: {:tuple, data}
+
+  defp ir_shape(_ir), do: nil
+
   defp split_at(args, index, front_args) do
     {before, [module, function, args_list | rest]} = Enum.split(args, index)
-    {module, function, args_list, front_args, before ++ rest}
+    {[{module, function, args_list, front_args}], before ++ rest}
   end
+
+  defp split_tuple(
+         :mfa_tuple,
+         {:tuple, [module, function, args_list]},
+         _arg,
+         rest,
+         front_args,
+         _shape
+       ) do
+    {[{module, function, args_list, front_args}], rest}
+  end
+
+  defp split_tuple(
+         :mf_tuple,
+         {:tuple, [module, function]},
+         _arg,
+         [args_list | rest],
+         front_args,
+         _shape
+       ) do
+    {[{module, function, args_list, front_args}], rest}
+  end
+
+  defp split_tuple(:mfa_tuples, {:list, elements}, _arg, rest, front_args, shape) do
+    {named_calls, other_elements} =
+      elements
+      |> Enum.map(&split_tuple(:mfa_tuple, shape.(&1), &1, [], front_args, shape))
+      |> Enum.unzip()
+
+    {Enum.concat(named_calls), Enum.concat(other_elements) ++ rest}
+  end
+
+  defp split_tuple(_kind, _arg_shape, arg, rest, _front_args, _shape), do: {[], [arg | rest]}
 end

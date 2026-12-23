@@ -145,4 +145,40 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
       :timer.apply_repeatedly(1, module, :apply_repeatedly, [schema])
     }
   end
+
+  def tuple_functions_on_literal_module(schema) do
+    {
+      Registry.dispatch(:registry, :key, {Module2, :dispatch, [schema]}),
+      :rpc.pmap({Module2, :pmap}, [schema], []),
+      :rpc.parallel_eval([{Module2, :parallel_eval, [schema]}])
+    }
+  end
+
+  def tuple_functions_on_literal_module_with_variable_args(args) do
+    {
+      Registry.dispatch(:registry, :key, {Module2, :dispatch, args}),
+      :rpc.pmap({Module2, :pmap}, args, []),
+      :rpc.parallel_eval([{Module2, :parallel_eval, args}])
+    }
+  end
+
+  # Each function name differs, so that each call is listed on its own.
+  def tuple_functions_on_variable(module, schema) do
+    {
+      Registry.dispatch(:registry, :key, {module, :dispatch, [schema]}),
+      :rpc.pmap({module, :pmap}, [schema], []),
+      :rpc.parallel_eval([
+        {module, :parallel_eval_1, [schema]},
+        {module, :parallel_eval_2, [Module2, schema]}
+      ])
+    }
+  end
+
+  def tuple_functions_with_variable_tuple(tuple, args) do
+    {
+      Registry.dispatch(:registry, :key, tuple),
+      :rpc.pmap(tuple, args, []),
+      :rpc.parallel_eval([tuple])
+    }
+  end
 end
