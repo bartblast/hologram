@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
+  alias Hologram.DB
 
   @families [Moves, Calls]
 
@@ -336,6 +337,72 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         |> Bytecode.compile(@families)
 
       assert js =~ ~S/(x0, [m, "f\"g", 1]);/
+    end
+
+    test "a call to a server-only function raises an error naming the caller" do
+      js =
+        compile(
+          [{:call_ext, 2, {:extfunc, DB, :sql, 2}}, {:call, 1, {:m, :g, 1}}, :return],
+          {~c"m.erl", 9}
+        )
+
+      assert js =~ ~s/const c0 = Type.atom("Elixir.Hologram.DB");\n/
+
+      assert js =~
+               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/x0 = Interpreter.raiseServerOnlyCallError(c0, "sql", [x0, x1], ":m.f\/1");\n/
+    end
+
+    test "a tail call to a server-only function keeps the frame, since the caller raises" do
+      for instruction <- [
+            {:call_ext_last, 1, {:extfunc, DB, :sql!, 1}, 2},
+            {:call_ext_only, 1, {:extfunc, DB, :sql!, 1}}
+          ] do
+        assert compile([instruction], {~c"m.erl", 9}) =~
+                 ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   ~s/return Interpreter.raiseServerOnlyCallError(c0, "sql!", [x0], ":m.f\/1");\n});\n/
+      end
+    end
+
+    test "a call to a server-only function of arity 0 passes no args" do
+      assert compile([{:call_ext, 0, {:extfunc, DB, :schema_name, 0}}, :return]) =~
+               ~s/\nreturn Interpreter.raiseServerOnlyCallError(c0, "schema_name", [], ":m.f\/1");\n/
+    end
+
+    test "a server-only call in an anonymous function or a comprehension names the function around it" do
+      js =
+        """
+        -module('Elixir.Aaa.Bbb').
+        -export([action/3, list/1]).
+        action(X, _, _) -> fun(Y) -> 'Elixir.Hologram.DB':sql(X, Y) end.
+        list(Xs) -> [{'Elixir.Hologram.DB':sql(X)} || X <- Xs].
+        """
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(), [])
+
+      assert js =~ ~s/"-action\/3-fun-0-"/
+      assert js =~ ~r/raiseServerOnlyCallError\(c\d+, "sql", \[[^\]]+\], "Aaa.Bbb.action\/3"\)/
+
+      assert js =~ ~s/"-list\/1-lc$^0\/1-0-"/
+      assert js =~ ~r/raiseServerOnlyCallError\(c\d+, "sql", \[[^\]]+\], "Aaa.Bbb.list\/1"\)/
+    end
+
+    test "a server-only call records only the call, not its module as one the code names" do
+      beam_file = beam_file(Aaa.Bbb, [function(:f, 1, 2, [:return])])
+      module_context = Context.new(beam_file, MapSet.new(), MapSet.new())
+      [f] = beam_file.functions
+
+      for mode <- [:plain, :waiting, :pausable],
+          instruction <- [
+            {:call_ext, 1, {:extfunc, DB, :sql, 1}},
+            {:call_ext_only, 1, {:extfunc, DB, :sql, 1}}
+          ] do
+        {_js, context} =
+          Calls.encode(instruction, Context.for_function(module_context, f, mode))
+
+        assert context.calls == MapSet.new([{DB, :sql, 1}])
+      end
     end
 
     test "an external call to erlang:apply/3 raises for a promise" do
@@ -1000,6 +1067,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/\nreturn (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n/
     end
 
+    test "a call to a server-only function raises in place, with nothing to await" do
+      assert compile_waiting([{:call_ext, 1, {:extfunc, DB, :sql, 1}}, :return]) =~
+               ~s/\nreturn Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1");\n/
+    end
+
     test "calls an :erlang function the plain way" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
                ~s/\nreturn Erlang["atom_to_list\/1"](x0);\n/
@@ -1285,6 +1357,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
              ) =~
                ~s/let x0 = X[0], x1;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
                  ~s/X[0] = x0; X[1] = x1; S.push(p, 3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
+    end
+
+    test "a call to a server-only function raises in place, even when it's in the set" do
+      raise_js = ~s/Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1")/
+
+      for pausable_mfas <- [[], [{DB, :sql, 1}]] do
+        assert compile_pausable(
+                 [{:call_ext, 1, {:extfunc, DB, :sql, 1}}, {:call, 1, {:m, :g, 1}}, :return],
+                 pausable_mfas
+               ) =~ "\nx0 = #{raise_js};\n"
+
+        assert compile_pausable([{:call_ext_only, 1, {:extfunc, DB, :sql, 1}}], pausable_mfas) =~
+                 "\nX[0] = #{raise_js}; return S.pop();\n"
+      end
     end
 
     test "tail calls to a function of the set drop the frame and push nothing" do
@@ -4039,6 +4125,47 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       calls = for kind <- [:direct, :apply], do: {:t, [kind, :nomod]}
 
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true, setup_js: setup_js)
+    end
+
+    test "a call to a server-only function raises an error naming the caller", %{tmp_dir: tmp_dir} do
+      source = """
+      -module('Elixir.CallsTest.ServerOnly').
+      -export([in_fun/1, in_list/1, middle/1, tail/1]).
+      middle(X) -> {'Elixir.Hologram.DB':sql(X)}.
+      tail(X) -> 'Elixir.Hologram.DB':'sql!'(X, [1]).
+      in_fun(X) -> F = fun(Y) -> 'Elixir.Hologram.DB':sql(X, Y) end, {F([])}.
+      in_list(Xs) -> ['Elixir.Hologram.DB':sql(X) || X <- Xs].
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:middle, ["select 1"]},
+        {:tail, ["select $1"]},
+        {:in_fun, ["select 1"]},
+        {:in_list, [["select 1"]]}
+      ]
+
+      expected =
+        for {caller, function, arity} <- [
+              {"middle/1", :sql, 1},
+              {"tail/1", :sql!, 2},
+              {"in_fun/1", :sql, 2},
+              {"in_list/1", :sql, 1}
+            ] do
+          {:error, :error,
+           %UndefinedFunctionError{
+             arity: arity,
+             function: function,
+             message:
+               "CallsTest.ServerOnly.#{caller} calls Hologram.DB.#{function}/#{arity}, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.",
+             module: DB,
+             reason: :"function not exported"
+           }}
+        end
+
+      assert run_js(binary, calls, tmp_dir) == expected
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
     end
 
     test "a call to a module the client doesn't have raises undef", %{tmp_dir: tmp_dir} do
