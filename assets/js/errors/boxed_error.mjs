@@ -100,10 +100,20 @@ export default class HologramBoxedError extends Error {
     }
   }
 
+  // Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of
+  // some values throws, like for a revoked proxy, which would replace the thrown value.
+  static is(value) {
+    try {
+      return value instanceof HologramBoxedError;
+    } catch {
+      return false;
+    }
+  }
+
   // Tells whether a thrown value is a boxed error of kind error, rather than a throw, an exit or a JS
   // error. Checking the struct instead would work it out, which most code that asks doesn't need.
   static isError(value) {
-    return $.#isBoxed(value) && Type.atomToString(value.kind) === "error";
+    return $.is(value) && Type.atomToString(value.kind) === "error";
   }
 
   // Ends the catching of an error by a catcher that turned the deferring flag on: writes the flag's
@@ -112,7 +122,7 @@ export default class HologramBoxedError extends Error {
   static settle(error, previous) {
     $.deferring = previous;
 
-    if (!previous && $.#isBoxed(error) && !Object.hasOwn(error, "message")) {
+    if (!previous && $.is(error) && !Object.hasOwn(error, "message")) {
       error.#buildReport();
     }
 
@@ -329,16 +339,6 @@ export default class HologramBoxedError extends Error {
       : Type.list();
 
     return this.#trace;
-  }
-
-  // Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of
-  // some values throws, like for a revoked proxy, which would replace the thrown value.
-  static #isBoxed(value) {
-    try {
-      return value instanceof HologramBoxedError;
-    } catch {
-      return false;
-    }
   }
 
   // The stacktrace the derivations read. They take the length of the top frame's args, which an

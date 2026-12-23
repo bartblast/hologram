@@ -354,10 +354,11 @@ export default class Interpreter {
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
   }
 
-  // Takes the error a compiled function's catch block caught, before its handler runs. The error's
-  // trace shares the call stack's frames, and the catching function's frame is still live: the
-  // calls its handler makes move the frame's line, which would change the trace a rethrow or
-  // build_stacktrace gives. So that frame is replaced in the trace by a copy of it as it is now.
+  // Takes the error a compiled function's catch block or an interpreted try caught, before its
+  // handler runs. The error's trace shares the call stack's frames, and the catching function's
+  // frame is still live: the calls its handler makes move the frame's line, which would change the
+  // trace a rethrow, build_stacktrace or __STACKTRACE__ gives, and the error's report. So that
+  // frame is replaced in the trace by a copy of it as it is now.
   // A trace given to :erlang.raise/3 is already boxed and stays as it is. Returns the error.
   static catchError(error) {
     const stacktrace = error.stacktrace;
@@ -2566,6 +2567,8 @@ export default class Interpreter {
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncTry().
+  // Only this one turns the deferring flag on (see HologramBoxedError), so that an error caught here
+  // doesn't build its report. asyncTry() can't, as the flag must never stay on across an await.
   static try(
     body,
     rescueClauses,
@@ -2574,71 +2577,89 @@ export default class Interpreter {
     afterBlock,
     context,
   ) {
-    let isProcessEnding = false;
+    const previousDeferring = HologramBoxedError.deferring;
+    HologramBoxedError.deferring = true;
 
     try {
-      let bodyResult;
+      let isProcessEnding = false;
 
       try {
-        bodyResult = body(Interpreter.cloneContext(context));
-      } catch (error) {
-        // Only boxed Elixir failures participate in rescue/catch matching;
-        // native JS errors and HologramInterpreterError re-propagate.
-        if (!(error instanceof HologramBoxedError)) {
+        let bodyResult;
+
+        try {
+          bodyResult = body(Interpreter.cloneContext(context));
+        } catch (error) {
+          // Only boxed Elixir failures participate in rescue/catch matching;
+          // native JS errors and HologramInterpreterError re-propagate.
+          if (!(error instanceof HologramBoxedError)) {
+            throw error;
+          }
+
+          Interpreter.catchError(error);
+
+          const rescued = Interpreter.#evaluateRescueClauses(
+            rescueClauses,
+            error,
+            context,
+          );
+
+          if (rescued !== NO_MATCH) {
+            return rescued;
+          }
+
+          const caught = Interpreter.#evaluateCatchClauses(
+            catchClauses,
+            error,
+            context,
+          );
+
+          if (caught !== NO_MATCH) {
+            return caught;
+          }
+
+          // No clause matched - re-propagate the original failure.
           throw error;
         }
 
-        const rescued = Interpreter.#evaluateRescueClauses(
-          rescueClauses,
-          error,
-          context,
-        );
-
-        if (rescued !== NO_MATCH) {
-          return rescued;
+        if (elseClauses.length === 0) {
+          return bodyResult;
         }
 
-        const caught = Interpreter.#evaluateCatchClauses(
-          catchClauses,
-          error,
+        // The do block succeeded - match its result against the else clauses,
+        // raising TryClauseError if none match. Evaluated outside the inner catch,
+        // so a failure here is not re-caught by this try (but after still runs).
+        return Interpreter.#evaluateMatchingClause(
+          bodyResult,
+          elseClauses,
           context,
+          Interpreter.raiseTryClauseError,
         );
+      } catch (error) {
+        isProcessEnding = ProcessExit.is(error);
 
-        if (caught !== NO_MATCH) {
-          return caught;
+        // The error may come from a clause, and the after block moves the line of the live frame too.
+        if (HologramBoxedError.is(error)) {
+          Interpreter.catchError(error);
         }
 
-        // No clause matched - re-propagate the original failure.
         throw error;
+      } finally {
+        // The after block always runs (on success, handled failure, or
+        // re-propagated failure) and never changes the return value. Only an
+        // exit signal that ends the process skips it, as on the BEAM.
+        if (afterBlock !== null && !isProcessEnding) {
+          afterBlock(Interpreter.cloneContext(context));
+        }
       }
-
-      if (elseClauses.length === 0) {
-        return bodyResult;
-      }
-
-      // The do block succeeded - match its result against the else clauses,
-      // raising TryClauseError if none match. Evaluated outside the inner catch,
-      // so a failure here is not re-caught by this try (but after still runs).
-      return Interpreter.#evaluateMatchingClause(
-        bodyResult,
-        elseClauses,
-        context,
-        Interpreter.raiseTryClauseError,
-      );
     } catch (error) {
-      isProcessEnding = ProcessExit.is(error);
-      throw error;
+      throw HologramBoxedError.settle(error, previousDeferring);
     } finally {
-      // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value. Only an
-      // exit signal that ends the process skips it, as on the BEAM.
-      if (afterBlock !== null && !isProcessEnding) {
-        afterBlock(Interpreter.cloneContext(context));
-      }
+      HologramBoxedError.deferring = previousDeferring;
     }
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update try().
+  // Unlike try(), this one leaves the deferring flag alone, as it must never stay on across an await.
   static async asyncTry(
     body,
     rescueClauses,
@@ -2660,6 +2681,8 @@ export default class Interpreter {
         if (!(error instanceof HologramBoxedError)) {
           throw error;
         }
+
+        Interpreter.catchError(error);
 
         const rescued = await Interpreter.#asyncEvaluateRescueClauses(
           rescueClauses,
@@ -2700,6 +2723,12 @@ export default class Interpreter {
       );
     } catch (error) {
       isProcessEnding = ProcessExit.is(error);
+
+      // The error may come from a clause, and the after block moves the line of the live frame too.
+      if (HologramBoxedError.is(error)) {
+        Interpreter.catchError(error);
+      }
+
       throw error;
     } finally {
       // The after block always runs (on success, handled failure, or

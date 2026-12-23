@@ -723,6 +723,25 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("is()", () => {
+    it("is true for a boxed error of any kind", () => {
+      for (const kind of ["error", "throw", "exit"]) {
+        const error = new HologramBoxedError(Type.integer(1), Type.atom(kind));
+
+        assert.isTrue(HologramBoxedError.is(error));
+      }
+    });
+
+    it("is false for any other thrown value", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      for (const value of [new TypeError("my fault"), null, "a", proxy]) {
+        assert.isFalse(HologramBoxedError.is(value));
+      }
+    });
+  });
+
   describe("isError()", () => {
     const badarg = Type.atom("badarg");
 

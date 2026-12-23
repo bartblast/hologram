@@ -3243,6 +3243,122 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, thrown);
     });
+
+    describe("error reports", () => {
+      const struct = Type.errorStruct("MyError", "my message");
+
+      let frame;
+
+      beforeEach(() => {
+        CallStack.reset();
+
+        frame = {
+          module: "MyModule",
+          function: "my_fun",
+          arityOrArgs: 0,
+          file: "lib/my_module.ex",
+          line: 11,
+          errorInfo: null,
+        };
+
+        CallStack.push(frame);
+      });
+
+      afterEach(() => {
+        CallStack.reset();
+      });
+
+      it("leaves the deferring flag off while it waits", async () => {
+        const flags = [];
+
+        const body = async (_context) => {
+          flags.push(HologramBoxedError.deferring);
+          await waitForEventLoop();
+          flags.push(HologramBoxedError.deferring);
+
+          return Type.atom("ok");
+        };
+
+        const promise = Interpreter.asyncTry(
+          body,
+          [],
+          [],
+          [],
+          null,
+          contextFixture(),
+        );
+
+        flags.push(HologramBoxedError.deferring);
+        await promise;
+        flags.push(HologramBoxedError.deferring);
+
+        assert.deepStrictEqual(flags, [false, false, false, false]);
+      });
+
+      it("keeps the line of the raise when the after block moves the frame's line", async () => {
+        const error = new HologramBoxedError(struct);
+
+        const afterBlock = async (_context) => {
+          frame.line = 22;
+        };
+
+        let thrown;
+
+        try {
+          await Interpreter.asyncTry(
+            async (_context) => {
+              throw error;
+            },
+            [],
+            [],
+            [],
+            afterBlock,
+            contextFixture(),
+          );
+        } catch (caught) {
+          thrown = caught;
+        }
+
+        assert.strictEqual(thrown, error);
+        assert.equal(thrown.stacktrace[0].line, 11);
+      });
+
+      it("keeps the line of a raise in a rescue clause when the after block moves the frame's line", async () => {
+        const rescueClauses = [
+          {
+            variable: null,
+            modules: [],
+            body: async (_context) => {
+              frame.line = 15;
+              throw new HologramBoxedError(struct);
+            },
+          },
+        ];
+
+        const afterBlock = async (_context) => {
+          frame.line = 22;
+        };
+
+        let thrown;
+
+        try {
+          await Interpreter.asyncTry(
+            async (_context) => {
+              throw new HologramBoxedError(struct);
+            },
+            rescueClauses,
+            [],
+            [],
+            afterBlock,
+            contextFixture(),
+          );
+        } catch (caught) {
+          thrown = caught;
+        }
+
+        assert.equal(thrown.stacktrace[0].line, 15);
+      });
+    });
   });
 
   describe("asyncWith()", () => {
@@ -24382,6 +24498,343 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("thrown"));
+    });
+
+    describe("error reports", () => {
+      const struct = Type.errorStruct("MyError", "my message");
+
+      const catchAll = (body) => ({
+        kind: Type.variablePattern("k"),
+        value: Type.variablePattern("v"),
+        guards: [],
+        body,
+      });
+
+      const rescueAll = (body) => ({
+        variable: Type.variablePattern("e"),
+        modules: [],
+        body,
+      });
+
+      const rescueOther = {
+        variable: null,
+        modules: [Type.alias("ArgumentError")],
+        body: (_context) => Type.atom("rescued"),
+      };
+
+      const raise = (_context) => {
+        throw new HologramBoxedError(struct);
+      };
+
+      const hasMessage = (error) => Object.hasOwn(error, "message");
+
+      const reportWithLine = (line) =>
+        `\n\n** (MyError) my message\n    lib/my_module.ex:${line}: MyModule.my_fun/0\n\nJavaScript stacktrace:`;
+
+      const boxedTraceWithLine = (line) =>
+        Type.list([CallStack.boxFrame({...frame, line})]);
+
+      const thrownBy = (fn) => {
+        try {
+          fn();
+        } catch (error) {
+          return error;
+        }
+
+        return assert.fail("nothing was thrown");
+      };
+
+      let frame;
+
+      beforeEach(() => {
+        CallStack.reset();
+
+        frame = {
+          module: "MyModule",
+          function: "my_fun",
+          arityOrArgs: 0,
+          file: "lib/my_module.ex",
+          line: 11,
+          errorInfo: null,
+        };
+
+        CallStack.push(frame);
+      });
+
+      afterEach(() => {
+        CallStack.reset();
+        sinon.restore();
+      });
+
+      describe("of an error a clause takes", () => {
+        let blameError, formatBoxedError;
+
+        beforeEach(() => {
+          blameError = sinon.spy(Interpreter, "blameError");
+          formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+        });
+
+        afterEach(() => {
+          sinon.assert.notCalled(blameError);
+          sinon.assert.notCalled(formatBoxedError);
+        });
+
+        it("isn't built when it's rescued", () => {
+          const result = Interpreter.try(
+            raise,
+            [rescueAll((context) => context.vars.e)],
+            [],
+            [],
+            null,
+            context,
+          );
+
+          assert.deepStrictEqual(result, struct);
+        });
+
+        for (const kind of ["error", "throw", "exit"]) {
+          it(`isn't built when it's caught, ${kind} kind`, () => {
+            const result = Interpreter.try(
+              (_context) => {
+                throw new HologramBoxedError(struct, Type.atom(kind));
+              },
+              [],
+              [catchAll((context) => context.vars.v)],
+              [],
+              null,
+              context,
+            );
+
+            assert.deepStrictEqual(result, struct);
+          });
+        }
+
+        it("isn't built when an outer try rescues it", () => {
+          const result = Interpreter.try(
+            (context) =>
+              Interpreter.try(raise, [rescueOther], [], [], null, context),
+            [rescueAll((context) => context.vars.e)],
+            [],
+            [],
+            null,
+            context,
+          );
+
+          assert.deepStrictEqual(result, struct);
+        });
+      });
+
+      it("is built once the error leaves the outermost try, and not before", () => {
+        const seen = [];
+
+        const inner = (context) => {
+          try {
+            return Interpreter.try(raise, [rescueOther], [], [], null, context);
+          } catch (error) {
+            seen.push(hasMessage(error));
+            throw error;
+          }
+        };
+
+        const thrown = thrownBy(() =>
+          Interpreter.try(inner, [rescueOther], [], [], null, context),
+        );
+
+        assert.deepStrictEqual(seen, [false]);
+        assert.isTrue(hasMessage(thrown));
+        assert.equal(thrown.message, reportWithLine(11));
+      });
+
+      it("is built for an error raised in a rescue clause, an else clause and the after block", () => {
+        const ok = (_context) => Type.atom("ok");
+        const elseClause = {match: Type.atom("ok"), guards: [], body: raise};
+
+        const runs = [
+          () =>
+            Interpreter.try(raise, [rescueAll(raise)], [], [], null, context),
+          () => Interpreter.try(ok, [], [], [elseClause], null, context),
+          () => Interpreter.try(ok, [], [], [], raise, context),
+        ];
+
+        for (const run of runs) {
+          assert.isTrue(hasMessage(thrownBy(run)));
+        }
+      });
+
+      it("keeps the line of the raise when a rescue clause moves the frame's line", () => {
+        let error;
+
+        const rescueClause = rescueAll((context) => {
+          frame.line = 22;
+
+          return Type.tuple([
+            context.stacktrace,
+            Interpreter.boxStacktrace(error),
+            Type.bitstring(error.message),
+          ]);
+        });
+
+        const result = Interpreter.try(
+          (_context) => {
+            error = new HologramBoxedError(struct);
+            throw error;
+          },
+          [rescueClause],
+          [],
+          [],
+          null,
+          context,
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.tuple([
+            boxedTraceWithLine(11),
+            boxedTraceWithLine(11),
+            Type.bitstring(reportWithLine(11)),
+          ]),
+        );
+      });
+
+      it("keeps the line of the raise when the after block moves the frame's line", () => {
+        const afterBlock = (_context) => {
+          frame.line = 22;
+        };
+
+        const thrown = thrownBy(() =>
+          Interpreter.try(raise, [], [], [], afterBlock, context),
+        );
+
+        assert.equal(thrown.message, reportWithLine(11));
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(thrown),
+          boxedTraceWithLine(11),
+        );
+      });
+
+      it("keeps the line of a raise in a rescue clause when the after block moves the frame's line", () => {
+        const rescueClause = rescueAll((context) => {
+          frame.line = 15;
+          raise(context);
+        });
+
+        const afterBlock = (_context) => {
+          frame.line = 22;
+        };
+
+        const thrown = thrownBy(() =>
+          Interpreter.try(raise, [rescueClause], [], [], afterBlock, context),
+        );
+
+        assert.equal(thrown.message, reportWithLine(15));
+      });
+
+      describe("deferring flag", () => {
+        let flags;
+
+        const recordFlag = () => flags.push(HologramBoxedError.deferring);
+
+        beforeEach(() => {
+          flags = [];
+        });
+
+        it("is on in the body, the clauses and the after block, and off after a return", () => {
+          const recordAndRaise = (context) => {
+            recordFlag();
+            raise(context);
+          };
+
+          const recordAndReturn = (_context) => {
+            recordFlag();
+            return Type.atom("ok");
+          };
+
+          Interpreter.try(
+            recordAndRaise,
+            [rescueAll(recordAndReturn)],
+            [],
+            [],
+            recordAndReturn,
+            context,
+          );
+
+          assert.deepStrictEqual(flags, [true, true, true]);
+          assert.isFalse(HologramBoxedError.deferring);
+        });
+
+        it("stays on after a nested try, whether it returns or throws", () => {
+          const body = (context) => {
+            Interpreter.try(
+              (_context) => Type.atom("ok"),
+              [],
+              [],
+              [],
+              null,
+              context,
+            );
+            recordFlag();
+
+            thrownBy(() => Interpreter.try(raise, [], [], [], null, context));
+            recordFlag();
+          };
+
+          Interpreter.try(body, [], [], [], null, context);
+
+          assert.deepStrictEqual(flags, [true, true]);
+          assert.isFalse(HologramBoxedError.deferring);
+        });
+
+        it("is off after a throw", () => {
+          const {proxy, revoke} = Proxy.revocable({}, {});
+          revoke();
+
+          const elseClause = (thrown) => ({
+            match: Type.atom("ok"),
+            guards: [],
+            body: (_context) => {
+              throw thrown;
+            },
+          });
+
+          const values = [
+            new HologramBoxedError(struct),
+            new HologramInterpreterError("my message"),
+            new ProcessExit(Type.atom("my_reason")),
+            proxy,
+          ];
+
+          for (const value of values) {
+            const thrown = thrownBy(() =>
+              Interpreter.try(
+                (_context) => Type.atom("ok"),
+                [],
+                [],
+                [elseClause(value)],
+                null,
+                context,
+              ),
+            );
+
+            assert.isTrue(thrown === value);
+            assert.isFalse(HologramBoxedError.deferring);
+          }
+        });
+
+        it("is off after the report couldn't be derived", () => {
+          sinon.stub(Interpreter, "blameError").callsFake(() => {
+            throw new HologramBoxedError(Type.atom("badarg"));
+          });
+
+          const thrown = thrownBy(() =>
+            Interpreter.try(raise, [], [], [], null, context),
+          );
+
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          assert.deepStrictEqual(thrown.value, Type.atom("badarg"));
+          assert.isFalse(HologramBoxedError.deferring);
+        });
+      });
     });
   });
 
