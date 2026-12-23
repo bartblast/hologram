@@ -3495,6 +3495,239 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on \\C in a lookbehind in Unicode mode", () => {
+        assertRegexParseError(
+          "(?<=\\C)a",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(*UTF)(?<=\\C)a",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          6,
+        );
+      });
+
+      it("raises on \\C in a group called in a lookbehind in Unicode mode", () => {
+        assertRegexParseError(
+          "(\\C)(?<=(?1))a",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          4,
+          {unicode: true},
+        );
+      });
+
+      it("reports the first problem in a lookbehind", () => {
+        assertRegexParseError(
+          "(?<=\\Ca*)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(?<=\\C|a*)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(?<=\\K\\C)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          0,
+          {unicode: true},
+        );
+
+        assertRegexParseError(
+          "(?<=a*|\\5)",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+      });
+
+      it("reports a problem in an outer lookbehind before a later nested one", () => {
+        assertRegexParseError(
+          "(?<=a*(?<=b*))c",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+      });
+
+      it("reports a problem in a nested lookbehind before a later one in the outer", () => {
+        assertRegexParseError(
+          "(?<=(?=(?<=\\C))a*)b",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          7,
+          {unicode: true},
+        );
+      });
+
+      it("checks a lookbehind condition inside a lookbehind", () => {
+        assertRegexParseError(
+          "(?<=(?(?<=\\C)a|b))",
+          "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+          6,
+          {unicode: true},
+        );
+      });
+
+      it("raises on an unbounded quantifier in a lookbehind whatever it repeats", () => {
+        assertRegexParseError(
+          "(?<=(?:)*)a",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=(?:a*){0})b",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=(?<=a)*)b",
+          "length of lookbehind assertion is not limited",
+          0,
+        );
+      });
+
+      it("raises on a reference in a lookbehind to a group it stands in", () => {
+        assertRegexParseError(
+          "(a(?<=\\1))b",
+          "length of lookbehind assertion is not limited",
+          2,
+        );
+
+        assertRegexParseError(
+          "(a(?<=(?1)))b",
+          "length of lookbehind assertion is not limited",
+          2,
+        );
+      });
+
+      it("raises on a too long lookbehind before looking at what follows", () => {
+        assertRegexParseError(
+          "(?<=a{65535}a?)b",
+          "lookbehind assertion is too long",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=a{65535}(?:a)*)b",
+          "lookbehind assertion is too long",
+          0,
+        );
+
+        assertRegexParseError(
+          "(?<=(?:a{40000}a{40000}){0})b",
+          "lookbehind assertion is too long",
+          0,
+        );
+      });
+
+      it("raises on too many branches in a lookbehind", () => {
+        assertRegexParseError(
+          `(?<=${"a|".repeat(2001)}a)b`,
+          "lookbehind is too complicated",
+          0,
+        );
+
+        assertRegexParseError(
+          "[[:>:]]".repeat(2002),
+          "lookbehind is too complicated",
+          0,
+        );
+
+        assertRegexParseError(
+          `(?<=${"a|".repeat(2000)}(?(?<=x)a|b))`,
+          "lookbehind is too complicated",
+          0,
+        );
+      });
+
+      it("measures long chains of groups that call each other", () => {
+        // The group at each number up to the count calls the next one
+        const chain = (count, buildGroup) => {
+          const groups = Array.from({length: count - 1}, (_item, index) =>
+            buildGroup(index + 2),
+          );
+
+          return `(?<=(?1))${groups.join("")}(a)`;
+        };
+
+        const callChain = (count) => chain(count, (next) => `((?${next}))`);
+
+        const lookbehindChain = (count) =>
+          chain(count, (next) => `((?<=(?${next})))`);
+
+        const message = "lookbehind is too complicated";
+
+        assert.doesNotThrow(() => RegexParser.parse(callChain(2000)));
+        assertRegexParseError(callChain(2001), message, 0);
+
+        assert.doesNotThrow(() => RegexParser.parse(lookbehindChain(667)));
+
+        // A lookbehind measured before has 65535 in the high 32 bits
+        assertRegexParseError(lookbehindChain(668), message, 281470681751909);
+        assertRegexParseError(lookbehindChain(1000), message, 281470681743381);
+        assertRegexParseError(lookbehindChain(1001), message, 12892);
+
+        // Also when its branches have different fixed lengths
+        assertRegexParseError(
+          chain(600, (next) => `((?<=a|(?${next})bb))`),
+          message,
+          65535 * 2 ** 32 + 1621,
+        );
+
+        // Its shortest length when a branch varies
+        assertRegexParseError(
+          chain(700, (next) => `((?<=(?${next})bb?))`),
+          message,
+          2 ** 32 + 9520,
+        );
+
+        assertRegexParseError(
+          chain(700, (next) => `((?<=(?${next})b?))`),
+          message,
+          8919,
+        );
+      });
+
+      it("skips lookbehinds inside DEFINE in a lookbehind", () => {
+        assert.doesNotThrow(() =>
+          RegexParser.parse("(?<=(?(DEFINE)(?<=a*)))b"),
+        );
+      });
+
+      it("ignores what follows (*ACCEPT) or (*FAIL) in a lookbehind branch", () => {
+        assert.doesNotThrow(() => RegexParser.parse("(?<=a(*ACCEPT)b*)c"));
+
+        assert.doesNotThrow(() => RegexParser.parse("(?<=a(*F)b*)c"));
+      });
+
+      it("measures a call to a duplicated number by its first group", () => {
+        assert.doesNotThrow(() =>
+          RegexParser.parse("(?|(a)|(?<n>b*))(?<=(?&n))"),
+        );
+      });
+
+      it("reports a lookbehind with a long name three chars before its colon", () => {
+        assertRegexParseError(
+          "x(*naplb:a*)",
+          "length of lookbehind assertion is not limited",
+          5,
+        );
+
+        assertRegexParseError(
+          "x(*positive_lookbehind:a*)",
+          "length of lookbehind assertion is not limited",
+          19,
+        );
+      });
+
       it("raises on \\K inside lookaround", () => {
         assertRegexParseError(
           "(?=a\\K)",

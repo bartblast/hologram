@@ -163,6 +163,25 @@ describe("RegexCompiler", () => {
       assert.instanceOf(compiled.regexp, RegExp);
     });
 
+    it("converts only the low 32 bits of a parse error position", () => {
+      const groups = Array.from(
+        {length: 699},
+        (_item, index) => `((?<=(?${index + 2})))`,
+      );
+
+      const result = RegexCompiler.compileText(
+        `é😀(?<=(?1))${groups.join("")}(a)é`,
+        {unicode: true},
+      );
+
+      assert.deepEqual(result, {
+        error: {
+          message: "lookbehind is too complicated",
+          position: 65535 * 2 ** 32 + 7723,
+        },
+      });
+    });
+
     it("converts parse error positions to byte offsets", () => {
       const result = RegexCompiler.compileText("é(", {unicode: true});
 

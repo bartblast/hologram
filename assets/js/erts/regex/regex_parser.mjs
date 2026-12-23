@@ -146,8 +146,19 @@ const INVALID_CLASS_ESCAPES = new Set([..."ABCGKRXZz"]);
 // Max number of a capture group, matching PCRE2 behavior.
 const MAX_GROUP_NUMBER = 65535;
 
+// Max number of branches measured in the lookbehinds of a pattern, matching PCRE2
+// behavior.
+const MAX_LOOKBEHIND_BRANCHES = 2001;
+
+// Max length of a lookbehind branch, matching PCRE2 behavior.
+const MAX_LOOKBEHIND_LENGTH = 65535;
+
 // The maximum repetition count allowed in a {} quantifier by PCRE2.
 const MAX_QUANTIFIER_BOUND = 65535;
+
+// Max length of a branch in a lookbehind with a variable-length branch, matching
+// PCRE2 behavior.
+const MAX_VARIABLE_LOOKBEHIND_LENGTH = 255;
 
 // The maximum major or minor number allowed in a VERSION condition by PCRE2.
 const MAX_VERSION_NUMBER = 1000;
@@ -265,22 +276,24 @@ export function* scanStartOptions(source) {
 }
 
 export default class RegexParser {
+  #activeGroups = new Set();
   #dupnames;
   #extended;
   #extendedMore = false;
-  #groupContents = new Map();
   #groupCount = 0;
   #groupNames = new Set();
+  #groups = new Map();
   #hasBranchReset = false;
   #kViolationPosition = null;
   #lookaroundDepth = 0;
-  #lookbehinds = [];
-  #namedGroupContents = new Map();
+  #lookbehindBranchCount = 0;
+  #lookbehindPositions = new Map();
+  #namedGroupNumbers = new Map();
   #neverUtf;
   #newlineType;
   #noAutoCapture;
   #position = 0;
-  #referencePositions = new Map();
+  #references = new Map();
   #smallBackreferencePositions = new Map();
   #source;
   #ucp;
@@ -289,7 +302,7 @@ export default class RegexParser {
   static parse(source, opts = {}) {
     const parser = new RegexParser(source, opts);
     const ast = parser.#parsePattern();
-    parser.#reportDeferredErrors();
+    parser.#reportDeferredErrors(ast);
 
     return ast;
   }
@@ -382,29 +395,93 @@ export default class RegexParser {
     };
   }
 
-  // Returns the {min, max} number of characters a node can match,
-  // with a null max when the length is unbounded.
-  #calculateBranchLengthRange(node, activeGroups) {
-    switch (node.type) {
-      case "alternation": {
-        let min = null;
-        let max = 0;
+  // Returns the length range that covers all the given branches.
+  *#calculateBranchesLengthRange(branches, position) {
+    const range = {min: Infinity, max: 0};
 
-        for (const branch of node.branches) {
-          const range = this.#calculateBranchLengthRange(branch, activeGroups);
+    for (const branch of branches) {
+      const {min, max} = yield this.#calculateBranchLengthRange(
+        branch,
+        position,
+      );
 
-          if (min === null || range.min < min) min = range.min;
+      range.min = Math.min(range.min, min);
+      range.max = Math.max(range.max, max);
+    }
 
-          if (max !== null) {
-            max = range.max === null ? null : Math.max(max, range.max);
-          }
-        }
+    return range;
+  }
 
-        return {min: min, max: max};
+  // Returns the {min, max} number of characters a branch of a lookbehind, or of
+  // a group in one, can match. Like PCRE2, it raises at the first problem, at
+  // the given position of the innermost lookbehind.
+  *#calculateBranchLengthRange(branch, position) {
+    if (++this.#lookbehindBranchCount > MAX_LOOKBEHIND_BRANCHES) {
+      throw new RegexParseError("lookbehind is too complicated", position);
+    }
+
+    const range = {min: 0, max: 0};
+
+    for (const node of this.#listItems(branch)) {
+      // Nothing after these verbs can be reached
+      if (
+        node.type === "verb" &&
+        (node.verb === "accept" || node.verb === "fail")
+      ) {
+        break;
       }
 
+      const isQuantifier = node.type === "quantifier";
+      const item = isQuantifier ? node.item : node;
+      const itemRange = yield this.#calculateItemLengthRange(item, position);
+
+      // The item counts once before its quantifier is looked at, also when it's
+      // repeated zero times
+      this.#extendLengthRange(range, itemRange, 1, 1, position);
+
+      // PCRE2 ignores a quantifier after a lookahead
+      if (
+        !isQuantifier ||
+        (item.type === "lookaround" && item.direction === "ahead")
+      ) {
+        continue;
+      }
+
+      if (node.max === null) this.#raiseUnlimitedLookbehind(position);
+
+      this.#extendLengthRange(
+        range,
+        itemRange,
+        node.min - 1,
+        node.max - 1,
+        position,
+      );
+    }
+
+    return range;
+  }
+
+  // Returns the length range of a capturing group in a lookbehind. Like in
+  // PCRE2, each group is measured only once, unless the pattern uses (?|, which
+  // can give several groups the same number.
+  *#calculateCapturingGroupLengthRange(group, content, position) {
+    if (group.lengthRange !== null) return group.lengthRange;
+
+    const range = yield this.#calculateBranchesLengthRange(
+      this.#listBranches(content),
+      position,
+    );
+
+    if (!this.#hasBranchReset) group.lengthRange = range;
+
+    return range;
+  }
+
+  // Returns the length range of a single item in a lookbehind, without its
+  // quantifier.
+  *#calculateItemLengthRange(node, position) {
+    switch (node.type) {
       case "anchor":
-      case "lookaround":
       case "matchStartReset":
       case "optionSetting":
       case "verb":
@@ -412,143 +489,160 @@ export default class RegexParser {
 
       case "atomicGroup":
       case "branchResetGroup":
-      case "group":
       case "nonCapturingGroup":
       case "optionGroup":
       case "scriptRun":
-        return this.#calculateBranchLengthRange(node.content, activeGroups);
+        return yield this.#calculateBranchesLengthRange(
+          this.#listBranches(node.content),
+          position,
+        );
 
       case "backreference":
-      case "subroutine":
-        return this.#calculateReferencedGroupRange(node, activeGroups);
+      case "subroutine": {
+        const group = this.#resolveMeasuredGroup(node, position);
+        this.#activeGroups.add(group);
 
-      case "concatenation": {
-        let min = 0;
-        let max = 0;
+        const range = yield this.#calculateCapturingGroupLengthRange(
+          group,
+          group.content,
+          position,
+        );
 
-        for (const item of node.items) {
-          const range = this.#calculateBranchLengthRange(item, activeGroups);
+        this.#activeGroups.delete(group);
 
-          min += range.min;
-
-          if (max !== null) {
-            max = range.max === null ? null : max + range.max;
-          }
-        }
-
-        return {min: min, max: max};
+        return range;
       }
 
-      case "conditional": {
+      case "conditional":
         // A DEFINE group is never executed
         if (node.condition.kind === "define") return {min: 0, max: 0};
 
-        const yes = this.#calculateBranchLengthRange(node.yes, activeGroups);
-
-        if (node.no === null) return yes;
-
-        const no = this.#calculateBranchLengthRange(node.no, activeGroups);
-
-        return {
-          min: Math.min(yes.min, no.min),
-          max:
-            yes.max === null || no.max === null
-              ? null
-              : Math.max(yes.max, no.max),
-        };
-      }
+        return yield this.#calculateBranchesLengthRange(
+          this.#listConditionalBranches(node),
+          position,
+        );
 
       case "graphemeCluster":
-        return {min: 1, max: null};
+        return this.#raiseUnlimitedLookbehind(position);
+
+      case "group":
+        return yield this.#calculateCapturingGroupLengthRange(
+          this.#groups.get(node.number),
+          node.content,
+          position,
+        );
+
+      // A lookaround has no length, but the lookbehinds in it are checked when
+      // the scan gets to it
+      case "lookaround":
+        yield this.#checkLookbehinds(node);
+        return {min: 0, max: 0};
 
       case "newlineSequence":
         return {min: 1, max: 2};
 
-      case "quantifier": {
-        const item = this.#calculateBranchLengthRange(node.item, activeGroups);
-        const min = item.min * node.min;
+      case "singleByte":
+        if (this.#unicode) {
+          throw new RegexParseError(
+            "\\C is not allowed in a lookbehind assertion in UTF-8 mode",
+            position,
+          );
+        }
 
-        if (item.max === 0 || node.max === 0) return {min: min, max: 0};
-        if (item.max === null || node.max === null)
-          return {min: min, max: null};
-
-        return {min: min, max: item.max * node.max};
-      }
+        return {min: 1, max: 1};
 
       default:
         return {min: 1, max: 1};
     }
   }
 
-  // Resolves the length range of the group a backreference or subroutine
-  // call refers to. PCRE2 treats backreferences as unbounded when the
-  // pattern uses (?| or the referenced name is duplicated, resolves calls
-  // through a duplicated number or name to its first group, and treats
-  // whole-pattern and cyclic calls as unbounded.
-  #calculateReferencedGroupRange(node, activeGroups) {
-    const unbounded = {min: 0, max: null};
-
-    if (node.type === "backreference") {
-      if (this.#hasBranchReset) return unbounded;
-    } else if (node.number === 0) {
-      return unbounded;
-    }
-
-    let content;
-
-    if (node.number !== null) {
-      content = this.#groupContents.get(node.number);
-    } else {
-      const contents = this.#namedGroupContents.get(node.name);
-
-      if (node.type === "backreference" && contents?.length > 1) {
-        return unbounded;
-      }
-
-      content = contents?.[0];
-    }
-
-    if (content === undefined) {
-      this.#raiseMissingGroup(this.#referencePositions.get(node));
-    }
-
-    if (activeGroups.has(content)) return unbounded;
-
-    activeGroups.add(content);
-
-    const range = this.#calculateBranchLengthRange(content, activeGroups);
-
-    activeGroups.delete(content);
-
-    return range;
-  }
-
-  // Enforces PCRE2 lookbehind length limits, raising at the position of the
-  // lookbehind's opening parenthesis. A lookbehind with a variable-length
+  // Enforces PCRE2 lookbehind length limits. A lookbehind with a variable-length
   // branch caps every branch at 255 chars, an all-fixed one at 65535.
-  #checkLookbehindLength(content, position) {
-    const branches =
-      content.type === "alternation" ? content.branches : [content];
+  *#checkLookbehind(node) {
+    const position = this.#lookbehindPositions.get(node);
+    let isVariable = false;
+    let minLength = Infinity;
+    let maxLength = 0;
 
-    const ranges = branches.map((branch) =>
-      this.#calculateBranchLengthRange(branch, new Set()),
-    );
+    for (const branch of this.#listBranches(node.content)) {
+      const {min, max} = yield this.#calculateBranchLengthRange(
+        branch,
+        position,
+      );
 
-    if (ranges.some((range) => range.max === null)) {
+      if (min !== max) isVariable = true;
+      minLength = Math.min(minLength, min);
+      maxLength = Math.max(maxLength, max);
+    }
+
+    if (isVariable && maxLength > MAX_VARIABLE_LOOKBEHIND_LENGTH) {
       throw new RegexParseError(
-        "length of lookbehind assertion is not limited",
+        "branch too long in variable-length lookbehind assertion",
         position,
       );
     }
 
-    if (ranges.some((range) => range.min !== range.max)) {
-      if (ranges.some((range) => range.max > 255)) {
-        throw new RegexParseError(
-          "branch too long in variable-length lookbehind assertion",
-          position,
-        );
-      }
-    } else if (ranges.some((range) => range.max > 65535)) {
+    // PCRE2 writes the measured length over the high 32 bits of the lookbehind's
+    // position, so an error raised when it's measured again has that position.
+    // Only the "lookbehind is too complicated" error can come then.
+    this.#lookbehindPositions.set(
+      node,
+      (position % 2 ** 32) +
+        (isVariable ? minLength : MAX_LOOKBEHIND_LENGTH) * 2 ** 32,
+    );
+  }
+
+  // Checks the lookbehinds in the given node in source order, an outer one
+  // before the ones inside it, matching PCRE2 behavior.
+  *#checkLookbehinds(node) {
+    switch (node.type) {
+      case "alternation":
+        for (const branch of node.branches) {
+          yield this.#checkLookbehinds(branch);
+        }
+        break;
+
+      case "concatenation":
+        for (const item of node.items) yield this.#checkLookbehinds(item);
+        break;
+
+      case "conditional":
+        if (node.condition.kind === "assertion") {
+          yield this.#checkLookbehinds(node.condition.assertion);
+        }
+
+        yield this.#checkLookbehinds(node.yes);
+        if (node.no !== null) yield this.#checkLookbehinds(node.no);
+        break;
+
+      case "lookaround":
+        yield node.direction === "behind"
+          ? this.#checkLookbehind(node)
+          : this.#checkLookbehinds(node.content);
+        break;
+
+      case "atomicGroup":
+      case "branchResetGroup":
+      case "group":
+      case "nonCapturingGroup":
+      case "optionGroup":
+      case "scriptRun":
+        yield this.#checkLookbehinds(node.content);
+        break;
+
+      case "quantifier":
+        yield this.#checkLookbehinds(node.item);
+        break;
+    }
+  }
+
+  // Adds the length range of an item repeated the given number of times to the
+  // length range of its branch. The numbers are -1 to take the item back.
+  #extendLengthRange(range, itemRange, minCount, maxCount, position) {
+    range.min += itemRange.min * minCount;
+    range.max += itemRange.max * maxCount;
+
+    if (range.max > MAX_LOOKBEHIND_LENGTH) {
       throw new RegexParseError("lookbehind assertion is too long", position);
     }
   }
@@ -648,9 +742,35 @@ export default class RegexParser {
     return this.#isAlphanumeric(char) || char === "_";
   }
 
+  #listBranches(content) {
+    return content.type === "alternation" ? content.branches : [content];
+  }
+
+  // Returns the branches of a conditional group. Like in PCRE2, an assertion
+  // condition is the first item of the first branch.
+  #listConditionalBranches({condition, yes, no}) {
+    const firstBranch =
+      condition.kind === "assertion"
+        ? {
+            type: "concatenation",
+            items: [condition.assertion, ...this.#listItems(yes)],
+          }
+        : yes;
+
+    return no === null ? [firstBranch] : [firstBranch, no];
+  }
+
+  #listItems(branch) {
+    return branch.type === "concatenation" ? branch.items : [branch];
+  }
+
   // Parses the content of a (*name:...) alpha assertion, with the position
   // at the colon.
-  #parseAlphaAssertion(word, wordStart) {
+  #parseAlphaAssertion(word) {
+    // Where PCRE2 reports a lookbehind, which is the start of the word only when
+    // the word has three letters
+    const lookbehindStart = this.#position - 3;
+
     this.#position++;
 
     const assertion = ALPHA_ASSERTIONS[word];
@@ -660,7 +780,7 @@ export default class RegexParser {
         assertion.direction,
         assertion.negated,
         assertion.atomic,
-        wordStart,
+        lookbehindStart,
       );
     }
 
@@ -809,22 +929,26 @@ export default class RegexParser {
   #parseCapturingGroup(name) {
     // Groups are numbered by opening parenthesis order
     const number = ++this.#groupCount;
+    const start = this.#position;
+
+    if (name !== null) {
+      const numbers = this.#namedGroupNumbers.get(name);
+
+      if (numbers === undefined) this.#namedGroupNumbers.set(name, [number]);
+      else numbers.push(number);
+    }
+
     const content = this.#parseDelimitedContent();
 
     // Lookbehind length checks resolve references through a duplicated
     // number to the first group that received it
-    if (!this.#groupContents.has(number)) {
-      this.#groupContents.set(number, content);
-    }
-
-    if (name !== null) {
-      const contents = this.#namedGroupContents.get(name);
-
-      if (contents === undefined) {
-        this.#namedGroupContents.set(name, [content]);
-      } else {
-        contents.push(content);
-      }
+    if (!this.#groups.has(number)) {
+      this.#groups.set(number, {
+        content: content,
+        start: start,
+        end: this.#position - 1,
+        lengthRange: null,
+      });
     }
 
     return {type: "group", number: number, name: name, content: content};
@@ -1256,8 +1380,7 @@ export default class RegexParser {
     const condition = this.#parseCondition(conditionOpenPosition);
     const content = this.#parseDelimitedContent();
 
-    const branches =
-      content.type === "alternation" ? content.branches : [content];
+    const branches = this.#listBranches(content);
 
     if (condition.kind === "define") {
       if (branches.length > 1) {
@@ -1576,7 +1699,10 @@ export default class RegexParser {
 
       this.#position++;
 
-      return {type: "subroutine", number: 0, name: null};
+      return this.#recordReference(
+        {type: "subroutine", number: 0, name: null},
+        this.#position,
+      );
     }
 
     const number = this.#tryParseGroupNumber();
@@ -1700,24 +1826,24 @@ export default class RegexParser {
   }
 
   // Parses lookaround content up to the closing parenthesis and builds the
-  // node, recording lookbehinds for the length checks, which PCRE2 runs only
-  // after the whole pattern has been parsed.
+  // node, recording where a lookbehind starts for the length checks, which run
+  // only after the whole pattern has been parsed.
   #parseLookaround(direction, negated, atomic, start) {
     this.#lookaroundDepth++;
     const content = this.#parseDelimitedContent();
     this.#lookaroundDepth--;
 
-    if (direction === "behind") {
-      this.#lookbehinds.push({content: content, position: start});
-    }
-
-    return {
+    const node = {
       type: "lookaround",
       direction: direction,
       negated: negated,
       atomic: atomic,
       content: content,
     };
+
+    if (direction === "behind") this.#lookbehindPositions.set(node, start);
+
+    return node;
   }
 
   // Parses the name and the closing parenthesis of a (?&name) or (?P>name)
@@ -1899,9 +2025,10 @@ export default class RegexParser {
 
     if (startOptions.length === 0) return node;
 
-    const items = node.type === "concatenation" ? node.items : [node];
-
-    return {type: "concatenation", items: [...startOptions, ...items]};
+    return {
+      type: "concatenation",
+      items: [...startOptions, ...this.#listItems(node)],
+    };
   }
 
   // Parses the ? or + that makes a quantifier lazy or possessive, with the
@@ -2128,7 +2255,7 @@ export default class RegexParser {
 
     if (kind === undefined) {
       if (Object.hasOwn(ALPHA_ASSERTIONS, word) && this.#peek() === ":") {
-        return this.#parseAlphaAssertion(word, wordStart);
+        return this.#parseAlphaAssertion(word);
       }
 
       if (/[a-z]/.test(word)) {
@@ -2278,9 +2405,17 @@ export default class RegexParser {
     );
   }
 
-  // Records the position to report when it turns out that the group the given
-  // node refers to doesn't exist, and returns the node. Forward references are
-  // allowed, so that's known only after the whole pattern has been parsed.
+  #raiseUnlimitedLookbehind(position) {
+    throw new RegexParseError(
+      "length of lookbehind assertion is not limited",
+      position,
+    );
+  }
+
+  // Records where the given reference node ends, and the position to report when
+  // it turns out that its group doesn't exist, and returns the node. Forward
+  // references are allowed, so that's known only after the whole pattern has
+  // been parsed.
   // Like PCRE2, a numbered backreference below 10 is reported at the first
   // backreference to that number. Calls and conditions keep their own position.
   #recordReference(node, position) {
@@ -2296,7 +2431,7 @@ export default class RegexParser {
       position = positions.get(node.number);
     }
 
-    this.#referencePositions.set(node, position);
+    this.#references.set(node, {errorPosition: position, end: this.#position});
 
     return node;
   }
@@ -2305,21 +2440,21 @@ export default class RegexParser {
   // parsed: lookbehind length checks first, then the \K-in-lookaround and
   // missing-reference errors in source order. PCRE2 reports the \K error
   // at the end of the pattern.
-  #reportDeferredErrors() {
-    for (const lookbehind of this.#lookbehinds) {
-      this.#checkLookbehindLength(lookbehind.content, lookbehind.position);
+  #reportDeferredErrors(ast) {
+    if (this.#lookbehindPositions.size > 0) {
+      this.#runSteps(this.#checkLookbehinds(ast));
     }
 
     let missingPosition = null;
 
-    for (const [reference, position] of this.#referencePositions) {
+    for (const [reference, {errorPosition}] of this.#references) {
       const exists =
         reference.name === null
           ? reference.number <= this.#groupCount
           : this.#groupNames.has(reference.name);
 
       if (!exists) {
-        missingPosition = position;
+        missingPosition = errorPosition;
         break;
       }
     }
@@ -2369,6 +2504,64 @@ export default class RegexParser {
     }
 
     this.#position++;
+  }
+
+  // Returns the group that a backreference or a subroutine call in a lookbehind
+  // refers to. PCRE2 treats these as unlimited: a backreference when the pattern
+  // uses (?| or the name is duplicated, a reference to a group it stands in, and
+  // a cyclic one. A duplicated number or name stands for the first group that
+  // has it.
+  #resolveMeasuredGroup(node, position) {
+    const {errorPosition, end} = this.#references.get(node);
+    const isBackreference = node.type === "backreference";
+    let number = node.number;
+
+    if (number === null) {
+      const numbers = this.#namedGroupNumbers.get(node.name);
+
+      // A missing name wins over the unlimited length
+      if (numbers === undefined) this.#raiseMissingGroup(errorPosition);
+
+      if (isBackreference && numbers.length > 1) {
+        this.#raiseUnlimitedLookbehind(position);
+      }
+
+      number = numbers[0];
+    }
+
+    if (number === 0 || (isBackreference && this.#hasBranchReset)) {
+      this.#raiseUnlimitedLookbehind(position);
+    }
+
+    const group = this.#groups.get(number);
+
+    if (group === undefined) this.#raiseMissingGroup(errorPosition);
+
+    if (
+      (end > group.start && end <= group.end) ||
+      this.#activeGroups.has(group)
+    ) {
+      this.#raiseUnlimitedLookbehind(position);
+    }
+
+    return group;
+  }
+
+  // Runs a generator method that yields its calls of other generator methods and
+  // gets their results back. The calls wait in a list and not on the JS stack,
+  // which long chains of regex groups that call each other would overflow.
+  #runSteps(generator) {
+    const calls = [generator];
+    let result;
+
+    while (calls.length > 0) {
+      const {done, value} = calls.at(-1).next(result);
+
+      if (done) calls.pop();
+      else calls.push(value);
+
+      result = done ? value : undefined;
+    }
   }
 
   #scanOptionLetters() {
@@ -2724,17 +2917,19 @@ export default class RegexParser {
 
     this.#position += 7;
 
-    return [
-      {type: "anchor", kind: "wordBoundary"},
-      {
-        type: "lookaround",
-        direction: isStart ? "ahead" : "behind",
-        negated: false,
-        atomic: true,
-        content: this.#ucp
-          ? {type: "unicodeProperty", name: "Xwd", negated: false}
-          : this.#buildShorthand("w"),
-      },
-    ];
+    const lookaround = {
+      type: "lookaround",
+      direction: isStart ? "ahead" : "behind",
+      negated: false,
+      atomic: true,
+      content: this.#ucp
+        ? {type: "unicodeProperty", name: "Xwd", negated: false}
+        : this.#buildShorthand("w"),
+    };
+
+    // PCRE2 reports a problem with this lookbehind at the start of the pattern
+    if (!isStart) this.#lookbehindPositions.set(lookaround, 0);
+
+    return [{type: "anchor", kind: "wordBoundary"}, lookaround];
   }
 }
