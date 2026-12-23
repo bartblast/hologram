@@ -88,7 +88,7 @@ defmodule Hologram.Test.TermGeneratorTest do
            mandatory_atom_key/1, any_fun/1, any_function/1, any_arity_fun/1,
            no_arg_fun/1, boolean_fun/1, order_fun/1, filtermap_fun/1, tuple_fun/1,
            var_fun/1, free_var_fun/1, pid_arg_fun/1, large_fun/1, pid_fun/1,
-           fun_or_pid/1, fun_clauses/1]).
+           fun_or_pid/1, fun_clauses/1, struct_key/1]).
   -record(point, {x :: integer(), y = 0, z :: atom()}).
   -type pair(A, B) :: {A, B}.
   -type tree() :: leaf | {node, tree(), tree()}.
@@ -172,6 +172,8 @@ defmodule Hologram.Test.TermGeneratorTest do
   fun_or_pid(_) -> ok.
   -spec fun_clauses(fun((term()) -> integer())) -> ok; (atom()) -> ok.
   fun_clauses(_) -> ok.
+  -spec struct_key(\#{'__struct__' := no_module, atom() => integer()}) -> ok.
+  struct_key(_) -> ok.
   """
 
   @forms_binary compile_erlang(@forms_source, [:debug_info])
@@ -688,6 +690,13 @@ defmodule Hologram.Test.TermGeneratorTest do
     assert Enum.all?(maps, fn map ->
              match?([{key, value}] when is_atom(key) and is_float(value), Map.to_list(map))
            end)
+  end
+
+  test "a map with a __struct__ key that names no struct module is drawn" do
+    maps = values(:struct_key)
+
+    assert maps != []
+    assert Enum.all?(maps, &(&1 == %{__struct__: :no_module}))
   end
 
   test "some calls get a wrong arg by default" do

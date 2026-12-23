@@ -416,6 +416,20 @@ describe("CallStack", () => {
       assert.deepStrictEqual(CallStack.snapshot(), [enumFrame, myModuleFrame]);
     });
 
+    it("returns the frames of the given stack", () => {
+      const hiddenFrame = buildFrame("my_module", "my_fun", true);
+      const frames = [myModuleFrame, hiddenFrame, enumFrame];
+
+      CallStack.push(hiddenFrame);
+
+      assert.deepStrictEqual(CallStack.snapshot(frames), [
+        enumFrame,
+        myModuleFrame,
+      ]);
+
+      assert.deepStrictEqual(frames, [myModuleFrame, hiddenFrame, enumFrame]);
+    });
+
     it("returns a copy that a later pop doesn't affect", () => {
       CallStack.push(myModuleFrame);
 

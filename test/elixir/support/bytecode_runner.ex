@@ -23,6 +23,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
+  alias Hologram.Test.MissingModuleHandler
   alias Hologram.Test.NodeRunner
 
   @root Path.expand("../../..", __DIR__)
@@ -244,6 +245,8 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
+    * `:other_modules_js` - the JS `other_modules_js/2` gives for the `:other_modules`, used in place
+      of compiling them (default: compile them)
     * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
       compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -367,20 +370,39 @@ defmodule Hologram.Test.BytecodeRunner do
       )
 
     main_js = opts[:main_js] || Bytecode.compile(beam_file, families, main_opts)
-    ported = Keyword.get(opts, :ported, [])
 
     other_js =
-      Enum.map(other_beam_files, fn other_beam_file ->
-        skip =
-          for {module, name, arity} <- ported, module == other_beam_file.module, do: {name, arity}
-
-        Bytecode.compile(other_beam_file, families, [{:skip, MapSet.new(skip)} | other_opts])
-      end)
+      opts[:other_modules_js] ||
+        compile_other_modules(
+          other_beam_files,
+          families,
+          Keyword.get(opts, :ported, []),
+          other_opts
+        )
 
     made_fun_js
     |> Enum.concat([main_js | other_js])
     |> with_shared_names()
     |> then(&"{\n#{&1}\n}")
+  end
+
+  defp compile_other_modules(beam_files, families, ported, opts) do
+    Enum.map(beam_files, fn beam_file ->
+      skip = for {module, name, arity} <- ported, module == beam_file.module, do: {name, arity}
+
+      Bytecode.compile(beam_file, families, [{:skip, MapSet.new(skip)} | opts])
+    end)
+  end
+
+  @doc """
+  Compiles the BEAM files as `run_js/4` compiles its `:other_modules` with no `:pausable`, `:ported` or
+  `:stacktraces?` option, for the `:other_modules_js` option of several runs with the same modules.
+  """
+  @spec other_modules_js([BeamFile.t()], [module]) :: [String.t()]
+  def other_modules_js(beam_files, families) do
+    beam_files
+    |> Enum.map(&without_module_info/1)
+    |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
@@ -533,6 +555,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
     * `:timeout` - the milliseconds the call may take (default: 30 000)
     * `:max_heap_words` - the words the process's heap may grow to (default: no limit)
+    * `:missing_modules` - a table from `Hologram.Test.MissingModuleHandler.new_table/0`, for many
+      calls that may reach modules that don't exist (default: none)
   """
   @spec run_beam_call(module, {atom, [term]}, keyword) ::
           {:ok, result_with_stacktrace} | :beam_limit
@@ -551,6 +575,7 @@ defmodule Hologram.Test.BytecodeRunner do
         fn ->
           receive do
             ^ref ->
+              if table = opts[:missing_modules], do: MissingModuleHandler.install(table)
               started_at = System.monotonic_time(:millisecond)
               result = apply_call(module, name, args)
               send(parent, {ref, result, System.monotonic_time(:millisecond) - started_at})

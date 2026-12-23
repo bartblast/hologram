@@ -11,6 +11,9 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   @moduletag :consistency
 
   describe "inspect/1" do
+    # The client-only test has no counterpart here:
+    # "goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader"
+
     test "delegates to inspect/2" do
       output =
         capture_io(fn ->
@@ -39,6 +42,11 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
   # Also see interpreter "inspect" consistency tests
   describe "inspect/3" do
+    # The client-only tests have no counterpart here:
+    # "passes the name of a device that another process took over to :io.put_chars/2"
+    # "outputs to the group leader of the current process"
+    # "passes :standard_io to :io.put_chars/2 when the group leader isn't the browser's own device"
+
     test "outputs inspected term to the :stdio device" do
       output =
         capture_io(fn ->
@@ -129,6 +137,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/1" do
+    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
+    # "goes to :io.put_chars/2 once another process has the name standard_error"
+
     test "handles string message" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -149,6 +161,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/2" do
+    # The client-only tests of the name standard_error have no counterpart here, but
+    # standard_devices_test.exs in test/elixir/hologram/compiler/bytecode/ checks on the BEAM what a
+    # process that took the name gets, and what happens when nobody has it.
+
     test "handles string message" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -179,6 +195,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn_once/3" do
+    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
+    # "goes to :io.put_chars/2 once another process has the name standard_error"
+
     test "evaluates message function and warns" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->

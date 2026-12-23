@@ -31,25 +31,28 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
     end
 
     test "each spawn function, with the module at the index it takes it" do
-      for {function, arity, index} <- [
-            {:spawn, 3, 0},
-            {:spawn_link, 3, 0},
-            {:spawn_monitor, 3, 0},
-            {:spawn_opt, 4, 0},
-            {:spawn_request, 3, 0},
-            {:spawn_request, 4, 0},
-            {:spawn, 4, 1},
-            {:spawn_link, 4, 1},
-            {:spawn_monitor, 4, 1},
-            {:spawn_opt, 5, 1},
-            {:spawn_request, 4, 1},
-            {:spawn_request, 5, 1}
+      for {module, function, arity, index} <- [
+            {:erlang, :spawn, 3, 0},
+            {:erlang, :spawn_link, 3, 0},
+            {:erlang, :spawn_monitor, 3, 0},
+            {:erlang, :spawn_opt, 4, 0},
+            {:erlang, :spawn_request, 3, 0},
+            {:erlang, :spawn_request, 4, 0},
+            {:erlang, :spawn, 4, 1},
+            {:erlang, :spawn_link, 4, 1},
+            {:erlang, :spawn_monitor, 4, 1},
+            {:erlang, :spawn_opt, 5, 1},
+            {:erlang, :spawn_request, 4, 1},
+            {:erlang, :spawn_request, 5, 1},
+            {:timer, :apply_after, 4, 1},
+            {:timer, :apply_interval, 4, 1},
+            {:timer, :apply_repeatedly, 4, 1}
           ] do
         instructions = [
           {:put_list, {:integer, 1}, nil, {:x, index + 2}},
           {:move, {:atom, :w}, {:x, index + 1}},
           {:move, {:atom, :m}, {:x, index}},
-          {:call_ext, arity, {:extfunc, :erlang, function, arity}}
+          {:call_ext, arity, {:extfunc, module, function, arity}}
         ]
 
         assert list(instructions) == [{:m, :w, 1}]
@@ -199,7 +202,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
              {:erlang, :spawn_request, 4},
              {:erlang, :spawn_request, 5},
              {:proc_lib, :hibernate, 3},
-             {:proc_lib, :spawn, 3}
+             {:proc_lib, :spawn, 3},
+             {:timer, :apply_after, 4},
+             {:timer, :apply_interval, 4},
+             {:timer, :apply_repeatedly, 4}
            ]
   end
 

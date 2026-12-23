@@ -19,7 +19,7 @@ defmodule Hologram.Test.StdlibSuite do
   ]
 
   @enforce_keys [:kind, :modules, :beam_dir, :cases, :callbacks]
-  defstruct [:kind, :modules, :beam_dir, :cases, :callbacks]
+  defstruct [:kind, :modules, :beam_dir, :cases, :callbacks, called: [], helpers: []]
 
   # A place where a group is used. A group that is used twice has two ids.
   @type group :: %{id: pos_integer, name: atom}
@@ -29,13 +29,17 @@ defmodule Hologram.Test.StdlibSuite do
 
   # The modules include the ones without cases, like the helpers of an ExUnit test file. The cases
   # are in source order, or in the order of all/0 for a Common Test suite. The callbacks are the ones
-  # of Common Test the suite's module exports. An ExUnit test file has none.
+  # of Common Test the suite's module exports. An ExUnit test file has none. The called modules are
+  # the ones the suite calls by a name known only at run time. The helpers are the modules beside a
+  # Common Test suite that it calls. They're apart from its modules, since they have no callbacks.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
           beam_dir: Path.t(),
           cases: [suite_case],
-          callbacks: [{atom, arity}]
+          callbacks: [{atom, arity}],
+          called: [module],
+          helpers: [module]
         }
 
   @doc """
@@ -79,9 +83,10 @@ defmodule Hologram.Test.StdlibSuite do
   end
 
   @doc """
-  Compiles the Common Test suite. A case that is in several groups, or several times in one, is
-  listed once per place, since Common Test runs it in each. The properties of the groups, like
-  `repeat` or `shuffle`, are ignored.
+  Compiles the Common Test suite and the helper modules beside it that it calls, directly or through
+  another helper. Another suite is never a helper. A case that is in several groups, or several
+  times in one, is listed once per place, since Common Test runs it in each. The properties of the
+  groups, like `repeat` or `shuffle`, are ignored.
   """
   @spec compile_otp!(Path.t(), Path.t()) :: t
   def compile_otp!(path, beam_dir) do
@@ -90,30 +95,10 @@ defmodule Hologram.Test.StdlibSuite do
 
     File.mkdir_p!(beam_dir)
 
-    include_dir =
+    [module | helpers] =
       path
-      |> Path.dirname()
-      |> String.to_charlist()
-
-    opts = [:binary, :debug_info, :return_errors, :nowarn_export_all, {:i, include_dir}]
-
-    result =
-      path
-      |> String.to_charlist()
-      |> :compile.file(opts)
-
-    module =
-      case result do
-        {:ok, module, binary} ->
-          beam_dir
-          |> Path.join("#{module}.beam")
-          |> File.write!(binary)
-
-          module
-
-        {:error, errors, _warnings} ->
-          raise "compiling #{path} failed:\n#{format_errors(errors)}"
-      end
+      |> compile_with_helpers!(beam_dir, [])
+      |> Enum.reverse()
 
     Code.prepend_path(beam_dir)
 
@@ -129,24 +114,71 @@ defmodule Hologram.Test.StdlibSuite do
       modules: [module],
       beam_dir: beam_dir,
       cases: cases,
-      callbacks: callbacks
+      callbacks: callbacks,
+      helpers: helpers
     }
   end
 
   @doc """
-  Takes the suite's BEAM dir off the code path and purges its modules.
+  Takes the suite's BEAM dir off the code path and purges its modules and helpers.
   """
   @spec unload(t()) :: :ok
   def unload(suite) do
     Code.delete_path(suite.beam_dir)
 
-    for module <- suite.modules do
+    for module <- suite.modules ++ suite.helpers do
       :code.purge(module)
       :code.delete(module)
       :code.purge(module)
     end
 
     :ok
+  end
+
+  # Compiles the Erlang file, and then the helpers it calls that aren't compiled yet. Returns all the
+  # compiled modules, the last one first.
+  defp compile_with_helpers!(path, beam_dir, compiled) do
+    dir = Path.dirname(path)
+
+    opts = [
+      :binary,
+      :debug_info,
+      :return_errors,
+      :nowarn_export_all,
+      {:i, String.to_charlist(dir)}
+    ]
+
+    result =
+      path
+      |> String.to_charlist()
+      |> :compile.file(opts)
+
+    {module, binary} =
+      case result do
+        {:ok, module, binary} ->
+          {module, binary}
+
+        {:error, errors, _warnings} ->
+          raise "compiling #{path} failed:\n#{format_errors(errors)}"
+      end
+
+    beam_dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(binary)
+
+    {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(binary, [:imports])
+
+    imports
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.uniq()
+    |> Enum.reduce([module | compiled], fn called, compiled ->
+      helper_path = Path.join(dir, "#{called}.erl")
+
+      if called not in compiled and not String.ends_with?("#{called}", "_SUITE") and
+           File.regular?(helper_path),
+         do: compile_with_helpers!(helper_path, beam_dir, compiled),
+         else: compiled
+    end)
   end
 
   # The elixir script of the running Elixir, which may not be the one in PATH.

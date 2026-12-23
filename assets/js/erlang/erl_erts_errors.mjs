@@ -178,6 +178,17 @@ const Erlang_Erl_Erts_Errors = {
       return isLocal(term) ? localError : "not_local_pid";
     };
 
+    // Mirrors OTP's must_be_local_pid/1, which compares only the node names.
+    const mustBePidOfOwnNode = (term) => {
+      if (!Type.isPid(term)) {
+        return "not_pid";
+      }
+
+      return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+    };
+
+    const mustBePid = (term) => (Type.isPid(term) ? "" : "not_pid");
+
     const mustBeLocalPort = (term) => {
       if (Type.isPort(term)) {
         return isLocal(term) ? "" : "not_local_port";
@@ -497,6 +508,7 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "bit_size":
+      case "bitstring_to_list":
       case "byte_size":
         return args?.length === 1 ? ["not_bitstring"] : [];
 
@@ -585,6 +597,9 @@ const Erlang_Erl_Erts_Errors = {
           : ["not_fun"];
       }
 
+      case "fun_info_mfa":
+        return args?.length === 1 ? ["not_fun"] : [];
+
       case "function_exported":
       case "make_fun": {
         if (args?.length !== 3) {
@@ -600,6 +615,11 @@ const Erlang_Erl_Erts_Errors = {
 
       case "get_cookie":
         return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
+      case "group_leader":
+        return args?.length === 2
+          ? [mustBePid(args[0]), mustBePid(args[1])]
+          : [];
 
       case "hd":
       case "tl":
@@ -709,6 +729,9 @@ const Erlang_Erl_Erts_Errors = {
 
       case "list_to_binary":
         return ["not_iolist"];
+
+      case "list_to_bitstring":
+        return ["not a bitstring list"];
 
       case "list_to_existing_atom": {
         if (args?.length !== 1) {
@@ -1039,6 +1062,18 @@ const Erlang_Erl_Erts_Errors = {
         return pidError === "" && optionError === ""
           ? ["", "", "invalid value for process flag 'save_calls'"]
           : [pidError, optionError];
+      }
+
+      case "process_info": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const pidError = mustBePidOfOwnNode(args[0]);
+
+        return args.length === 2 && pidError === ""
+          ? ["", "invalid item or item list"]
+          : [pidError];
       }
 
       case "ref_to_list":

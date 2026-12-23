@@ -27,7 +27,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       {:io, function, args, [error_info: %{cause: cause, module: :erl_stdlib_errors}]}
     ]
 
-    :erl_stdlib_errors.format_error(:badarg, stacktrace)
+    # OTP gives some texts as nested chardata, and the client gives each as a binary.
+    :badarg
+    |> :erl_stdlib_errors.format_error(stacktrace)
+    |> Map.new(fn {key, text} -> {key, IO.chardata_to_string(text)} end)
   end
 
   describe "format_error/2" do
@@ -1117,6 +1120,442 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "io format: arguments not a list" do
+      assert format_io_error(:format, ["~p", :x], {:device, :format}) == %{2 => "not a list"}
+    end
+
+    test "io format: arguments not a list for a device" do
+      assert format_io_error(:format, [:my_device, "~p", :x], {:device, :format}) == %{
+               3 => "not a list"
+             }
+    end
+
+    test "io format: bad format and arguments" do
+      assert format_io_error(:format, [1, 2], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list"
+             }
+    end
+
+    test "io format: bad format and arguments for a device" do
+      assert format_io_error(:format, [:my_device, 1, 2], {:device, :format}) == %{
+               2 => "not a valid format string",
+               3 => "not a list"
+             }
+    end
+
+    test "io format: bad format and improper arguments" do
+      assert format_io_error(:format, [1, [1 | 2]], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a proper list"
+             }
+    end
+
+    test "io format: bad format and no argument list" do
+      assert format_io_error(:format, [1], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a bitstring as the format" do
+      assert format_io_error(:format, [<<1::1>>, []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: an improper list as the format" do
+      assert format_io_error(:format, [[97 | 98], []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a list with a binary as the format" do
+      assert format_io_error(:format, [["a"], []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a PID and a format string" do
+      assert format_io_error(:format, [self(), "abc"], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: a PID and a format string for a device" do
+      assert format_io_error(:format, [:my_device, self(), "abc"], {:device, :format}) == %{
+               2 => "not a valid format string",
+               3 => "not a list",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: a PID and no format string" do
+      assert format_io_error(:format, [self(), [:x]], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: too few arguments" do
+      assert format_io_error(:format, ["~p", []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: no argument list" do
+      assert format_io_error(:format, ["~p"], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for a device" do
+      assert format_io_error(:format, [:my_device, "abc", [1]], {:device, :format}) == %{
+               2 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: wrong number of arguments for an atom" do
+      assert format_io_error(:format, [:user, [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: wrong number of arguments for an atom and a device" do
+      assert format_io_error(:format, [:my_device, :user, [1]], {:device, :format}) == %{
+               2 => "wrong number of arguments",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: too few arguments for width, precision, padding and modifier" do
+      assert format_io_error(:format, ["~*.*.*Kp", [1, 2, 3, 4]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for width, precision, padding and modifier" do
+      assert format_io_error(:format, ["~*.*.*Kp", [1, 2, 3, 4, 5, 6]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too few arguments for a negative width" do
+      assert format_io_error(:format, ["~-*p", [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for a negative width" do
+      assert format_io_error(:format, ["~-*p", [1, 2, 3]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too few arguments for literal width, precision and padding" do
+      assert format_io_error(:format, ["~-10.5.*tlkp", [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for literal width, precision and padding" do
+      assert format_io_error(:format, ["~-10.5._tlkp", [1, 2]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too few arguments for controls that take two" do
+      assert format_io_error(:format, ["~x~X~W~P", [1, 2, 3, 4, 5, 6, 7]], {:device, :format}) ==
+               %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: too many arguments for controls that take two" do
+      assert format_io_error(
+               :format,
+               ["~x~X~W~P", [1, 2, 3, 4, 5, 6, 7, 8, 9]],
+               {:device, :format}
+             ) == %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: too few arguments for controls that take one" do
+      assert format_io_error(
+               :format,
+               ["~c~f~e~g~s~w~p~b~B~+~#~i", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+               {:device, :format}
+             ) == %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: too many arguments for controls that take one" do
+      assert format_io_error(
+               :format,
+               ["~c~f~e~g~s~w~p~b~B~+~#~i", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]],
+               {:device, :format}
+             ) == %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: arguments for controls that take none" do
+      assert format_io_error(:format, ["~~~n", [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: invalid control character" do
+      assert format_io_error(:format, ["~y", [1]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~y)"
+             }
+    end
+
+    test "io format: invalid control character for a device" do
+      assert format_io_error(:format, [:my_device, "~y", [1]], {:device, :format}) == %{
+               2 => "format string invalid (invalid control ~y)"
+             }
+    end
+
+    test "io format: invalid control character in a list" do
+      assert format_io_error(:format, [[126, 322], []], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~ł)"
+             }
+    end
+
+    test "io format: invalid control character in an atom" do
+      assert format_io_error(:format, [:"~ł", []], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~ł)"
+             }
+    end
+
+    test "io format: invalid control character and improper arguments" do
+      assert format_io_error(:format, ["~y", [1 | 2]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~y)"
+             }
+    end
+
+    test "io format: a minus sign with no width" do
+      assert format_io_error(:format, ["~-p", [1]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~-)"
+             }
+    end
+
+    test "io format: a dot after the precision at the end" do
+      assert format_io_error(:format, ["~5.2.", [1]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~.)"
+             }
+    end
+
+    test "io format: the bytes of a binary are read as characters" do
+      assert format_io_error(:format, ["~ÿ", []], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~Ã)"
+             }
+    end
+
+    test "io format: a tilde with a combining character starts no control sequence" do
+      assert format_io_error(:format, [[126, 769, 126, 112], []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: a tilde with more than one combining character starts no control sequence" do
+      assert format_io_error(:format, [[126, 769, 770, 126, 112], []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: a surrogate after a tilde with a combining character" do
+      assert format_io_error(:format, [[126, 769, 0xD800, 126, 112], []], {:device, :format}) ==
+               %{
+                 1 => "wrong number of arguments"
+               }
+    end
+
+    test "io format: a character between a tilde with a combining character and an integer that is no character" do
+      assert format_io_error(
+               :format,
+               [[126, 769, 97, 0x110000, 126, 112], []],
+               {:device, :format}
+             ) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: truncated" do
+      assert format_io_error(:format, ["abc~5.2t", [1]], {:device, :format}) == %{
+               1 => "format string invalid (truncated)"
+             }
+    end
+
+    test "io format: truncated after the tilde" do
+      assert format_io_error(:format, ["~", []], {:device, :format}) == %{
+               1 => "format string invalid (truncated)"
+             }
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a control character above the last character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 0x110000], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a negative control character after a width" do
+      assert_raise ArgumentError, fn ->
+        format_io_error(:format, [[126, ?1, -1], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: an integer that is no character after a tilde with a combining character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 769, 0x110000], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a negative integer after a tilde with a combining character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 769, -1], []], {:device, :format})
+      end
+    end
+
+    test "io format: arguments of wrong types" do
+      assert format_io_error(:format, ["~s~f~b~c", [1, 1, 1.5, :a]], {:device, :format}) == %{
+               2 =>
+                 "element 1 must be of type string\nelement 2 must be of type float\nelement 3 must be of type integer\nelement 4 must be of type integer"
+             }
+    end
+
+    test "io format: arguments of wrong types for a device" do
+      assert format_io_error(:format, [:my_device, "~s", [1.5]], {:device, :format}) == %{
+               3 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: an argument of a wrong type among valid ones" do
+      assert format_io_error(:format, ["~p~e~w~B~s", [:a, 1.5, :b, :c, :d]], {:device, :format}) ==
+               %{2 => "element 4 must be of type integer"}
+    end
+
+    test "io format: arguments of wrong types for width, precision and padding" do
+      assert format_io_error(
+               :format,
+               [:my_device, "~*.*.*p", [:a, :b, :c, 1]],
+               {:device, :format}
+             ) == %{
+               3 =>
+                 "element 1 must be of type integer\nelement 2 must be of type integer\nelement 3 must be of type integer"
+             }
+    end
+
+    test "io format: arguments of wrong types for controls that take two" do
+      assert format_io_error(:format, ["~W~x", [1, :a, 2, 3]], {:device, :format}) == %{
+               2 => "element 2 must be of type integer\nelement 4 must be of type string"
+             }
+    end
+
+    test "io format: a bitstring that is no binary for a string" do
+      assert format_io_error(:format, ["~s", [<<0b101::3>>]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: a binary that is no valid text for a string" do
+      assert format_io_error(:format, ["~s", [<<255>>]], {:device, :format}) == %{
+               1 => "failed to format string"
+             }
+    end
+
+    test "io format: a list that is no chardata for a string" do
+      assert format_io_error(:format, ["~ts", [[:x]]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: a string with an invalid character before a term that is no chardata" do
+      assert format_io_error(:format, ["~s", [[0xD800, :x]]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: bad order of map keys" do
+      assert format_io_error(:format, ["~Kp", [1, 1]], {:device, :format}) == %{
+               2 =>
+                 "element 1 must be 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
+    end
+
+    test "io format: a fun with a wrong arity as the order of map keys" do
+      assert format_io_error(:format, ["~Kp", [fn _a -> true end, 1]], {:device, :format}) == %{
+               2 =>
+                 "element 1 must be 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
+    end
+
+    test "io format: valid order of map keys" do
+      assert format_io_error(
+               :format,
+               [
+                 "~Kp~Kp~Kp~Kp",
+                 [:undefined, 1, :ordered, 1, :reversed, 1, fn _a, _b -> true end, 1]
+               ],
+               {:device, :format}
+             ) == %{1 => "failed to format string"}
+    end
+
+    test "io format: formatting failed" do
+      assert format_io_error(:format, ["~s", [[300]]], {:device, :format}) == %{
+               1 => "failed to format string"
+             }
+    end
+
+    test "io format: formatting failed for a device" do
+      assert format_io_error(:format, [:my_device, "~s", [[300]]], {:device, :format}) == %{
+               2 => "failed to format string"
+             }
+    end
+
+    # The device gives put_chars also when formatting failed.
+    test "io format: formatting fails again for a device that names no reason" do
+      assert format_io_error(:format, ["~s", [[300]]], {:device, :put_chars}) == %{
+               1 => "failed to format string"
+             }
+    end
+
+    test "io format: formatting fails again for a given device that names no reason" do
+      assert format_io_error(:format, [:my_device, "~s", [[300]]], {:device, :put_chars}) == %{
+               2 => "failed to format string"
+             }
+    end
+
+    test "io format: formatting works but the device can't print the text" do
+      assert format_io_error(:format, ["~ts", [[0xD800]]], {:device, :put_chars}) == %{
+               general: "unknown error: put_chars"
+             }
+    end
+
+    test "io format: formatting works but the given device can't print the text" do
+      assert format_io_error(:format, [:my_device, "~ts", [[0xD800]]], {:device, :put_chars}) ==
+               %{general: "unknown error: put_chars"}
+    end
+
+    test "io fwrite: an argument of a wrong type" do
+      assert format_io_error(:fwrite, ["~s", [1.5]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io fwrite: arguments not a list for a device" do
+      assert format_io_error(:fwrite, [:my_device, "~p", :x], {:device, :format}) == %{
+               3 => "not a list"
+             }
+    end
+
+    test "io fwrite: bad format and arguments" do
+      assert format_io_error(:fwrite, [1, 2], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list"
+             }
+    end
+
     test "io nl: terminated default device" do
       assert format_io_error(:nl, [], {:io, :terminated}) == %{
                general: "the device has terminated"
@@ -1163,6 +1602,142 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     test "io put_chars: bad characters for the user device" do
       assert_raise ArgumentError, fn ->
         format_io_error(:put_chars, [:my_device, [:x]], {:device, {:put_chars, :unicode, [:x]}})
+      end
+    end
+
+    # The functions with the device given.
+    @io_calls_with_device [
+      format: [:my_device, "a", []],
+      fwrite: [:my_device, "a", []],
+      nl: [:my_device],
+      put_chars: [:my_device, "a"],
+      write: [:my_device, 1]
+    ]
+
+    @io_calls_without_device [
+      format: ["a", []],
+      fwrite: ["a", []],
+      nl: [],
+      put_chars: ["a"],
+      write: [1]
+    ]
+
+    @no_translation {:device, {:no_translation, :unicode, :latin1}}
+    @no_translation_text "device failed to transcode string from unicode to latin1"
+
+    # What io_lib:format("~ts (~tp)", ...) gives.
+    @posix_text "operation not supported (enotsup)"
+
+    test "io: reasons of a device process: failed translation, with the device given" do
+      for {name, args} <- @io_calls_with_device do
+        assert format_io_error(name, args, @no_translation) == %{1 => @no_translation_text}
+      end
+    end
+
+    test "io: reasons of a device process: failed translation, without the device" do
+      for {name, args} <- @io_calls_without_device do
+        assert format_io_error(name, args, @no_translation) == %{general: @no_translation_text}
+      end
+    end
+
+    test "io: reasons of a device process: failed translation, another function" do
+      assert format_io_error(:get_line, [:my_device], @no_translation) == %{
+               general: @no_translation_text
+             }
+    end
+
+    test "io: reasons of a device process: failed translation, encodings that aren't plain atoms" do
+      long_list = Enum.to_list(1000..1030)
+
+      test_cases = [
+        {"é", :"Ã©", ~s(device failed to transcode string from <<"Ã©">> to 'Ã©')},
+        {long_list, :latin1,
+         "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" <>
+           "                                        1007,1008,1009,1010,1011,1012,1013,\n" <>
+           "                                        1014,1015,1016,1017,1018,1019,1020,\n" <>
+           "                                        1021,1022,1023,1024,1025,1026,1027,\n" <>
+           "                                        1028,1029,1030] to latin1"},
+        {:unicode, long_list,
+         "device failed to transcode string from unicode to [1000,1001,1002,1003,1004,\n" <>
+           "                                                   1005,1006,1007,1008,1009,\n" <>
+           "                                                   1010,1011,1012,1013,1014,\n" <>
+           "                                                   1015,1016,1017,1018,1019,\n" <>
+           "                                                   1020,1021,1022,1023,1024,\n" <>
+           "                                                   1025,1026,1027,1028,1029,\n" <>
+           "                                                   1030]"},
+        {long_list, long_list,
+         "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" <>
+           "                                        1007,1008,1009,1010,1011,1012,1013,\n" <>
+           "                                        1014,1015,1016,1017,1018,1019,1020,\n" <>
+           "                                        1021,1022,1023,1024,1025,1026,1027,\n" <>
+           "                                        1028,1029,1030] to [1000,1001,1002,\n" <>
+           "                                                            1003,1004,1005,\n" <>
+           "                                                            1006,1007,1008,\n" <>
+           "                                                            1009,1010,1011,\n" <>
+           "                                                            1012,1013,1014,\n" <>
+           "                                                            1015,1016,1017,\n" <>
+           "                                                            1018,1019,1020,\n" <>
+           "                                                            1021,1022,1023,\n" <>
+           "                                                            1024,1025,1026,\n" <>
+           "                                                            1027,1028,1029,\n" <>
+           "                                                            1030]"}
+      ]
+
+      for {from, to, text} <- test_cases do
+        cause = {:device, {:no_translation, from, to}}
+
+        assert format_io_error(:nl, [:my_device], cause) == %{1 => text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, with the device given" do
+      for {name, args} <- @io_calls_with_device do
+        assert format_io_error(name, args, {:device, :enotsup}) == %{1 => @posix_text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, without the device" do
+      for {name, args} <- @io_calls_without_device do
+        assert format_io_error(name, args, {:device, :enotsup}) == %{general: @posix_text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, put_chars with bad characters" do
+      bad_char_data = "not valid character data (an iodata term)"
+
+      assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :enotsup}) == %{
+               1 => @posix_text,
+               2 => bad_char_data
+             }
+
+      assert format_io_error(:put_chars, [[:x]], {:device, :enotsup}) == %{
+               :general => @posix_text,
+               1 => bad_char_data
+             }
+    end
+
+    test "io: reasons of a device process: POSIX error, another function" do
+      assert format_io_error(:get_line, [:my_device], {:device, :enotsup}) == %{}
+    end
+
+    # The JavaScript test also covers format and fwrite, which OTP explains by the format string.
+    test "io: reasons of a device process: another atom, quoted when Erlang quotes it" do
+      for {reason, text} <- [
+            {:"Foo bar", "unknown error: 'Foo bar'"},
+            {:zażółć, "unknown error: 'zażółć'"}
+          ],
+          {name, args} <- @io_calls_with_device ++ @io_calls_without_device,
+          name not in [:format, :fwrite] do
+        assert format_io_error(name, args, {:device, reason}) == %{general: text}
+      end
+    end
+
+    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    test "io: reasons of a device process: a reason that isn't an atom" do
+      for {name, args} <- @io_calls_with_device ++ @io_calls_without_device do
+        assert_raise ArgumentError, fn ->
+          format_io_error(name, args, {:device, {:foo, 1}})
+        end
       end
     end
 
@@ -2210,6 +2785,76 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      [],
                      {:io, :abc},
                      false
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has no arguments" do
+      stacktrace = [
+        {:io, :format, [], [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     [],
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format frame carries an arity" do
+      stacktrace = [
+        {:io, :format, 2, [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     2,
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format frame carries improper arguments" do
+      stacktrace = [
+        {:io, :format, ["a" | "b"],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     ["a" | "b"],
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has an improper argument list" do
+      stacktrace = [
+        {:io, :format, ["~p~s", [1 | 2]],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_arguments/3", [
+                     [:string],
+                     2,
+                     2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has an improper argument list with more elements than the format takes" do
+      stacktrace = [
+        {:io, :format, ["abc", [1 | 2]],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_arguments/3", [
+                     [],
+                     [1 | 2],
+                     1
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

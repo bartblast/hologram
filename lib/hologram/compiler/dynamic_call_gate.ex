@@ -56,10 +56,6 @@ defmodule Hologram.Compiler.DynamicCallGate do
           runtime: CallGraph.runtime_dynamic_calls()
         }
 
-  # The name erlc gives an anonymous function or a comprehension: the name and arity of the function
-  # it was written in, then what it is, like -my_fun/1-fun-0- or -my_fun/1-lc$^0/1-0-.
-  @nested_function_regex ~r"^-(.+?)/(\d+)-.+-$"s
-
   # The literal empty `MapSet.new()` a resolution starts from reads as concrete and won't unify with
   # the opaque `MapSet.t()` the visited parameters are put into (see the same note in CallGraph).
   @dialyzer {:no_opaque, [{:resolve_exposed, 5}, {:resolve_site, 4}]}
@@ -274,28 +270,13 @@ defmodule Hologram.Compiler.DynamicCallGate do
       %{clauses: clauses, inlined: inlined} = new_state.beam_modules[module]
 
       functions =
-        for function <- with_inlined([enclosing_function(caller)], inlined) do
+        for function <- with_inlined([CallGraph.enclosing_function(caller)], inlined) do
           {function, Map.get(clauses, function, [])}
         end
 
       {functions, new_state}
     else
       {[{caller, clauses(caller, context.ir_plt)}], state}
-    end
-  end
-
-  # The function an anonymous function or a comprehension of a BEAM file was written in, or the
-  # given function when it's neither.
-  # sobelow_skip ["DOS.StringToAtom"]
-  defp enclosing_function({module, name, _arity} = function) do
-    case Regex.run(@nested_function_regex, Atom.to_string(name)) do
-      [_name, enclosing_name, enclosing_arity] ->
-        # The name comes from the module's own code, so this makes no more atoms than the code has.
-        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-        {module, String.to_atom(enclosing_name), String.to_integer(enclosing_arity)}
-
-      nil ->
-        function
     end
   end
 

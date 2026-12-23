@@ -132,7 +132,11 @@ defmodule HologramFeatureTests.Ets.Page1 do
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {1.5, "abc", &Enum.map/2}}]}]),
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [deep_body]}]),
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]),
-      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:get_tcw}], [:"$1"]}])
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:get_tcw}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:and}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:andthen}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:self, 1}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:message}]}])
     ]
   end
 
@@ -151,7 +155,17 @@ defmodule HologramFeatureTests.Ets.Page1 do
         {{:a, :"$1"}, [{:>, {:hd, :"$1"}, 0}], [:first]},
         {{:a, :"$1"}, [{:is_integer, :"$1"}], [:second]}
       ]),
-      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{{:"$1", {:hd, :"$1"}}}]}])
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{{:"$1", {:hd, :"$1"}}}]}]),
+      :ets.test_ms({:a, 1}, [
+        {{:a, :"$1"}, [{:andalso, {:is_integer, :"$1"}, {:>, :"$1", 0}}], [:"$1"]}
+      ]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:orelse, true, {:hd, :"$1"}}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [
+        {{:a, :"$1"}, [{:or, true, {:hd, :"$1"}}], [:first]},
+        {{:a, :"$1"}, [], [:second]}
+      ]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:and, {:>, :"$1", 0}, {:<, :"$1", 1}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:is_pid, {:self}}], [:"$1"]}])
     ]
   end
 

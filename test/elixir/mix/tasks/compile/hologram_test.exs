@@ -1507,7 +1507,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert File.exists?(call_graph_dump_path)
 
     erlang_info_plt = PLT.start()
-    call_graph = CallGraph.start(erlang_info_plt: erlang_info_plt)
+    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
+
+    call_graph =
+      CallGraph.start(beam_elixir_modules: beam_elixir_modules, erlang_info_plt: erlang_info_plt)
+
     assert CallGraph.load(call_graph, call_graph_dump_path) == :ok
 
     # The info of each Erlang module the walk reached is kept with the graph, its hand-ported
@@ -6757,6 +6761,54 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
     end
 
+    test "bundles no code of OTP's servers when pausable execution is on and nothing asks for it",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      %{page_mfas_plt: page_mfas_plt, runtime: runtime} = cache_state()
+      mfas_by_page = PLT.get_all(page_mfas_plt)
+      assert map_size(mfas_by_page) == @num_pages
+
+      # A private function, so it's there only as compiled code, never as a hand port.
+      assert {:maps, :fold_1, 4} in runtime.mfas
+
+      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
+
+      for {bundle, mfas} <- [{:runtime, runtime.mfas} | Map.to_list(mfas_by_page)] do
+        server_mfas =
+          Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
+
+        assert {bundle, server_mfas} == {bundle, []}
+      end
+    end
+
+    test "the running VM builds the call graph again when pausable execution changes", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+
+      # One of the edges only pausable execution adds.
+      server_edge? = fn ->
+        cache_state().call_graph
+        |> CallGraph.edges()
+        |> Enum.member?({{:gen_server, :start, 3}, {:gen_server, :init_it, 6}})
+      end
+
+      run(opts)
+      refute server_edge?.()
+
+      Application.put_env(:hologram, :pausable_execution, true)
+      run(opts)
+      assert server_edge?.()
+
+      Application.put_env(:hologram, :pausable_execution, false)
+      run(opts)
+      refute server_edge?.()
+    end
+
     test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
       opts: opts
     } do
@@ -8453,19 +8505,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
       opts: opts
     } do
       on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      call_missing_erlang_module({Module1, :template, 0})
-      write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
 
-      run(opts)
-      refute pausable?(@erlang_module)
+      for pausable_execution? <- [false, true, false] do
+        Application.put_env(:hologram, :pausable_execution, pausable_execution?)
 
-      Application.put_env(:hologram, :pausable_execution, true)
-      run(opts)
-      assert pausable?(@erlang_module)
+        # A change of the setting builds the call graph again, without the call added to the kept one.
+        File.rm(erlang_beam_path())
+        run(opts)
 
-      Application.put_env(:hologram, :pausable_execution, false)
-      run(opts)
-      refute pausable?(@erlang_module)
+        call_missing_erlang_module({Module1, :template, 0})
+        write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
+        run(opts)
+
+        assert pausable?(@erlang_module) == pausable_execution?
+      end
     end
 
     test "compiles a function again when an edit of the one it calls makes it pausable or plain",
@@ -8895,6 +8948,37 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, Module18)
 
       assert {@reflection_schema, :__changeset__, 0} in mfas
+    end
+
+    test "every standard library module a page or the runtime reaches is compiled from its BEAM file",
+         %{
+           opts: opts
+         } do
+      start_cold(opts)
+      run(opts)
+
+      state = cache_state()
+      std_lib_modules = MapSet.new(Reflection.list_std_lib_elixir_modules())
+
+      page_modules =
+        for {_page_module, page_state} <- PLT.get_all(state.pages_plt),
+            module <- page_state.modules,
+            do: module
+
+      reached_modules =
+        state.runtime.mfas
+        |> Enum.map(fn {module, _function, _arity} -> module end)
+        |> Enum.concat(page_modules)
+        |> Enum.uniq()
+        |> Enum.filter(&MapSet.member?(std_lib_modules, &1))
+
+      assert Enum in reached_modules
+      assert Enum.reject(reached_modules, &PLT.member?(state.erlang_info_plt, &1)) == []
+
+      runtime_js = File.read!(state.runtime.bundle_info.static_bundle_path)
+
+      assert defined_in_minified?(runtime_js, "defineErlangFunction", Enum, "reduce", 3)
+      refute runtime_js =~ ~r/defineElixirFunction\("(Enum|Kernel|Map|String)",/
     end
 
     # Only the function erlc inlined into the one the page's action calls spells the atom.
@@ -9440,6 +9524,55 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
         assert list_differing_fields(record, expected_record) == []
       end
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after client stacktraces changed", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # Only the clause heads of its private function call :erlang.is_port/1.
+      edit_incremental_source(IncrementalBuild.SplitHelper, """
+      defmodule Hologram.Test.IncrementalBuild.SplitHelper do
+        def text_1, do: text(Process.get(:my_key))
+
+        def text_2, do: "split 2"
+
+        defp text(value) when is_port(value) or is_nil(value), do: "split 1"
+      end
+      """)
+
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+
+      clause_head_edge? = fn ->
+        CallGraph.has_edge?(
+          cache_state().call_graph,
+          {IncrementalBuild.SplitHelper, :text, 1},
+          {:erlang, :is_port, 1}
+        )
+      end
+
+      Application.put_env(:hologram, :client_stacktraces, true)
+      on_record = build_from_scratch(opts)
+      assert clause_head_edge?.()
+
+      # Changed in the running VM.
+      Application.put_env(:hologram, :client_stacktraces, false)
+      changed_off_record = build_incrementally(opts)
+      refute clause_head_edge?.()
+
+      # Changed back in a new VM, which finds the dumps made with the setting off.
+      Application.put_env(:hologram, :client_stacktraces, true)
+      Cache.reset()
+      changed_on_record = build_incrementally(opts)
+      assert clause_head_edge?.()
+
+      Application.put_env(:hologram, :client_stacktraces, false)
+      off_record = build_from_scratch(opts)
+
+      assert list_changed_bundles(changed_off_record, off_record) == []
+      assert list_changed_bundles(changed_on_record, on_record) == []
     end
 
     @tag timeout: 600_000

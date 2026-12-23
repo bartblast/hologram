@@ -4229,12 +4229,12 @@ describe("Interpreter", () => {
           Interpreter.callAnonymousFunctionSync(
             fun,
             [Type.integer(1)],
-            "URI.encode/2",
+            "IO.warn_once/3",
           ),
         "Hologram.MisuseError",
         buildCantWaitErrorMsg(
           "the anonymous function in Aaa.Bbb",
-          "it was called from URI.encode/2, which can't wait for it",
+          "it was called from IO.warn_once/3, which can't wait for it",
         ),
       );
     });
@@ -13291,6 +13291,22 @@ describe("Interpreter", () => {
     it("tuple", () => {
       const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
       assert.isFalse(isNativeRecordOf(tuple, "nr", "point"));
+    });
+  });
+
+  describe("isProcessExit()", () => {
+    it("returns true for a process exit", () => {
+      const error = new ProcessExit(Type.atom("my_reason"));
+
+      assert.isTrue(Interpreter.isProcessExit(error));
+    });
+
+    it("returns false for any other thrown value", () => {
+      assert.isFalse(
+        Interpreter.isProcessExit(new HologramBoxedError(Type.atom("badarg"))),
+      );
+
+      assert.isFalse(Interpreter.isProcessExit(null));
     });
   });
 
