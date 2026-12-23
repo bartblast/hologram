@@ -3775,12 +3775,10 @@ describe("Client", () => {
     });
 
     it("resolves a native object held only by the command in the reply's action", async () => {
-      const object = {a: 1};
-
       // Only the command holds the ref: the reply is serialized here, and the test gets the promise.
       const sending = (() => {
         const params = Type.map([
-          [Type.atom("value"), ERTS.registerNativeObject(object)],
+          [Type.atom("value"), ERTS.registerNativeObject({a: 1})],
         ]);
 
         const action = serialized(
@@ -3814,7 +3812,7 @@ describe("Client", () => {
       const params = action.data[Type.encodeMapKey(Type.atom("params"))][1];
       const ref = params.data[Type.encodeMapKey(Type.atom("value"))][1];
 
-      assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), object);
+      assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(ref), {a: 1});
     });
 
     describe("holding the command until its reply is read", () => {

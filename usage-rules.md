@@ -345,6 +345,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - A function stored in state or props should return the task, not await it. The action, or a function it calls by name, awaits it: `Task.await(component.props.load_user.())`. A stored function that awaits itself can raise.
 - Dispatch actions from JS: `Hologram.dispatchAction("action_name", "page", {key: value})`. Available immediately - calls before the runtime loads are queued and replayed on mount (safe for inline `<script>`).
 - Get an element a template names with `$ref`: `JS.element(:search)`. `JS.element(:window)` and `JS.element(:document)` return the window and the document as native values too.
+- Two native values for the same JavaScript object, function or symbol are equal, so `==`, `^` matches, `in` and map keys work: `JS.get(:document, :activeElement) == input`. Different objects are never equal, even with the same content.
 - Dispatch DOM events from Elixir: `JS.dispatch_event(target, "my:event", detail: %{value: 42})`.
 - Elixir anonymous functions can be passed as JS callbacks.
 - JS interop only works in action handlers (client-side). It is a no-op during server-side rendering.

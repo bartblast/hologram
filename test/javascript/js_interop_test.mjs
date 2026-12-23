@@ -7,6 +7,7 @@ import {
 } from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import JsInterop from "../../assets/js/js_interop.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -14,6 +15,41 @@ defineRuntimeGlobals();
 
 describe("JsInterop", () => {
   describe("box()", () => {
+    describe("equality of native values", () => {
+      const buildValueFuns = {
+        function: () => () => 42,
+        object: () => new Date(0),
+        symbol: () => Symbol("a"),
+      };
+
+      const values = Object.entries(buildValueFuns).map(([name, build]) => [
+        name,
+        build(),
+      ]);
+
+      values.push(["registered symbol", Symbol.for("a")]);
+
+      for (const [name, value] of values) {
+        it(`boxes the same ${name} to equal terms`, () => {
+          const term1 = JsInterop.box(value);
+          const term2 = JsInterop.box(value);
+
+          assert.isTrue(Interpreter.isStrictlyEqual(term1, term2));
+          assert.equal(Type.encodeMapKey(term1), Type.encodeMapKey(term2));
+        });
+      }
+
+      for (const [name, build] of Object.entries(buildValueFuns)) {
+        it(`boxes different ${name}s to unequal terms`, () => {
+          const term1 = JsInterop.box(build());
+          const term2 = JsInterop.box(build());
+
+          assert.isFalse(Interpreter.isStrictlyEqual(term1, term2));
+          assert.notEqual(Type.encodeMapKey(term1), Type.encodeMapKey(term2));
+        });
+      }
+    });
+
     it("releases the native objects whose terms are no longer in memory", async () => {
       ERTS.nativeObjectRegistry.clear();
 
