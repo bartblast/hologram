@@ -91,7 +91,7 @@ defmodule Hologram.Compiler.Bytecode.ProtocolDispatcher do
   end
 
   # Read the exports before the debug info, which costs far more to decode, see
-  # ServerOnlyDefaults.read_forms/1.
+  # ServerOnlyDefaults.read_elixir_data/1.
   defp protocol_module(binary) do
     {:ok, {module, [exports: exports]}} = :beam_lib.chunks(binary, [:exports])
     if {:__protocol__, 1} in exports, do: {:ok, module}, else: :error
