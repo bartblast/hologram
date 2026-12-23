@@ -168,6 +168,35 @@ describe("Interpreter", () => {
       );
     });
 
+    it("calls a closure created while a match is pending more than once", async () => {
+      // {w = 1, fn x -> {:plain, x} end}
+      const context = contextFixture({
+        vars: {__matched__: {w: Type.integer(1)}},
+      });
+
+      const fun = Type.anonymousFunction(1, clausesReturning("plain"), context);
+
+      const result1 = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(5),
+      ]);
+
+      const result2 = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(6),
+      ]);
+
+      assert.deepStrictEqual(
+        result1,
+        Type.tuple([Type.atom("plain"), Type.integer(5)]),
+      );
+
+      assert.deepStrictEqual(
+        result2,
+        Type.tuple([Type.atom("plain"), Type.integer(6)]),
+      );
+
+      assert.deepStrictEqual(context.vars.__matched__, {w: Type.integer(1)});
+    });
+
     it("calls the waiting copy of an Elixir function a capture names", async () => {
       const fun = Interpreter.buildFunctionCapture(
         Type.alias("Aaa.Bbb"),
