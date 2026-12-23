@@ -1,49 +1,56 @@
 defmodule HologramFeatureTests.Realtime.Page28 do
   use Hologram.Page
 
+  alias Hologram.UI.Link
+  alias HologramFeatureTests.Realtime.Page29
+
   route "/realtime/28"
 
   layout HologramFeatureTests.Components.DefaultLayout
 
-  @channel_30 {:room, 30}
+  @own_channel {:room, 30}
 
-  # Subscribes the page, then ends the command, when the command has a status param. The page's own
-  # request and the broadcast command have none, so they go through.
-  middleware :subscribe_and_end
+  # Page29 subscribes to it too, so only the command below can end the tab's subscription to it.
+  @shared_channel {:room, 31}
 
-  state :deliveries, :integer, default: 0
+  state :received, :string
+  state :result, :string
 
-  def subscribe_and_end(server, _opts) do
-    case server.params[:status] do
-      nil ->
-        server
+  def init(_params, component, server) do
+    new_component = put_state(component, received: "none", result: "none")
 
-      status ->
-        server
-        |> put_subscription(@channel_30)
-        |> put_status(status)
-    end
+    new_server =
+      server
+      |> put_subscription(@own_channel)
+      |> put_subscription(@shared_channel)
+
+    {new_component, new_server}
   end
 
   def template do
     ~HOLO"""
-    <p id="deliveries">deliveries: {@deliveries}</p>
-    <button $click={command: :subscribe, params: %{status: 204}}>Subscribe with 204</button>
-    <button $click={command: :subscribe, params: %{status: 403}}>Subscribe with 403</button>
-    <button $click={command: :broadcast}>Broadcast</button>
+    <h1>Page 28</h1>
+    <p>Received: <strong id="received">{@received}</strong></p>
+    <p>Result: <strong id="result">{@result}</strong></p>
+    <button $click={command: :unsubscribe_slowly}>Unsubscribe slowly</button>
+    <Link to={Page29}>Go to Page 29</Link>
     """
   end
 
-  def action(:count_delivery, _params, component) do
-    put_state(component, :deliveries, component.state.deliveries + 1)
+  def action(:show, params, component) do
+    put_state(component, :received, params[:message])
   end
 
-  # Never runs, since the middleware ends it.
-  def command(:subscribe, _params, server) do
+  def action(:show_unsubscribed, _params, component) do
+    put_state(component, :result, "unsubscribed")
+  end
+
+  # The sleep stands in for a slow write, so that the link is pressed while the command runs.
+  def command(:unsubscribe_slowly, _params, server) do
+    Process.sleep(3_000)
+
     server
-  end
-
-  def command(:broadcast, _params, server) do
-    put_broadcast(server, @channel_30, :count_delivery)
+    |> delete_subscription(@shared_channel)
+    |> put_action(:show_unsubscribed)
   end
 end

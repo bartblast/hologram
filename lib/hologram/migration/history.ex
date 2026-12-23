@@ -21,9 +21,20 @@ defmodule Hologram.Migration.History do
           bare_positions: %{String.t() => list(String.t())},
           client_digest: String.t(),
           data_model_digest: String.t(),
+          digests: %{String.t() => list(String.t())},
           migrations: list(%{atom => any}),
           positions: %{String.t() => list(String.t())},
           recorded: %{String.t() => String.t()}
+        }
+
+  # The model a file leaves: the version of the file, when it was applied, nil when the migration
+  # table doesn't say, the data model digests log entries written under it can name, and how many of
+  # the steps since the batch's point (see `steps_since/1`) lead to it.
+  @type point :: %{
+          applied_at: DateTime.t() | nil,
+          digests: list(String.t()),
+          steps: non_neg_integer,
+          version: String.t()
         }
 
   # An op, the model before and after it, and the model the chunk its file renders it in leaves,
@@ -41,6 +52,16 @@ defmodule Hologram.Migration.History do
 
   # How often a waiting process asks for the lock again.
   @lock_ms 100
+
+  # The ops that take a type's or a field's name from what it stood for.
+  @renaming_ops [
+    :delete_attribute,
+    :delete_entity_type,
+    :delete_relationship,
+    :rename_attribute,
+    :rename_entity_type,
+    :rename_relationship
+  ]
 
   @doc """
   Returns the client digest of a build of the given data model digest with migration files of the
@@ -82,8 +103,9 @@ defmodule Hologram.Migration.History do
   counting the recorded versions the release has no file for. When more do, the files between them
   may have swapped or re-added names, which it can't tell from the digest, so it places it nowhere.
 
-  The history also holds the digest of the data model all the files fold to, which is the running
-  model's when the release is consistent, and the client digest of a build with all of them.
+  The history also holds the data model digests of each file's point, the digest of the data model all
+  the files fold to, which is the running model's when the release is consistent, and the client digest
+  of a build with all of them.
   """
   @spec build(
           %{String.t() => String.t()},
@@ -91,12 +113,14 @@ defmodule Hologram.Migration.History do
           %{String.t() => DateTime.t()}
         ) :: t
   def build(recorded, migrations, applied \\ %{}) do
-    {model, _versions, positions, bare} =
+    {model, _versions, positions, digests_by_version} =
       Enum.reduce(migrations, {Model.empty(), [], %{}, %{}}, fn migration, acc ->
-        {model, versions, positions, bare} = acc
+        {model, versions, positions, digests_by_version} = acc
         folded = Model.fold(model, migration.ops)
         versions = [migration.version | versions]
-        digests = [Model.digest(folded) | List.wrap(Map.get(recorded, migration.version))]
+
+        recorded_digests = List.wrap(Map.get(recorded, migration.version))
+        digests = Enum.uniq([Model.digest(folded) | recorded_digests])
 
         positions =
           Enum.reduce(
@@ -105,24 +129,18 @@ defmodule Hologram.Migration.History do
             &Map.put(&2, client_digest(&1, versions), [migration.version])
           )
 
-        bare =
-          Enum.reduce(
-            digests,
-            bare,
-            &Map.update(&2, &1, MapSet.new([migration.version]), fn kept ->
-              MapSet.put(kept, migration.version)
-            end)
-          )
-
-        {folded, versions, positions, bare}
+        {folded, versions, positions, Map.put(digests_by_version, migration.version, digests)}
       end)
 
     data_model_digest = Model.digest(model)
     filed = MapSet.new(migrations, & &1.version)
 
+    filed_holders =
+      for {version, digests} <- digests_by_version, digest <- digests, do: {version, digest}
+
     # A recorded version the release has no file for still holds its digest, so it counts.
     holders =
-      Enum.reduce(recorded, bare, fn {version, digest}, acc ->
+      Enum.reduce(filed_holders ++ Map.to_list(recorded), %{}, fn {version, digest}, acc ->
         Map.update(acc, digest, MapSet.new([version]), &MapSet.put(&1, version))
       end)
 
@@ -138,6 +156,7 @@ defmodule Hologram.Migration.History do
         ),
       client_digest: client_digest(data_model_digest, Enum.map(migrations, & &1.version)),
       data_model_digest: data_model_digest,
+      digests: digests_by_version,
       migrations: migrations,
       positions: positions,
       recorded: recorded
@@ -274,6 +293,49 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
+  Returns the point of the migration history the given digest names and the point after each later
+  file, in order, for reading log entries written since by the model they name (see `t:point/0`), with
+  the data model digests of the points before it as `earlier`. `:current` and `:unknown` as
+  `steps_since/1` answers them, and the steps the points count are the ones it gives.
+
+  Two of the points can share a digest, and so can one of them and an earlier point. A digest an
+  earlier point shares when a file in between renamed or deleted a type or a field is given under
+  neither, since a name in an entry under it can stand for something else at each.
+
+  Also `:unknown` when a file was applied before one of a lower version, like an older file merged late:
+  the models the database went through aren't the ones the files lead to then.
+  """
+  @spec points_since(String.t()) ::
+          :current | :unknown | {:ok, %{earlier: list(String.t()), points: list(point)}}
+  def points_since(digest) do
+    if digest == client_digest() do
+      :current
+    else
+      current_digest = Model.digest()
+
+      case read(current_digest) do
+        {:ok, history} ->
+          points(digest, history, &cached_point(current_digest, &1, history))
+
+        :error ->
+          :unknown
+      end
+    end
+  end
+
+  @doc """
+  Returns what `points_since/1` answers for the given digest, given the history (see `build/3`),
+  whose client digest stands for the running build's.
+  """
+  @spec points_since(String.t(), t) ::
+          :current | :unknown | {:ok, %{earlier: list(String.t()), points: list(point)}}
+  def points_since(client_digest, %{client_digest: client_digest}), do: :current
+
+  def points_since(data_model_digest, history) do
+    points(data_model_digest, history, &point(&1, history))
+  end
+
+  @doc """
   Returns the steps from an empty model to the point of the migration history the given digest names, the
   latest it stands for, as `steps_since/1` gives the later ones. Returns no steps for a digest that names no
   point the history can place.
@@ -356,9 +418,9 @@ defmodule Hologram.Migration.History do
   end
 
   @doc """
-  Drops what `client_digest/0`, `read/1` and `steps_since/1` keep: on each compile and start of
-  the app, since the release's files can change while the data model stays, and in tests that
-  change the migration table.
+  Drops what `client_digest/0`, `read/1`, `steps_since/1` and `points_since/1` keep: on each compile
+  and start of the app, since the release's files can change while the data model stays, and in tests
+  that change the migration table.
   """
   @spec reset_cache() :: :ok
   def reset_cache do
@@ -393,6 +455,63 @@ defmodule Hologram.Migration.History do
     else
       :error -> :unknown
     end
+  end
+
+  defp points(data_model_digest, history, point_at) do
+    with {:ok, [latest | _earlier] = versions} <- positions(history, data_model_digest),
+         {:ok, _model, _chunks} <- point_at.(versions),
+         true <- applied_in_order?(history) do
+      {before, since} = Enum.split_while(history.migrations, &(&1.version < latest))
+      unclear = unclear_digests(before, since, history)
+
+      # Each op is a step, and the ops of the batch's own point come before the first one.
+      steps = Enum.scan([0 | Enum.map(tl(since), &length(&1.ops))], &+/2)
+
+      points =
+        for {migration, steps} <- Enum.zip(since, steps) do
+          %{
+            applied_at: Map.get(history.applied, migration.version),
+            digests: history.digests[migration.version] -- unclear,
+            steps: steps,
+            version: migration.version
+          }
+        end
+
+      earlier =
+        before
+        |> Enum.flat_map(&history.digests[&1.version])
+        |> Enum.uniq()
+
+      {:ok, %{earlier: earlier -- unclear, points: points}}
+    else
+      _unplaced -> :unknown
+    end
+  end
+
+  # Whether the files were applied in the order of their versions, those up to the batch's point too: it's
+  # placed also when a late file left the same model (see model_at?/4). One without a time counts as not
+  # applied yet, so none after it may have one.
+  defp applied_in_order?(history) do
+    {applied, pending} =
+      history.migrations
+      |> Enum.map(&Map.get(history.applied, &1.version))
+      |> Enum.split_while(&(&1 != nil))
+
+    Enum.all?(pending, &(&1 == nil)) and applied == Enum.sort(applied, DateTime)
+  end
+
+  # The digests a point before the batch's shares with a later one across a rename or a delete.
+  defp unclear_digests(before, since, history) do
+    for earlier <- before,
+        later <- since,
+        digest <- history.digests[earlier.version],
+        digest in history.digests[later.version],
+        Enum.any?(history.migrations, fn migration ->
+          migration.version > earlier.version and migration.version <= later.version and
+            Enum.any?(migration.ops, &(&1.op in @renaming_ops))
+        end),
+        uniq: true,
+        do: digest
   end
 
   # Kept under every version the digest stands for: another digest can share the latest one and

@@ -355,7 +355,7 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_deltas_envelope/6" do
+  describe "encode_deltas_envelope/7" do
     test "spells a put's verdicts as a $verdicts object beside the row's values" do
       row = Module2.new(a: true, c: "first")
 
@@ -364,6 +364,7 @@ defmodule Hologram.Sync.FrameTest do
           42,
           @cursor,
           [put_entity(row, %{"delete:abc" => true})],
+          nil,
           nil,
           nil,
           nil
@@ -387,7 +388,15 @@ defmodule Hologram.Sync.FrameTest do
       id = Entity.generate_id()
 
       envelope =
-        encode_deltas_envelope(42, @cursor, [unsync_hashed(Module2, "q3Vx", [id])], nil, nil, nil)
+        encode_deltas_envelope(
+          42,
+          @cursor,
+          [unsync_hashed(Module2, "q3Vx", [id])],
+          nil,
+          nil,
+          nil,
+          nil
+        )
 
       assert decoded_deltas(envelope) == %{
                "unsync_hashed" => %{
@@ -402,7 +411,15 @@ defmodule Hologram.Sync.FrameTest do
       id = Entity.generate_id()
 
       envelope =
-        encode_deltas_envelope(42, @cursor, [keep_hashed(Module2, "q3Vx", [id])], nil, nil, nil)
+        encode_deltas_envelope(
+          42,
+          @cursor,
+          [keep_hashed(Module2, "q3Vx", [id])],
+          nil,
+          nil,
+          nil,
+          nil
+        )
 
       assert decoded_deltas(envelope) == %{
                "keep_hashed" => %{
@@ -422,13 +439,14 @@ defmodule Hologram.Sync.FrameTest do
         data_model_digest: Model.digest(),
         deltas: %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module2" => [WireData.row(row)]}},
         final_seq: nil,
+        log_seq: nil,
         protocol_version: 1,
         sync_tokens_digest: nil
       }
 
       encoded = Jason.encode!(payload)
 
-      assert encode_deltas_envelope(42, @cursor, [put_entity(row, %{})], nil, nil, nil) ==
+      assert encode_deltas_envelope(42, @cursor, [put_entity(row, %{})], nil, nil, nil, nil) ==
                "event: sync_deltas\nid: 42\ndata: #{encoded}\n\n"
     end
 
@@ -442,7 +460,7 @@ defmodule Hologram.Sync.FrameTest do
       embedded_parent = %{parent | a: [child]}
 
       news = news(%{appeared: [embedded_parent, child]})
-      envelope = encode_deltas_envelope(42, @cursor, deltas(news, nil), nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, deltas(news, nil), nil, nil, nil, nil)
 
       assert decoded_deltas(envelope) == %{
                "put_entity" => %{
@@ -500,7 +518,7 @@ defmodule Hologram.Sync.FrameTest do
           unsynced: [{gone_id, Module2}]
         })
 
-      envelope = encode_deltas_envelope(42, @cursor, deltas(news, nil), nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, deltas(news, nil), nil, nil, nil, nil)
 
       assert decoded_deltas(envelope) == %{
                "patch_entity" => %{
@@ -520,31 +538,31 @@ defmodule Hologram.Sync.FrameTest do
     test "stamps the client digest of the build the values were read under" do
       stand_client_digest()
 
-      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, nil)
 
       assert envelope_data(envelope)["data_model_digest"] == @client_digest
     end
 
     test "stamps the protocol version the frame is spelled in" do
-      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["protocol_version":#{protocol_version()}])
     end
 
     test "carries the cursor the client hands back" do
-      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["cursor":"#{@cursor}"])
     end
 
     test "carries no cursor when there is nowhere to resume from" do
-      envelope = encode_deltas_envelope(42, nil, [], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, nil, [], nil, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["cursor":null])
     end
 
     test "carries how far the receiving replica's own batches are applied" do
-      envelope = encode_deltas_envelope(42, @cursor, [], 7, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], 7, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["applied_seq":7])
     end
@@ -553,39 +571,57 @@ defmodule Hologram.Sync.FrameTest do
     # to say - a client reading it as "none of mine have landed" would put its own writes back on
     # top of rows that already hold them.
     test "carries no number for a stream serving no replica" do
-      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["applied_seq":null])
     end
 
     test "carries how far the numbers the client's rows carry are final" do
-      envelope = encode_deltas_envelope(42, @cursor, [], nil, 9, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, 9, nil, nil)
 
       assert envelope_data(envelope)["final_seq"] == 9
     end
 
     test "carries a final number past what a JavaScript number holds exactly as its text" do
-      envelope = encode_deltas_envelope(42, @cursor, [], nil, 9_007_199_254_740_993, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, 9_007_199_254_740_993, nil, nil)
 
       assert envelope_data(envelope)["final_seq"] == "9007199254740993"
     end
 
     test "carries no final number in a frame that leaves the batch unfinished" do
-      envelope = encode_deltas_envelope(42, nil, [], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, nil, [], nil, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["final_seq":null])
     end
 
     test "names the digest of the sync tokens its numbers were taken under" do
-      envelope = encode_deltas_envelope(42, nil, [], nil, nil, @sync_tokens_digest)
+      envelope = encode_deltas_envelope(42, nil, [], nil, nil, @sync_tokens_digest, nil)
 
       assert envelope_data(envelope)["sync_tokens_digest"] == @sync_tokens_digest
+    end
+
+    test "carries how far the log went when the rows were read" do
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, 11)
+
+      assert envelope_data(envelope)["log_seq"] == 11
+    end
+
+    test "carries a log number past what a JavaScript number holds exactly as its text" do
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, 9_007_199_254_740_993)
+
+      assert envelope_data(envelope)["log_seq"] == "9007199254740993"
+    end
+
+    test "carries no log number when there is none" do
+      envelope = encode_deltas_envelope(42, @cursor, [], nil, nil, nil, nil)
+
+      assert String.contains?(envelope, ~s["log_seq":null])
     end
 
     test "never carries the value of a server-only attribute" do
       row = Module14.new(email: "user@test.com", password_hash: "hashed_secret_v3")
 
-      envelope = encode_deltas_envelope(42, @cursor, [put_entity(row, %{})], nil, nil, nil)
+      envelope = encode_deltas_envelope(42, @cursor, [put_entity(row, %{})], nil, nil, nil, nil)
 
       assert String.contains?(envelope, ~s["email":"user@test.com"])
 
@@ -614,9 +650,9 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_query_envelope/2" do
-    defp query_payload(scope) do
-      "event: sync_query\nid: 42\ndata: " <> json = encode_query_envelope(42, scope)
+  describe "encode_query_envelope/3" do
+    defp query_payload(scope, log_seq \\ nil) do
+      "event: sync_query\nid: 42\ndata: " <> json = encode_query_envelope(42, scope, log_seq)
 
       Jason.decode!(json)
     end
@@ -644,12 +680,19 @@ defmodule Hologram.Sync.FrameTest do
     test "says which presented rows are held" do
       ids_by_label = %{"MyApp.Task" => ["id_1"], "MyApp.Tag" => []}
 
-      assert query_payload({:held, ids_by_label, []}) == %{
+      assert query_payload({:held, ids_by_label, []}, 11) == %{
                "ids" => ids_by_label,
                "links" => %{},
+               "log_seq" => 11,
                "protocol_version" => 1,
                "scope" => "held"
              }
+    end
+
+    test "carries a held answer's log number past what a JavaScript number holds as its text" do
+      payload = query_payload({:held, %{}, []}, 9_007_199_254_740_993)
+
+      assert payload["log_seq"] == "9007199254740993"
     end
 
     test "says which links stand among the held rows, by type, relationship and id" do
@@ -687,7 +730,7 @@ defmodule Hologram.Sync.FrameTest do
     end
 
     test "ends the event" do
-      envelope = encode_query_envelope(42, {:ready, "my_key", [], nil})
+      envelope = encode_query_envelope(42, {:ready, "my_key", [], nil}, nil)
 
       assert String.ends_with?(envelope, "\n\n")
     end

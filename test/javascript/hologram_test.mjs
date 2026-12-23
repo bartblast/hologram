@@ -2,42 +2,52 @@
 
 import {
   assert,
-  assertBoxedError,
-  assertBoxedErrorAsync,
   assertRaisedLater,
   clearIdentityTracker,
-  contextFixture,
   defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
   errorsRaisedLater,
   ownUrl,
   registerWebApis,
-  setDataLayer,
   sinon,
   snapshotKeyOf,
-  UUID_REGEX,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
-import ActionLock from "../../assets/js/action_lock.mjs";
+import {
+  assignedUrls,
+  bundlePath,
+  bundleScript,
+  chunkScript,
+  fetchPageStub,
+  payloadFor,
+  registerPageLoadHooks,
+  removeBundleScripts,
+  seedCurrentPage,
+  serialized,
+  serializedComponentRegistry,
+  serializedEmptyList,
+  serializedNoParams,
+  wireBundleScript,
+  wireElement,
+} from "./support/page_payloads.mjs";
+
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
-import Batches from "../../assets/js/batches.mjs";
+import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
-import Config from "../../assets/js/config.mjs";
-import DataLayer from "../../assets/js/data_layer.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import EtsStorage from "../../assets/js/ets_storage.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import FocusEvent from "../../assets/js/events/focus_event.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -46,16 +56,21 @@ import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
-import LocalDatabase from "../../assets/js/local_database.mjs";
+import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
-import Overlay from "../../assets/js/overlay.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PagePrefetch from "../../assets/js/page_prefetch.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
 import Sse from "../../assets/js/sse.mjs";
-import SyncStream from "../../assets/js/sync_stream.mjs";
 import Throttler from "../../assets/js/throttler.mjs";
 import Type from "../../assets/js/type.mjs";
 import Vdom from "../../assets/js/vdom.mjs";
@@ -67,7 +82,6 @@ registerWebApis();
 defineModule7Fixture();
 
 const cid1 = Type.bitstring("my_component_1");
-const cid2 = Type.bitstring("my_component_2");
 const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
 
 describe("Hologram", () => {
@@ -80,7 +94,7 @@ describe("Hologram", () => {
     BackForward.pageUrl = ownUrl();
 
     ScriptRegistry.failureHandler = (digest) =>
-      Hologram.handleScriptFailure(digest);
+      PageCode.handleScriptFailure(digest);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -95,3573 +109,16 @@ describe("Hologram", () => {
     ScriptRegistry.paths.clear();
   });
 
-  describe("checkIdentity()", () => {
-    let confirmStub, fetchIdentityTagStub, reloadStub;
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      confirmStub = sinon.stub(IdentityBroadcast, "confirm");
-      fetchIdentityTagStub = sinon.stub(Client, "fetchIdentityTag");
-      reloadStub = sinon.stub(BrowserLocation, "reload");
-    });
-
-    afterEach(() => {
-      reloadStub.restore();
-      fetchIdentityTagStub.restore();
-      confirmStub.restore();
-      clearIdentityTracker();
-    });
-
-    // A logout in a document loaded after this one, for one.
-    it("loads the page afresh when the identity changed", async () => {
-      fetchIdentityTagStub.resolves("2.tag-2");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnce(reloadStub);
-      assert.equal(IdentityTracker.tag, "2.tag-2");
-    });
-
-    // A click or a queued command can come back while the check waits for its answer, and see the
-    // change first.
-    it("loads the page afresh when another response saw the change first", async () => {
-      fetchIdentityTagStub.callsFake(async () => {
-        IdentityTracker.observe("2.tag-2");
-        return "2.tag-2";
-      });
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnce(reloadStub);
-    });
-
-    it("leaves the page as it is when the identity is the same", async () => {
-      fetchIdentityTagStub.resolves("1.tag-1");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.notCalled(reloadStub);
-    });
-
-    it("has the other tabs told of the tag the answer named", async () => {
-      fetchIdentityTagStub.resolves("1.tag-1");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnceWithExactly(confirmStub, "1.tag-1", {
-        moved: false,
-      });
-    });
-
-    it("says so when the answer moved the tracker, which posted the tag", async () => {
-      fetchIdentityTagStub.resolves("2.tag-2");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
-        moved: true,
-      });
-    });
-
-    it("tells the other tabs of the tag when another response moved the tracker to it first", async () => {
-      fetchIdentityTagStub.callsFake(async () => {
-        IdentityTracker.observe("2.tag-2");
-        return "2.tag-2";
-      });
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
-        moved: false,
-      });
-    });
-
-    // Offline, say.
-    it("leaves the page as it is when no answer comes", async () => {
-      fetchIdentityTagStub.resolves(null);
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.notCalled(reloadStub);
-    });
-  });
-
-  describe("defineDataModel()", () => {
-    let originalSync;
-
-    // The document's state is stubbed on the document itself, over the one jsdom's prototype gives.
-    const stubReadyState = (readyState) =>
-      Object.defineProperty(document, "readyState", {
-        configurable: true,
-        get: () => readyState,
-      });
-
-    const runBundle = (define) => {
-      globalThis.Hologram.pendingDataModel = define;
-      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));
-    };
-
-    beforeEach(() => {
-      originalSync = globalThis.Hologram.sync;
-      delete globalThis.Hologram.sync;
-    });
-
-    afterEach(() => {
-      delete document.readyState;
-      delete globalThis.Hologram.pendingDataModel;
-      globalThis.Hologram.sync = originalSync;
-    });
-
-    // A build without a data layer, whose runtime sets the constants to null itself.
-    it("resolves at once when the runtime set the constants to null", async () => {
-      globalThis.Hologram.sync = null;
-      globalThis.Hologram.pendingDataModel = sinon.spy();
-
-      await Hologram.defineDataModel();
-
-      assert.isNull(globalThis.Hologram.sync);
-      sinon.assert.notCalled(globalThis.Hologram.pendingDataModel);
-    });
-
-    it("resolves at once when the constants are set already", async () => {
-      const sync = {dataModelDigest: "my_data_model_digest"};
-      globalThis.Hologram.sync = sync;
-
-      await Hologram.defineDataModel();
-
-      assert.equal(globalThis.Hologram.sync, sync);
-    });
-
-    it("defines the data model from a bundle that ran before the runtime", async () => {
-      stubReadyState("interactive");
-
-      const define = sinon.spy((deps) => {
-        globalThis.Hologram.sync = {model: {}, type: deps.Type};
-      });
-
-      globalThis.Hologram.pendingDataModel = define;
-
-      await Hologram.defineDataModel();
-
-      sinon.assert.calledOnce(define);
-      assert.equal(globalThis.Hologram.sync.type, Type);
-      assert.isUndefined(globalThis.Hologram.pendingDataModel);
-    });
-
-    // A bundle that ran before the document finished loading has left its function behind.
-    it("defines the data model from a bundle that ran before, once the document has loaded", async () => {
-      stubReadyState("complete");
-      globalThis.Hologram.pendingDataModel = () => {
-        globalThis.Hologram.sync = {dataModelDigest: "my_data_model_digest"};
-      };
-
-      await Hologram.defineDataModel();
-
-      assert.deepStrictEqual(globalThis.Hologram.sync, {
-        dataModelDigest: "my_data_model_digest",
-      });
-    });
-
-    it("waits for a bundle that runs after the runtime", async () => {
-      stubReadyState("interactive");
-
-      let isSettled = false;
-
-      const promise = Hologram.defineDataModel().then(() => {
-        isSettled = true;
-      });
-
-      await waitForEventLoop();
-
-      assert.isFalse(isSettled);
-      assert.isUndefined(globalThis.Hologram.sync);
-
-      runBundle((deps) => {
-        globalThis.Hologram.sync = {type: deps.Type};
-      });
-
-      await promise;
-
-      assert.equal(globalThis.Hologram.sync.type, Type);
-      assert.isUndefined(globalThis.Hologram.pendingDataModel);
-    });
-
-    it("stops listening once the data model is defined", async () => {
-      stubReadyState("interactive");
-
-      const promise = Hologram.defineDataModel();
-      runBundle(() => (globalThis.Hologram.sync = {}));
-      await promise;
-
-      const define = sinon.spy();
-      runBundle(define);
-      window.dispatchEvent(new Event("load"));
-
-      sinon.assert.notCalled(define);
-    });
-
-    // The bundle could not be fetched, or the document names none.
-    it("rejects when the document has loaded without the bundle", async () => {
-      stubReadyState("complete");
-
-      try {
-        await Hologram.defineDataModel();
-        assert.fail("expected a rejection");
-      } catch (error) {
-        assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
-      }
-
-      assert.isUndefined(globalThis.Hologram.sync);
-    });
-
-    it("rejects when the document finishes loading before the bundle came", async () => {
-      stubReadyState("interactive");
-
-      const promise = Hologram.defineDataModel();
-      window.dispatchEvent(new Event("load"));
-
-      try {
-        await promise;
-        assert.fail("expected a rejection");
-      } catch (error) {
-        assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
-      }
-    });
-
-    it("rejects with the error the bundle's function raises", async () => {
-      stubReadyState("interactive");
-
-      const error = new Error("my_error");
-
-      globalThis.Hologram.pendingDataModel = () => {
-        throw error;
-      };
-
-      try {
-        await Hologram.defineDataModel();
-        assert.fail("expected a rejection");
-      } catch (caught) {
-        assert.equal(caught, error);
-      }
-    });
-  });
-
   // A navigation that fails records its epoch dead for the rest of the session, and every later
   // dispatch stamped with that epoch is dropped. Left in place, a test's failed navigation would
   // decide the outcome of whichever test reuses the epoch next.
-  afterEach(() => Hologram.deadEpochs.clear());
-
-  describe("dispatchAction()", () => {
-    let clock, executeActionStub;
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers();
-
-      executeActionStub = sinon
-        .stub(Hologram, "executeAction")
-        .callsFake((_action) => null);
-    });
-
-    afterEach(() => {
-      clock.restore();
-      executeActionStub.restore();
-    });
-
-    // The counterpart of the hold covered in loadNewPage(): with no page swap in flight the page
-    // on screen is the page the registry answers for, so there is nothing to wait for.
-    it("dispatches an action right away when no page swap is in flight", () => {
-      Hologram.dispatchAction("my_action", "my_component_1", {a: 1});
-
-      clock.tick(0);
-
-      sinon.assert.calledOnce(executeActionStub);
-
-      const action = executeActionStub.firstCall.args[0];
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("name"), action),
-        Type.atom("my_action"),
-      );
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("target"), action),
-        Type.bitstring("my_component_1"),
-      );
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("params"), action),
-        Type.map([[Type.atom("a"), Type.integer(1)]]),
-      );
-    });
-  });
-
-  describe("enqueueAction()", () => {
-    let clock, executeActionStub, pendingSettles, warnStub;
-
-    const actionNamed = (name, target = cid1) =>
-      Type.actionStruct({
-        name: Type.atom(name),
-        params: Type.map(),
-        target: target,
-      });
-
-    const action1 = actionNamed("action_1");
-    const action2 = actionNamed("action_2");
-    const action3 = actionNamed("action_3");
-    const otherComponentAction = actionNamed("other_component_action", cid2);
-
-    // A promise a test settles when it chooses to - or the teardown does, so that a component left
-    // awaiting in one test is not still awaiting in the next.
-    const pendingPromise = () => {
-      let settle;
-
-      const promise = new Promise((resolve) => {
-        settle = resolve;
-      });
-
-      pendingSettles.push(settle);
-
-      return promise;
-    };
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
-      ActionQueue.entries = [];
-      pendingSettles = [];
-
-      executeActionStub = sinon
-        .stub(Hologram, "executeAction")
-        .callsFake(() => undefined);
-
-      warnStub = sinon.stub(console, "warn");
-    });
-
-    afterEach(async () => {
-      pendingSettles.forEach((settle) => settle());
-      await clock.tickAsync(0);
-
-      ActionQueue.entries = [];
-      Hologram.domEpoch = 0;
-      Hologram.registryEpoch = 0;
-      Hologram.isMounting = false;
-      Hologram.isRendering = false;
-      clock.restore();
-      sinon.restore();
-    });
-
-    // The ordinary case: nothing is in flight, so the action runs on the enqueuer's own stack -
-    // which is what keeps a DOM dispatch synchronous.
-    it("runs the action at once when nothing is ahead of it", () => {
-      Hologram.enqueueAction(action1, 0);
-
-      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
-      assert.deepStrictEqual(ActionQueue.entries, []);
-    });
-
-    // An action's own code can enqueue the next one before it returns, e.g. by firing an event on
-    // the DOM. The walk already on the stack takes it once its parent is done, rather than a nested
-    // walk running it in the middle of the parent.
-    it("runs an action enqueued by a running action after it", () => {
-      const calls = [];
-
-      executeActionStub.callsFake((action) => {
-        if (action === action1) {
-          Hologram.enqueueAction(action2, 0);
-          calls.push("action_1 done");
-        } else {
-          calls.push("action_2");
-        }
-      });
-
-      Hologram.enqueueAction(action1, 0);
-
-      assert.deepStrictEqual(calls, ["action_1 done", "action_2"]);
-    });
-
-    // The reason the queue exists: the component's next action reads its state, so it must not
-    // start before the running one has written it.
-    it("waits for a component's asynchronous action before running its next one", async () => {
-      executeActionStub.onFirstCall().returns(pendingPromise());
-
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(action2, 0);
-
-      sinon.assert.calledOnce(executeActionStub);
-
-      pendingSettles[0]();
-      await clock.tickAsync(0);
-
-      sinon.assert.calledTwice(executeActionStub);
-      assert.deepStrictEqual(executeActionStub.secondCall.args, [
-        action2,
-        0,
-        0,
-      ]);
-    });
-
-    // An action never writes another component's struct, so another component has nothing to wait
-    // for - and a promise that never settles must not hold the rest of the page.
-    it("runs another component's action while one is awaiting", () => {
-      executeActionStub.onFirstCall().returns(pendingPromise());
-
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(otherComponentAction, 0);
-
-      sinon.assert.calledTwice(executeActionStub);
-
-      assert.deepStrictEqual(executeActionStub.secondCall.args, [
-        otherComponentAction,
-        0,
-        0,
-      ]);
-    });
-
-    it("keeps a component's later actions behind its awaiting one", () => {
-      executeActionStub.onFirstCall().returns(pendingPromise());
-
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(action2, 0);
-      Hologram.enqueueAction(otherComponentAction, 0);
-
-      sinon.assert.calledTwice(executeActionStub);
-
-      assert.deepStrictEqual(executeActionStub.secondCall.args, [
-        otherComponentAction,
-        0,
-        0,
-      ]);
-
-      assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action2, epoch: 0, actorKeyChanges: 0, isPushed: false},
-      ]);
-    });
-
-    // A later entry never overtakes an earlier one for the same component, whatever held the
-    // earlier one back.
-    it("keeps a component's later actions behind one that was passed over", async () => {
-      executeActionStub.onFirstCall().returns(pendingPromise());
-
-      Hologram.enqueueAction(action1, 0);
-
-      Hologram.isRendering = true;
-      Hologram.enqueueAction(action2, 0);
-      Hologram.enqueueAction(action3, 0);
-      Hologram.isRendering = false;
-
-      pendingSettles[0]();
-      await clock.tickAsync(0);
-
-      assert.deepStrictEqual(
-        executeActionStub.getCalls().map((call) => call.args[0]),
-        [action1, action2, action3],
-      );
-    });
-
-    // The settle of an action awaited on a page that has been left finds the epochs moved on. It
-    // still releases its own component, since the wait it ends is its own.
-    it("releases the component when its action settles after a navigation", async () => {
-      executeActionStub.onFirstCall().returns(pendingPromise());
-
-      Hologram.enqueueAction(action1, 0);
-
-      Hologram.domEpoch = 1;
-      Hologram.registryEpoch = 1;
-
-      pendingSettles[0]();
-      await clock.tickAsync(0);
-
-      Hologram.enqueueAction(action2, 1);
-
-      sinon.assert.calledTwice(executeActionStub);
-      assert.deepStrictEqual(executeActionStub.secondCall.args, [
-        action2,
-        1,
-        0,
-      ]);
-    });
-
-    // The two sides disagree, so the client is mid-transition: the page the action belongs to is
-    // the one being moved to, and it cannot answer until it mounts.
-    it("holds the queue while the client is mid-transition", () => {
-      Hologram.domEpoch = 1;
-
-      Hologram.enqueueAction(action1, 1);
-
-      sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(warnStub);
-      assert.equal(ActionQueue.entries.length, 1);
-    });
-
-    it("holds the queue while the page is mounting", () => {
-      Hologram.isMounting = true;
-
-      Hologram.enqueueAction(action1, 0);
-
-      sinon.assert.notCalled(executeActionStub);
-      assert.equal(ActionQueue.entries.length, 1);
-    });
-
-    it("holds the queue while a render is on the stack", () => {
-      Hologram.isRendering = true;
-
-      Hologram.enqueueAction(action1, 0);
-
-      sinon.assert.notCalled(executeActionStub);
-      assert.equal(ActionQueue.entries.length, 1);
-    });
-
-    // The shape a history restoration leaves behind: the registry has moved on while the page the
-    // action came from is still on screen, so the page it was aimed at is already gone.
-    it("drops an action whose page has been left, with a warning", () => {
-      Hologram.registryEpoch = 1;
-
-      Hologram.enqueueAction(action1, 0);
-
-      sinon.assert.notCalled(executeActionStub);
-      sinon.assert.calledOnce(warnStub);
-      assert.deepStrictEqual(ActionQueue.entries, []);
-    });
-
-    // A single focusout flushes every pending slot on the element at once, so a run of several is
-    // the ordinary case and they have nothing to do with one another - the same bargain the
-    // debouncer makes with the callbacks it flushes.
-    it("delivers every action when one raises, and raises the first error", () => {
-      const executed = [];
-
-      executeActionStub.callsFake((action) => {
-        executed.push(action);
-
-        if (action === action1) {
-          throw new Error("action failed");
-        }
-      });
-
-      Hologram.isRendering = true;
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(action2, 0);
-      Hologram.isRendering = false;
-
-      assert.throws(
-        () => Hologram.enqueueAction(action3, 0),
-        Error,
-        "action failed",
-      );
-
-      assert.deepStrictEqual(executed, [action1, action2, action3]);
-    });
-
-    // An action that waited to run while someone logged in or out would read, act and render as the
-    // new user, so the walk drops it, as it drops one whose page has been left.
-    describe("a change of the logged-in user", () => {
-      let actorKeyChanges;
-
-      const delayedAction = Type.actionStruct({
-        delay: Type.integer(100),
-        name: Type.atom("delayed_action"),
-        params: Type.map(),
-        target: cid1,
-      });
-
-      const assertDroppedForUserChange = (action) =>
-        sinon.assert.calledWithExactly(
-          warnStub,
-          "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
-          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
-        );
-
-      beforeEach(() => {
-        actorKeyChanges = 0;
-        Hologram.dataLayer = {actorKeyChanges: () => actorKeyChanges};
-      });
-
-      afterEach(() => {
-        Hologram.dataLayer = null;
-      });
-
-      it("drops an action stamped before the change and runs one stamped after it", () => {
-        Hologram.isRendering = true;
-        Hologram.enqueueAction(action1, 0);
-
-        actorKeyChanges = 1;
-        Hologram.enqueueAction(action2, 0);
-        Hologram.isRendering = false;
-
-        Hologram.enqueueAction(action3, 0);
-
-        assert.deepStrictEqual(
-          executeActionStub.getCalls().map((call) => call.args),
-          [
-            [action2, 0, 1],
-            [action3, 0, 1],
-          ],
-        );
-
-        sinon.assert.calledOnce(warnStub);
-        assertDroppedForUserChange(action1);
-        assert.deepStrictEqual(ActionQueue.entries, []);
-      });
-
-      it("drops an action waiting behind an awaiting one of its component", async () => {
-        executeActionStub.onFirstCall().returns(pendingPromise());
-
-        Hologram.enqueueAction(action1, 0);
-        Hologram.enqueueAction(action2, 0);
-
-        actorKeyChanges = 1;
-        Hologram.enqueueAction(otherComponentAction, 0);
-
-        assertDroppedForUserChange(action2);
-        assert.deepStrictEqual(ActionQueue.entries, []);
-
-        pendingSettles[0]();
-        await clock.tickAsync(0);
-
-        assert.deepStrictEqual(
-          executeActionStub.getCalls().map((call) => call.args[0]),
-          [action1, otherComponentAction],
-        );
-      });
-
-      it("drops a delayed action whose user changed before its timer fired", () => {
-        Hologram.scheduleAction(delayedAction, 0);
-
-        actorKeyChanges = 1;
-        clock.tick(100);
-
-        sinon.assert.notCalled(executeActionStub);
-        assertDroppedForUserChange(delayedAction);
-      });
-
-      // The first page saying who the client is isn't a change of user, so what a page script
-      // dispatched during boot, before the first mount, still runs.
-      it("runs an action dispatched before the first mount took up the user", () => {
-        const originalActorKey = LocalDatabase.actorKey;
-        const originalActorKeyChanges = LocalDatabase.actorKeyChanges;
-        const originalIsActorKeySet = LocalDatabase.isActorKeySet;
-
-        LocalDatabase.isActorKeySet = false;
-        LocalDatabase.actorKeyChanges = 0;
-        Hologram.dataLayer = {
-          actorKeyChanges: () => LocalDatabase.actorKeyChanges,
-        };
-
-        try {
-          Hologram.dispatchAction("booting_action", "page");
-
-          // What the first mount's ingestMountData does.
-          LocalDatabase.actorKey = "user-1";
-
-          clock.tick(0);
-
-          sinon.assert.calledOnce(executeActionStub);
-          sinon.assert.notCalled(warnStub);
-        } finally {
-          LocalDatabase.actorKey = originalActorKey;
-          LocalDatabase.actorKeyChanges = originalActorKeyChanges;
-          LocalDatabase.isActorKeySet = originalIsActorKeySet;
-        }
-      });
-
-      it("stamps an entry with no change when the app has no data layer", () => {
-        Hologram.dataLayer = null;
-
-        Hologram.isRendering = true;
-        Hologram.enqueueAction(action1, 0);
-
-        assert.deepStrictEqual(ActionQueue.entries, [
-          {action: action1, epoch: 0, actorKeyChanges: 0, isPushed: false},
-        ]);
-
-        Hologram.isRendering = false;
-        Hologram.enqueueAction(action2, 0);
-
-        assert.deepStrictEqual(
-          executeActionStub.getCalls().map((call) => call.args),
-          [
-            [action1, 0, 0],
-            [action2, 0, 0],
-          ],
-        );
-
-        sinon.assert.notCalled(warnStub);
-      });
-    });
-  });
-
-  describe("enqueueActionAfterDelay()", () => {
-    let scheduleActionStub;
-
-    const action = Type.actionStruct({
-      name: Type.atom("my_action"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    const delayedAction = Type.actionStruct({
-      name: Type.atom("my_delayed_action"),
-      params: Type.map(),
-      target: cid1,
-      delay: Type.integer(500),
-    });
-
-    beforeEach(() => {
-      ActionQueue.entries = [];
-      scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-    });
-
-    afterEach(() => {
-      ActionQueue.entries = [];
-      sinon.restore();
-    });
-
-    it("puts an action without a delay on the queue at once", () => {
-      Hologram.enqueueActionAfterDelay(action, 3);
-
-      assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action, epoch: 3, actorKeyChanges: 0, isPushed: false},
-      ]);
-      sinon.assert.notCalled(scheduleActionStub);
-    });
-
-    // The same timer every other delayed action serves: the queue runs an entry as soon as it can,
-    // so a delayed action must not be an entry until its delay has elapsed.
-    it("puts an action with a delay through the timer", () => {
-      Hologram.enqueueActionAfterDelay(delayedAction, 3);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        delayedAction,
-        3,
-        0,
-      );
-      assert.deepStrictEqual(ActionQueue.entries, []);
-    });
-  });
-
-  describe("executeAction()", () => {
-    let callNamedFunctionStub, flushStub, renderStub;
-
-    const actionFor = (target) =>
-      Type.actionStruct({
-        name: Type.atom("test_action"),
-        params: Type.map(),
-        target: target,
-      });
-
-    // A data layer that answers the count of changes of the logged-in user the test moves, and
-    // does nothing else.
-    const dataLayerCounting = (actorKeyChanges) => ({
-      actorKeyChanges: actorKeyChanges,
-      closeBatch: () => null,
-      discardBatch: () => null,
-      flush: () => null,
-      isRenderedForPreviousUser: false,
-      openBatch: () => null,
-      rowsChangedSinceRender: () => false,
-    });
-
-    beforeEach(() => {
-      ComponentRegistry.clear();
-      Batches.reset();
-
-      callNamedFunctionStub = sinon
-        .stub(Interpreter, "callNamedFunction")
-        .callsFake((_module, _fun, _args, _context) =>
-          Type.componentStruct({state: Type.map()}),
-        );
-
-      // Sending is the queue's own business, specified in batches_test.mjs. Left real, every batch
-      // sealed here would go to a fetch that rejects, and the retry that arms would outlive the test.
-      flushStub = sinon.stub(Batches, "flush");
-
-      // The result of a dispatch is rendered, which needs a page these tests don't mount.
-      renderStub = sinon.stub(Hologram, "render").callsFake(() => null);
-    });
-
-    afterEach(() => {
-      ActionLock.reset();
-      ActionQueue.entries = [];
-      ComponentRegistry.clear();
-      Batches.reset();
-      Hologram.dataLayer = null;
-      SyncStream.rowsChangedSinceRender = false;
-      sinon.restore();
-    });
-
-    // Registered as the last render left it, with its derived fields computed.
-    const registered = (cid) => {
-      ComponentRegistry.putEntry(
-        cid,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-        ]),
-      );
-
-      ComponentRegistry.putComponentDerived(cid, Type.map());
-
-      return cid;
-    };
-
-    // Whatever the action wrote, as a DB verb would leave it on the open batch.
-    const writing = (id) =>
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
-        Batches.current().append({
-          entity_id: id,
-          entity_type: "MyApp.Task",
-          op: "delete",
-          stamp: 1,
-        });
-
-        return Type.componentStruct({state: Type.map()});
-      });
-
-    // The registry answers with plain null for a cid it does not hold, and null reaching
-    // callNamedFunction faults on reading a module name off it.
-    it("raises for a target the registry does not hold", () => {
-      assertBoxedError(
-        () => Hologram.executeAction(actionFor(Type.bitstring("nonexistent"))),
-        "ArgumentError",
-        'invalid action target, there is no component with CID: "nonexistent"',
-      );
-    });
-
-    it("doesn't dispatch to a target the registry does not hold", () => {
-      try {
-        Hologram.executeAction(actionFor(Type.bitstring("nonexistent")));
-      } catch {
-        // Asserted on in the case above - what matters here is what didn't run.
-      }
-
-      sinon.assert.notCalled(callNamedFunctionStub);
-    });
-
-    // A frame can change rows while the render it scheduled waits for an animation frame, and the
-    // action reads the derived fields the last render computed.
-    it("computes the target's derived fields again first when rows changed since the last render", () => {
-      setDataLayer();
-      SyncStream.rowsChangedSinceRender = true;
-
-      const refreshStub = sinon.stub(Renderer, "refreshDerived");
-
-      Hologram.executeAction(actionFor(registered(cid1)));
-
-      sinon.assert.calledOnceWithExactly(refreshStub, cid1);
-      sinon.assert.callOrder(refreshStub, callNamedFunctionStub);
-    });
-
-    it("leaves the target's derived fields as the last render computed them when no rows changed", () => {
-      setDataLayer();
-      SyncStream.rowsChangedSinceRender = false;
-
-      const refreshStub = sinon.stub(Renderer, "refreshDerived");
-
-      Hologram.executeAction(actionFor(registered(cid1)));
-
-      sinon.assert.notCalled(refreshStub);
-    });
-
-    // The registry keeps a component that left the page, and a delayed action can still reach it.
-    // No render computes its derived fields after its state or the rows they read change.
-    it("computes the target's derived fields again first when the last render didn't reach it", () => {
-      const refreshStub = sinon.stub(Renderer, "refreshDerived");
-
-      registered(cid1);
-      ComponentRegistry.resetCurrentDerived();
-
-      Hologram.executeAction(actionFor(cid1));
-
-      sinon.assert.calledOnceWithExactly(refreshStub, cid1);
-      sinon.assert.callOrder(refreshStub, callNamedFunctionStub);
-    });
-
-    it("computes the target's derived fields again first when the render after its last action didn't reach it", () => {
-      const refreshStub = sinon.stub(Renderer, "refreshDerived");
-
-      Hologram.executeAction(actionFor(registered(cid1)));
-      Hologram.executeAction(actionFor(cid1));
-
-      sinon.assert.calledOnceWithExactly(refreshStub, cid1);
-      sinon.assert.callOrder(callNamedFunctionStub, refreshStub);
-    });
-
-    it("leaves the target's derived fields as the last render computed them when the render after its last action reached it", () => {
-      renderStub.callsFake(() =>
-        ComponentRegistry.putComponentDerived(cid1, Type.map()),
-      );
-
-      const refreshStub = sinon.stub(Renderer, "refreshDerived");
-
-      Hologram.executeAction(actionFor(registered(cid1)));
-      Hologram.executeAction(actionFor(cid1));
-
-      sinon.assert.notCalled(refreshStub);
-    });
-
-    describe("after the tab moved to another user", () => {
-      let refreshStub;
-
-      beforeEach(() => {
-        setDataLayer();
-        DataLayer.isRenderedForPreviousUser = true;
-        SyncStream.rowsChangedSinceRender = true;
-
-        refreshStub = sinon.stub(Renderer, "refreshDerived");
-
-        renderStub.callsFake(() => {
-          DataLayer.isRenderedForPreviousUser = false;
-        });
-      });
-
-      afterEach(() => {
-        DataLayer.isRenderedForPreviousUser = false;
-      });
-
-      it("renders the page first, before computing the target's derived fields", () => {
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        sinon.assert.calledTwice(renderStub);
-
-        sinon.assert.callOrder(
-          renderStub,
-          refreshStub,
-          callNamedFunctionStub,
-          renderStub,
-        );
-      });
-
-      it("hands the action the component as that render left it", () => {
-        registered(cid1);
-
-        const struct = Type.componentStruct({
-          state: Type.map([[Type.atom("a"), Type.integer(1)]]),
-        });
-
-        renderStub.onFirstCall().callsFake(() => {
-          DataLayer.isRenderedForPreviousUser = false;
-          ComponentRegistry.putComponentStruct(cid1, struct);
-        });
-
-        Hologram.executeAction(actionFor(cid1));
-
-        assert.strictEqual(
-          callNamedFunctionStub.firstCall.args[2].data[2],
-          struct,
-        );
-      });
-
-      it("reaches a target that only the new user's page holds", () => {
-        renderStub.onFirstCall().callsFake(() => {
-          DataLayer.isRenderedForPreviousUser = false;
-          registered(cid1);
-        });
-
-        Hologram.executeAction(actionFor(cid1));
-
-        sinon.assert.calledOnce(callNamedFunctionStub);
-      });
-
-      it("renders first only once", () => {
-        Hologram.executeAction(actionFor(registered(cid1)));
-        Hologram.executeAction(actionFor(cid1));
-
-        // Once for the new user, and once for the result of each action.
-        sinon.assert.calledThrice(renderStub);
-      });
-
-      it("runs the action when the render raises", () => {
-        renderStub.onFirstCall().throws(new Error("boom"));
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        sinon.assert.calledOnce(refreshStub);
-        sinon.assert.calledOnce(callNamedFunctionStub);
-      });
-
-      // Cleared only by a render that finishes.
-      it("renders first again before the next action when the render raised", () => {
-        renderStub.throws(new Error("boom"));
-
-        registered(cid1);
-
-        assert.throws(() => Hologram.executeAction(actionFor(cid1)), "boom");
-        assert.isTrue(DataLayer.isRenderedForPreviousUser);
-
-        renderStub.resetHistory();
-        callNamedFunctionStub.resetHistory();
-
-        assert.throws(() => Hologram.executeAction(actionFor(cid1)), "boom");
-        sinon.assert.callOrder(renderStub, callNamedFunctionStub);
-      });
-    });
-
-    // The render of an action's result raises, and the page may be one that the action leaves.
-    describe("whose result can't be rendered", () => {
-      const nextAction = Type.actionStruct({
-        name: Type.atom("the_next_action"),
-        params: Type.map(),
-        target: cid1,
-      });
-
-      let fetchPageStub;
-
-      beforeEach(() => {
-        setDataLayer();
-        ActionQueue.entries = [];
-        fetchPageStub = sinon.stub(Client, "fetchPage");
-        registered(cid1);
-      });
-
-      afterEach(() => {
-        ActionQueue.entries = [];
-        DataLayer.isRenderedForPreviousUser = false;
-      });
-
-      // Building the next page's path calls the page's module, so only the actions are stubbed.
-      const returning = (fields, isAsync) => {
-        let isParent = true;
-
-        callNamedFunctionStub.callsFake((module, fun, args, context) => {
-          if (fun.value !== "action") {
-            return callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            );
-          }
-
-          const result = Type.componentStruct(
-            isParent ? {state: Type.map(), ...fields} : {state: Type.map()},
-          );
-
-          const isPromise = isParent && isAsync;
-          isParent = false;
-
-          return isPromise ? Promise.resolve(result) : result;
-        });
-      };
-
-      const executedActionNames = () =>
-        callNamedFunctionStub
-          .getCalls()
-          .filter((call) => call.args[1].value === "action")
-          .map((call) => call.args[2].data[0].value);
-
-      // Answers the error that executing the action raised, or rejected with.
-      const execute = async () => {
-        try {
-          await Hologram.executeAction(actionFor(cid1));
-        } catch (error) {
-          return error;
-        }
-
-        return null;
-      };
-
-      for (const isAsync of [false, true]) {
-        describe(`${isAsync ? "an asynchronous" : "a synchronous"} action`, () => {
-          describe("while the page can't render for the new user", () => {
-            const boom = new Error("boom");
-
-            beforeEach(() => {
-              DataLayer.isRenderedForPreviousUser = true;
-
-              // The render before the action and the one of its result.
-              renderStub.onCall(0).throws(boom);
-              renderStub.onCall(1).throws(boom);
-            });
-
-            it("raises the error", async () => {
-              returning({}, isAsync);
-
-              assert.strictEqual(await execute(), boom);
-              assert.isTrue(DataLayer.isRenderedForPreviousUser);
-            });
-
-            it("sends the action's writes", async () => {
-              returning({}, isAsync);
-
-              assert.strictEqual(await execute(), boom);
-              sinon.assert.calledOnce(flushStub);
-            });
-
-            it("runs the next action", async () => {
-              returning({nextAction}, isAsync);
-
-              assert.strictEqual(await execute(), boom);
-              await waitForEventLoop();
-
-              assert.deepStrictEqual(executedActionNames(), [
-                "test_action",
-                "the_next_action",
-              ]);
-            });
-
-            it("goes to the next page", async () => {
-              returning({nextPage: module7}, isAsync);
-
-              assert.strictEqual(await execute(), boom);
-              sinon.assert.calledOnce(fetchPageStub);
-            });
-          });
-
-          // With the tab on the user it was on, or moved to one the page rendered for.
-          for (const hasMoved of [false, true]) {
-            it(`stops when the page ${hasMoved ? "rendered for the new user before the action" : "is the same user's"}`, async () => {
-              const boom = new Error("boom");
-
-              DataLayer.isRenderedForPreviousUser = hasMoved;
-
-              if (hasMoved) {
-                renderStub.onCall(0).callsFake(() => {
-                  DataLayer.isRenderedForPreviousUser = false;
-                });
-              }
-
-              renderStub.onCall(hasMoved ? 1 : 0).throws(boom);
-
-              returning({nextAction, nextPage: module7}, isAsync);
-
-              assert.strictEqual(await execute(), boom);
-              await waitForEventLoop();
-
-              assert.deepStrictEqual(executedActionNames(), ["test_action"]);
-              sinon.assert.notCalled(fetchPageStub);
-              sinon.assert.calledOnce(flushStub);
-            });
-          }
-        });
-      }
-    });
-
-    it("doesn't render before an action when the tab hasn't moved to another user", () => {
-      setDataLayer();
-
-      Hologram.executeAction(actionFor(registered(cid1)));
-
-      sinon.assert.calledOnce(renderStub);
-      sinon.assert.callOrder(callNamedFunctionStub, renderStub);
-    });
-
-    it("dispatches to a registered target", () => {
-      ComponentRegistry.putEntry(
-        cid1,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-        ]),
-      );
-
-      Hologram.executeAction(actionFor(cid1));
-
-      sinon.assert.calledOnce(callNamedFunctionStub);
-      sinon.assert.calledOnce(renderStub);
-
-      assert.deepStrictEqual(callNamedFunctionStub.firstCall.args[0], module7);
-
-      assert.deepStrictEqual(
-        callNamedFunctionStub.firstCall.args[1],
-        Type.atom("action"),
-      );
-    });
-
-    describe("the action's batch", () => {
-      beforeEach(() => {
-        setDataLayer();
-      });
-
-      afterEach(() => {
-        Hologram.dataLayer = null;
-      });
-
-      it("seals what the action wrote, taking the first sequence number", () => {
-        writing("t1");
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        assert.equal(Batches.pending.length, 1);
-        assert.equal(Batches.pending[0].seq, 1);
-        assert.equal(Batches.pending[0].target, cid1);
-      });
-
-      it("gives a second action a batch and a number of its own", () => {
-        writing("t1");
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        writing("t2");
-        Hologram.executeAction(actionFor(cid1));
-
-        assert.deepStrictEqual(
-          Batches.pending.map((batch) => batch.seq),
-          [1, 2],
-        );
-      });
-
-      it("leaves nothing pending for an action that wrote nothing", () => {
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        assert.deepStrictEqual(Batches.pending, []);
-        assert.isNull(Batches.current());
-      });
-
-      it("closes the batch before the render, so one frame shows both", () => {
-        writing("t1");
-
-        renderStub.callsFake(() => {
-          assert.equal(Batches.pending.length, 1);
-
-          return null;
-        });
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        sinon.assert.calledOnce(renderStub);
-      });
-
-      // What binds the ORDER is the call sequence: the screen must not wait on the network.
-      it("ships the batch after the render, not before it", () => {
-        writing("t1");
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        sinon.assert.callOrder(renderStub, flushStub);
-      });
-
-      it("sends the action's writes when the render of its result raises", () => {
-        writing("t1");
-        renderStub.throws(new Error("boom"));
-
-        assert.throw(
-          () => Hologram.executeAction(actionFor(registered(cid1))),
-          "boom",
-        );
-
-        assert.equal(Batches.pending.length, 1);
-        sinon.assert.calledOnce(flushStub);
-      });
-
-      it("sends the action's writes when something before the render raises", () => {
-        writing("t1");
-        registered(cid1);
-
-        sinon
-          .stub(ComponentRegistry, "putComponentStruct")
-          .throws(new Error("boom"));
-
-        assert.throw(() => Hologram.executeAction(actionFor(cid1)), "boom");
-
-        assert.equal(Batches.pending.length, 1);
-        sinon.assert.calledOnce(flushStub);
-        sinon.assert.notCalled(renderStub);
-      });
-
-      it("takes back what an action wrote before it raised", () => {
-        callNamedFunctionStub.callsFake(() => {
-          Batches.current().append({
-            entity_id: "t1",
-            entity_type: "MyApp.Task",
-            op: "delete",
-            stamp: 1,
-          });
-
-          throw new Error("boom");
-        });
-
-        assert.throw(
-          () => Hologram.executeAction(actionFor(registered(cid1))),
-          "boom",
-        );
-
-        assert.deepStrictEqual(Batches.pending, []);
-        assert.isNull(Batches.current());
-        assert.isFalse(Overlay.names("MyApp.Task", "t1"));
-      });
-
-      it("seals an async action's batch when its promise resolves", async () => {
-        callNamedFunctionStub.callsFake(() => {
-          Batches.current().append({
-            entity_id: "t1",
-            entity_type: "MyApp.Task",
-            op: "delete",
-            stamp: 1,
-          });
-
-          return Promise.resolve(Type.componentStruct({state: Type.map()}));
-        });
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        assert.deepStrictEqual(Batches.pending, []);
-
-        await waitForEventLoop();
-
-        assert.equal(Batches.pending.length, 1);
-      });
-
-      // The result is dropped with the page it belongs to, but the writes are not the page's.
-      it("seals an async action's batch when its page has been left before it resolves", async () => {
-        let settle;
-
-        callNamedFunctionStub.callsFake(() => {
-          Batches.current().append({
-            entity_id: "t1",
-            entity_type: "MyApp.Task",
-            op: "delete",
-            stamp: 1,
-          });
-
-          return new Promise((resolve) => (settle = resolve));
-        });
-
-        sinon.stub(console, "warn");
-
-        const promise = Hologram.executeAction(actionFor(registered(cid1)), 0);
-
-        Hologram.domEpoch = 1;
-        Hologram.registryEpoch = 1;
-
-        try {
-          settle(Type.componentStruct({state: Type.map()}));
-          await promise;
-
-          assert.equal(Batches.pending.length, 1);
-          assert.isNull(Batches.current());
-          sinon.assert.notCalled(renderStub);
-        } finally {
-          Hologram.domEpoch = 0;
-          Hologram.registryEpoch = 0;
-        }
-      });
-
-      it("sends an async action's writes when its page has been left before it resolves", async () => {
-        let settle;
-
-        callNamedFunctionStub.callsFake(() => {
-          Batches.current().append({
-            entity_id: "t1",
-            entity_type: "MyApp.Task",
-            op: "delete",
-            stamp: 1,
-          });
-
-          return new Promise((resolve) => (settle = resolve));
-        });
-
-        sinon.stub(console, "warn");
-
-        const promise = Hologram.executeAction(actionFor(registered(cid1)), 0);
-
-        Hologram.domEpoch = 1;
-        Hologram.registryEpoch = 1;
-
-        try {
-          settle(Type.componentStruct({state: Type.map()}));
-          await promise;
-
-          sinon.assert.calledOnce(flushStub);
-        } finally {
-          Hologram.domEpoch = 0;
-          Hologram.registryEpoch = 0;
-        }
-      });
-
-      it("takes back what an async action wrote before it rejected", async () => {
-        callNamedFunctionStub.callsFake(() => {
-          Batches.current().append({
-            entity_id: "t1",
-            entity_type: "MyApp.Task",
-            op: "delete",
-            stamp: 1,
-          });
-
-          return Promise.reject(new Error("boom"));
-        });
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(Batches.pending, []);
-        assert.isFalse(Overlay.names("MyApp.Task", "t1"));
-      });
-
-      // The compiler emits an async function for any action that awaits a task, and such an action
-      // gives way at every await of its code, not only at Task.await/1. The data layer has one slot
-      // for the batch of the action running, so what keeps each action's writes in its own batch
-      // is that no other action runs inside it until it stops at Task.await/1 (see ActionLock).
-      // The real Task.await/1 and a real compiled case are called here rather than imitated, since
-      // they are where an action gives way. Issue #1862 lists the cases.
-      describe("across the pauses of waiting code", () => {
-        // What the encoder emits around a case in waiting code: an await that settles within
-        // microtasks, during which other code may run.
-        const pause = () =>
-          Interpreter.asyncCase(
-            Type.atom("ok"),
-            [
-              {
-                match: Type.atom("ok"),
-                guards: [],
-                body: async (_context) => Type.atom("ok"),
-              },
-            ],
-            contextFixture(),
-          );
-
-        const write = (id) =>
-          Batches.current().append({
-            entity_id: id,
-            entity_type: "MyApp.Task",
-            op: "delete",
-            stamp: 1,
-          });
-
-        const awaitTask = (promise) =>
-          Elixir_Task["await/1"](ERTS.registerPromise(promise));
-
-        const pendingTask = () => {
-          let fail, settle;
-
-          const promise = new Promise((resolve, reject) => {
-            settle = resolve;
-            fail = reject;
-          });
-
-          return {fail, promise, settle};
-        };
-
-        const actionNamed = (name, target) =>
-          Type.actionStruct({
-            name: Type.atom(name),
-            params: Type.map(),
-            target: target,
-          });
-
-        const result = () => Type.componentStruct({state: Type.map()});
-
-        // Runs each action's body by the action's name.
-        const running = (bodies) =>
-          callNamedFunctionStub.callsFake((_module, _fun, args, _context) =>
-            bodies[args.data[0].value](),
-          );
-
-        const callsOf = (name) =>
-          callNamedFunctionStub
-            .getCalls()
-            .filter((call) => call.args[2].data[0].value === name).length;
-
-        const pending = () =>
-          Batches.pending.map((batch) => [
-            batch.target,
-            batch.writes.map((write) => write.entity_id),
-          ]);
-
-        beforeEach(() => {
-          ActionQueue.entries = [];
-          registered(cid1);
-          registered(cid2);
-        });
-
-        it("keeps another component's action out while one pauses at a case", async () => {
-          running({
-            a: async () => {
-              write("a1");
-              await pause();
-              write("a2");
-
-              return result();
-            },
-            b: () => {
-              write("b1");
-
-              return result();
-            },
-          });
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-
-          assert.equal(callsOf("b"), 0);
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1"]],
-          ]);
-        });
-
-        it("runs another component's action once the one ahead of it stops at Task.await/1", async () => {
-          const task = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(task.promise);
-              write("a2");
-
-              return result();
-            },
-            b: () => {
-              write("b1");
-
-              return result();
-            },
-          });
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-
-          await waitForEventLoop();
-
-          assert.equal(callsOf("b"), 1);
-
-          task.settle("done");
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid2, ["b1"]],
-            [cid1, ["a1", "a2"]],
-          ]);
-        });
-
-        // The walk that ran a synchronous action goes on by itself.
-        it("runs the queue no extra time for a synchronous action", () => {
-          running({b: () => result()});
-
-          const queueing = sinon.spy(globalThis, "queueMicrotask");
-
-          Hologram.enqueueAction(actionNamed("b", cid2));
-
-          sinon.assert.notCalled(queueing);
-          assert.isFalse(ActionLock.isHeld());
-        });
-
-        // Case 1.
-        it("keeps two actions awaiting one task on their own batches", async () => {
-          const task = pendingTask();
-
-          const awaiting = (first, second) => async () => {
-            write(first);
-            await awaitTask(task.promise);
-            write(second);
-
-            return result();
-          };
-
-          running({a: awaiting("a1", "a2"), b: awaiting("b1", "b2")});
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-
-          await waitForEventLoop();
-
-          task.settle("done");
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1", "b2"]],
-          ]);
-
-          assert.isNull(Batches.current());
-          assert.isFalse(ActionLock.isHeld());
-        });
-
-        it("keeps two actions that pause at a case on their own batches", async () => {
-          const pausing = (first, second) => async () => {
-            await pause();
-            write(first);
-            await pause();
-            write(second);
-
-            return result();
-          };
-
-          running({a: pausing("a1", "a2"), b: pausing("b1", "b2")});
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1", "b2"]],
-          ]);
-        });
-
-        // Case 2.
-        it("sends the writes of an action that returned and none of one that raised, when both pause at a case", async () => {
-          const boom = new Error("boom");
-          let wroteB1 = false;
-
-          running({
-            a: async () => {
-              await pause();
-              write("a1");
-              await pause();
-
-              return result();
-            },
-            b: async () => {
-              await pause();
-              write("b1");
-              wroteB1 = true;
-              await pause();
-
-              throw boom;
-            },
-          });
-
-          const raised = [];
-          const onRejection = (error) => raised.push(error);
-          process.on("unhandledRejection", onRejection);
-
-          try {
-            Hologram.enqueueAction(actionNamed("a", cid1));
-            Hologram.enqueueAction(actionNamed("b", cid2));
-
-            await waitForEventLoop();
-          } finally {
-            process.off("unhandledRejection", onRejection);
-          }
-
-          assert.isTrue(wroteB1);
-          assert.isNotEmpty(raised);
-          assert.isTrue(raised.every((error) => error === boom));
-          assert.deepStrictEqual(pending(), [[cid1, ["a1"]]]);
-          assert.isFalse(Overlay.names("MyApp.Task", "b1"));
-        });
-
-        // Case 3.
-        it("keeps the write of an action that resumes after another user signed in off that user's batch", async () => {
-          const prevActorKey = LocalDatabase.actorKey;
-          const prevActorKeyChanges = LocalDatabase.actorKeyChanges;
-          const prevIsActorKeySet = LocalDatabase.isActorKeySet;
-
-          const opening = sinon.spy(Batches, "open");
-          sinon.stub(console, "warn");
-
-          const taskA = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
-
-              return result();
-            },
-            b: async () => {
-              write("b1");
-              await pause();
-              write("b2");
-
-              return result();
-            },
-          });
-
-          try {
-            LocalDatabase.actorKey = "user_1";
-
-            Hologram.enqueueAction(actionNamed("a", cid1));
-            await waitForEventLoop();
-
-            LocalDatabase.actorKey = "user_2";
-
-            // User 2's action starts as A comes back.
-            taskA.settle("done");
-            Hologram.enqueueAction(actionNamed("b", cid2));
-            await waitForEventLoop();
-
-            assert.deepStrictEqual(
-              opening.returnValues.map((batch) => [
-                batch.actorKey,
-                batch.writes.map((write) => write.entity_id),
-              ]),
-              [
-                ["user_1", ["a1", "a2"]],
-                ["user_2", ["b1", "b2"]],
-              ],
-            );
-          } finally {
-            LocalDatabase.actorKey = prevActorKey;
-            LocalDatabase.actorKeyChanges = prevActorKeyChanges;
-            LocalDatabase.isActorKeySet = prevIsActorKeySet;
-          }
-        });
-
-        // Case 4: a callback that awaits a task, called by code that can't wait for it, which
-        // raises the can't-wait error.
-        describe("a callback given up on after it stopped at Task.await/1", () => {
-          let callbackWrote, task;
-
-          const callback = () =>
-            Type.anonymousFunction(
-              0,
-              [
-                {
-                  params: (_context) => [],
-                  guards: [],
-                  body: async (_context) => {
-                    await awaitTask(task.promise);
-
-                    callbackWrote = true;
-                    write("late");
-
-                    return Type.atom("ok");
-                  },
-                },
-              ],
-              contextFixture(),
-            );
-
-          beforeEach(() => {
-            callbackWrote = false;
-            task = pendingTask();
-          });
-
-          it("leaves the action that raised with nothing sent, and never resumes", async () => {
-            running({
-              a: () => {
-                write("a1");
-                Interpreter.callAnonymousFunctionSync(callback(), []);
-
-                return result();
-              },
-            });
-
-            assert.throw(
-              () => Hologram.enqueueAction(actionNamed("a", cid1)),
-              "awaits a task with Task.await/1",
-            );
-
-            task.settle("done");
-            await waitForEventLoop();
-
-            assert.deepStrictEqual(Batches.pending, []);
-            assert.isNull(Batches.current());
-            assert.isFalse(ActionLock.isHeld());
-            assert.isFalse(callbackWrote);
-          });
-
-          it("leaves the action that rescued the error running on its own batch, and never resumes", async () => {
-            running({
-              a: () => {
-                write("a1");
-
-                try {
-                  Interpreter.callAnonymousFunctionSync(callback(), []);
-                } catch {
-                  write("a2");
-                }
-
-                return result();
-              },
-              b: () => {
-                write("b1");
-
-                return result();
-              },
-            });
-
-            Hologram.enqueueAction(actionNamed("a", cid1));
-            Hologram.enqueueAction(actionNamed("b", cid2));
-
-            task.settle("done");
-            await waitForEventLoop();
-
-            assert.deepStrictEqual(pending(), [
-              [cid1, ["a1", "a2"]],
-              [cid2, ["b1"]],
-            ]);
-
-            assert.equal(callsOf("b"), 1);
-            assert.isNull(Batches.current());
-            assert.isFalse(ActionLock.isHeld());
-            assert.isFalse(callbackWrote);
-          });
-        });
-
-        // A script that dispatches an action and then, in the same run, calls code that raises
-        // the can't-wait error. Giving up the action's stop too would leave it holding the lock
-        // for good, and no action would run again.
-        it("resumes an action that stopped before a callback was given up on in the same run", async () => {
-          const taskA = pendingTask();
-          const callbackTask = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
-
-              return result();
-            },
-            b: () => {
-              write("b1");
-
-              return result();
-            },
-          });
-
-          const waiting = Type.anonymousFunction(
-            0,
-            [
-              {
-                params: (_context) => [],
-                guards: [],
-                body: async (_context) => awaitTask(callbackTask.promise),
-              },
-            ],
-            contextFixture(),
-          );
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-
-          assert.throw(
-            () => Interpreter.callAnonymousFunctionSync(waiting, []),
-            "awaits a task with Task.await/1",
-          );
-
-          await waitForEventLoop();
-
-          taskA.settle("done");
-          callbackTask.settle("done");
-          await waitForEventLoop();
-
-          Hologram.enqueueAction(actionNamed("b", cid2));
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1"]],
-          ]);
-
-          assert.isFalse(ActionLock.isHeld());
-        });
-
-        // The other action ends while this one's task is settled but the lock isn't back yet.
-        it("resumes an action whose task settled while another one paused at a case, once that one ends", async () => {
-          const taskA = pendingTask();
-          const taskB = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
-
-              return result();
-            },
-            b: async () => {
-              await awaitTask(taskB.promise);
-              write("b1");
-              await pause();
-              await pause();
-              write("b2");
-
-              return result();
-            },
-          });
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-          await waitForEventLoop();
-
-          taskB.settle("done");
-          taskA.settle("done");
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid2, ["b1", "b2"]],
-            [cid1, ["a1", "a2"]],
-          ]);
-        });
-
-        // The result is dropped with the page, but the action's own batch is sealed, not the one of
-        // the action that stopped at Task.await/1 meanwhile.
-        it("seals the batch of an action whose page has been left, while another one is away", async () => {
-          const taskA = pendingTask();
-          const taskB = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-              await awaitTask(taskA.promise);
-              write("a2");
-
-              return result();
-            },
-            b: async () => {
-              write("b1");
-              await awaitTask(taskB.promise);
-              write("b2");
-
-              return result();
-            },
-          });
-
-          sinon.stub(console, "warn");
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-          await waitForEventLoop();
-
-          Hologram.domEpoch = 1;
-          Hologram.registryEpoch = 1;
-
-          try {
-            taskA.settle("done");
-            await waitForEventLoop();
-
-            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
-            assert.isNull(Batches.current());
-
-            taskB.settle("done");
-            await waitForEventLoop();
-
-            assert.deepStrictEqual(pending(), [
-              [cid1, ["a1", "a2"]],
-              [cid2, ["b1", "b2"]],
-            ]);
-
-            sinon.assert.notCalled(renderStub);
-          } finally {
-            Hologram.domEpoch = 0;
-            Hologram.registryEpoch = 0;
-          }
-        });
-
-        // So that what the action writes while it handles the error goes into its own batch.
-        it("resumes an action whose task failed on its own batch", async () => {
-          const taskA = pendingTask();
-          const taskB = pendingTask();
-
-          running({
-            a: async () => {
-              write("a1");
-
-              try {
-                await awaitTask(taskA.promise);
-              } catch {
-                write("a2");
-              }
-
-              return result();
-            },
-            b: async () => {
-              write("b1");
-              await awaitTask(taskB.promise);
-              write("b2");
-
-              return result();
-            },
-          });
-
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
-          await waitForEventLoop();
-
-          taskA.fail(new Error("boom"));
-          await waitForEventLoop();
-
-          taskB.settle("done");
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(pending(), [
-            [cid1, ["a1", "a2"]],
-            [cid2, ["b1", "b2"]],
-          ]);
-        });
-      });
-
-      // An app without a data model has no batch to open: the action runs and writes nothing down.
-      it("opens no batch without a data layer", () => {
-        const opening = sinon.spy(Batches, "open");
-        Hologram.dataLayer = null;
-
-        Hologram.executeAction(actionFor(registered(cid1)));
-
-        sinon.assert.calledOnce(callNamedFunctionStub);
-        sinon.assert.notCalled(opening);
-        assert.deepStrictEqual(Batches.pending, []);
-      });
-    });
-
-    it("returns nothing for a synchronous action", () => {
-      ComponentRegistry.putEntry(
-        cid1,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-        ]),
-      );
-
-      assert.isUndefined(Hologram.executeAction(actionFor(cid1)));
-    });
-
-    // What the promise settles on is the commit, not the action's own return: a caller waiting on
-    // it reads the state the action wrote.
-    it("returns a promise that settles once an asynchronous action's result is processed", async () => {
-      ComponentRegistry.putEntry(
-        cid1,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-        ]),
-      );
-
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
-        Promise.resolve(
-          Type.componentStruct({nextAction: Type.nil(), state: Type.map()}),
-        ),
-      );
-
-      const result = Hologram.executeAction(actionFor(cid1));
-
-      assert.instanceOf(result, Promise);
-      sinon.assert.notCalled(renderStub);
-
-      await result;
-
-      sinon.assert.calledOnce(renderStub);
-    });
-
-    // The next command, the next action and the next page all come after the check, so an action
-    // that fails it sends, queues and navigates nothing.
-    it("raises for state a synchronous action put without declaring it", () => {
-      const struct = Type.componentStruct({nextAction: Type.nil()});
-
-      ComponentRegistry.putEntry(
-        cid1,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), struct],
-        ]),
-      );
-
-      ActionQueue.entries = [];
-
-      const sendCommandStub = sinon
-        .stub(Client, "sendCommand")
-        .callsFake(() => null);
-
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
-        Type.componentStruct({
-          nextAction: Type.actionStruct({
-            name: Type.atom("the_next_action"),
-            params: Type.map(),
-            target: cid1,
-          }),
-          nextCommand: Type.commandStruct({
-            name: Type.atom("the_next_command"),
-            params: Type.map(),
-            target: cid1,
-          }),
-          nextPage: module7,
-          state: Type.map([[Type.atom("undeclared"), Type.integer(1)]]),
-        }),
-      );
-
-      assertBoxedError(
-        () => Hologram.executeAction(actionFor(cid1)),
-        "Hologram.StateError",
-        'state "undeclared" isn\'t declared in "Hologram.Test.Fixtures.Module7", but action :test_action put it - declare it with state/2 or state/3',
-      );
-
-      assert.deepStrictEqual(
-        ComponentRegistry.getComponentStruct(cid1),
-        struct,
-      );
-
-      assert.deepStrictEqual(ActionQueue.entries, []);
-      sinon.assert.notCalled(sendCommandStub);
-      sinon.assert.notCalled(renderStub);
-    });
-
-    it("waits for the store before leaving for a next page the server answers with no page", async () => {
-      const fetchPageStub = sinon.stub(Client, "fetchPage");
-      const navigating = sinon.stub(BrowserLocation, "assign");
-      let record;
-
-      ComponentRegistry.putEntry(
-        cid1,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-        ]),
-      );
-
-      // Only the action is stubbed: building the next page's path calls the page's module.
-      callNamedFunctionStub.callsFake((module, fun, args, context) =>
-        fun.value === "action"
-          ? Type.componentStruct({nextPage: module7})
-          : callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            ),
-      );
-
-      try {
-        Hologram.executeAction(actionFor(cid1));
-
-        const [_toParam, _onSuccess, onNotPage] = fetchPageStub.firstCall.args;
-
-        Hologram.dataLayer = {
-          saved: () =>
-            new Promise((resolve) => {
-              record = resolve;
-            }),
-          stopped: () => false,
-        };
-
-        onNotPage();
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(navigating);
-
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnce(navigating);
-      } finally {
-        Hologram.dataLayer = null;
-        navigating.restore();
-        fetchPageStub.restore();
-      }
-    });
-
-    it("stores the result with no next action, next command or next page", () => {
-      const fetchPageStub = sinon.stub(Client, "fetchPage");
-
-      sinon.stub(Client, "sendCommand");
-      sinon.stub(Hologram, "scheduleAction");
-
-      registered(cid1);
-
-      const result = Type.componentStruct({
-        nextAction: Type.actionStruct({
-          name: Type.atom("the_next_action"),
-          params: Type.map(),
-          target: cid1,
-          delay: Type.integer(5),
-        }),
-        nextCommand: Type.commandStruct({
-          name: Type.atom("the_next_command"),
-          params: Type.map(),
-          target: cid1,
-        }),
-        nextPage: module7,
-      });
-
-      // Only the action is stubbed: building the next page's path calls the page's module.
-      callNamedFunctionStub.callsFake((module, fun, args, context) =>
-        fun.value === "action"
-          ? result
-          : callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            ),
-      );
-
-      Hologram.executeAction(actionFor(cid1));
-
-      assert.deepStrictEqual(
-        ComponentRegistry.getComponentStruct(cid1),
-        Type.componentStruct(),
-      );
-
-      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
-    });
-
-    it("navigates once when another action runs after the one that put the next page", () => {
-      const fetchPageStub = sinon.stub(Client, "fetchPage");
-
-      registered(cid1);
-
-      let isNextPagePut = false;
-
-      // The first action puts the next page, the second returns the struct it was given. Building
-      // the next page's path calls the page's module, so it isn't stubbed.
-      callNamedFunctionStub.callsFake((module, fun, args, context) => {
-        if (fun.value !== "action") {
-          return callNamedFunctionStub.wrappedMethod.call(
-            Interpreter,
-            module,
-            fun,
-            args,
-            context,
-          );
-        }
-
-        if (isNextPagePut) {
-          return args.data[2];
-        }
-
-        isNextPagePut = true;
-
-        return Type.componentStruct({nextPage: module7});
-      });
-
-      Hologram.executeAction(actionFor(cid1));
-      Hologram.executeAction(actionFor(cid1));
-
-      sinon.assert.calledOnceWithMatch(fetchPageStub, module7);
-    });
-
-    it("raises for state an asynchronous action put without declaring it", async () => {
-      const struct = Type.componentStruct({nextAction: Type.nil()});
-
-      ComponentRegistry.putEntry(
-        cid1,
-        Type.map([
-          [Type.atom("module"), module7],
-          [Type.atom("struct"), struct],
-        ]),
-      );
-
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
-        Promise.resolve(
-          Type.componentStruct({
-            state: Type.map([[Type.atom("undeclared"), Type.integer(1)]]),
-          }),
-        ),
-      );
-
-      await assertBoxedErrorAsync(
-        () => Hologram.executeAction(actionFor(cid1)),
-        "Hologram.StateError",
-        'state "undeclared" isn\'t declared in "Hologram.Test.Fixtures.Module7", but action :test_action put it - declare it with state/2 or state/3',
-      );
-
-      assert.deepStrictEqual(
-        ComponentRegistry.getComponentStruct(cid1),
-        struct,
-      );
-      sinon.assert.notCalled(renderStub);
-    });
-
-    // A next action is a continuation of the one that produced it, so it belongs to the same page
-    // - which is not necessarily the page current by the time it is scheduled, since the parent
-    // may have been asynchronous. One with no delay runs before the browser paints, so that two
-    // components a chain changes are never painted disagreeing: the browser paints between tasks,
-    // so these tests check that it runs with the fake clock never ticked.
-    describe("next action", () => {
-      let clock, scheduleActionStub;
-
-      const delayedNextActionStruct = Type.actionStruct({
-        name: Type.atom("the_delayed_next_action"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(5),
-      });
-
-      const nextActionStruct = Type.actionStruct({
-        name: Type.atom("the_next_action"),
-        params: Type.map(),
-        target: cid1,
-      });
-
-      const resultWith = (nextAction) =>
-        Type.componentStruct({nextAction: nextAction, state: Type.map()});
-
-      const executedActionNames = () =>
-        callNamedFunctionStub.getCalls().map((call) => call.args[2].data[0]);
-
-      beforeEach(() => {
-        // The fake clock would hold a microtask until it ticks, and a zero-delay next action runs
-        // on one when its parent is asynchronous.
-        clock = sinon.useFakeTimers({
-          shouldClearNativeTimers: true,
-          toNotFake: ["queueMicrotask"],
-        });
-
-        ActionQueue.entries = [];
-
-        ComponentRegistry.putEntry(
-          cid1,
-          Type.map([
-            [Type.atom("module"), module7],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({nextAction: Type.nil()}),
-            ],
-          ]),
-        );
-
-        // Only the parent puts a next action, so a next action that runs ends the chain.
-        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
-          resultWith(Type.nil()),
-        );
-
-        scheduleActionStub = sinon
-          .stub(Hologram, "scheduleAction")
-          .callsFake((_action, _epoch) => null);
-      });
-
-      afterEach(async () => {
-        // Lets a walk the microtask started finish before the next test.
-        await Promise.resolve();
-
-        ActionQueue.entries = [];
-        clock.restore();
-      });
-
-      // Reading the epoch afresh at this point would stamp the next action with whatever page the
-      // client has reached by the time its timer fires, which is how a delayed continuation would
-      // land on a page that never produced it.
-      it("a delayed next action does not take the epoch current when it is scheduled", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(delayedNextActionStruct));
-
-        Hologram.domEpoch = 3;
-        Hologram.registryEpoch = 3;
-
-        try {
-          Hologram.executeAction(actionFor(cid1), 1);
-
-          sinon.assert.calledOnceWithExactly(
-            scheduleActionStub,
-            delayedNextActionStruct,
-            1,
-            0,
-          );
-        } finally {
-          Hologram.domEpoch = 0;
-          Hologram.registryEpoch = 0;
-        }
-      });
-
-      // A delay is a request to wait, so the browser may paint before the action runs.
-      it("a delayed next action goes on a timer with its parent's epoch", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(delayedNextActionStruct));
-
-        Hologram.executeAction(actionFor(cid1), 7);
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          delayedNextActionStruct,
-          7,
-          0,
-        );
-
-        assert.deepStrictEqual(ActionQueue.entries, []);
-      });
-
-      // A parent that was awaiting while someone logged in or out doesn't hand its next action to
-      // the new user: the next action carries the parent's count, and the queue drops it.
-      it("a delayed next action inherits its parent's count of changes of the logged-in user", async () => {
-        let actorKeyChanges = 0;
-        Hologram.dataLayer = dataLayerCounting(() => actorKeyChanges);
-
-        let settle;
-
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(new Promise((resolve) => (settle = resolve)));
-
-        const result = Hologram.executeAction(actionFor(cid1), 7);
-
-        actorKeyChanges = 1;
-        settle(resultWith(delayedNextActionStruct));
-        await result;
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          delayedNextActionStruct,
-          7,
-          0,
-        );
-      });
-
-      it("drops a zero-delay next action of a parent that was awaiting while the logged-in user changed", async () => {
-        const warnStub = sinon.stub(console, "warn");
-
-        let actorKeyChanges = 0;
-        Hologram.dataLayer = dataLayerCounting(() => actorKeyChanges);
-
-        let settle;
-
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(new Promise((resolve) => (settle = resolve)));
-
-        const result = Hologram.executeAction(actionFor(cid1), 0);
-
-        actorKeyChanges = 1;
-        settle(resultWith(nextActionStruct));
-        await result;
-
-        assert.deepStrictEqual(executedActionNames(), [
-          Type.atom("test_action"),
-        ]);
-
-        assert.deepStrictEqual(ActionQueue.entries, []);
-
-        sinon.assert.calledOnceWithExactly(
-          warnStub,
-          "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
-          ":the_next_action",
-        );
-      });
-
-      it("a zero-delay next action inherits its parent's epoch", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
-
-        Hologram.executeAction(actionFor(cid1), 7);
-
-        assert.deepStrictEqual(ActionQueue.entries, [
-          {
-            action: nextActionStruct,
-            epoch: 7,
-            actorKeyChanges: 0,
-            isPushed: false,
-          },
-        ]);
-      });
-
-      // The parent's promise resolves when no walk is running, so the next action needs a walk of
-      // its own, started before the browser can paint.
-      it("a zero-delay next action of an asynchronous parent runs before any timer", async () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(Promise.resolve(resultWith(nextActionStruct)));
-
-        await Hologram.executeAction(actionFor(cid1));
-
-        assert.deepStrictEqual(executedActionNames(), [
-          Type.atom("test_action"),
-          Type.atom("the_next_action"),
-        ]);
-
-        sinon.assert.calledTwice(renderStub);
-        sinon.assert.notCalled(scheduleActionStub);
-      });
-
-      // Run through the queue, the parent holds its component until its promise settles, and the
-      // next action targets that same component, so the walk the parent's result starts passes
-      // it over. The walk resumed once the parent settles takes it, still before any timer.
-      it("a zero-delay next action of an asynchronous parent the queue awaits runs on the parent's own component before any timer", async () => {
-        let nextActionRan;
-
-        const nextActionRun = new Promise((resolve) => {
-          nextActionRan = resolve;
-        });
-
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(Promise.resolve(resultWith(nextActionStruct)));
-
-        callNamedFunctionStub.onSecondCall().callsFake(() => {
-          nextActionRan();
-          return resultWith(Type.nil());
-        });
-
-        Hologram.enqueueAction(actionFor(cid1), 0);
-        await nextActionRun;
-
-        assert.deepStrictEqual(executedActionNames(), [
-          Type.atom("test_action"),
-          Type.atom("the_next_action"),
-        ]);
-
-        sinon.assert.notCalled(scheduleActionStub);
-      });
-
-      it("a zero-delay next action runs before any timer", async () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
-
-        Hologram.executeAction(actionFor(cid1));
-        await Promise.resolve();
-
-        assert.deepStrictEqual(executedActionNames(), [
-          Type.atom("test_action"),
-          Type.atom("the_next_action"),
-        ]);
-
-        sinon.assert.notCalled(scheduleActionStub);
-      });
-
-      // The ordinary case, a parent dispatched from the DOM: its own walk takes the next action
-      // once the parent is done, on the dispatch's stack.
-      it("a zero-delay next action runs on the walk that ran its parent", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
-
-        Hologram.enqueueAction(actionFor(cid1), 0);
-
-        assert.deepStrictEqual(executedActionNames(), [
-          Type.atom("test_action"),
-          Type.atom("the_next_action"),
-        ]);
-
-        sinon.assert.calledTwice(renderStub);
-      });
-
-      // The parent's render is what shows its result, a spinner say, while the next action awaits:
-      // the next action renders nothing until its promise resolves.
-      it("an asynchronous zero-delay next action leaves its parent's render on screen while it awaits", async () => {
-        let settle;
-
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
-
-        callNamedFunctionStub.onSecondCall().returns(
-          new Promise((resolve) => {
-            settle = resolve;
-          }),
-        );
-
-        Hologram.executeAction(actionFor(cid1));
-        await Promise.resolve();
-
-        sinon.assert.calledTwice(callNamedFunctionStub);
-        sinon.assert.calledOnce(renderStub);
-
-        settle(resultWith(Type.nil()));
-        await clock.tickAsync(0);
-
-        sinon.assert.calledTwice(renderStub);
-      });
-    });
-
-    // A next command belongs to the page its action belonged to, like a next action, so its reply
-    // is stamped with the parent's epoch and dropped if that page has been left when it lands.
-    describe("next command", () => {
-      let sendCommandStub;
-
-      const commandFor = (target) =>
-        Type.commandStruct({
-          name: Type.atom("the_next_command"),
-          params: Type.map(),
-          target: target,
-        });
-
-      const resultWith = (nextCommand) =>
-        Type.componentStruct({nextCommand: nextCommand, state: Type.map()});
-
-      beforeEach(() => {
-        ComponentRegistry.putEntry(
-          cid1,
-          Type.map([
-            [Type.atom("module"), module7],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({nextCommand: Type.nil()}),
-            ],
-          ]),
-        );
-
-        sendCommandStub = sinon
-          .stub(Client, "sendCommand")
-          .callsFake((_command, _epoch) => null);
-      });
-
-      it("sends a next command with its parent's epoch", () => {
-        callNamedFunctionStub.returns(resultWith(commandFor(cid1)));
-
-        Hologram.executeAction(actionFor(cid1), 7);
-
-        sinon.assert.calledOnceWithExactly(
-          sendCommandStub,
-          commandFor(cid1),
-          7,
-        );
-      });
-
-      // The server would run it as the new user, with what the action had for the previous one.
-      it("drops the next command of an action that was awaiting while the logged-in user changed", async () => {
-        const warnStub = sinon.stub(console, "warn");
-
-        let actorKeyChanges = 0;
-        Hologram.dataLayer = dataLayerCounting(() => actorKeyChanges);
-
-        let settle;
-
-        callNamedFunctionStub.returns(
-          new Promise((resolve) => (settle = resolve)),
-        );
-
-        const result = Hologram.executeAction(actionFor(cid1), 7);
-
-        actorKeyChanges = 1;
-        settle(resultWith(commandFor(cid1)));
-        await result;
-
-        sinon.assert.notCalled(sendCommandStub);
-
-        sinon.assert.calledOnceWithExactly(
-          warnStub,
-          "Hologram: dropped a command an action sent after the logged-in user changed:",
-          ":the_next_command",
-        );
-      });
-
-      it("sends a next command with no target to its parent's target", () => {
-        callNamedFunctionStub.returns(resultWith(commandFor(Type.nil())));
-
-        Hologram.executeAction(actionFor(cid1), 7);
-
-        sinon.assert.calledOnceWithExactly(
-          sendCommandStub,
-          commandFor(cid1),
-          7,
-        );
-      });
-    });
-
-    // The await of an asynchronous action can span a navigation. Its result belongs to the page it
-    // ran on, so once that page has been left the whole result is dropped: the struct, the next
-    // command, the next action, the render and the next page. Each drop test runs the action on
-    // page 0, moves the client on while the action awaits, and settles it then. The last three tests
-    // are their controls: a result whose page has not been left is processed.
-    describe("result after a navigation", () => {
-      let enqueueSpy,
-        fetchPageStub,
-        originalStruct,
-        sendCommandStub,
-        settle,
-        warnStub;
-
-      const writtenState = Type.map([
-        [Type.atom("written"), Type.boolean(true)],
-      ]);
-
-      const fullResult = Type.componentStruct({
-        nextAction: Type.actionStruct({
-          name: Type.atom("the_next_action"),
-          params: Type.map(),
-          target: cid1,
-        }),
-        nextCommand: Type.commandStruct({
-          name: Type.atom("the_next_command"),
-          params: Type.map(),
-          target: cid1,
-        }),
-        nextPage: module7,
-        state: writtenState,
-      });
-
-      // Runs the action on page 0, moves the client on while it awaits, and settles it. Both sides
-      // move by default, a navigation that has mounted; moving one side alone is a navigation still
-      // in flight. Awaiting the promise is part of every check: the queue's finally waits on it to
-      // release the component and go on, so a dropped result must still settle it.
-      const settleAfterNavigation = async ({
-        domEpoch = 1,
-        registryEpoch = 1,
-      } = {}) => {
-        const promise = Hologram.executeAction(actionFor(cid1), 0);
-
-        Hologram.domEpoch = domEpoch;
-        Hologram.registryEpoch = registryEpoch;
-
-        settle(fullResult);
-        await promise;
-      };
-
-      // Runs the action on page 3 and settles it with the client still there.
-      const settleOnScreen = async () => {
-        Hologram.domEpoch = 3;
-        Hologram.registryEpoch = 3;
-
-        const promise = Hologram.executeAction(actionFor(cid1), 3);
-
-        settle(Type.componentStruct({state: writtenState}));
-        await promise;
-      };
-
-      beforeEach(() => {
-        ActionQueue.entries = [];
-
-        originalStruct = Type.componentStruct({nextAction: Type.nil()});
-
-        ComponentRegistry.putEntry(
-          cid1,
-          Type.map([
-            [Type.atom("module"), module7],
-            [Type.atom("struct"), originalStruct],
-          ]),
-        );
-
-        // Only the action awaits. Everything else goes through, the router helper a next page's
-        // path is built with among them.
-        callNamedFunctionStub.callsFake((module, fun, args, context) =>
-          fun.value === "action"
-            ? new Promise((resolve) => {
-                settle = resolve;
-              })
-            : callNamedFunctionStub.wrappedMethod(module, fun, args, context),
-        );
-
-        enqueueSpy = sinon.spy(ActionQueue, "enqueue");
-        fetchPageStub = sinon.stub(Client, "fetchPage");
-        sendCommandStub = sinon.stub(Client, "sendCommand");
-        warnStub = sinon.stub(console, "warn");
-      });
-
-      afterEach(() => {
-        ActionQueue.entries = [];
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
-      });
-
-      it("writes no struct from a dropped result", async () => {
-        await settleAfterNavigation();
-
-        assert.strictEqual(
-          ComponentRegistry.getComponentStruct(cid1),
-          originalStruct,
-        );
-      });
-
-      it("renders nothing from a dropped result", async () => {
-        await settleAfterNavigation();
-
-        sinon.assert.notCalled(renderStub);
-      });
-
-      it("warns when it drops a result", async () => {
-        await settleAfterNavigation();
-
-        sinon.assert.calledOnceWithExactly(
-          warnStub,
-          "Hologram: dropped the result of an action whose page has been left:",
-          ":test_action",
-        );
-      });
-
-      it("sends no next command from a dropped result", async () => {
-        await settleAfterNavigation();
-
-        sinon.assert.notCalled(sendCommandStub);
-      });
-
-      // Not put at all, rather than put with the parent's stamp and then dropped by the queue.
-      it("puts no next action from a dropped result", async () => {
-        await settleAfterNavigation();
-
-        sinon.assert.notCalled(enqueueSpy);
-      });
-
-      it("navigates to no next page from a dropped result", async () => {
-        await settleAfterNavigation();
-
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      // The two in-flight cases check the struct alone. It stands for the whole drop, which is one
-      // early return in executeAction: the tests above cover what that return skips.
-      //
-      // The issue's own shape: the destination's markup is on screen and its bundle is still
-      // loading when the await resolves, so only the displayed side has moved on.
-      it("drops the result while a navigation away from its page is still in flight", async () => {
-        await settleAfterNavigation({registryEpoch: 0});
-
-        assert.strictEqual(
-          ComponentRegistry.getComponentStruct(cid1),
-          originalStruct,
-        );
-      });
-
-      // The mirror of the case above: a history restore moves the registry's side on while the
-      // left page's markup is still on screen.
-      it("drops the result while a history restore away from its page is still in flight", async () => {
-        await settleAfterNavigation({domEpoch: 0});
-
-        assert.strictEqual(
-          ComponentRegistry.getComponentStruct(cid1),
-          originalStruct,
-        );
-      });
-
-      // The controls: equality means the page has not been left, so the result is processed.
-      it("writes the result of an asynchronous action whose page is still on screen", async () => {
-        await settleOnScreen();
-
-        assert.deepStrictEqual(
-          ComponentRegistry.getComponentStruct(cid1),
-          Type.componentStruct({state: writtenState}),
-        );
-      });
-
-      it("renders the result of an asynchronous action whose page is still on screen", async () => {
-        await settleOnScreen();
-
-        sinon.assert.calledOnce(renderStub);
-      });
-
-      it("doesn't warn about the result of an asynchronous action whose page is still on screen", async () => {
-        await settleOnScreen();
-
-        sinon.assert.notCalled(warnStub);
-      });
-    });
-  });
-
-  describe("executeLoadPrefetchedPageAction()", () => {
-    let clientFetchPageStub,
-      eventTargetNode,
-      loadNewPageStub,
-      notPageCallbacks,
-      successCallbacks;
-
-    const payload = {type: "page"};
-
-    const loadPrefetchedPageAction = Type.actionStruct({
-      name: Type.atom("__load_prefetched_page__"),
-      params: Type.map([[Type.atom("to"), module7]]),
-      target: cid1,
-    });
-
-    const pagePath = "/hologram-test-fixtures-module7";
-
-    beforeEach(() => {
-      notPageCallbacks = [];
-      successCallbacks = [];
-
-      clientFetchPageStub = sinon
-        .stub(Client, "fetchPage")
-        .callsFake((_toParam, successCallback, notPageCallback) => {
-          successCallbacks.push(successCallback);
-          notPageCallbacks.push(notPageCallback);
-        });
-
-      loadNewPageStub = sinon
-        .stub(Hologram, "loadNewPage")
-        .callsFake((_pagePath, _payload) => null);
-
-      eventTargetNode = {id: "dummy_event_target_node"};
-    });
-
-    afterEach(() => {
-      Client.fetchPage.restore();
-      Hologram.loadNewPage.restore();
-    });
-
-    it("adds a Hologram ID to an event target DOM node that doesn't have one", () => {
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.match(eventTargetNode.__hologramId__, UUID_REGEX);
-    });
-
-    // The page is loaded afresh, so asking the server for it first would render it twice.
-    it("hands the page to the browser without fetching it in a tab the server stopped serving", async () => {
-      const navigating = sinon.stub(BrowserLocation, "assign");
-
-      Hologram.dataLayer = {saved: async () => null, stopped: () => true};
-
-      try {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(clientFetchPageStub);
-        sinon.assert.calledOnceWithExactly(navigating, pagePath);
-      } finally {
-        navigating.restore();
-        Hologram.dataLayer = null;
-      }
-    });
-
-    it("doesn't add a Hologram ID to an event target DOM node that already has one", () => {
-      eventTargetNode.__hologramId__ = "dummy_hologram_id";
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.equal(eventTargetNode.__hologramId__, "dummy_hologram_id");
-    });
-
-    it("confirms navigate if page HTML hasn't been fetched yet", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: null,
-            isNavigateConfirmed: false,
-            pagePath: pagePath,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      // The click begins a navigation of its own, which takes over from any page on its way.
-      const navigationCount = Hologram.navigationCount;
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.equal(Hologram.navigationCount, navigationCount + 1);
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        payload: null,
-        isNavigateConfirmed: true,
-        navigation: navigationCount + 1,
-        pagePath: pagePath,
-        timestamp: mapValue.timestamp,
-      });
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("loads page if page HTML has been already fetched", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: payload,
-            isNavigateConfirmed: false,
-            pagePath: pagePath,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
-    });
-
-    // Kept rather than dropped, the entry lets the click hand the target straight to the browser
-    // instead of fetching it again.
-    it("hands the target to the browser when the prefetch found no page", async () => {
-      const assignStub = sinon.stub(BrowserLocation, "assign");
-
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: false,
-            pagePath: pagePath,
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      const navigationCount = Hologram.navigationCount;
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      // The browser takes over from any page still on its way.
-      assert.equal(Hologram.navigationCount, navigationCount + 1);
-
-      await waitForEventLoop();
-
-      sinon.assert.calledOnceWithExactly(assignStub, pagePath);
-      sinon.assert.notCalled(loadNewPageStub);
-
-      assignStub.restore();
-    });
-
-    it("waits for the store before handing over a target the prefetch found no page for", async () => {
-      const navigating = sinon.stub(BrowserLocation, "assign");
-      let record;
-
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_hologram_id:/hologram-test-fixtures-module7",
-          {
-            isNavigateConfirmed: false,
-            isPage: false,
-            pagePath: pagePath,
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.dataLayer = {
-        saved: () =>
-          new Promise((resolve) => {
-            record = resolve;
-          }),
-        stopped: () => false,
-      };
-
-      try {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(navigating);
-
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(navigating, pagePath);
-      } finally {
-        navigating.restore();
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // A click that no pointer press came before: Enter on a focused link, a screen reader,
-    // element.click().
-    describe("nothing prefetched", () => {
-      let assignStub;
-
-      beforeEach(() => {
-        Hologram.prefetchedPages = new Map();
-        assignStub = sinon.stub(BrowserLocation, "assign");
-      });
-
-      afterEach(() => BrowserLocation.assign.restore());
-
-      it("fetches the page and confirms navigate", () => {
-        const navigationCount = Hologram.navigationCount;
-
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        const mapKey = `${eventTargetNode.__hologramId__}:${pagePath}`;
-
-        assert.equal(Hologram.navigationCount, navigationCount + 1);
-
-        // Can't use assert.deepStrictEqual for Maps
-        assert.instanceOf(Hologram.prefetchedPages, Map);
-        assert.equal(Hologram.prefetchedPages.size, 1);
-        assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-        const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-        assert.deepStrictEqual(mapValue, {
-          isNavigateConfirmed: true,
-          isPage: true,
-          navigation: navigationCount + 1,
-          pagePath: pagePath,
-          payload: null,
-          timestamp: mapValue.timestamp,
-        });
-
-        sinon.assert.calledOnceWithExactly(
-          clientFetchPageStub,
-          module7,
-          sinon.match.func,
-          sinon.match.func,
-        );
-
-        sinon.assert.notCalled(loadNewPageStub);
-      });
-
-      it("loads the page once the fetch succeeds", () => {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        successCallbacks[0](payload);
-
-        assert.equal(Hologram.prefetchedPages.size, 0);
-
-        sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
-      });
-
-      it("hands the target to the browser once the fetch finds no page", async () => {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        notPageCallbacks[0]();
-
-        assert.equal(Hologram.prefetchedPages.size, 0);
-
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
-        sinon.assert.notCalled(loadNewPageStub);
-      });
-    });
-
-    // A press long before the click, e.g. one dragged off the link, left a page that may be stale.
-    it("fetches the page afresh and confirms navigate if the prefetch has timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: true,
-            pagePath: pagePath,
-            payload: payload,
-            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
-          },
-        ],
-      ]);
-
-      const navigationCount = Hologram.navigationCount;
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        isNavigateConfirmed: true,
-        isPage: true,
-        navigation: navigationCount + 1,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: mapValue.timestamp,
-      });
-
-      assert.isAtMost(Math.abs(Date.now() - mapValue.timestamp), 100);
-
-      sinon.assert.calledOnceWithExactly(
-        clientFetchPageStub,
-        module7,
-        sinon.match.func,
-        sinon.match.func,
-      );
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("doesn't fetch the page if the prefetch hasn't timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: true,
-            pagePath: pagePath,
-            payload: payload,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      sinon.assert.notCalled(clientFetchPageStub);
-      sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
-    });
-  });
-
-  describe("executePrefetchPageAction()", () => {
-    let clientFetchPageDataStub,
-      eventTargetNode,
-      handlePrefetchPageSuccessStub,
-      successCallbacks;
-
-    const pagePath = "/hologram-test-fixtures-module7";
-
-    const prefetchPageAction = Type.actionStruct({
-      name: Type.atom("__prefetch_page__"),
-      params: Type.map([[Type.atom("to"), module7]]),
-      target: cid1,
-    });
-
-    const resp = "dummy_resp";
-
-    beforeEach(() => {
-      successCallbacks = [];
-
-      clientFetchPageDataStub = sinon
-        .stub(Client, "fetchPage")
-        .callsFake((_toParam, successCallback) => {
-          successCallbacks.push(successCallback);
-        });
-
-      handlePrefetchPageSuccessStub = sinon
-        .stub(Hologram, "handlePrefetchPageSuccess")
-        .callsFake((_mapKey, _resp) => null);
-
-      eventTargetNode = {id: "dummy_event_target_node"};
-    });
-
-    afterEach(() => {
-      Client.fetchPage.restore();
-      Hologram.handlePrefetchPageSuccess.restore();
-    });
-
-    it("adds a Hologram ID to an event target DOM node that doesn't have one", () => {
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-      assert.match(eventTargetNode.__hologramId__, UUID_REGEX);
-    });
-
-    // The page will be loaded afresh rather than from what a prefetch would bring.
-    it("prefetches nothing in a tab the server stopped serving", () => {
-      Hologram.dataLayer = {stopped: () => true};
-
-      try {
-        Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-      } finally {
-        Hologram.dataLayer = null;
-      }
-
-      sinon.assert.notCalled(clientFetchPageDataStub);
-    });
-
-    it("doesn't add a Hologram ID to an event target DOM node that already has one", () => {
-      eventTargetNode.__hologramId__ = "dummy_hologram_id";
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      assert.equal(eventTargetNode.__hologramId__, "dummy_hologram_id");
-    });
-
-    it("prefetches the page if there is no previous prefetch in progress", () => {
-      Hologram.prefetchedPages = new Map();
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      const mapKey = `${eventTargetNode.__hologramId__}:/hologram-test-fixtures-module7`;
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        isNavigateConfirmed: false,
-        isPage: true,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: mapValue.timestamp,
-      });
-
-      assert.isAtMost(Math.abs(Date.now() - mapValue.timestamp), 100);
-
-      sinon.assert.calledOnceWithExactly(
-        clientFetchPageDataStub,
-        module7,
-        successCallbacks[0],
-        sinon.match.func,
-      );
-
-      assert.equal(successCallbacks.length, 1);
-
-      successCallbacks[0](resp);
-
-      sinon.assert.calledOnceWithExactly(
-        handlePrefetchPageSuccessStub,
-        mapKey,
-        resp,
-      );
-    });
-
-    it("prefetches the page if the previous prefetch has timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            dummyKey: "dummy_value",
-            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
-          },
-        ],
-      ]);
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(Hologram.prefetchedPages.get(mapKey), {
-        isNavigateConfirmed: false,
-        isPage: true,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: mapValue.timestamp,
-      });
-
-      assert.isAtMost(Math.abs(Date.now() - mapValue.timestamp), 100);
-
-      sinon.assert.calledOnceWithExactly(
-        clientFetchPageDataStub,
-        module7,
-        successCallbacks[0],
-        sinon.match.func,
-      );
-
-      assert.equal(successCallbacks.length, 1);
-
-      successCallbacks[0](resp);
-
-      sinon.assert.calledOnceWithExactly(
-        handlePrefetchPageSuccessStub,
-        mapKey,
-        resp,
-      );
-    });
-
-    // It is never mounted, so what the live connection sends needn't go into it.
-    it("lets go of the claim of the timed-out page it replaces", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-      const claim = App.subscriptionReceiptRegistry.claim();
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: {claimedSubReceipts: claim, type: "page"},
-            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
-          },
-        ],
-      ]);
-
-      try {
-        Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-      } finally {
-        App.subscriptionReceiptRegistry.releaseClaims();
-      }
-    });
-
-    it("doesn't prefetch the page if the previous prefetch is in progress and hasn't timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      const mapValue = {
-        dummyKey: "dummy_value",
-        timestamp: Date.now(),
-      };
-
-      Hologram.prefetchedPages = new Map([[mapKey, mapValue]]);
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-      assert.equal(Hologram.prefetchedPages.get(mapKey), mapValue);
-
-      sinon.assert.notCalled(clientFetchPageDataStub);
-      sinon.assert.notCalled(handlePrefetchPageSuccessStub);
-    });
-  });
-
-  describe("followCommandRedirect()", () => {
-    const serialized = (term) =>
-      JSON.parse(Serializer.serialize(term, "server"));
-
-    const pageRedirect = {
-      pageModule: serialized(module7),
-      pageParams: serialized(Type.map()),
-      to: "/target",
-      type: "redirect",
-    };
-
-    let assignStub,
-      fetchPageStub,
-      loadNewPageStub,
-      navigation,
-      originalDomEpoch,
-      originalRegistryEpoch;
-
-    beforeEach(() => {
-      originalDomEpoch = Hologram.domEpoch;
-      originalRegistryEpoch = Hologram.registryEpoch;
-
-      Hologram.domEpoch = 3;
-      Hologram.registryEpoch = 3;
-
-      navigation = Hologram.navigationCount;
-
-      assignStub = sinon.stub(BrowserLocation, "assign");
-      fetchPageStub = sinon.stub(Client, "fetchPage");
-      loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
-    });
-
-    afterEach(() => {
-      loadNewPageStub.restore();
-      fetchPageStub.restore();
-      assignStub.restore();
-
-      Hologram.dataLayer = null;
-      Hologram.domEpoch = originalDomEpoch;
-      Hologram.registryEpoch = originalRegistryEpoch;
-    });
-
-    it("fetches the page the redirect names once and loads it under the redirect's path", async () => {
-      const payload = {type: "page"};
-
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
-        onSuccess(payload),
-      );
-
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-
-      sinon.assert.calledOnce(fetchPageStub);
-
-      assert.deepStrictEqual(
-        fetchPageStub.firstCall.args[0],
-        Type.tuple([module7, Type.map()]),
-      );
-
-      sinon.assert.calledOnceWithExactly(
-        loadNewPageStub,
-        "/target",
-        payload,
-        1,
-        null,
-      );
-
-      sinon.assert.notCalled(assignStub);
-    });
-
-    it("hands a target that names no page to the browser", async () => {
-      await Hologram.followCommandRedirect(
-        {to: "https://example.com/x", type: "redirect"},
-        3,
-        navigation,
-      );
-
-      sinon.assert.calledOnceWithExactly(assignStub, "https://example.com/x");
-      sinon.assert.notCalled(fetchPageStub);
-    });
-
-    it("does nothing once the page the command belongs to is left", async () => {
-      Hologram.registryEpoch = 4;
-
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-
-      assert.equal(Hologram.navigationCount, navigation);
-      sinon.assert.notCalled(fetchPageStub);
-      sinon.assert.notCalled(assignStub);
-    });
-
-    it("does nothing when a navigation began since the command was sent", async () => {
-      Hologram.beginNavigation();
-
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-
-      assert.equal(Hologram.navigationCount, navigation + 1);
-      sinon.assert.notCalled(fetchPageStub);
-      sinon.assert.notCalled(assignStub);
-    });
-
-    // Two commands sent by a double click, each redirected.
-    it("counts as a navigation, so a second redirect of the same moment is dropped", async () => {
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-
-      assert.equal(Hologram.navigationCount, navigation + 1);
-      sinon.assert.calledOnce(fetchPageStub);
-    });
-
-    it("gives way to a navigation begun while the page is fetched", async () => {
-      let onPage;
-
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-        onPage = onSuccess;
-      });
-
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-
-      Hologram.beginNavigation();
-      onPage({type: "page"});
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("loads the target afresh with no fetch in a tab the server stopped serving", async () => {
-      Hologram.dataLayer = {saved: async () => null, stopped: () => true};
-
-      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
-
-      sinon.assert.calledOnceWithExactly(assignStub, "/target");
-      sinon.assert.notCalled(fetchPageStub);
-    });
-  });
+  afterEach(() => PageEpochs.deadEpochs.clear());
 
   describe("handleUiEvent()", () => {
     let executeActionStub,
       clientSendCommandStub,
-      executeLoadPrefetchedPageActionStub,
-      executePrefetchPageActionStub,
+      loadStub,
+      prefetchStub,
       scheduleActionStub;
 
     const actionSpecDom = Type.keywordList([
@@ -3736,19 +193,19 @@ describe("Hologram", () => {
         .callsFake((_command) => null);
 
       executeActionStub = sinon
-        .stub(Hologram, "executeAction")
+        .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
-      executeLoadPrefetchedPageActionStub = sinon
-        .stub(Hologram, "executeLoadPrefetchedPageAction")
+      loadStub = sinon
+        .stub(PagePrefetch, "load")
         .callsFake((_action, _eventTargetNode) => null);
 
-      executePrefetchPageActionStub = sinon
-        .stub(Hologram, "executePrefetchPageAction")
+      prefetchStub = sinon
+        .stub(PagePrefetch, "prefetch")
         .callsFake((_action, _eventTargetNode) => null);
 
       scheduleActionStub = sinon
-        .stub(Hologram, "scheduleAction")
+        .stub(ActionScheduler, "schedule")
         .callsFake((_action) => null);
     });
 
@@ -3756,10 +213,10 @@ describe("Hologram", () => {
       Hologram.releaseClickHold();
 
       Client.sendCommand.restore();
-      Hologram.executeAction.restore();
-      Hologram.executeLoadPrefetchedPageAction.restore();
-      Hologram.executePrefetchPageAction.restore();
-      Hologram.scheduleAction.restore();
+      ActionRunner.execute.restore();
+      PagePrefetch.load.restore();
+      PagePrefetch.prefetch.restore();
+      ActionScheduler.schedule.restore();
 
       // A dispatch made mid-transition waits in the queue, and would be ahead of the next test's.
       ActionQueue.entries = [];
@@ -3791,8 +248,8 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientSendCommandStub);
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
     });
 
@@ -3921,8 +378,8 @@ describe("Hologram", () => {
       dispatch();
 
       sinon.assert.notCalled(clientSendCommandStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
 
       const expectedAction = Type.actionStruct({
         name: Type.atom("my_action"),
@@ -3963,7 +420,7 @@ describe("Hologram", () => {
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        Hologram.domEpoch = 1;
+        PageEpochs.domEpoch = 1;
 
         const dispatch = Hologram.handleUiEvent(
           notIgnoredEvent,
@@ -3977,11 +434,11 @@ describe("Hologram", () => {
         sinon.assert.notCalled(executeActionStub);
         sinon.assert.notCalled(scheduleActionStub);
 
-        // A held click and a dropped one both leave executeAction uncalled. The absence of the
+        // A held click and a dropped one both leave ActionRunner.execute uncalled. The absence of the
         // warning is what says this one is waiting for its page.
         sinon.assert.notCalled(warnStub);
       } finally {
-        Hologram.domEpoch = 0;
+        PageEpochs.domEpoch = 0;
         warnStub.restore();
       }
     });
@@ -3993,7 +450,7 @@ describe("Hologram", () => {
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        Hologram.registryEpoch = 1;
+        PageEpochs.registryEpoch = 1;
 
         const dispatch = Hologram.handleUiEvent(
           notIgnoredEvent,
@@ -4008,7 +465,7 @@ describe("Hologram", () => {
         sinon.assert.notCalled(scheduleActionStub);
         sinon.assert.calledOnce(warnStub);
       } finally {
-        Hologram.registryEpoch = 0;
+        PageEpochs.registryEpoch = 0;
         warnStub.restore();
       }
     });
@@ -4029,7 +486,7 @@ describe("Hologram", () => {
         );
 
         // A navigation between the event and the dispatch it was held back from.
-        Hologram.domEpoch = 1;
+        PageEpochs.domEpoch = 1;
 
         dispatch();
 
@@ -4039,7 +496,7 @@ describe("Hologram", () => {
         sinon.assert.notCalled(scheduleActionStub);
         sinon.assert.calledOnce(warnStub);
       } finally {
-        Hologram.domEpoch = 0;
+        PageEpochs.domEpoch = 0;
         warnStub.restore();
       }
     });
@@ -4143,8 +600,8 @@ describe("Hologram", () => {
       dispatch();
 
       sinon.assert.notCalled(clientSendCommandStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
 
       const expectedAction = Type.actionStruct({
         name: Type.atom("my_delayed_action"),
@@ -4175,7 +632,7 @@ describe("Hologram", () => {
       sinon.assert.calledOnceWithExactly(
         scheduleActionStub,
         expectedAction,
-        Hologram.domEpoch,
+        PageEpochs.domEpoch,
         0,
       );
 
@@ -4211,7 +668,7 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientSendCommandStub);
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
 
       const expectedAction = Type.actionStruct({
@@ -4239,7 +696,7 @@ describe("Hologram", () => {
       });
 
       sinon.assert.calledOnceWithExactly(
-        executeLoadPrefetchedPageActionStub,
+        loadStub,
         expectedAction,
         notIgnoredEvent.target,
       );
@@ -4289,7 +746,7 @@ describe("Hologram", () => {
 
         sinon.assert.notCalled(clientSendCommandStub);
         sinon.assert.notCalled(executeActionStub);
-        sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
+        sinon.assert.notCalled(loadStub);
         sinon.assert.notCalled(scheduleActionStub);
 
         const expectedAction = Type.actionStruct({
@@ -4317,7 +774,7 @@ describe("Hologram", () => {
         });
 
         sinon.assert.calledOnceWithExactly(
-          executePrefetchPageActionStub,
+          prefetchStub,
           expectedAction,
           notIgnoredEvent.target,
         );
@@ -4333,7 +790,7 @@ describe("Hologram", () => {
 
         dispatch();
 
-        sinon.assert.calledOnce(executePrefetchPageActionStub);
+        sinon.assert.calledOnce(prefetchStub);
       });
 
       for (const [name, eventProps] of notNavigatingPresses) {
@@ -4347,7 +804,7 @@ describe("Hologram", () => {
 
           dispatch();
 
-          sinon.assert.notCalled(executePrefetchPageActionStub);
+          sinon.assert.notCalled(prefetchStub);
         });
 
         it(`leaves an app's own action to run for ${name}`, () => {
@@ -4376,8 +833,8 @@ describe("Hologram", () => {
       dispatch();
 
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
 
       sinon.assert.calledOnceWithExactly(
@@ -4391,8 +848,8 @@ describe("Hologram", () => {
     // has been left by the time they land.
     it("sends a command stamped with the page the event happened on", () => {
       try {
-        Hologram.domEpoch = 2;
-        Hologram.registryEpoch = 2;
+        PageEpochs.domEpoch = 2;
+        PageEpochs.registryEpoch = 2;
 
         const dispatch = Hologram.handleUiEvent(
           notIgnoredEvent,
@@ -4409,8 +866,8 @@ describe("Hologram", () => {
           2,
         );
       } finally {
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       }
     });
 
@@ -4422,7 +879,7 @@ describe("Hologram", () => {
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        Hologram.domEpoch = 1;
+        PageEpochs.domEpoch = 1;
 
         const dispatch = Hologram.handleUiEvent(
           notIgnoredEvent,
@@ -4441,7 +898,7 @@ describe("Hologram", () => {
           ":my_command",
         );
       } finally {
-        Hologram.domEpoch = 0;
+        PageEpochs.domEpoch = 0;
         warnStub.restore();
       }
     });
@@ -4485,7 +942,7 @@ describe("Hologram", () => {
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        Hologram.registryEpoch = 1;
+        PageEpochs.registryEpoch = 1;
 
         const dispatch = Hologram.handleUiEvent(
           notIgnoredEvent,
@@ -4504,7 +961,7 @@ describe("Hologram", () => {
           ":my_command",
         );
       } finally {
-        Hologram.registryEpoch = 0;
+        PageEpochs.registryEpoch = 0;
         warnStub.restore();
       }
     });
@@ -4523,7 +980,7 @@ describe("Hologram", () => {
         );
 
         // A navigation between the event and the dispatch it was held back from.
-        Hologram.domEpoch = 1;
+        PageEpochs.domEpoch = 1;
 
         dispatch();
 
@@ -4535,7 +992,7 @@ describe("Hologram", () => {
           ":my_command",
         );
       } finally {
-        Hologram.domEpoch = 0;
+        PageEpochs.domEpoch = 0;
         warnStub.restore();
       }
     });
@@ -4962,8 +1419,8 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientSendCommandStub);
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
     });
 
@@ -5052,29 +1509,26 @@ describe("Hologram", () => {
         dispatchClick(commandSpecDom);
         dispatchClick(actionSpecDom);
 
-        sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
+        sinon.assert.notCalled(loadStub);
         sinon.assert.notCalled(clientSendCommandStub);
         sinon.assert.notCalled(executeActionStub);
 
         Hologram.releaseClickHold();
 
-        sinon.assert.calledOnce(executeLoadPrefetchedPageActionStub);
+        sinon.assert.calledOnce(loadStub);
 
-        assert.equal(
-          executeLoadPrefetchedPageActionStub.firstCall.args[1],
-          notIgnoredEvent.target,
-        );
+        assert.equal(loadStub.firstCall.args[1], notIgnoredEvent.target);
 
         sinon.assert.calledOnceWithExactly(
           clientSendCommandStub,
           expectedCommand,
-          Hologram.domEpoch,
+          PageEpochs.domEpoch,
         );
 
         sinon.assert.calledOnce(executeActionStub);
 
         sinon.assert.callOrder(
-          executeLoadPrefetchedPageActionStub,
+          loadStub,
           clientSendCommandStub,
           executeActionStub,
         );
@@ -5098,24 +1552,24 @@ describe("Hologram", () => {
       it("a prefetch doesn't wait", () => {
         dispatchClick(prefetchSpecDom);
 
-        sinon.assert.calledOnce(executePrefetchPageActionStub);
+        sinon.assert.calledOnce(prefetchStub);
       });
 
       it("a link takes over from an earlier navigation at the click", () => {
-        const earlierNavigation = Hologram.beginNavigation();
+        const earlierNavigation = Navigation.begin();
 
         dispatchClick(linkSpecDom);
 
-        assert.isAbove(Hologram.navigationCount, earlierNavigation);
+        assert.isAbove(Navigation.count, earlierNavigation);
       });
 
       it("an action or a command takes over from no navigation at the click", () => {
-        const earlierNavigation = Hologram.beginNavigation();
+        const earlierNavigation = Navigation.begin();
 
         dispatchClick(actionSpecDom);
         dispatchClick(commandSpecDom);
 
-        assert.equal(Hologram.navigationCount, earlierNavigation);
+        assert.equal(Navigation.count, earlierNavigation);
       });
 
       it("a dispatch that raises stops no later one, and the first error is raised", () => {
@@ -5133,7 +1587,7 @@ describe("Hologram", () => {
         );
 
         sinon.assert.calledOnce(clientSendCommandStub);
-        sinon.assert.calledOnce(executeLoadPrefetchedPageActionStub);
+        sinon.assert.calledOnce(loadStub);
       });
     });
 
@@ -5162,635 +1616,8 @@ describe("Hologram", () => {
     });
   });
 
-  describe("loadNewPage()", () => {
-    let assignedUrls, assignStub, fetchPageStub;
-
-    // A payload field holds a term the way the server sends it: serialized, and already parsed
-    // along with the rest of the response.
-    const serialized = (term) =>
-      JSON.parse(Serializer.serialize(term, "server"));
-
-    const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-    const serializedModule7 = serialized(module7);
-    const serializedNoParams = serialized(Type.map());
-
-    // Built once: some tests stub the serializer to watch what the page snapshot saves.
-    const serializedEmptyList = serialized(Type.list());
-
-    const redirectTo = (to, serializedPageModule = serializedModule7) => ({
-      pageModule: serializedPageModule,
-      pageParams: serializedNoParams,
-      to: to,
-      type: "redirect",
-    });
-
-    // The wire form: an element is [tagName, attributes, children], attributes are a flat
-    // name/value run, and text is a bare string.
-    const wireElement = (tagName, attributes = [], children = []) => [
-      tagName,
-      attributes,
-      children,
-    ];
-
-    const bundlePath = (pageDigest) =>
-      `/hologram/page-Hologram.Test.Fixtures.Module7-${pageDigest}.js`;
-
-    const wireBundleScript = (pageDigest) =>
-      wireElement("script", ["src", bundlePath(pageDigest)]);
-
-    // What the server sends: the whole document, the page's own bundle script included.
-    const treeFor = (pageDigest, bodyText) => [
-      wireElement(
-        "html",
-        [],
-        [
-          wireElement("head", [], [wireBundleScript(pageDigest)]),
-          wireElement("body", [], [bodyText]),
-        ],
-      ),
-    ];
-
-    // The mount data the server used to write into an inline script, carried as payload fields.
-    const serializedComponentRegistry = serialized(
-      Type.map([
-        [
-          Type.bitstring("page"),
-          Type.map([
-            [Type.atom("module"), module7],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({
-                state: Type.map([[Type.atom("count"), Type.integer(7)]]),
-              }),
-            ],
-          ]),
-        ],
-      ]),
-    );
-
-    const payloadFor = (pageDigest, bodyText = "page content") => ({
-      componentRegistry: serializedComponentRegistry,
-      pageDigest: pageDigest,
-      pageModule: serializedModule7,
-      pageParams: serializedNoParams,
-      selfEchoes: serializedEmptyList,
-      subReceiptAdds: serializedEmptyList,
-      subReceiptDrops: serializedEmptyList,
-      tree: treeFor(pageDigest, bodyText),
-      type: "page",
-    });
-
-    const bundleScript = (pageDigest) =>
-      document.head.querySelector(`script[src="${bundlePath(pageDigest)}"]`);
-
-    const chunkScript = (chunkDigest) =>
-      document.head.querySelector(
-        `script[src="/hologram/chunk-${chunkDigest}.js"]`,
-      );
-
-    // The page a navigation patches against, which on a document load is the render mirrored
-    // onto what the server sent.
-    const seedCurrentPage = () => {
-      Hologram.virtualDocument = Vdom.mirror(
-        Renderer.renderTree(
-          Renderer.decodeTree(treeFor("current", "current page content")),
-        ),
-        document.documentElement,
-      );
-    };
-
-    // Takes the fetched bundles out of the document and forgets them, with what waited for them.
-    const removeBundleScripts = () => {
-      document.head
-        .querySelectorAll("script[src^='/hologram/']")
-        .forEach((script) => script.remove());
-
-      ScriptRegistry.statuses.clear();
-      MountGate.require([]);
-      MountGate.cancel();
-    };
-
-    // The page has had its first render: a popstate before it waits for it (see
-    // BackForward.handlePopstateEvent()).
-    beforeEach(() => {
-      assignedUrls = [];
-
-      assignStub = sinon
-        .stub(BrowserLocation, "assign")
-        .callsFake((url) => assignedUrls.push(url));
-
-      fetchPageStub = sinon.stub(Client, "fetchPage");
-      BootState.state = "rendered";
-    });
-
-    afterEach(() => {
-      Client.fetchPage.restore();
-      assignStub.restore();
-      BootState.state = "pending";
-
-      // A navigation opens a transition window and only a mount closes it, which these tests
-      // never reach - so it is closed here rather than left open for whatever runs next. The
-      // same goes for the queue a held action waits in and the gate a reached mount sets.
-      Hologram.domEpoch = 0;
-      Hologram.registryEpoch = 0;
-      Hologram.isMounting = false;
-      ActionQueue.entries = [];
-    });
-
-    // A page the client cannot ask for is one only the browser can reach.
-    it("hands a redirect target that names no page to the browser", async () => {
-      await Hologram.loadNewPage("/clicked", {
-        to: "https://example.com/x",
-        type: "redirect",
-      });
-
-      assert.deepStrictEqual(assignedUrls, ["https://example.com/x"]);
-      sinon.assert.notCalled(fetchPageStub);
-    });
-
-    // The server reads such a target as a path, which a route with a param can match.
-    it("refuses a disguised javascript: redirect target whose hop finds no page", async () => {
-      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => onNotPage());
-
-      const unhandledRejections = [];
-      const onUnhandledRejection = (reason) => unhandledRejections.push(reason);
-
-      process.on("unhandledRejection", onUnhandledRejection);
-
-      try {
-        await Hologram.loadNewPage(
-          "/clicked",
-          redirectTo("java\tscript:alert(1)"),
-        );
-
-        await waitForEventLoop();
-      } finally {
-        process.off("unhandledRejection", onUnhandledRejection);
-      }
-
-      sinon.assert.calledOnce(fetchPageStub);
-      assert.deepStrictEqual(assignedUrls, []);
-
-      // Mocha emits a rejection it sees once more, so the same error can come twice.
-      const errors = [...new Set(unhandledRejections)];
-
-      assert.equal(errors.length, 1);
-      assert.instanceOf(errors[0], HologramRuntimeError);
-      assert.equal(errors[0].message, "can't navigate to a javascript: URL");
-    });
-
-    // The hop was asked for before the server stopped serving the tab, and answered after.
-    it("waits for the store before handing over a redirect hop that names no page in a tab stopped meanwhile", async () => {
-      let notPage, record;
-
-      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => {
-        notPage = onNotPage;
-      });
-
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      Hologram.dataLayer = {
-        saved: () =>
-          new Promise((resolve) => {
-            record = resolve;
-          }),
-        stopped: () => true,
-      };
-
-      try {
-        notPage();
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-      } finally {
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // Going back or forward, or another click, while the redirect's target was being fetched.
-    it("lets go of the claim of a redirect target a later navigation took over from", async () => {
-      let success;
-
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-        success = onSuccess;
-      });
-
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      Hologram.navigationCount += 1;
-
-      const claim = App.subscriptionReceiptRegistry.claim();
-
-      try {
-        await success({claimedSubReceipts: claim, type: "page"});
-
-        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-      } finally {
-        App.subscriptionReceiptRegistry.releaseClaims();
-      }
-    });
-
-    // A response a page's middleware wrote itself, or a target outside the app.
-    describe("an answer only the browser can show", () => {
-      const sectionUrl = () =>
-        `${window.location.pathname}${window.location.search}#section`;
-
-      let notPage, pushStateStub, record, reloadStub, replaceLocationStub;
-      let replaceStateStub;
-
-      beforeEach(() => {
-        fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => {
-          notPage = onNotPage;
-        });
-
-        pushStateStub = sinon.stub(history, "pushState");
-        reloadStub = sinon.stub(BrowserLocation, "reload");
-        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
-        replaceStateStub = sinon.stub(history, "replaceState");
-
-        Hologram.dataLayer = {
-          saved: () =>
-            new Promise((resolve) => {
-              record = resolve;
-            }),
-          stopped: () => false,
-        };
-      });
-
-      afterEach(() => {
-        Hologram.dataLayer = null;
-        replaceStateStub.restore();
-        replaceLocationStub.restore();
-        reloadStub.restore();
-        pushStateStub.restore();
-      });
-
-      it("waits for the store before leaving for a hop that names no page", async () => {
-        await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-        notPage();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-      });
-
-      it("waits for the store before leaving for a target outside the app", async () => {
-        const loading = Hologram.loadNewPage("/clicked", {
-          to: "https://example.com/x",
-          type: "redirect",
-        });
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, ["https://example.com/x"]);
-      });
-
-      it("waits for the store before loading a page whose held code a live reload replaced", async () => {
-        const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-
-        globalThis.Hologram.config.liveReload = true;
-        LiveReload.recordPageBundle(module7, "old");
-
-        try {
-          const loading = Hologram.loadNewPage("/target", payloadFor("new"));
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(assignedUrls, []);
-
-          record();
-          await loading;
-
-          assert.deepStrictEqual(assignedUrls, ["/target"]);
-        } finally {
-          globalThis.Hologram.config.liveReload = false;
-          LiveReload.pageBundleDigests = new Map();
-          LiveReload.requestedPageDigests = new Map();
-          LiveReload.releasedPages = new Set();
-        }
-      });
-
-      it("stays when a navigation begins while the store is awaited", async () => {
-        await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-        notPage();
-        await waitForEventLoop();
-
-        Hologram.navigationCount += 1;
-
-        record();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      // An assign to it would only jump within the document and leave this page up.
-      it("loads a target a #fragment away from the address bar in a new entry", async () => {
-        const url = sectionUrl();
-
-        await Hologram.loadNewPage("/clicked", redirectTo(url));
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(pushStateStub, null, null, url);
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.callOrder(pushStateStub, reloadStub);
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      // The browser treats a URL ending in # as a jump as well.
-      it("loads a target with an empty fragment in a new entry", async () => {
-        const url = `${window.location.pathname}${window.location.search}#`;
-
-        await Hologram.loadNewPage("/clicked", redirectTo(url));
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(pushStateStub, null, null, url);
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.callOrder(pushStateStub, reloadStub);
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      it("loads a target a #fragment away in place of the entry it was meant for", async () => {
-        const url = sectionUrl();
-
-        await Hologram.loadNewPage(
-          "/entry",
-          redirectTo(url),
-          0,
-          "history-entry-fragment",
-        );
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(
-          replaceStateStub,
-          history.state,
-          null,
-          url,
-        );
-
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.callOrder(replaceStateStub, reloadStub);
-        sinon.assert.notCalled(pushStateStub);
-        sinon.assert.notCalled(replaceLocationStub);
-      });
-
-      it("assigns the address bar's own URL when it carries no fragment", async () => {
-        const url = `${window.location.pathname}${window.location.search}`;
-
-        await Hologram.loadNewPage("/clicked", redirectTo(url));
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, [url]);
-        sinon.assert.notCalled(pushStateStub);
-        sinon.assert.notCalled(reloadStub);
-      });
-    });
-
-    it("follows a redirect by asking for the page it names", async () => {
-      fetchPageStub.callsFake((toParam, _onSuccess, _onNotPage) => {
-        assert.equal(
-          toParam.data[0].value,
-          "Elixir.Hologram.Test.Fixtures.Module7",
-        );
-        return null;
-      });
-
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      sinon.assert.calledOnce(fetchPageStub);
-    });
-
-    // A redirect can point at a page that redirects again, and a cycle would otherwise fetch
-    // forever without anything to show for it.
-    it("gives up after too many redirect hops", async () => {
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
-        onSuccess(redirectTo("/loop")),
-      );
-
-      let thrownError = null;
-
-      try {
-        await Hologram.loadNewPage("/clicked", redirectTo("/loop"));
-      } catch (error) {
-        thrownError = error;
-      }
-
-      assert.match(thrownError?.message ?? "", /Too many redirects/);
-      assert.isAtMost(fetchPageStub.callCount, 10);
-    });
-
-    describe("the snapshot of the page being left", () => {
-      let consoleErrorStub,
-        originalAssetManifest,
-        originalHistoryId,
-        pageModuleStub,
-        serializeStub;
-
-      beforeEach(() => {
-        originalAssetManifest = globalThis.Hologram.assetManifest;
-
-        // The tests have no OPFS, whose write fails and is logged.
-        consoleErrorStub = sinon.stub(console, "error");
-
-        // A page is on screen, under an entry of its own, so leaving it saves it.
-        pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
-          .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
-
-        originalHistoryId = BackForward.historyId;
-        BackForward.historyId = "history-left-page";
-
-        globalThis.Hologram.assetManifest = {
-          "hologram/data-model.js": "/hologram/data-model-def.js",
-          "hologram/runtime.js": "/hologram/runtime-abc.js",
-        };
-
-        window.requestAnimationFrame = () => {};
-        serializeStub = sinon
-          .stub(Serializer, "serialize")
-          .returns("serialized");
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.assetManifest = originalAssetManifest;
-        BackForward.historyId = originalHistoryId;
-        delete window.requestAnimationFrame;
-        pageModuleStub.restore();
-        serializeStub.restore();
-        consoleErrorStub.restore();
-        removeBundleScripts();
-        clearIdentityTracker();
-        Hologram.pageIdentityPeriod = null;
-      });
-
-      it("is stamped with the identity its page was put on screen for", async () => {
-        IdentityTracker.init("1.tag-1");
-        Hologram.pageIdentityPeriod = IdentityTracker.period;
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.equal(snapshot.identityPeriod, IdentityTracker.period);
-        assert.equal(snapshot.identityTag, "1.tag-1");
-      });
-
-      // A logout on the page leaves it holding what both identities put in it, so no document may
-      // restore it.
-      it("is stamped with no identity tag when the identity changed since its page was put on screen", async () => {
-        IdentityTracker.init("1.tag-1");
-        const pagePeriod = IdentityTracker.period;
-        Hologram.pageIdentityPeriod = pagePeriod;
-        IdentityTracker.observe("2.tag-2");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.equal(snapshot.identityPeriod, pagePeriod);
-        assert.isNull(snapshot.identityTag);
-      });
-
-      it("is stamped with the code it was taken with", async () => {
-        const originalChunksDigest = globalThis.Hologram.chunksDigest;
-        globalThis.Hologram.chunksDigest = "ghi";
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          globalThis.Hologram.chunksDigest = originalChunksDigest;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        // No page is mounted in these tests, so the tab holds no bundle for one.
-        assert.isNull(snapshot.pageDigest);
-        assert.equal(snapshot.runtimeDigest, "abc");
-        assert.equal(snapshot.dataModelBundleDigest, "def");
-        assert.equal(snapshot.chunksDigest, "ghi");
-      });
-
-      it("is stamped with no runtime, data model or chunks digest when the boot data names none", async () => {
-        const originalChunksDigest = globalThis.Hologram.chunksDigest;
-        globalThis.Hologram.assetManifest = {};
-        delete globalThis.Hologram.chunksDigest;
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          globalThis.Hologram.chunksDigest = originalChunksDigest;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.isNull(snapshot.runtimeDigest);
-        assert.isNull(snapshot.dataModelBundleDigest);
-        assert.isNull(snapshot.chunksDigest);
-      });
-
-      // The state a snapshot holds can carry values of struct types whose protocol implementations
-      // only chunks have, so the snapshot names the chunks to load before it is restored.
-      it("names the chunks the tab has loaded", async () => {
-        Hologram.requestChunks(["SNAPSHOT1", "SNAPSHOT2", "SNAPSHOT3"]);
-
-        ScriptRegistry.statuses.set("SNAPSHOT1", "loaded");
-        ScriptRegistry.statuses.set("SNAPSHOT2", "failed");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.chunkDigests, ["SNAPSHOT1"]);
-      });
-
-      // A document loaded later has no other way to get back the numbers the page was showing.
-      it("holds the counts the data layer says the page is showing", async () => {
-        const carriedCounts = [["App.Page/total/", 42, ["App.Task"]]];
-
-        Hologram.dataLayer = {
-          pageAnswers: () => [],
-          pageCounts: () => carriedCounts,
-          saved: async () => null,
-          stopped: () => false,
-        };
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          Hologram.dataLayer = null;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.carriedCounts, carriedCounts);
-      });
-
-      it("holds the answers the data layer says the page is showing", async () => {
-        const lazyAnswers = [["c1/App.Page/total", {count: 42, key: "{}"}]];
-
-        Hologram.dataLayer = {
-          pageAnswers: () => lazyAnswers,
-          pageCounts: () => [],
-          saved: async () => null,
-          stopped: () => false,
-        };
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          Hologram.dataLayer = null;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.lazyAnswers, lazyAnswers);
-      });
-
-      it("holds no answers in a build with no data layer", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.lazyAnswers, []);
-      });
-
-      it("holds no counts in a build with no data layer", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.carriedCounts, []);
-      });
-    });
+  describe("showing and mounting a page", () => {
+    registerPageLoadHooks();
 
     // Between a navigation's frame and its page's mount, the page on screen is the new one under
     // the new entry, while the registry still holds the page it was left from.
@@ -5819,7 +1646,7 @@ describe("Hologram", () => {
       // Puts the page on screen, the bundle it waits on not loaded yet, and returns its entry's
       // id.
       const showPage = async (url, pageDigest) => {
-        await Hologram.loadNewPage(url, payloadFor(pageDigest));
+        await Navigation.loadNewPage(url, payloadFor(pageDigest));
         frames.splice(0).forEach((frame) => frame());
         await waitForEventLoop();
 
@@ -5838,7 +1665,7 @@ describe("Hologram", () => {
 
         // A page is on screen, under an entry of its own, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         BackForward.historyId = "history-left-page";
@@ -5886,7 +1713,7 @@ describe("Hologram", () => {
       it("is not saved under its entry when a navigation takes over", async () => {
         const historyId = await showPage("/target", "on-its-way-3");
 
-        await Hologram.loadNewPage("/second", payloadFor("on-its-way-4"));
+        await Navigation.loadNewPage("/second", payloadFor("on-its-way-4"));
         await waitForEventLoop();
 
         assert.isNull(savedSnapshot(historyId, "/target"));
@@ -5943,12 +1770,12 @@ describe("Hologram", () => {
           "Elixir.Hologram.Test.Fixtures.RestoredWhileOnItsWay",
         );
 
-        const originalPageIdentityPeriod = Hologram.pageIdentityPeriod;
+        const originalPageIdentityPeriod = PageUser.identityPeriod;
 
         // The entry's snapshot, saved when the browser was there, from a page whose code the tab
         // doesn't hold, for the identity that lasts now.
         IdentityTracker.init("1.tag-1");
-        Hologram.pageIdentityPeriod = IdentityTracker.period;
+        PageUser.identityPeriod = IdentityTracker.period;
         BackForward.historyId = "history-restored";
         BackForward.pageUrl = "/restored";
         history.replaceState("history-restored", "", "/restored");
@@ -5981,61 +1808,10 @@ describe("Hologram", () => {
         } finally {
           fetchPageDigestStub.restore();
           clearIdentityTracker();
-          Hologram.pageIdentityPeriod = originalPageIdentityPeriod;
+          PageUser.identityPeriod = originalPageIdentityPeriod;
         }
 
         assert.equal(savedSnapshot("history-left-page", "/left").url, "/left");
-      });
-    });
-
-    describe("a page whose code the tab holds from an earlier visit", () => {
-      const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-
-      let requestAnimationFrameSpy;
-
-      beforeEach(() => {
-        globalThis.Hologram.config.liveReload = true;
-
-        // The frame's work is the in-app navigation. Not running it keeps these tests about
-        // whether it was scheduled at all.
-        requestAnimationFrameSpy = sinon.spy();
-        window.requestAnimationFrame = requestAnimationFrameSpy;
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.config.liveReload = false;
-        LiveReload.pageBundleDigests = new Map();
-        LiveReload.requestedPageDigests = new Map();
-        LiveReload.releasedPages = new Set();
-        delete window.requestAnimationFrame;
-      });
-
-      it("is handed to the browser when the server has rebuilt it since", async () => {
-        LiveReload.recordPageBundle(module7, "old");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-        sinon.assert.notCalled(requestAnimationFrameSpy);
-      });
-
-      it("is shown in the app when its code is current", async () => {
-        LiveReload.recordPageBundle(module7, "same");
-
-        await Hologram.loadNewPage("/target", payloadFor("same"));
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.calledOnce(requestAnimationFrameSpy);
-      });
-
-      it("is shown in the app where live reload does not run", async () => {
-        globalThis.Hologram.config.liveReload = false;
-        LiveReload.recordPageBundle(module7, "old");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.calledOnce(requestAnimationFrameSpy);
       });
     });
 
@@ -6051,7 +1827,7 @@ describe("Hologram", () => {
 
       // The module differs in each test, since the tab holds the code of a page it has mounted.
       const visit = async (pageDigest) => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor(pageDigest),
           pageModule: serialized(pageModule),
         });
@@ -6093,9 +1869,9 @@ describe("Hologram", () => {
         Hologram.dataLayer = dataLayer;
 
         sandbox = sinon.createSandbox();
-        sandbox.stub(Hologram, "render");
-        sandbox.stub(Hologram, "queueActionsFromServerInits");
-        sandbox.stub(Hologram, "queueSelfEchoes");
+        sandbox.stub(PageRender, "render");
+        sandbox.stub(ActionScheduler, "queueServerInits");
+        sandbox.stub(ActionScheduler, "queueSelfEchoes");
         sandbox.stub(Sse, "start");
         sandbox.stub(history, "pushState");
 
@@ -6113,7 +1889,7 @@ describe("Hologram", () => {
         LiveReload.releasedPages = new Set();
         Hologram.dataLayer = null;
         Hologram.isPageShown = false;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         ComponentRegistry.clear();
         removeBundleScripts();
       });
@@ -6187,7 +1963,7 @@ describe("Hologram", () => {
         document.body.appendChild(block);
 
         try {
-          Hologram.readBootData();
+          BootData.read();
 
           Hologram.mountDocument();
 
@@ -6198,7 +1974,7 @@ describe("Hologram", () => {
           assert.equal(LiveReload.heldPageDigest(pageModule), "document");
         } finally {
           block.remove();
-          Hologram.readBootData();
+          BootData.read();
 
           for (const name of bootFieldNames) {
             globalThis.Hologram[name] = bootFields[name];
@@ -6263,10 +2039,10 @@ describe("Hologram", () => {
         };
 
         sandbox = sinon.createSandbox();
-        executeActionStub = sandbox.stub(Hologram, "executeAction");
-        sandbox.stub(Hologram, "render");
-        sandbox.stub(Hologram, "queueActionsFromServerInits");
-        sandbox.stub(Hologram, "queueSelfEchoes");
+        executeActionStub = sandbox.stub(ActionRunner, "execute");
+        sandbox.stub(PageRender, "render");
+        sandbox.stub(ActionScheduler, "queueServerInits");
+        sandbox.stub(ActionScheduler, "queueSelfEchoes");
         sandbox.stub(Sse, "start");
         sandbox.stub(history, "pushState");
         warnStub = sandbox.stub(console, "warn");
@@ -6283,7 +2059,7 @@ describe("Hologram", () => {
         ActionQueue.entries = [];
         Hologram.dataLayer = null;
         Hologram.isPageShown = false;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests = new Map();
         LiveReload.requestedPageDigests = new Map();
@@ -6292,7 +2068,7 @@ describe("Hologram", () => {
       });
 
       it("runs what the page dispatched while it was shown, until the user changes again", async () => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change"),
           pageModule: serialized(pageModule),
         });
@@ -6300,11 +2076,11 @@ describe("Hologram", () => {
         runFrames();
 
         // The page's scripts have run, and what they dispatched waits for the mount.
-        const epoch = Hologram.domEpoch;
-        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+        const epoch = PageEpochs.domEpoch;
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch);
 
         // A click on the left page's markup is still dropped, as it would be with no user change.
-        Hologram.enqueueAction(actionNamed("left_page_action"), epoch - 1);
+        ActionScheduler.enqueue(actionNamed("left_page_action"), epoch - 1);
 
         ScriptRegistry.statuses.set("user-change", "loaded");
         MountGate.settle();
@@ -6327,7 +2103,7 @@ describe("Hologram", () => {
 
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 2;
-        Hologram.enqueueAction(actionNamed("later_page_action"), epoch, 0);
+        ActionScheduler.enqueue(actionNamed("later_page_action"), epoch, 0);
 
         sinon.assert.calledOnce(executeActionStub);
 
@@ -6343,20 +2119,20 @@ describe("Hologram", () => {
         // handshake, so the mount itself moves the count no further.
         mountActorKeyChanges = 0;
 
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change-early"),
           pageModule: serialized(pageModule),
         });
 
         runFrames();
 
-        const epoch = Hologram.domEpoch;
-        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+        const epoch = PageEpochs.domEpoch;
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch);
 
         actorKeyChanges = 1;
 
         // Dispatched after the tab took up the page's user.
-        Hologram.enqueueAction(actionNamed("later_page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("later_page_action"), epoch);
 
         ScriptRegistry.statuses.set("user-change-early", "loaded");
         MountGate.settle();
@@ -6384,7 +2160,7 @@ describe("Hologram", () => {
 
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 2;
-        Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 0);
+        ActionScheduler.enqueue(actionNamed("last_page_action"), epoch, 0);
 
         sinon.assert.calledTwice(executeActionStub);
 
@@ -6396,10 +2172,10 @@ describe("Hologram", () => {
       });
 
       it("runs a broadcast that arrives once the page is mounted", async () => {
-        const originalComponentsEpoch = Hologram.componentsEpoch;
+        const originalComponentsEpoch = PageEpochs.componentsEpoch;
 
         try {
-          await Hologram.loadNewPage("/target", {
+          await Navigation.loadNewPage("/target", {
             ...payloadFor("broadcast-after-mount"),
             pageModule: serialized(pageModule),
           });
@@ -6411,34 +2187,34 @@ describe("Hologram", () => {
           runFrames();
 
           const broadcast = actionNamed("broadcast_action");
-          Hologram.schedulePushedAction(broadcast, []);
+          ActionScheduler.schedulePushed(broadcast, []);
           await waitForEventLoop();
 
           sinon.assert.calledOnceWithExactly(
             executeActionStub,
             broadcast,
-            Hologram.domEpoch,
+            PageEpochs.domEpoch,
             actorKeyChanges,
           );
 
           sinon.assert.notCalled(warnStub);
         } finally {
-          Hologram.componentsEpoch = originalComponentsEpoch;
+          PageEpochs.componentsEpoch = originalComponentsEpoch;
         }
       });
 
       // A pushed action was sent for the user the tab followed when it arrived, whatever its epoch.
       it("drops what the server pushed with the page's epoch before a mount that takes up another user", async () => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change-pushed"),
           pageModule: serialized(pageModule),
         });
 
         runFrames();
 
-        const epoch = Hologram.domEpoch;
-        Hologram.enqueueAction(actionNamed("pushed_action"), epoch, 0, true);
-        Hologram.enqueueAction(actionNamed("page_action"), epoch, 0);
+        const epoch = PageEpochs.domEpoch;
+        ActionScheduler.enqueue(actionNamed("pushed_action"), epoch, 0, true);
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch, 0);
 
         ScriptRegistry.statuses.set("user-change-pushed", "loaded");
         MountGate.settle();
@@ -6461,19 +2237,19 @@ describe("Hologram", () => {
       });
 
       it("runs what the page dispatched between two changes of user during its transition", async () => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change-twice"),
           pageModule: serialized(pageModule),
         });
 
         runFrames();
 
-        const epoch = Hologram.domEpoch;
-        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+        const epoch = PageEpochs.domEpoch;
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch);
 
         // The tab takes up one user while the page's code loads, then the mount takes up another.
         actorKeyChanges = 1;
-        Hologram.enqueueAction(actionNamed("later_page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("later_page_action"), epoch);
 
         ScriptRegistry.statuses.set("user-change-twice", "loaded");
         MountGate.settle();
@@ -6501,7 +2277,7 @@ describe("Hologram", () => {
 
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 3;
-        Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 1);
+        ActionScheduler.enqueue(actionNamed("last_page_action"), epoch, 1);
 
         sinon.assert.calledTwice(executeActionStub);
 
@@ -6528,7 +2304,7 @@ describe("Hologram", () => {
       afterEach(() => {
         delete window.requestAnimationFrame;
         Hologram.isPageShown = false;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
 
         patchStub?.restore();
         patchStub = null;
@@ -6539,7 +2315,7 @@ describe("Hologram", () => {
       // The point of carrying the state beside the render: it is readable without any element the
       // patch inserts. No boot data block exists in this tree at all.
       it("makes the page's mount data readable before the patch", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("mount-data"));
+        await Navigation.loadNewPage("/target", payloadFor("mount-data"));
 
         // Nothing carried a block, so the mount can only read the payload.
         assert.isNull(document.querySelector("#hologram-boot-data"));
@@ -6558,7 +2334,7 @@ describe("Hologram", () => {
         let thrown = null;
 
         try {
-          await Hologram.loadNewPage("/target", payload);
+          await Navigation.loadNewPage("/target", payload);
         } catch (error) {
           thrown = error;
         }
@@ -6574,7 +2350,7 @@ describe("Hologram", () => {
         const originalPagePath = BackForward.pagePath;
 
         try {
-          await Hologram.loadNewPage("/target-path", payloadFor("path"));
+          await Navigation.loadNewPage("/target-path", payloadFor("path"));
 
           assert.equal(BackForward.pagePath, "/target-path");
         } finally {
@@ -6593,7 +2369,7 @@ describe("Hologram", () => {
         BackForward.isPageAtLocation = false;
 
         try {
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target-path?tab=1#section",
             payloadFor("url"),
           );
@@ -6626,7 +2402,7 @@ describe("Hologram", () => {
           BackForward.listenForEntryChange();
           listener({navigationType: "traverse"});
 
-          await Hologram.loadNewPage("/target-path", payloadFor("stopped"));
+          await Navigation.loadNewPage("/target-path", payloadFor("stopped"));
 
           // App code changes the URL of the page shown.
           history.replaceState(history.state, null, "/target-path?filter=x");
@@ -6652,7 +2428,7 @@ describe("Hologram", () => {
         BackForward.isPageAtLocation = false;
 
         try {
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/entry-path?tab=1",
             payloadFor("entry-url"),
             0,
@@ -6671,7 +2447,10 @@ describe("Hologram", () => {
       });
 
       it("puts the page on screen before its bundle has run", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("aaa", "new content"));
+        await Navigation.loadNewPage(
+          "/target",
+          payloadFor("aaa", "new content"),
+        );
 
         assert.include(document.body.textContent, "new content");
         assert.equal(ScriptRegistry.statuses.get("aaa"), "requested");
@@ -6680,13 +2459,30 @@ describe("Hologram", () => {
       // The swap advances the epoch of what is displayed while the registry's epoch stays put -
       // the gap between the two is what marks the transition window until the mount closes it.
       it("advances the epoch of what is on screen ahead of the registry", async () => {
-        assert.equal(Hologram.domEpoch, 0);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.domEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
 
-        await Hologram.loadNewPage("/target", payloadFor("epoch1"));
+        await Navigation.loadNewPage("/target", payloadFor("epoch1"));
 
-        assert.equal(Hologram.domEpoch, 1);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.domEpoch, 1);
+        assert.equal(PageEpochs.registryEpoch, 0);
+      });
+
+      it("calls off the binding of the left page's subscriptions once the page is left", async () => {
+        let domEpochAtAbort = null;
+
+        const abortStub = sinon
+          .stub(Client, "abortBinding")
+          .callsFake(() => (domEpochAtAbort = PageEpochs.domEpoch));
+
+        try {
+          await Navigation.loadNewPage("/target", payloadFor("binding-left"));
+
+          sinon.assert.calledOnce(abortStub);
+          assert.equal(domEpochAtAbort, 1);
+        } finally {
+          abortStub.restore();
+        }
       });
 
       // The destination is on screen from the patch onward, but its mount waits on the bundle -
@@ -6696,11 +2492,11 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         try {
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("stale"),
               params: Type.map(),
@@ -6709,7 +2505,7 @@ describe("Hologram", () => {
             }),
           );
 
-          await Hologram.loadNewPage("/target", payloadFor("ddd"));
+          await Navigation.loadNewPage("/target", payloadFor("ddd"));
 
           clock.tick(5000);
 
@@ -6727,13 +2523,13 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("fff"));
+          await Navigation.loadNewPage("/target", payloadFor("fff"));
 
           const action = Type.actionStruct({
             name: Type.atom("armed_by_destination"),
@@ -6741,12 +2537,12 @@ describe("Hologram", () => {
             target: cid1,
           });
 
-          Hologram.scheduleAction(action, Hologram.domEpoch);
+          ActionScheduler.schedule(action, PageEpochs.domEpoch);
           clock.tick(5000);
 
           sinon.assert.notCalled(executeActionStub);
 
-          // A held action and a dropped one both leave executeAction uncalled. The absence of the
+          // A held action and a dropped one both leave ActionRunner.execute uncalled. The absence of the
           // warning is what says this one is waiting rather than gone.
           sinon.assert.notCalled(warnStub);
         } finally {
@@ -6762,15 +2558,15 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("iii"));
+          await Navigation.loadNewPage("/target", payloadFor("iii"));
 
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("armed_by_the_registry"),
               params: Type.map(),
@@ -6795,13 +2591,13 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("armed_before_the_swap"),
               params: Type.map(),
@@ -6813,7 +2609,7 @@ describe("Hologram", () => {
           clock.tick(1000);
           sinon.assert.notCalled(executeActionStub);
 
-          await Hologram.loadNewPage("/target", payloadFor("jjj"));
+          await Navigation.loadNewPage("/target", payloadFor("jjj"));
 
           clock.tick(5000);
 
@@ -6832,7 +2628,7 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
@@ -6846,11 +2642,11 @@ describe("Hologram", () => {
           });
 
         try {
-          Hologram.scheduleAction(pending("pending_immediate", 0));
-          Hologram.scheduleAction(pending("pending_100ms", 100));
-          Hologram.scheduleAction(pending("pending_300ms", 300));
+          ActionScheduler.schedule(pending("pending_immediate", 0));
+          ActionScheduler.schedule(pending("pending_100ms", 100));
+          ActionScheduler.schedule(pending("pending_300ms", 300));
 
-          await Hologram.loadNewPage("/target", payloadFor("kkk"));
+          await Navigation.loadNewPage("/target", payloadFor("kkk"));
 
           clock.tick(1000);
 
@@ -6870,21 +2666,21 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("ggg"));
+          await Navigation.loadNewPage("/target", payloadFor("ggg"));
 
-          Hologram.dispatchAction("dispatched_by_script", "page", {value: 99});
+          ActionScheduler.dispatch("dispatched_by_script", "page", {value: 99});
 
           clock.tick(5000);
 
           sinon.assert.notCalled(executeActionStub);
 
-          // A held action and a dropped one both leave executeAction uncalled. The absence of the
+          // A held action and a dropped one both leave ActionRunner.execute uncalled. The absence of the
           // warning is what says the script's dispatch is waiting for its page rather than having
           // been resolved against the page being left.
           sinon.assert.notCalled(warnStub);
@@ -6908,7 +2704,10 @@ describe("Hologram", () => {
         try {
           Debouncer.run(element, "my_slot", 2000, () => (dispatched = true));
 
-          await Hologram.loadNewPage("/target", payloadFor("debounce-pending"));
+          await Navigation.loadNewPage(
+            "/target",
+            payloadFor("debounce-pending"),
+          );
 
           clock.tick(5000);
 
@@ -6934,7 +2733,7 @@ describe("Hologram", () => {
           assert.equal(leadingEdgeCount, 1);
           assert.equal(trailingEdgeCount, 0);
 
-          await Hologram.loadNewPage("/target", payloadFor("throttle-held"));
+          await Navigation.loadNewPage("/target", payloadFor("throttle-held"));
 
           clock.tick(5000);
 
@@ -6956,7 +2755,7 @@ describe("Hologram", () => {
         let dispatched = false;
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("debounce-armed"));
+          await Navigation.loadNewPage("/target", payloadFor("debounce-armed"));
 
           Debouncer.run(element, "my_slot", 2000, () => (dispatched = true));
 
@@ -6976,7 +2775,7 @@ describe("Hologram", () => {
           Type.alias("MyLeftPage"),
         );
 
-        await Hologram.loadNewPage("/target", payloadFor("refs-left"));
+        await Navigation.loadNewPage("/target", payloadFor("refs-left"));
 
         assert.isNull(ElementRefRegistry.get(Type.atom("search")));
         assert.isNull(ElementRefRegistry.pageModule);
@@ -6998,7 +2797,7 @@ describe("Hologram", () => {
             },
           ]);
 
-          await Hologram.loadNewPage("/target", payloadFor("listeners-left"));
+          await Navigation.loadNewPage("/target", payloadFor("listeners-left"));
 
           window.dispatchEvent(new KeyboardEvent("keydown"));
 
@@ -7015,7 +2814,7 @@ describe("Hologram", () => {
 
         patchStub = sinon.stub(Vdom, "patchVirtualDocument").callsFake(() => {
           window.dispatchEvent(new KeyboardEvent("keydown"));
-          return Hologram.virtualDocument;
+          return PageRender.virtualDocument;
         });
 
         try {
@@ -7027,7 +2826,10 @@ describe("Hologram", () => {
             },
           ]);
 
-          await Hologram.loadNewPage("/target", payloadFor("listeners-patch"));
+          await Navigation.loadNewPage(
+            "/target",
+            payloadFor("listeners-patch"),
+          );
 
           sinon.assert.calledOnce(patchStub);
           sinon.assert.notCalled(handler);
@@ -7037,7 +2839,7 @@ describe("Hologram", () => {
       });
 
       it("fetches the bundle of a page this client has not run before", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("bbb"));
+        await Navigation.loadNewPage("/target", payloadFor("bbb"));
 
         assert.isNotNull(bundleScript("bbb"));
         assert.equal(ScriptRegistry.statuses.get("bbb"), "requested");
@@ -7049,7 +2851,10 @@ describe("Hologram", () => {
         try {
           LiveReload.requestedPageDigests = new Map();
 
-          await Hologram.loadNewPage("/target", payloadFor("requested-digest"));
+          await Navigation.loadNewPage(
+            "/target",
+            payloadFor("requested-digest"),
+          );
 
           assert.isNotNull(MountGate.pendingMount);
 
@@ -7075,12 +2880,12 @@ describe("Hologram", () => {
       // The mount is what registers the page's code and converges the two epochs, and it cannot
       // run before the code it mounts is defined.
       it("holds the mount until the page's bundle has announced itself", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("held"));
+        await Navigation.loadNewPage("/target", payloadFor("held"));
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), ["held"]);
         assert.isNotNull(MountGate.pendingMount);
-        assert.equal(Hologram.domEpoch, 1);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.domEpoch, 1);
+        assert.equal(PageEpochs.registryEpoch, 0);
       });
 
       // A script is keyed by the source it loads, so a bundle already in the document would be
@@ -7089,9 +2894,9 @@ describe("Hologram", () => {
       it("keeps the page's bundle out of the patch", async () => {
         patchStub = sinon
           .stub(Vdom, "patchVirtualDocument")
-          .returns(Hologram.virtualDocument);
+          .returns(PageRender.virtualDocument);
 
-        await Hologram.loadNewPage("/target", payloadFor("ccc"));
+        await Navigation.loadNewPage("/target", payloadFor("ccc"));
 
         const patchedHead = patchStub.firstCall.args[1].children.find(
           (child) => child?.sel === "head",
@@ -7121,7 +2926,7 @@ describe("Hologram", () => {
           ],
         };
 
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
 
         const search = document.getElementById("search");
 
@@ -7140,7 +2945,7 @@ describe("Hologram", () => {
         field.focus();
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("blank"));
+          await Navigation.loadNewPage("/target", payloadFor("blank"));
 
           assert.strictEqual(document.activeElement, document.body);
         } finally {
@@ -7153,10 +2958,10 @@ describe("Hologram", () => {
 
         patchStub = sinon.stub(Vdom, "patchVirtualDocument").callsFake(() => {
           isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
+          return PageRender.virtualDocument;
         });
 
-        await Hologram.loadNewPage("/target", payloadFor("arrival"));
+        await Navigation.loadNewPage("/target", payloadFor("arrival"));
 
         assert.isTrue(isPageArrivalDuringPatch);
         assert.isFalse(Renderer.isPageArrival);
@@ -7164,348 +2969,7 @@ describe("Hologram", () => {
       });
     });
 
-    // The browser went back or forward to an entry whose snapshot cannot be restored, so the
-    // entry's page comes from the server instead. The entry exists already: the page is shown in
-    // its place, and whatever is handed to the browser replaces it rather than adding one.
-    describe("a page loaded into the history entry the browser went to", () => {
-      const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-
-      let pushStateStub, replaceLocationStub, replaceStateStub;
-
-      beforeEach(() => {
-        window.requestAnimationFrame = (callback) => callback();
-        seedCurrentPage();
-
-        pushStateStub = sinon.stub(history, "pushState");
-        replaceStateStub = sinon.stub(history, "replaceState");
-        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
-      });
-
-      afterEach(() => {
-        replaceLocationStub.restore();
-        replaceStateStub.restore();
-        pushStateStub.restore();
-
-        globalThis.Hologram.config.liveReload = false;
-        LiveReload.pageBundleDigests = new Map();
-        LiveReload.requestedPageDigests = new Map();
-        LiveReload.releasedPages = new Set();
-
-        delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
-        removeBundleScripts();
-      });
-
-      it("follows a redirect into the same entry", async () => {
-        let showRedirectTarget;
-
-        fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-          showRedirectTarget = onSuccess;
-          return null;
-        });
-
-        await Hologram.loadNewPage(
-          "/entry",
-          redirectTo("/target"),
-          0,
-          "history-entry-1",
-        );
-
-        const loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
-        const nextPayload = payloadFor("entry-1");
-
-        try {
-          showRedirectTarget(nextPayload);
-
-          sinon.assert.calledOnceWithExactly(
-            loadNewPageStub,
-            "/target",
-            nextPayload,
-            1,
-            "history-entry-1",
-          );
-        } finally {
-          loadNewPageStub.restore();
-        }
-      });
-
-      it("is handed to the browser in place of the entry when the tab holds its code in an older version", async () => {
-        globalThis.Hologram.config.liveReload = true;
-        LiveReload.recordPageBundle(module7, "old");
-
-        await Hologram.loadNewPage(
-          "/entry",
-          payloadFor("new"),
-          0,
-          "history-entry-2",
-        );
-
-        sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.notCalled(replaceStateStub);
-      });
-
-      it("is handed to the browser in place of the entry when it redirects to a target that names no page", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          {to: "https://example.com/x", type: "redirect"},
-          0,
-          "history-entry-3",
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          replaceLocationStub,
-          "https://example.com/x",
-        );
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      it("is shown in the entry, and no entry is added", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          payloadFor("entry-4"),
-          0,
-          "history-entry-4",
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          replaceStateStub,
-          "history-entry-4",
-          null,
-          "/entry",
-        );
-
-        sinon.assert.notCalled(pushStateStub);
-        assert.isNotNull(bundleScript("entry-4"));
-      });
-    });
-
-    // The next page would run the same code the server can no longer serve.
-    describe("a page for a tab the server stopped serving", () => {
-      let frames, record, replaceLocationStub;
-
-      beforeEach(() => {
-        frames = [];
-        window.requestAnimationFrame = (callback) => frames.push(callback);
-        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
-
-        Hologram.dataLayer = {
-          saved: () =>
-            new Promise((resolve) => {
-              record = resolve;
-            }),
-          stopped: () => true,
-        };
-      });
-
-      afterEach(() => {
-        replaceLocationStub.restore();
-        delete window.requestAnimationFrame;
-        Hologram.dataLayer = null;
-        removeBundleScripts();
-      });
-
-      it("is handed to the browser once what the person wrote is saved", async () => {
-        const loading = Hologram.loadNewPage(
-          "/target",
-          payloadFor("stopped-1"),
-        );
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-        assert.deepStrictEqual(frames, []);
-        assert.isNull(bundleScript("stopped-1"));
-      });
-
-      // The address bar shows the entry's URL already, and a replace to it would only jump within
-      // the document when the URL has a fragment.
-      it("reloads the entry the browser went to when it was meant for one", async () => {
-        const reloading = sinon.stub(BrowserLocation, "reload");
-        const writingEntry = sinon.stub(history, "replaceState");
-        const entryPath = window.location.pathname + window.location.search;
-
-        try {
-          const loading = Hologram.loadNewPage(
-            entryPath,
-            payloadFor("stopped-2"),
-            0,
-            "history-entry-stopped",
-          );
-
-          record();
-          await loading;
-
-          sinon.assert.calledOnce(reloading);
-          sinon.assert.notCalled(replaceLocationStub);
-          assert.deepStrictEqual(assignedUrls, []);
-        } finally {
-          writingEntry.restore();
-          reloading.restore();
-        }
-      });
-
-      // The path of an entry asked for again carries its fragment, and a replace to it would only
-      // jump within the document.
-      it("reloads the entry the browser went to when its URL has a fragment", async () => {
-        const reloading = sinon.stub(BrowserLocation, "reload");
-        const writingEntry = sinon.stub(history, "replaceState");
-        const entryPath = window.location.pathname + window.location.search;
-
-        try {
-          const loading = Hologram.loadNewPage(
-            `${entryPath}#section`,
-            payloadFor("stopped-7"),
-            0,
-            "history-entry-stopped",
-          );
-
-          record();
-          await loading;
-
-          sinon.assert.calledOnceWithExactly(
-            writingEntry,
-            history.state,
-            null,
-            `${entryPath}#section`,
-          );
-
-          sinon.assert.calledOnce(reloading);
-          sinon.assert.callOrder(writingEntry, reloading);
-          sinon.assert.notCalled(replaceLocationStub);
-        } finally {
-          writingEntry.restore();
-          reloading.restore();
-        }
-      });
-
-      // The entry's page redirected, and the hop's answer arrived once the tab was stopped. Asking
-      // for the entry's URL again could redirect elsewhere, so the browser goes where the server
-      // sent it, in place of the entry.
-      it("puts the page a redirect led to in place of the entry the browser went to", async () => {
-        const reloading = sinon.stub(BrowserLocation, "reload");
-
-        try {
-          const loading = Hologram.loadNewPage(
-            "/redirected-to",
-            payloadFor("stopped-6"),
-            1,
-            "history-entry-stopped",
-          );
-
-          record();
-          await loading;
-
-          sinon.assert.calledOnceWithExactly(
-            replaceLocationStub,
-            "/redirected-to",
-          );
-
-          sinon.assert.notCalled(reloading);
-          assert.deepStrictEqual(assignedUrls, []);
-        } finally {
-          reloading.restore();
-        }
-      });
-
-      // Loaded afresh either way, and only once what the person wrote is in the store.
-      it("waits for the store when the page was also described for another identity", async () => {
-        IdentityTracker.init("1.tag-1");
-
-        try {
-          const identityPeriod = IdentityTracker.period;
-          IdentityTracker.observe("2.tag-2");
-
-          const loading = Hologram.loadNewPage("/target", {
-            ...payloadFor("stopped-4"),
-            identityPeriod,
-          });
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(assignedUrls, []);
-
-          record();
-          await loading;
-
-          assert.deepStrictEqual(assignedUrls, ["/target"]);
-        } finally {
-          clearIdentityTracker();
-        }
-      });
-
-      // Handed over as it was asked for: the server follows its own redirect.
-      it("is handed to the browser when it is a redirect", async () => {
-        const loading = Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, ["/clicked"]);
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      it("is not handed over when another navigation took over while saving", async () => {
-        const loading = Hologram.loadNewPage("/first", payloadFor("stopped-3"));
-
-        await waitForEventLoop();
-
-        Hologram.navigationCount += 1;
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      // The stop can arrive while the snapshot is saved or the frame is awaited.
-      it("is handed to the browser when the stop arrives before the frame that shows it", async () => {
-        const stopped = sinon.stub().returns(false);
-
-        Hologram.dataLayer = {
-          pageAnswers: () => [],
-          pageCounts: () => [],
-          saved: async () => null,
-          stopped,
-        };
-
-        await Hologram.loadNewPage("/target", payloadFor("stopped-5"));
-
-        stopped.returns(true);
-        frames[0]();
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-        assert.isNull(bundleScript("stopped-5"));
-      });
-
-      it("is shown as usual in a tab the server serves", async () => {
-        Hologram.dataLayer = {
-          pageAnswers: () => [],
-          pageCounts: () => [],
-          saved: async () => null,
-          stopped: () => false,
-        };
-
-        await Hologram.loadNewPage("/target", payloadFor("served-1"));
-
-        assert.deepStrictEqual(assignedUrls, []);
-        assert.equal(frames.length, 1);
-      });
-    });
-
-    // A prefetch kept across a logout, or a response read before one.
     describe("a page described for an identity that has since changed", () => {
-      const fetchedPage = Type.alias("Hologram.Test.Fixtures.Fetched");
-
       let frames, pushStateStub, reloadStub, settlingStub;
 
       beforeEach(() => {
@@ -7526,201 +2990,11 @@ describe("Hologram", () => {
         removeBundleScripts();
       });
 
-      const staleTo = (payload) => {
-        const identityPeriod = IdentityTracker.period;
-        IdentityTracker.observe("2.tag-2");
-
-        return {
-          ...payload,
-          identityPeriod: identityPeriod,
-          fetchedPage: fetchedPage,
-        };
-      };
-
-      // A full load would be visible in the middle of an in-app navigation.
-      it("is asked for again in the document", async () => {
-        await Hologram.loadNewPage("/target", staleTo(payloadFor("stale-1")));
-
-        sinon.assert.calledOnce(fetchPageStub);
-        assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.notCalled(reloadStub);
-        assert.deepStrictEqual(frames, []);
-        assert.isNull(bundleScript("stale-1"));
-      });
-
-      // Asked again before that, it would get the same stale answer while a cookie catches up.
-      it("is asked for once the server has said who is signed in", async () => {
-        let settle;
-
-        settlingStub.returns(
-          new Promise((resolve) => {
-            settle = resolve;
-          }),
-        );
-
-        const loading = Hologram.loadNewPage(
-          "/target",
-          staleTo(payloadFor("stale-8")),
-        );
-
-        await Promise.resolve();
-        sinon.assert.notCalled(fetchPageStub);
-
-        settle();
-        await loading;
-
-        sinon.assert.calledOnce(fetchPageStub);
-      });
-
-      it("isn't asked for when a later navigation took over meanwhile", async () => {
-        let settle;
-
-        settlingStub.returns(
-          new Promise((resolve) => {
-            settle = resolve;
-          }),
-        );
-
-        const loading = Hologram.loadNewPage(
-          "/target",
-          staleTo(payloadFor("stale-9")),
-        );
-
-        Hologram.navigationCount += 1;
-
-        settle();
-        await loading;
-
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      // The identity can change while the page being left is saved or the frame is awaited.
-      describe("when the identity changes before its frame", () => {
-        beforeEach(async () => {
-          await Hologram.loadNewPage("/target", {
-            ...payloadFor("stale-10"),
-            identityPeriod: IdentityTracker.period,
-            fetchedPage: fetchedPage,
-          });
-
-          IdentityTracker.observe("2.tag-2");
-
-          frames.splice(0).forEach((frame) => frame());
-
-          await Promise.resolve();
-        });
-
-        it("is asked for again", () => {
-          sinon.assert.calledOnce(fetchPageStub);
-          assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
-        });
-
-        it("adds no history entry", () => {
-          sinon.assert.notCalled(pushStateStub);
-        });
-
-        it("puts nothing on screen", () => {
-          assert.isNull(bundleScript("stale-10"));
-        });
-      });
-
-      it("shows the page the server answers with for the identity that lasts", async () => {
-        seedCurrentPage();
-
-        await Hologram.loadNewPage("/target", staleTo(payloadFor("stale-2")));
-
-        const onSuccess = fetchPageStub.firstCall.args[1];
-
-        await onSuccess({
-          ...payloadFor("fresh-2", "fresh content"),
-          identityPeriod: IdentityTracker.period,
-        });
-
-        try {
-          frames.splice(0).forEach((frame) => frame());
-
-          assert.include(document.body.textContent, "fresh content");
-          assert.deepStrictEqual(assignedUrls, []);
-        } finally {
-          Hologram.virtualDocument = null;
-        }
-      });
-
-      it("is asked for again for the entry the browser went to", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          staleTo(payloadFor("stale-3")),
-          0,
-          "history-entry-stale",
-        );
-
-        sinon.assert.calledOnce(fetchPageStub);
-        sinon.assert.notCalled(reloadStub);
-        assert.deepStrictEqual(assignedUrls, []);
-        assert.deepStrictEqual(frames, []);
-      });
-
-      // Where it led was the server's answer for the previous identity.
-      it("asks for the page it answered rather than following a kept redirect", async () => {
-        seedCurrentPage();
-
-        await Hologram.loadNewPage("/clicked", staleTo(redirectTo("/target")));
-
-        sinon.assert.calledOnce(fetchPageStub);
-        assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
-        assert.deepStrictEqual(assignedUrls, []);
-
-        await fetchPageStub.firstCall.args[1]({
-          ...payloadFor("stale-11"),
-          identityPeriod: IdentityTracker.period,
-        });
-
-        frames.splice(0).forEach((frame) => frame());
-
-        sinon.assert.calledWith(
-          pushStateStub,
-          sinon.match.any,
-          null,
-          "/clicked",
-        );
-
-        Hologram.virtualDocument = null;
-      });
-
-      it("doesn't hand a kept redirect outside the app to the browser", async () => {
-        await Hologram.loadNewPage(
-          "/clicked",
-          staleTo({to: "https://example.com", type: "redirect"}),
-        );
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.calledOnce(fetchPageStub);
-      });
-
-      // An identity that keeps changing can't keep a navigation going for ever.
-      it("gives up after as many tries as a chain of redirects gets", async () => {
-        let error = null;
-
-        try {
-          await Hologram.loadNewPage(
-            "/target",
-            staleTo(payloadFor("stale-4")),
-            20,
-          );
-        } catch (caught) {
-          error = caught;
-        }
-
-        assert.instanceOf(error, HologramRuntimeError);
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
       describe("when the user changes while its code loads", () => {
         let dataLayer;
 
         const showPage = async (pageDigest, fields = {}) => {
-          await Hologram.loadNewPage("/target", {
+          await Navigation.loadNewPage("/target", {
             ...payloadFor(pageDigest),
             actorKey: "u1",
             identityPeriod: IdentityTracker.period,
@@ -7776,9 +3050,9 @@ describe("Hologram", () => {
         afterEach(() => {
           history.replaceState.restore();
           Hologram.dataLayer = null;
-          Hologram.virtualDocument = null;
-          Hologram.domEpoch = 0;
-          Hologram.registryEpoch = 0;
+          PageRender.virtualDocument = null;
+          PageEpochs.domEpoch = 0;
+          PageEpochs.registryEpoch = 0;
         });
 
         it("asks for the page again rather than mounting the previous user's", async () => {
@@ -7826,7 +3100,7 @@ describe("Hologram", () => {
         it("leaves the page asked for meanwhile to its own request", async () => {
           await showPage("stale-7");
 
-          const loading = sinon.stub(Hologram, "loadNewPage");
+          const loading = sinon.stub(Navigation, "loadNewPage");
 
           try {
             IdentityTracker.observe("2.tag-2");
@@ -7835,7 +3109,7 @@ describe("Hologram", () => {
             sinon.assert.calledOnce(fetchPageStub);
             const answer = fetchPageStub.lastCall.args[1];
 
-            Hologram.navigationCount += 1;
+            Navigation.count += 1;
 
             await answer({identityPeriod: null});
 
@@ -7976,7 +3250,7 @@ describe("Hologram", () => {
 
           // Both pages hold a "page" component, so the cid alone doesn't tell them apart.
           it("drops a broadcast that arrives while the page's bundle loads, and keeps one that arrives once the page is restored", async () => {
-            const executeAction = sinon.stub(Hologram, "executeAction");
+            const executeAction = sinon.stub(ActionRunner, "execute");
             const mountWhenReady = sinon.stub(Hologram, "mountWhenReady");
             const warn = sinon.stub(console, "warn");
 
@@ -7988,12 +3262,12 @@ describe("Hologram", () => {
               });
 
             ActionQueue.entries = [];
-            Hologram.componentsEpoch = Hologram.registryEpoch;
+            PageEpochs.componentsEpoch = PageEpochs.registryEpoch;
 
             try {
               await restore("history-snapshot-7", "restored-7");
 
-              Hologram.schedulePushedAction(broadcastNamed("early"), []);
+              ActionScheduler.schedulePushed(broadcastNamed("early"), []);
               await waitForEventLoop();
 
               assert.deepStrictEqual(ActionQueue.entries, []);
@@ -8006,7 +3280,7 @@ describe("Hologram", () => {
 
               await restoredBundleArrives("restored-7");
 
-              Hologram.schedulePushedAction(broadcastNamed("late"), []);
+              ActionScheduler.schedulePushed(broadcastNamed("late"), []);
               await waitForEventLoop();
 
               sinon.assert.calledOnce(mountWhenReady);
@@ -8016,14 +3290,14 @@ describe("Hologram", () => {
               assert.deepStrictEqual(ActionQueue.entries, [
                 {
                   action: broadcastNamed("late"),
-                  epoch: Hologram.registryEpoch,
+                  epoch: PageEpochs.registryEpoch,
                   actorKeyChanges: 0,
                   isPushed: true,
                 },
               ]);
             } finally {
               ActionQueue.entries = [];
-              Hologram.componentsEpoch = 0;
+              PageEpochs.componentsEpoch = 0;
               warn.restore();
               mountWhenReady.restore();
               executeAction.restore();
@@ -8156,11 +3430,13 @@ describe("Hologram", () => {
         it("mounts a page of the same user with the point its render read at", async () => {
           dataLayer.holdsOtherUser.returns(false);
 
-          await Hologram.loadNewPage("/target", {
+          await Navigation.loadNewPage("/target", {
             ...payloadFor("pointed-1"),
             actorKey: "u1",
             identityPeriod: IdentityTracker.period,
+            syncLogSeq: "9007199254740995",
             syncPoint: "9007199254740993",
+            syncPolicyDigest: "p0",
             syncRebuildSeq: 3,
             syncRows: {},
             syncTokensDigest: "digest-1",
@@ -8181,7 +3457,9 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
             pageDigest: "pointed-1",
+            syncLogSeq: "9007199254740995",
             syncPoint: "9007199254740993",
+            syncPolicyDigest: "p0",
             syncRebuildSeq: 3,
             syncTokensDigest: "digest-1",
           });
@@ -8196,194 +3474,6 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnce(dataLayer.reconnectIfFollowed);
         });
-      });
-
-      it("is shown when it was described for the identity that lasts", async () => {
-        await Hologram.loadNewPage("/target", {
-          ...payloadFor("current-1"),
-          identityPeriod: IdentityTracker.period,
-        });
-
-        assert.deepStrictEqual(assignedUrls, []);
-        assert.equal(frames.length, 1);
-      });
-    });
-
-    describe("entry the page goes into", () => {
-      let frames, originalHistoryId, pushStateStub;
-
-      beforeEach(() => {
-        frames = [];
-        window.requestAnimationFrame = (callback) => frames.push(callback);
-        seedCurrentPage();
-
-        originalHistoryId = BackForward.historyId;
-        BackForward.historyId = "history-left-page";
-
-        pushStateStub = sinon.stub(history, "pushState");
-      });
-
-      afterEach(() => {
-        pushStateStub.restore();
-
-        BackForward.historyId = originalHistoryId;
-        delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
-        sessionStorage.clear();
-        removeBundleScripts();
-      });
-
-      // The prefix tells Hologram's ids from the states scripts push.
-      it("gets an id Hologram made", async () => {
-        await Hologram.loadNewPage("/clicked", payloadFor("new-entry-1"));
-        frames.splice(0).forEach((frame) => frame());
-
-        sinon.assert.calledOnce(pushStateStub);
-        assert.match(pushStateStub.firstCall.args[0], /^hologram-/);
-      });
-    });
-
-    // A page is shown in the next frame, and the visitor can do something else before it comes.
-    describe("a later navigation before the page's frame", () => {
-      let consoleErrorStub,
-        frames,
-        originalHistoryId,
-        pushStateStub,
-        reloadStub,
-        replaceStateStub;
-
-      // What the browser does once the frame comes.
-      const runFrames = () => frames.splice(0).forEach((frame) => frame());
-
-      beforeEach(() => {
-        frames = [];
-        window.requestAnimationFrame = (callback) => frames.push(callback);
-        seedCurrentPage();
-
-        originalHistoryId = BackForward.historyId;
-        BackForward.historyId = "history-left-page";
-
-        consoleErrorStub = sinon.stub(console, "error");
-        pushStateStub = sinon.stub(history, "pushState");
-        replaceStateStub = sinon.stub(history, "replaceState");
-
-        // The popstate below finds nothing saved for the entry it goes to.
-        reloadStub = sinon.stub(BrowserLocation, "reload");
-      });
-
-      afterEach(() => {
-        reloadStub.restore();
-        replaceStateStub.restore();
-        pushStateStub.restore();
-        consoleErrorStub.restore();
-
-        BackForward.historyId = originalHistoryId;
-        delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
-        sessionStorage.clear();
-        removeBundleScripts();
-      });
-
-      // A click on a link, then Back before the clicked page's frame.
-      it("leaves the page off screen when the browser went back or forward before its frame", async () => {
-        await Hologram.loadNewPage("/clicked", payloadFor("superseded-1"));
-        await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-        runFrames();
-
-        sinon.assert.notCalled(pushStateStub);
-        assert.isNull(bundleScript("superseded-1"));
-      });
-
-      it("lets go of the claim of the page left off screen", async () => {
-        const claim = App.subscriptionReceiptRegistry.claim();
-
-        try {
-          await Hologram.loadNewPage("/clicked", {
-            ...payloadFor("superseded-7"),
-            claimedSubReceipts: claim,
-          });
-
-          await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-          runFrames();
-
-          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-        } finally {
-          App.subscriptionReceiptRegistry.releaseClaims();
-        }
-      });
-
-      it("lets go of the claim of a redirect once its target is asked for", async () => {
-        fetchPageStub.callsFake(() => null);
-
-        const claim = App.subscriptionReceiptRegistry.claim();
-
-        try {
-          await Hologram.loadNewPage("/clicked", {
-            ...redirectTo("/target"),
-            claimedSubReceipts: claim,
-          });
-
-          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-        } finally {
-          App.subscriptionReceiptRegistry.releaseClaims();
-        }
-      });
-
-      // Back to an entry whose snapshot was refused, so that its page is asked for afresh, then
-      // Back again before that page's frame. The entry the browser went to last is not the one the
-      // page was meant for, and the page on screen keeps its own entry's id.
-      it("leaves the entry the browser went to as it is when the browser went back or forward again before the page's frame", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          payloadFor("superseded-2"),
-          0,
-          "history-entry-refused",
-        );
-
-        await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-        runFrames();
-
-        sinon.assert.notCalled(replaceStateStub);
-        assert.equal(BackForward.historyId, "history-left-page");
-      });
-
-      // A Back between #fragments of the page on screen is still what the visitor did last.
-      it("leaves the page off screen when the browser moved between #fragments before its frame", async () => {
-        await Hologram.loadNewPage("/clicked", payloadFor("superseded-5"));
-        await BackForward.handlePopstateEvent({state: "history-left-page"});
-        runFrames();
-
-        sinon.assert.notCalled(pushStateStub);
-      });
-
-      // A redirect's hop is a round trip, which the browser going back or forward can come in.
-      it("leaves the redirect's target off screen when the browser went back or forward during the hop", async () => {
-        let showTarget;
-
-        // The outer describe stubs the page fetch already.
-        fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-          showTarget = onSuccess;
-          return null;
-        });
-
-        await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-        await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-
-        await showTarget(payloadFor("superseded-6"));
-        runFrames();
-
-        sinon.assert.notCalled(pushStateStub);
-        assert.isNull(bundleScript("superseded-6"));
-      });
-
-      it("shows the later page when another page was asked for before the frame", async () => {
-        await Hologram.loadNewPage("/first", payloadFor("superseded-3"));
-        await Hologram.loadNewPage("/second", payloadFor("superseded-4"));
-        runFrames();
-
-        sinon.assert.calledOnce(pushStateStub);
-        assert.equal(pushStateStub.firstCall.args[2], "/second");
-        assert.isNull(bundleScript("superseded-3"));
       });
     });
 
@@ -8406,14 +3496,14 @@ describe("Hologram", () => {
 
       afterEach(() => {
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         removeBundleScripts();
         clearIdentityTracker();
-        Hologram.pageIdentityPeriod = null;
+        PageUser.identityPeriod = null;
       });
 
       it("are fetched", async () => {
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target",
           payloadWithChunks("chunks-1", ["AAAAAAAA", "BBBBBBBB"]),
         );
@@ -8427,7 +3517,7 @@ describe("Hologram", () => {
       it("are not fetched again when the tab has them", async () => {
         ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
 
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target",
           payloadWithChunks("chunks-2", ["AAAAAAAA", "BBBBBBBB"]),
         );
@@ -8439,7 +3529,7 @@ describe("Hologram", () => {
       it("hold the mount with the page's bundle until all have announced themselves", async () => {
         ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
 
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target",
           payloadWithChunks("chunks-3", ["AAAAAAAA", "BBBBBBBB"]),
         );
@@ -8454,7 +3544,7 @@ describe("Hologram", () => {
       });
 
       it("are none for a payload that names none", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("chunks-4"));
+        await Navigation.loadNewPage("/target", payloadFor("chunks-4"));
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), [
           "chunks-4",
@@ -8466,13 +3556,13 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target",
             payloadWithChunks("chunks-5", ["AAAAAAAA"]),
           );
@@ -8485,13 +3575,13 @@ describe("Hologram", () => {
 
           assert.isNull(MountGate.pendingMount);
 
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("after_chunk_failure"),
               params: Type.map(),
               target: cid1,
             }),
-            Hologram.domEpoch,
+            PageEpochs.domEpoch,
           );
 
           clock.tick(5000);
@@ -8546,7 +3636,7 @@ describe("Hologram", () => {
         try {
           await BackForward.handlePopstateEvent({state: "history-superseded"});
 
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target",
             payloadWithChunks("chunks-8", ["AAAAAAAA"]),
           );
@@ -8603,7 +3693,7 @@ describe("Hologram", () => {
           await BackForward.handlePopstateEvent({state: "history-waiting"});
 
           // A navigation saves the page it leaves.
-          await Hologram.loadNewPage("/target", payloadFor("chunks-9"));
+          await Navigation.loadNewPage("/target", payloadFor("chunks-9"));
 
           assert.strictEqual(
             sessionStorage.getItem(snapshotKey),
@@ -8629,14 +3719,14 @@ describe("Hologram", () => {
       // The chunk of a page left behind by a later navigation is no longer what the mount waits
       // for, so its failure says nothing about the navigation now in flight.
       it("leave a later navigation's mount waiting when one of an earlier navigation fails", async () => {
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target-1",
           payloadWithChunks("chunks-6", ["AAAAAAAA"]),
         );
 
         const supersededScript = chunkScript("AAAAAAAA");
 
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target-2",
           payloadWithChunks("chunks-7", ["BBBBBBBB"]),
         );
@@ -8686,7 +3776,7 @@ describe("Hologram", () => {
           callback();
         };
 
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
 
         globalThis.Hologram.pendingScripts = [
           {define: () => null, digest: payload.pageDigest},
@@ -8719,7 +3809,7 @@ describe("Hologram", () => {
         AssetPathRegistry.entries = assetPathEntries;
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         LiveReload.pageBundleDigests.delete(errorPageModule.value);
         removeBundleScripts();
         sessionStorage.clear();
@@ -8730,7 +3820,7 @@ describe("Hologram", () => {
         await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
 
         assert.deepStrictEqual(
-          Hologram.requestedPageModule(),
+          MountedPage.requestedPageModule(),
           requestedPage.pageModule,
         );
       });
@@ -8739,7 +3829,7 @@ describe("Hologram", () => {
         await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
         await mountPage(errorPagePayload());
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
 
       it("is in the snapshot of the error page when it is left", async () => {
@@ -8808,7 +3898,7 @@ describe("Hologram", () => {
           callback();
         };
 
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
 
         globalThis.Hologram.pendingScripts = [
           {define: () => null, digest: payload.pageDigest},
@@ -8882,7 +3972,7 @@ describe("Hologram", () => {
         AssetPathRegistry.entries = assetPathEntries;
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         LiveReload.pageBundleDigests.delete(receiptsPageModule.value);
         removeBundleScripts();
         sessionStorage.clear();
@@ -8941,6 +4031,89 @@ describe("Hologram", () => {
       it("leave no claims behind", () => {
         assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
       });
+
+      describe("binding them on the server", () => {
+        let bindStub, boundKeys, epochs;
+
+        const mountNextPage = (fields = {}) =>
+          mountPage(
+            receiptsPagePayload({
+              claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
+              subReceiptAdds: serialized(Type.list([lateReceipt])),
+              subReceiptDrops: serialized(
+                Type.list([
+                  Type.tuple([Type.atom("added"), Type.bitstring("layout")]),
+                ]),
+              ),
+              ...fields,
+            }),
+          );
+
+        beforeEach(() => {
+          boundKeys = null;
+          epochs = null;
+
+          bindStub = sinon.stub(Client, "bindSubscriptions").callsFake(() => {
+            boundKeys = [...App.subscriptionReceiptRegistry.entries.keys()];
+
+            epochs = {
+              dom: PageEpochs.domEpoch,
+              registry: PageEpochs.registryEpoch,
+            };
+          });
+        });
+
+        afterEach(() => bindStub.restore());
+
+        it("is done by the mount of a prefetched page, with the receipts it mounts with", async () => {
+          await mountNextPage({isPrefetched: true});
+
+          sinon.assert.calledOnce(bindStub);
+          sinon.assert.calledWithExactly(bindStub, epochs.registry);
+          assert.equal(epochs.dom, epochs.registry);
+
+          assert.sameMembers(boundKeys, [
+            key("granted"),
+            key("kept"),
+            key("late"),
+            key("refreshed"),
+          ]);
+        });
+
+        // Its request has bound them.
+        it("isn't done by the mount of a page a navigation fetched", async () => {
+          await mountNextPage();
+
+          assert.isTrue(
+            App.subscriptionReceiptRegistry.entries.has(key("late")),
+          );
+
+          sinon.assert.notCalled(bindStub);
+        });
+
+        it("isn't done by the mount of a restored page", async () => {
+          await mountNextPage({isPrefetched: true});
+          bindStub.resetHistory();
+
+          Hologram.restorePageState(
+            {
+              componentRegistryEntries: ComponentRegistry.entries,
+              instanceId: App.instanceId,
+              pageModule: receiptsPageModule,
+              pageParams: Type.map(),
+              requestedPage: null,
+              scrollPosition: null,
+              subscriptionReceipts: [],
+            },
+            null,
+          );
+
+          Hologram.mountWhenReady(true);
+
+          assert.isFalse(Hologram.isServedStateMounted);
+          sinon.assert.notCalled(bindStub);
+        });
+      });
     });
 
     describe("the server exception an error page is shown for", () => {
@@ -8985,7 +4158,7 @@ describe("Hologram", () => {
       };
 
       const showPage = async (payload) => {
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
         runFrame();
       };
 
@@ -9019,7 +4192,7 @@ describe("Hologram", () => {
         globalThis.Hologram.config.errorOverlay = true;
         window.requestAnimationFrame = (callback) => frames.push(callback);
 
-        renderStub = sinon.stub(Hologram, "render");
+        renderStub = sinon.stub(PageRender, "render");
         sinon.stub(window, "scrollTo");
         sinon.stub(Sse, "start");
         seedCurrentPage();
@@ -9040,9 +4213,9 @@ describe("Hologram", () => {
         App.instanceId = instanceId;
         AssetPathRegistry.entries = assetPathEntries;
         BackForward.historyId = originalHistoryId;
-        Hologram.pageIdentityPeriod = null;
+        PageUser.identityPeriod = null;
         BackForward.pagePath = originalPagePath;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         LiveReload.pageBundleDigests.clear();
         removeBundleScripts();
         sessionStorage.clear();
@@ -9072,7 +4245,7 @@ describe("Hologram", () => {
 
         try {
           // The chunk it waits for keeps the mount from running at once.
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target",
             errorPagePayload({chunks: ["held-chunk"]}),
           );
@@ -9211,7 +4384,7 @@ describe("Hologram", () => {
 
         // The next page's frame is asked for before the error page's mount asks for its own, so it
         // comes first.
-        await Hologram.loadNewPage("/next", pagePayload("UnmountedPage"));
+        await Navigation.loadNewPage("/next", pagePayload("UnmountedPage"));
         announceBundle(payload);
         runFrame();
 
@@ -9229,15 +4402,15 @@ describe("Hologram", () => {
 
       afterEach(() => {
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         removeBundleScripts();
 
         // The mount data of a page that never mounted, which the next test's mount would read.
-        Hologram.ingestBootData();
+        MountData.drop();
       });
 
       it("raises rather than leaving the navigation unfinished", async () => {
-        await Hologram.loadNewPage("/target-eee", payloadFor("eee"));
+        await Navigation.loadNewPage("/target-eee", payloadFor("eee"));
 
         const script = bundleScript("eee");
 
@@ -9251,7 +4424,7 @@ describe("Hologram", () => {
       });
 
       it("forgets the mount that waited for the bundle", async () => {
-        await Hologram.loadNewPage("/target-fff", payloadFor("fff"));
+        await Navigation.loadNewPage("/target-fff", payloadFor("fff"));
 
         assert.isNotNull(MountGate.pendingMount);
 
@@ -9266,10 +4439,10 @@ describe("Hologram", () => {
       // The bundle of a page left behind by a later navigation is no longer what the mount waits
       // for, so its failure says nothing about the navigation now in flight.
       it("leaves a later navigation's mount waiting", async () => {
-        await Hologram.loadNewPage("/target-iii", payloadFor("iii"));
+        await Navigation.loadNewPage("/target-iii", payloadFor("iii"));
         const supersededScript = bundleScript("iii");
 
-        await Hologram.loadNewPage("/target-jjj", payloadFor("jjj"));
+        await Navigation.loadNewPage("/target-jjj", payloadFor("jjj"));
 
         assert.lengthOf(
           errorsRaisedLater(() => supersededScript.onerror()),
@@ -9282,7 +4455,7 @@ describe("Hologram", () => {
 
       // A new need for the bundle is a new attempt at it.
       it("fetches the bundle again on the next navigation to the page", async () => {
-        await Hologram.loadNewPage("/target-kkk", payloadFor("kkk"));
+        await Navigation.loadNewPage("/target-kkk", payloadFor("kkk"));
 
         const failedScript = bundleScript("kkk");
         assert.lengthOf(
@@ -9291,7 +4464,7 @@ describe("Hologram", () => {
         );
         failedScript.remove();
 
-        await Hologram.loadNewPage("/target-kkk", payloadFor("kkk"));
+        await Navigation.loadNewPage("/target-kkk", payloadFor("kkk"));
 
         assert.isNotNull(bundleScript("kkk"));
         assert.equal(ScriptRegistry.statuses.get("kkk"), "requested");
@@ -9305,13 +4478,13 @@ describe("Hologram", () => {
         const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
         const executeActionStub = sinon
-          .stub(Hologram, "executeAction")
+          .stub(ActionRunner, "execute")
           .callsFake((_action) => null);
 
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target-hhh", payloadFor("hhh"));
+          await Navigation.loadNewPage("/target-hhh", payloadFor("hhh"));
 
           assertRaisedLater(
             () => bundleScript("hhh").onerror(),
@@ -9319,13 +4492,13 @@ describe("Hologram", () => {
             `Failed to load script: ${bundlePath("hhh")}`,
           );
 
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("after_bundle_failure"),
               params: Type.map(),
               target: cid1,
             }),
-            Hologram.domEpoch,
+            PageEpochs.domEpoch,
           );
 
           clock.tick(5000);
@@ -9352,7 +4525,7 @@ describe("Hologram", () => {
       ActionQueue.entries = [];
       EtsStorage.isRestored = true;
 
-      executeActionStub = sinon.stub(Hologram, "executeAction");
+      executeActionStub = sinon.stub(ActionRunner, "execute");
       saveStub = sinon.stub(EtsStorage, "save");
       savePageSnapshotStub = sinon.stub(BackForward, "savePageSnapshot");
 
@@ -9394,334 +4567,12 @@ describe("Hologram", () => {
     });
   });
 
-  describe("handlePrefetchPageNotPage()", () => {
-    let assignStub;
-
-    beforeEach(() => {
-      assignStub = sinon.stub(BrowserLocation, "assign");
-    });
-
-    afterEach(() => assignStub.restore());
-
-    it("leaves the app when navigate has already been confirmed", async () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            isNavigateConfirmed: true,
-            isPage: true,
-            navigation: Hologram.navigationCount,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      await waitForEventLoop();
-
-      sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
-    });
-
-    it("waits for the store before leaving the app", async () => {
-      let record;
-
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            isNavigateConfirmed: true,
-            isPage: true,
-            navigation: Hologram.navigationCount,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.dataLayer = {
-        saved: () =>
-          new Promise((resolve) => {
-            record = resolve;
-          }),
-        stopped: () => false,
-      };
-
-      try {
-        Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(assignStub);
-
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
-      } finally {
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // Going back or forward, or another click, after the click on the link.
-    it("stays in the app when a navigation was begun after the click", () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            isNavigateConfirmed: true,
-            isPage: true,
-            navigation: Hologram.navigationCount - 1,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(assignStub);
-    });
-
-    // Before the click, the answer is only remembered: leaving the app on hover would take the
-    // user somewhere they have not asked to go.
-    it("marks the entry when navigate hasn't been confirmed", () => {
-      const mapKey = "dummy_map_key";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: true,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageNotPage(mapKey);
-
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isFalse(Hologram.prefetchedPages.get(mapKey).isPage);
-      sinon.assert.notCalled(assignStub);
-    });
-
-    it("no prefetchedPages map entry", () => {
-      Hologram.prefetchedPages = new Map();
-
-      Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(assignStub);
-    });
-  });
-
-  describe("handlePrefetchPageSuccess()", () => {
-    let loadNewPageStub;
-
-    beforeEach(() => {
-      loadNewPageStub = sinon
-        .stub(Hologram, "loadNewPage")
-        .callsFake((_pagePath, _payload) => null);
-    });
-
-    afterEach(() => Hologram.loadNewPage.restore());
-
-    it("no prefetchedPages map entry", () => {
-      Hologram.prefetchedPages = new Map();
-
-      Hologram.handlePrefetchPageSuccess("dummy_map_key", {type: "page"});
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("navigate has been confirmed", () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            payload: null,
-            isNavigateConfirmed: true,
-            navigation: Hologram.navigationCount,
-            pagePath: "/my-page-path",
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageSuccess("dummy_map_key", {type: "page"});
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      sinon.assert.calledOnceWithExactly(loadNewPageStub, "/my-page-path", {
-        type: "page",
-      });
-    });
-
-    // Going back or forward, or another click, after the click on the link, while the page was
-    // still being fetched.
-    it("drops the page when a navigation was begun after the click", () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            payload: null,
-            isNavigateConfirmed: true,
-            navigation: Hologram.navigationCount - 1,
-            pagePath: "/my-page-path",
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageSuccess("dummy_map_key", {type: "page"});
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("navigate hasn't been confirmed", () => {
-      const mapKey = "dummy_map_key";
-      const timestamp = Date.now();
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: null,
-            isNavigateConfirmed: false,
-            pagePath: "/my-page-path",
-            timestamp: timestamp,
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageSuccess(mapKey, {type: "page"});
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        payload: {type: "page"},
-        isNavigateConfirmed: false,
-        pagePath: "/my-page-path",
-        timestamp: timestamp,
-      });
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    describe("the receipts the request claimed", () => {
-      const mapKey = "dummy_map_key";
-
-      const entry = (payload) => ({
-        payload: payload,
-        isNavigateConfirmed: false,
-        pagePath: "/my-page-path",
-        timestamp: Date.now(),
-      });
-
-      afterEach(() => App.subscriptionReceiptRegistry.releaseClaims());
-
-      it("keep the page while the claim is held", () => {
-        Hologram.prefetchedPages = new Map([[mapKey, entry(null)]]);
-
-        const payload = {
-          claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
-          type: "page",
-        };
-
-        Hologram.handlePrefetchPageSuccess(mapKey, payload);
-
-        assert.strictEqual(
-          Hologram.prefetchedPages.get(mapKey).payload,
-          payload,
-        );
-      });
-
-      // A prefetch made before the last mount, answering into an entry the same link made since.
-      it("drop the page once the claim went with a mount", () => {
-        Hologram.prefetchedPages = new Map([[mapKey, entry(null)]]);
-
-        const claim = App.subscriptionReceiptRegistry.claim();
-        App.subscriptionReceiptRegistry.releaseClaims();
-
-        Hologram.handlePrefetchPageSuccess(mapKey, {
-          claimedSubReceipts: claim,
-          type: "page",
-        });
-
-        assert.isNull(Hologram.prefetchedPages.get(mapKey).payload);
-      });
-
-      // Going back or forward, or another click, after the click on the link, while the page was
-      // still being fetched.
-      it("let go of the claim when a navigation was begun after the click", () => {
-        Hologram.prefetchedPages = new Map([
-          [
-            mapKey,
-            {
-              ...entry(null),
-              isNavigateConfirmed: true,
-              navigation: Hologram.navigationCount - 1,
-            },
-          ],
-        ]);
-
-        const claim = App.subscriptionReceiptRegistry.claim();
-
-        Hologram.handlePrefetchPageSuccess(mapKey, {
-          claimedSubReceipts: claim,
-          type: "page",
-        });
-
-        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-      });
-
-      it("let go of the claim of the page the entry held before", () => {
-        const earlierClaim = App.subscriptionReceiptRegistry.claim();
-
-        Hologram.prefetchedPages = new Map([
-          [mapKey, entry({claimedSubReceipts: earlierClaim, type: "page"})],
-        ]);
-
-        Hologram.handlePrefetchPageSuccess(mapKey, {
-          claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
-          type: "page",
-        });
-
-        assert.isFalse(
-          App.subscriptionReceiptRegistry.claims.has(earlierClaim),
-        );
-      });
-    });
-  });
-
   describe("handlePageshowEvent()", () => {
     let calls;
 
     beforeEach(() => {
       calls = {
-        check: sinon.stub(Hologram, "checkIdentity").resolves(),
+        check: sinon.stub(PageUser, "checkIdentity").resolves(),
         connect: sinon.stub(Client, "connect"),
         isConnected: sinon.stub(Client, "isConnected").returns(true),
         resumeBroadcast: sinon.stub(IdentityBroadcast, "resume"),
@@ -9807,7 +4658,7 @@ describe("Hologram", () => {
     beforeEach(() => {
       clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
       ActionQueue.entries = [];
-      executeActionStub = sinon.stub(Hologram, "executeAction");
+      executeActionStub = sinon.stub(ActionRunner, "execute");
 
       container = document.createElement("div");
       document.body.appendChild(container);
@@ -10015,7 +4866,7 @@ describe("Hologram", () => {
     beforeEach(() => {
       clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
       ActionQueue.entries = [];
-      executeActionStub = sinon.stub(Hologram, "executeAction");
+      executeActionStub = sinon.stub(ActionRunner, "execute");
 
       form = document.createElement("form");
       form.innerHTML = "<input>";
@@ -10083,65 +4934,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("initIdentity()", () => {
-    let originalIdentityTag, originalUserSeal;
-
-    beforeEach(() => {
-      originalIdentityTag = globalThis.Hologram.identityTag;
-      originalUserSeal = globalThis.Hologram.userSeal;
-    });
-
-    afterEach(() => {
-      globalThis.Hologram.identityTag = originalIdentityTag;
-      globalThis.Hologram.userSeal = originalUserSeal;
-      IdentityTracker.init(null, null);
-    });
-
-    // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
-    it("starts the identity tracker on the boot data's identity and user seal", () => {
-      globalThis.Hologram.identityTag = "1.tag-1";
-      globalThis.Hologram.userSeal = "seal-1";
-
-      Hologram.initIdentity();
-
-      assert.equal(IdentityTracker.tag, "1.tag-1");
-      assert.equal(IdentityTracker.sealOf(IdentityTracker.period), "seal-1");
-    });
-  });
-
-  describe("isPageLeft()", () => {
-    let originalDomEpoch, originalRegistryEpoch;
-
-    beforeEach(() => {
-      originalDomEpoch = Hologram.domEpoch;
-      originalRegistryEpoch = Hologram.registryEpoch;
-
-      Hologram.domEpoch = 3;
-      Hologram.registryEpoch = 3;
-    });
-
-    afterEach(() => {
-      Hologram.domEpoch = originalDomEpoch;
-      Hologram.registryEpoch = originalRegistryEpoch;
-    });
-
-    it("is false for the page on screen", () => {
-      assert.isFalse(Hologram.isPageLeft(3));
-    });
-
-    it("is true for a page left for another one", () => {
-      Hologram.registryEpoch = 4;
-
-      assert.isTrue(Hologram.isPageLeft(3));
-    });
-
-    it("is true for a page whose navigation failed", () => {
-      Hologram.deadEpochs.add(3);
-
-      assert.isTrue(Hologram.isPageLeft(3));
-    });
-  });
-
   describe("mountDocument()", () => {
     let mountStub;
 
@@ -10179,14 +4971,16 @@ describe("Hologram", () => {
         subReceiptDrops: serialized(Type.list()),
         syncCountTypes: {},
         syncCounts: {},
+        syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
+        syncPolicyDigest: "p0",
         syncRebuildSeq: 3,
         syncRows: {},
         syncTokensDigest: "digest-1",
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       // Stopped right after the ingest, before the page is registered for the tests after.
       const ingestMountData = sinon.stub().throws(new Error("mount failed"));
@@ -10212,7 +5006,9 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithMatch(ingestMountData, {
           pageModule,
+          syncLogSeq: "9007199254740995",
           syncPoint: "9007199254740993",
+          syncPolicyDigest: "p0",
           syncRebuildSeq: 3,
           syncTokensDigest: "digest-1",
         });
@@ -10220,1550 +5016,10 @@ describe("Hologram", () => {
         Hologram.isMounting = false;
         Hologram.dataLayer = null;
         block.remove();
-        Hologram.readBootData();
+        BootData.read();
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests.delete(pageModule.value);
       }
-    });
-  });
-
-  describe("queueActionsFromServerInits()", () => {
-    const cid1 = Type.bitstring("component_1");
-    const cid2 = Type.bitstring("component_2");
-    const cid3 = Type.bitstring("component_3");
-    const cid4 = Type.bitstring("component_4");
-    const cid5 = Type.bitstring("component_5");
-    const cid6 = Type.bitstring("component_6");
-
-    const action1 = Type.actionStruct({
-      name: Type.atom("action_1"),
-      params: Type.map(),
-      target: Type.bitstring("my_target_1"),
-    });
-
-    const action2 = Type.actionStruct({
-      name: Type.atom("action_2"),
-      params: Type.map([[Type.atom("my_param"), Type.integer(42)]]),
-      target: Type.bitstring("my_target_2"),
-    });
-
-    const action3 = Type.actionStruct({
-      name: Type.atom("action_3"),
-      params: Type.map(),
-      target: Type.nil(),
-    });
-
-    const action6 = Type.actionStruct({
-      name: Type.atom("action_6"),
-      params: Type.map(),
-      target: Type.bitstring("my_target_6"),
-    });
-
-    const delayedAction = Type.actionStruct({
-      name: Type.atom("delayed_action"),
-      params: Type.map(),
-      target: Type.nil(),
-      delay: Type.integer(3000),
-    });
-
-    let entry1, entry2, entry3, entry4, entry5, entry6, delayedEntry;
-
-    beforeEach(() => {
-      ComponentRegistry.clear();
-      ActionQueue.entries = [];
-
-      entry1 = Type.map([
-        [Type.atom("module"), Type.alias("Module1")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action1})],
-      ]);
-
-      entry2 = Type.map([
-        [Type.atom("module"), Type.alias("Module2")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action2})],
-      ]);
-
-      entry3 = Type.map([
-        [Type.atom("module"), Type.alias("Module3")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action3})],
-      ]);
-
-      entry4 = Type.map([
-        [Type.atom("module"), Type.alias("Module4")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-      ]);
-
-      entry5 = Type.map([
-        [Type.atom("module"), Type.alias("Module5")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-      ]);
-
-      entry6 = Type.map([
-        [Type.atom("module"), Type.alias("Module6")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action6})],
-      ]);
-
-      delayedEntry = Type.map([
-        [Type.atom("module"), Type.alias("DelayedModule")],
-        [
-          Type.atom("struct"),
-          Type.componentStruct({nextAction: delayedAction}),
-        ],
-      ]);
-    });
-
-    // Nothing runs the queue in these tests, so what they enqueue would be ahead of the next
-    // test's dispatch.
-    afterEach(() => {
-      ActionQueue.entries = [];
-    });
-
-    it("queues actions from all components that have next_action set", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid1, entry1],
-        [cid2, entry2],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 2);
-
-      assert.deepStrictEqual(queuedActions[0], action1);
-      assert.deepStrictEqual(queuedActions[1], action2);
-    });
-
-    it("skips components that don't have next_action set", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid1, entry1],
-        [cid4, entry4],
-        [cid2, entry2],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 2);
-
-      assert.deepStrictEqual(queuedActions[0], action1);
-      assert.deepStrictEqual(queuedActions[1], action2);
-    });
-
-    it("handles empty component registry", () => {
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 0);
-    });
-
-    it("handles component registry with only components without next_action", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid4, entry4],
-        [cid5, entry5],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 0);
-    });
-
-    it("preserves existing target when action already has one", () => {
-      ComponentRegistry.entries = Type.map([[cid1, entry1]]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-
-      // Should not modify the action
-      assert.deepStrictEqual(queuedActions[0], action1);
-
-      assert.equal(ActionQueue.entries[0].epoch, Hologram.registryEpoch);
-    });
-
-    it("adds component ID as target when action has nil target", () => {
-      ComponentRegistry.entries = Type.map([[cid3, entry3]]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-
-      const expectedAction = Erlang_Maps["put/3"](
-        Type.atom("target"),
-        cid3,
-        action3,
-      );
-
-      assert.deepStrictEqual(queuedActions[0], expectedAction);
-    });
-
-    it("processes components in the order they appear in the registry", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid2, entry2],
-        [cid6, entry6],
-        [cid1, entry1],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 3);
-
-      assert.deepStrictEqual(queuedActions[0], action2);
-      assert.deepStrictEqual(queuedActions[1], action6);
-      assert.deepStrictEqual(queuedActions[2], action1);
-    });
-
-    it("clears next_action from the component struct in the registry after queueing", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid1, entry1],
-        [cid3, entry3],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const struct1 = ComponentRegistry.getComponentStruct(cid1);
-      const struct3 = ComponentRegistry.getComponentStruct(cid3);
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("next_action"), struct1),
-        Type.nil(),
-      );
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("next_action"), struct3),
-        Type.nil(),
-      );
-    });
-
-    // A delay in init/3 means "this long after the mount", and an entry runs as soon as it can.
-    it("schedules a delayed action instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-
-      try {
-        ComponentRegistry.entries = Type.map([[cid1, delayedEntry]]);
-
-        Hologram.queueActionsFromServerInits();
-
-        const expectedAction = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          cid1,
-          delayedAction,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          expectedAction,
-          Hologram.registryEpoch,
-          0,
-        );
-
-        assert.deepStrictEqual(ActionQueue.entries, []);
-      } finally {
-        scheduleActionStub.restore();
-      }
-    });
-  });
-
-  describe("queueSelfEchoes()", () => {
-    const action1 = Type.actionStruct({
-      name: Type.atom("self_echo_a"),
-      params: Type.map(),
-      target: Type.bitstring("page"),
-    });
-
-    const action2 = Type.actionStruct({
-      name: Type.atom("self_echo_b"),
-      params: Type.map([[Type.atom("text"), Type.bitstring("hi")]]),
-      target: Type.bitstring("page"),
-    });
-
-    beforeEach(() => {
-      ActionQueue.entries = [];
-    });
-
-    // Nothing runs the queue in these tests, so what they enqueue would be ahead of the next
-    // test's dispatch.
-    afterEach(() => {
-      ActionQueue.entries = [];
-    });
-
-    it("does not enqueue anything when the list is empty", () => {
-      Hologram.queueSelfEchoes(Type.list([]));
-
-      assert.deepStrictEqual(ActionQueue.entries, []);
-    });
-
-    it("enqueues each action in order, stamped with the page the registry answers for", () => {
-      Hologram.queueSelfEchoes(Type.list([action1, action2]));
-
-      assert.deepStrictEqual(ActionQueue.entries, [
-        {
-          action: action1,
-          epoch: Hologram.registryEpoch,
-          actorKeyChanges: 0,
-          isPushed: false,
-        },
-        {
-          action: action2,
-          epoch: Hologram.registryEpoch,
-          actorKeyChanges: 0,
-          isPushed: false,
-        },
-      ]);
-    });
-
-    it("schedules a delayed self echo instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-
-      const delayedAction = Type.actionStruct({
-        name: Type.atom("delayed_self_echo"),
-        params: Type.map(),
-        target: Type.bitstring("page"),
-        delay: Type.integer(3000),
-      });
-
-      try {
-        Hologram.queueSelfEchoes(Type.list([action1, delayedAction]));
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          delayedAction,
-          Hologram.registryEpoch,
-          0,
-        );
-
-        assert.deepStrictEqual(ActionQueue.entries, [
-          {
-            action: action1,
-            epoch: Hologram.registryEpoch,
-            actorKeyChanges: 0,
-            isPushed: false,
-          },
-        ]);
-      } finally {
-        scheduleActionStub.restore();
-      }
-    });
-  });
-
-  describe("readBootData()", () => {
-    const fieldNames = [
-      "assetManifest",
-      "chunksDigest",
-      "csrfToken",
-      "identityTag",
-      "initialChunkDigests",
-      "initialPageDigest",
-      "instanceId",
-      "userSeal",
-    ];
-
-    let originalFields;
-
-    const bootDataJson = (instanceId) =>
-      JSON.stringify({
-        assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
-        chunks: ["CCCCCCCC"],
-        chunksDigest: "my_chunks_digest",
-        csrfToken: "my_csrf_token",
-        identityTag: "my_identity_tag",
-        instanceId: instanceId,
-        pageDigest: "my_page_digest",
-        userSeal: "my_user_seal",
-      });
-
-    const appendBlock = (instanceId, nonce = null, extraAttrs = {}) => {
-      const block = document.createElement("script");
-      block.type = "application/json";
-      block.id = "hologram-boot-data";
-
-      if (nonce !== null) {
-        block.nonce = nonce;
-      }
-
-      for (const [name, value] of Object.entries(extraAttrs)) {
-        block.setAttribute(name, value);
-      }
-
-      block.textContent = bootDataJson(instanceId);
-      document.body.appendChild(block);
-    };
-
-    beforeEach(() => {
-      originalFields = Object.fromEntries(
-        fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-      );
-    });
-
-    afterEach(() => {
-      document
-        .querySelectorAll("#hologram-boot-data")
-        .forEach((block) => block.remove());
-
-      // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
-
-      for (const name of fieldNames) {
-        globalThis.Hologram[name] = originalFields[name];
-      }
-
-      App.cspNonce = null;
-    });
-
-    it("puts the block's plain fields where the runtime reads them", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.deepStrictEqual(globalThis.Hologram.assetManifest, {
-        "hologram/runtime.js": "/hologram/runtime-AAAA.js",
-      });
-
-      assert.equal(globalThis.Hologram.chunksDigest, "my_chunks_digest");
-      assert.equal(globalThis.Hologram.csrfToken, "my_csrf_token");
-      assert.equal(globalThis.Hologram.identityTag, "my_identity_tag");
-
-      assert.deepStrictEqual(globalThis.Hologram.initialChunkDigests, [
-        "CCCCCCCC",
-      ]);
-
-      assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-      assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
-    });
-
-    it("passes over a block without the document's nonce in favor of the one with it", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "other_nonce");
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("passes over a block whose attributes hold an absorbed script tag", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "my_nonce", {
-        "data-x": '<script id="a"',
-      });
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("passes over a block whose attributes hold an absorbed style tag, whatever its case", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "my_nonce", {"data-x": "<STYLE>"});
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("throws when no block carries the document's nonce", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "other_nonce");
-
-      assert.throws(
-        () => Hologram.readBootData(),
-        HologramRuntimeError,
-        "The page's boot data could not be read: no boot data block carries the document's nonce",
-      );
-    });
-
-    it("takes the one block there is in a document without a nonce", () => {
-      appendBlock("my_instance_id");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("sets nothing in a document with no block", () => {
-      globalThis.Hologram.instanceId = "untouched";
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "untouched");
-    });
-  });
-
-  describe("render()", () => {
-    let clock = null;
-
-    const deferredAction1 = Type.actionStruct({
-      name: Type.atom("deferred_action_1"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    const deferredAction2 = Type.actionStruct({
-      name: Type.atom("deferred_action_2"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    afterEach(() => {
-      clock?.restore();
-      clock = null;
-      ActionQueue.entries = [];
-      Hologram.isMounting = false;
-      Hologram.isPageShown = false;
-      Hologram.isRendering = false;
-      Hologram.virtualDocument = null;
-      BootState.state = "pending";
-      BootState.waiters = [];
-      ElementRefRegistry.clear();
-      Renderer.isPageArrival = false;
-      Renderer.listenerBindings = [];
-      Renderer.resetFocusCandidates();
-      Hologram.dataLayer = null;
-      SyncStream.rowsChangedSinceRender = false;
-      sinon.restore();
-    });
-
-    // The seam for a dispatch that arrives from inside the patch: a scheduled action whose timer
-    // is fired by hand while the patch stub is on the stack, which is where a focusout flush
-    // reaches the queue in a real page.
-    const stubRender = (patchFake) => {
-      clock = sinon.useFakeTimers();
-
-      sinon.stub(Renderer, "renderPage").returns({
-        sel: "html",
-        data: {},
-        children: [],
-      });
-
-      sinon.stub(EventListenerRegistry, "reconcile");
-      sinon.stub(EventListeners, "recheckScrollEdges");
-      sinon.stub(Vdom, "patchVirtualDocument").callsFake(patchFake);
-
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-    };
-
-    it("marks the rows as the ones it computes the derived fields from", () => {
-      stubRender(() => null);
-      setDataLayer();
-      SyncStream.rowsChangedSinceRender = true;
-
-      Hologram.render();
-
-      assert.isFalse(SyncStream.rowsChangedSinceRender);
-    });
-
-    // What a tab the server stopped shows the person is put up after the patch.
-    it("tells the data layer it finished, after the patch", () => {
-      const patching = sinon.stub();
-
-      stubRender(patching);
-      setDataLayer();
-
-      const rendered = sinon.stub(Hologram.dataLayer, "rendered");
-
-      Hologram.render();
-
-      sinon.assert.calledOnce(rendered);
-      sinon.assert.callOrder(patching, rendered);
-    });
-
-    it("tells the data layer nothing when the render raised", () => {
-      stubRender(() => {
-        throw new Error("template raised");
-      });
-
-      setDataLayer();
-
-      const rendered = sinon.stub(Hologram.dataLayer, "rendered");
-
-      assert.throws(() => Hologram.render(), "template raised");
-
-      sinon.assert.notCalled(rendered);
-    });
-
-    // A popstate before the first render waits for the start to settle (see
-    // BackForward.handlePopstateEvent()).
-    describe("the start's state", () => {
-      const stubRenderAndPatch = () => {
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(LiveReload, "removePhoenixReloader");
-        sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-
-        return sinon.stub(Vdom, "patchVirtualDocument");
-      };
-
-      it("is rendered once the first render's patch is done, which calls the callbacks waiting for it with it and drops them", () => {
-        const patchStub = stubRenderAndPatch();
-        const waiter1 = sinon.spy();
-        const waiter2 = sinon.spy();
-
-        BootState.waiters = [waiter1, waiter2];
-
-        Hologram.render();
-
-        assert.equal(BootState.state, "rendered");
-        sinon.assert.calledOnceWithExactly(waiter1, "rendered");
-        sinon.assert.calledOnceWithExactly(waiter2, "rendered");
-        sinon.assert.callOrder(patchStub, waiter1, waiter2);
-        assert.deepStrictEqual(BootState.waiters, []);
-      });
-
-      it("is failed when the first render raises, which calls the callbacks waiting for it with it and drops them", () => {
-        stubRenderAndPatch().throws(new Error("my patch error"));
-        const waiter = sinon.spy();
-
-        BootState.waiters = [waiter];
-
-        assert.throws(() => Hologram.render(), "my patch error");
-
-        assert.equal(BootState.state, "failed");
-        sinon.assert.calledOnceWithExactly(waiter, "failed");
-        assert.deepStrictEqual(BootState.waiters, []);
-      });
-
-      it("stays rendered when a later render raises", () => {
-        stubRenderAndPatch().throws(new Error("my patch error"));
-
-        BootState.state = "rendered";
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        assert.throws(() => Hologram.render(), "my patch error");
-
-        assert.equal(BootState.state, "rendered");
-      });
-
-      it("moves from failed to rendered when a later render finishes", () => {
-        stubRenderAndPatch();
-
-        BootState.state = "failed";
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        assert.equal(BootState.state, "rendered");
-      });
-    });
-
-    describe("Phoenix's live reload iframe", () => {
-      const stubFirstRender = () => {
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(Vdom, "patchVirtualDocument");
-
-        return {
-          mirrorStub: sinon
-            .stub(Vdom, "mirror")
-            .returns({sel: "html", data: {}, children: []}),
-          removeStub: sinon.stub(LiveReload, "removePhoenixReloader"),
-        };
-      };
-
-      it("is removed before the first render mirrors the page", () => {
-        const {mirrorStub, removeStub} = stubFirstRender();
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(removeStub);
-        sinon.assert.callOrder(removeStub, mirrorStub);
-      });
-
-      it("is not looked for again by a later render", () => {
-        const {removeStub} = stubFirstRender();
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        sinon.assert.notCalled(removeStub);
-      });
-    });
-
-    describe("the runtime's first-load nodes", () => {
-      const fieldNames = [
-        "assetManifest",
-        "initialChunkDigests",
-        "initialPageDigest",
-      ];
-
-      let originalFields;
-
-      const appendBlock = (instanceId, nonce) => {
-        const block = document.createElement("script");
-        block.type = "application/json";
-        block.id = "hologram-boot-data";
-        block.nonce = nonce;
-
-        block.textContent = JSON.stringify({
-          assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
-          chunks: ["CCCCCCCC"],
-          instanceId: instanceId,
-          pageDigest: "my_page_digest",
-        });
-
-        document.body.appendChild(block);
-
-        return block;
-      };
-
-      const appendScript = (parent, src) => {
-        const script = document.createElement("script");
-        script.setAttribute("src", src);
-        parent.appendChild(script);
-
-        return script;
-      };
-
-      const nameInitialScripts = () => {
-        globalThis.Hologram.assetManifest = {
-          "hologram/runtime.js": "/hologram/runtime-AAAA.js",
-        };
-
-        globalThis.Hologram.initialChunkDigests = ["CCCCCCCC", "DDDDDDDD"];
-        globalThis.Hologram.initialPageDigest = "my_page_digest";
-      };
-
-      const stubFirstRender = () => {
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(Vdom, "patchVirtualDocument");
-
-        return sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-      };
-
-      beforeEach(() => {
-        originalFields = Object.fromEntries(
-          fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-        );
-      });
-
-      afterEach(() => {
-        document
-          .querySelectorAll("#hologram-boot-data, script[src]")
-          .forEach((element) => element.remove());
-
-        // With no block left, a read holds no boot data, so none leaks into a later test.
-        Hologram.readBootData();
-
-        for (const name of fieldNames) {
-          globalThis.Hologram[name] = originalFields[name];
-        }
-
-        App.cspNonce = null;
-        Hologram.isServedStateMounted = false;
-      });
-
-      it("removes the runtime, chunk and page bundle scripts by their exact paths, in head and body, before the mirror", () => {
-        nameInitialScripts();
-
-        const scripts = [
-          appendScript(document.head, "/hologram/runtime-AAAA.js"),
-          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
-          appendScript(document.body, "/hologram/chunk-DDDDDDDD.js"),
-          appendScript(
-            document.body,
-            "/hologram/page-MyPage-my_page_digest.js",
-          ),
-        ];
-
-        const mirrorStub = stubFirstRender();
-
-        mirrorStub.callsFake(() => {
-          assert.isTrue(scripts.every((script) => !script.isConnected));
-          return {sel: "html", data: {}, children: []};
-        });
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(mirrorStub);
-      });
-
-      it("leaves other scripts alone", () => {
-        nameInitialScripts();
-
-        const scripts = [
-          appendScript(document.head, "/assets/app.js"),
-          appendScript(document.head, "/hologram/runtime-BBBB.js"),
-          appendScript(document.head, "/hologram/chunk-EEEEEEEE.js"),
-          appendScript(document.body, "/hologram/page-MyPage-other_digest.js"),
-          appendScript(document.body, "/cdn/page-MyPage-my_page_digest.js"),
-          appendScript(
-            document.body,
-            "https://example.com/hologram/runtime-AAAA.js",
-          ),
-        ];
-
-        stubFirstRender();
-
-        Hologram.render();
-
-        assert.isTrue(scripts.every((script) => script.isConnected));
-      });
-
-      it("removes the boot data block that was read and leaves a block without the document's nonce", () => {
-        App.cspNonce = "my_nonce";
-        const forgedBlock = appendBlock("forged_instance_id", "other_nonce");
-        const block = appendBlock("my_instance_id", "my_nonce");
-
-        Hologram.readBootData();
-        // The block carries no mount data, so the page mounted with the state it was served with.
-        Hologram.isServedStateMounted = true;
-        stubFirstRender();
-
-        Hologram.render();
-
-        assert.isFalse(block.isConnected);
-        assert.isTrue(forgedBlock.isConnected);
-      });
-
-      it("removes nothing when the document names none", () => {
-        const scripts = [
-          appendScript(document.head, "/hologram/runtime-AAAA.js"),
-          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
-          appendScript(
-            document.body,
-            "/hologram/page-MyPage-my_page_digest.js",
-          ),
-        ];
-
-        stubFirstRender();
-
-        Hologram.render();
-
-        assert.isTrue(scripts.every((script) => script.isConnected));
-      });
-
-      it("are not looked for again by a later render", () => {
-        App.cspNonce = "my_nonce";
-        const block = appendBlock("my_instance_id", "my_nonce");
-
-        Hologram.readBootData();
-        nameInitialScripts();
-
-        const scripts = [
-          appendScript(document.head, "/hologram/runtime-AAAA.js"),
-          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
-          appendScript(
-            document.body,
-            "/hologram/page-MyPage-my_page_digest.js",
-          ),
-        ];
-
-        stubFirstRender();
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        assert.isTrue(block.isConnected);
-        assert.isTrue(scripts.every((script) => script.isConnected));
-      });
-    });
-
-    describe("the state the document was served with", () => {
-      const fieldNames = [
-        "assetManifest",
-        "csrfToken",
-        "identityTag",
-        "initialChunkDigests",
-        "initialPageDigest",
-        "instanceId",
-      ];
-
-      const serialized = (term) =>
-        JSON.parse(Serializer.serialize(term, "server"));
-
-      const servedPageModule = Type.atom("Elixir.MyServedPage");
-      const servedPageParams = Type.map([[Type.atom("id"), Type.integer(1)]]);
-
-      const servedRegistry = Type.map([
-        [
-          Type.bitstring("page"),
-          Type.map([
-            [Type.atom("module"), servedPageModule],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({
-                state: Type.map([[Type.atom("theme"), Type.atom("light")]]),
-              }),
-            ],
-          ]),
-        ],
-      ]);
-
-      const mountedRegistry = Type.map([
-        [
-          Type.bitstring("page"),
-          Type.map([
-            [Type.atom("module"), servedPageModule],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({
-                state: Type.map([[Type.atom("theme"), Type.atom("dark")]]),
-              }),
-            ],
-          ]),
-        ],
-      ]);
-
-      const servedVirtualDocument = {
-        sel: "html",
-        data: {attrs: {class: "light"}},
-        children: [],
-      };
-
-      const mountedVirtualDocument = {
-        sel: "html",
-        data: {attrs: {class: "dark"}},
-        children: [],
-      };
-
-      const mirroredVirtualDocument = {sel: "html", data: {}, children: []};
-
-      let block, originalFields, registriesRendered;
-
-      const isServedPageModule = (pageModule) =>
-        pageModule?.value === servedPageModule.value;
-
-      const stubFirstRender = () => {
-        const renderPageStub = sinon
-          .stub(Renderer, "renderPage")
-          .callsFake((pageModule) => {
-            registriesRendered.push(ComponentRegistry.entries);
-
-            return isServedPageModule(pageModule)
-              ? servedVirtualDocument
-              : mountedVirtualDocument;
-          });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-
-        return {
-          mirrorStub: sinon
-            .stub(Vdom, "mirror")
-            .returns(mirroredVirtualDocument),
-          patchStub: sinon.stub(Vdom, "patchVirtualDocument"),
-          renderPageStub,
-        };
-      };
-
-      beforeEach(() => {
-        originalFields = Object.fromEntries(
-          fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-        );
-
-        block = document.createElement("script");
-        block.type = "application/json";
-        block.id = "hologram-boot-data";
-
-        block.textContent = JSON.stringify({
-          assetManifest: {},
-          chunks: [],
-          componentRegistry: serialized(servedRegistry),
-          csrfToken: "my_csrf_token",
-          identityTag: "my_identity_tag",
-          instanceId: "my_instance_id",
-          pageDigest: "my_page_digest",
-          pageModule: serialized(servedPageModule),
-          pageParams: serialized(servedPageParams),
-          selfEchoes: serialized(Type.list()),
-          subReceiptAdds: serialized(Type.list()),
-          subReceiptDrops: serialized(Type.list()),
-        });
-
-        document.body.appendChild(block);
-
-        Hologram.readBootData();
-
-        ComponentRegistry.entries = mountedRegistry;
-        Hologram.isServedStateMounted = false;
-        registriesRendered = [];
-      });
-
-      afterEach(() => {
-        block.remove();
-
-        // With no block left, a read holds no boot data, so none leaks into a later test.
-        Hologram.readBootData();
-
-        for (const name of fieldNames) {
-          globalThis.Hologram[name] = originalFields[name];
-        }
-
-        ComponentRegistry.clear();
-        Hologram.isServedStateMounted = false;
-      });
-
-      it("is rendered for the mirror when the page mounted with other state, and the patch goes from there to the mounted state's render", () => {
-        const {mirrorStub, patchStub, renderPageStub} = stubFirstRender();
-
-        Hologram.render();
-
-        sinon.assert.calledTwice(renderPageStub);
-
-        const [pageModule, pageParams] = renderPageStub.firstCall.args;
-        assert.isTrue(isServedPageModule(pageModule));
-        assert.deepStrictEqual(pageParams, servedPageParams);
-        assert.deepStrictEqual(registriesRendered[0], servedRegistry);
-        assert.strictEqual(registriesRendered[1], mountedRegistry);
-
-        sinon.assert.calledOnceWithExactly(
-          mirrorStub,
-          servedVirtualDocument,
-          document.documentElement,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          patchStub,
-          mirroredVirtualDocument,
-          mountedVirtualDocument,
-        );
-
-        assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
-      });
-
-      it("puts the mounted registry back when its render raises", () => {
-        const {renderPageStub} = stubFirstRender();
-        const error = new Error("my error");
-
-        renderPageStub.callsFake(() => {
-          throw error;
-        });
-
-        assert.throws(() => Hologram.render(), error);
-        assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
-      });
-
-      it("is not rendered when the page mounted with it", () => {
-        const {mirrorStub, renderPageStub} = stubFirstRender();
-        Hologram.isServedStateMounted = true;
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(renderPageStub);
-
-        sinon.assert.calledOnceWithExactly(
-          mirrorStub,
-          mountedVirtualDocument,
-          document.documentElement,
-        );
-      });
-
-      it("is not rendered when the document has no boot data", () => {
-        block.remove();
-        Hologram.readBootData();
-
-        const {mirrorStub, renderPageStub} = stubFirstRender();
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(renderPageStub);
-
-        sinon.assert.calledOnceWithExactly(
-          mirrorStub,
-          mountedVirtualDocument,
-          document.documentElement,
-        );
-      });
-
-      it("is not rendered by a later render", () => {
-        const {mirrorStub, renderPageStub} = stubFirstRender();
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(renderPageStub);
-        sinon.assert.notCalled(mirrorStub);
-      });
-    });
-
-    it("reconciles the global, drag and resolved observer bindings collected during the render", () => {
-      const listenerBindings = [
-        {target: window, eventName: "keydown", handler: () => {}},
-      ];
-
-      const dragBinding = {
-        target: {},
-        key: "capture:dragover",
-        attach: () => {},
-        handler: () => {},
-      };
-
-      const reachBinding = {
-        target: {},
-        key: "scroll-edge:bottom",
-        attach: () => {},
-        handler: () => {},
-      };
-
-      // renderPage() collects the page's <window>/<document> bindings into Renderer.listenerBindings.
-      sinon.stub(Renderer, "renderPage").callsFake(() => {
-        Renderer.listenerBindings = listenerBindings;
-        return {sel: "html", data: {}, children: []};
-      });
-
-      // Drag and observer bindings are resolved from their patched elements right before
-      // reconciliation.
-      sinon.stub(Renderer, "resolveDragBindings").returns([dragBinding]);
-      sinon.stub(Renderer, "resolveReachBindings").returns([reachBinding]);
-
-      sinon.stub(Vdom, "patchVirtualDocument");
-      const reconcileStub = sinon.stub(EventListenerRegistry, "reconcile");
-      const recheckStub = sinon.stub(EventListeners, "recheckScrollEdges");
-
-      Hologram.render();
-
-      sinon.assert.calledOnceWithExactly(reconcileStub, [
-        dragBinding,
-        ...listenerBindings,
-        reachBinding,
-      ]);
-
-      // Reach listeners persist, so each is rechecked after reconcile to re-sync and auto-fill.
-      sinon.assert.calledOnce(recheckStub);
-      sinon.assert.callOrder(reconcileStub, recheckStub);
-    });
-
-    describe("element refs", () => {
-      it("hold the elements the render put under them once the DOM is patched", () => {
-        const elementsByRef = new Map([
-          [
-            Type.encodeMapKey(Type.atom("search")),
-            document.createElement("div"),
-          ],
-        ]);
-
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        const patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-
-        const resolveStub = sinon
-          .stub(Renderer, "resolveRefBindings")
-          .returns(elementsByRef);
-
-        const pageModule = Type.alias("MyPage");
-        sinon.stub(Hologram, "pageModule").returns(pageModule);
-
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        sinon.assert.callOrder(patchStub, resolveStub);
-        assert.strictEqual(ElementRefRegistry.elements, elementsByRef);
-        assert.strictEqual(ElementRefRegistry.pageModule, pageModule);
-      });
-
-      it("keep the last finished render's elements when a render raises", () => {
-        const elementsByRef = new Map([
-          [
-            Type.encodeMapKey(Type.atom("search")),
-            document.createElement("div"),
-          ],
-        ]);
-
-        const pageModule = Type.alias("MyPage");
-
-        ElementRefRegistry.replace(elementsByRef, pageModule);
-
-        sinon.stub(Renderer, "renderPage").throws(new Error("render failed"));
-
-        assert.throws(() => Hologram.render(), "render failed");
-
-        assert.strictEqual(ElementRefRegistry.elements, elementsByRef);
-        assert.strictEqual(ElementRefRegistry.pageModule, pageModule);
-      });
-    });
-
-    // A full document load has no previous render to diff against, only the page the server sent,
-    // so the old side is this render mirrored onto it. Reading the page into a vdom of its own
-    // instead would describe it in terms the render never uses, and every node would be rebuilt.
-    it("seeds the first render by mirroring it onto the page the server sent", () => {
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-      const mirroredVirtualDocument = {sel: "html", data: {}, children: []};
-
-      sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-      const mirrorStub = sinon
-        .stub(Vdom, "mirror")
-        .returns(mirroredVirtualDocument);
-      const patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-
-      Hologram.virtualDocument = null;
-
-      Hologram.render();
-
-      sinon.assert.calledOnceWithExactly(
-        mirrorStub,
-        renderedVirtualDocument,
-        document.documentElement,
-      );
-
-      sinon.assert.calledOnceWithExactly(
-        patchStub,
-        mirroredVirtualDocument,
-        renderedVirtualDocument,
-      );
-    });
-
-    it("leaves a render that has a previous one to diff against alone", () => {
-      const previousVirtualDocument = {sel: "html", data: {}, children: []};
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-
-      sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-      const mirrorStub = sinon.stub(Vdom, "mirror");
-      const patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-
-      Hologram.virtualDocument = previousVirtualDocument;
-
-      Hologram.render();
-
-      sinon.assert.notCalled(mirrorStub);
-
-      sinon.assert.calledOnceWithExactly(
-        patchStub,
-        previousVirtualDocument,
-        renderedVirtualDocument,
-      );
-    });
-
-    describe("focus", () => {
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-
-      let patchStub, resetStub, settleStub;
-
-      beforeEach(() => {
-        sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-
-        patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-        resetStub = sinon.stub(Renderer, "resetFocusCandidates");
-        settleStub = sinon.stub(Renderer, "settleFocus");
-
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-      });
-
-      it("resets the candidates before the patch and settles them after it", () => {
-        Hologram.render();
-
-        sinon.assert.callOrder(resetStub, patchStub, settleStub);
-        sinon.assert.calledOnceWithExactly(settleStub, false);
-      });
-
-      it("settles nothing on the boot render", () => {
-        sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-        Hologram.virtualDocument = null;
-
-        Hologram.render();
-
-        sinon.assert.calledOnceWithExactly(settleStub, true);
-      });
-
-      // The focus and blur events a settled focus fires dispatch into the queue, which has to
-      // hold them until the render is done, the way it holds a focusout the patch causes.
-      it("settles focus while the render flag is still set", () => {
-        let isRenderingDuringSettle = null;
-
-        settleStub.callsFake(() => {
-          isRenderingDuringSettle = Hologram.isRendering;
-        });
-
-        Hologram.render();
-
-        assert.isTrue(isRenderingDuringSettle);
-      });
-
-      // A history restore has no interim patch: the left page stays up until this render, so
-      // this render is where the page appears.
-      it("patches a mount with no page shown before it as a page arrival", () => {
-        let isPageArrivalDuringPatch = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
-        });
-
-        Hologram.isMounting = true;
-
-        Hologram.render();
-
-        assert.isTrue(isPageArrivalDuringPatch);
-      });
-
-      // The interim patch of the navigation put the page on screen and settled its focus.
-      it("patches a mount after a shown page as an ordinary render", () => {
-        let isPageArrivalDuringPatch = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
-        });
-
-        Hologram.isMounting = true;
-        Hologram.isPageShown = true;
-
-        Hologram.render();
-
-        assert.isFalse(isPageArrivalDuringPatch);
-      });
-
-      it("patches the boot render as an ordinary render", () => {
-        let isPageArrivalDuringPatch = null;
-
-        sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-        Hologram.virtualDocument = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return {sel: "html", data: {}, children: []};
-        });
-
-        Hologram.isMounting = true;
-
-        Hologram.render();
-
-        assert.isFalse(isPageArrivalDuringPatch);
-      });
-
-      it("patches a render that is no mount as an ordinary render", () => {
-        let isPageArrivalDuringPatch = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
-        });
-
-        Hologram.render();
-
-        assert.isFalse(isPageArrivalDuringPatch);
-      });
-    });
-
-    // A dispatch arriving while the flag is set has to wait for the render to finish, so the flag
-    // has to be set for the whole of the render and cleared by the time it returns.
-    it("marks itself as running while it patches", () => {
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-
-      sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-      sinon.stub(EventListenerRegistry, "reconcile");
-      sinon.stub(EventListeners, "recheckScrollEdges");
-
-      let isRenderingDuringPatch = null;
-
-      sinon.stub(Vdom, "patchVirtualDocument").callsFake(() => {
-        isRenderingDuringPatch = Hologram.isRendering;
-      });
-
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-      Hologram.render();
-
-      assert.isTrue(isRenderingDuringPatch);
-      assert.isFalse(Hologram.isRendering);
-    });
-
-    // A page's template expressions are app code and can raise. A render that died with the flag
-    // still set would leave every dispatch after it waiting for a render that had already ended.
-    it("stops marking itself as running when the render raises", () => {
-      sinon.stub(Renderer, "renderPage").throws(new Error("render failed"));
-
-      assert.throws(() => Hologram.render(), Error, "render failed");
-
-      assert.isFalse(Hologram.isRendering);
-    });
-
-    // An undelayed dispatch settles synchronously, so one arriving from inside the patch would
-    // otherwise run there and render into the tree the patch is walking.
-    it("holds a dispatch that arrives while it is running, and runs it once it is done", () => {
-      const calls = [];
-
-      sinon
-        .stub(Hologram, "executeAction")
-        .callsFake(() => calls.push("execute action"));
-
-      stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        clock.tick(0);
-        calls.push("finish patch");
-      });
-
-      Hologram.render();
-
-      assert.deepStrictEqual(calls, ["finish patch", "execute action"]);
-    });
-
-    it("runs waiting dispatches in the order they arrived", () => {
-      const executeActionStub = sinon.stub(Hologram, "executeAction");
-
-      stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
-        clock.tick(0);
-      });
-
-      Hologram.render();
-
-      sinon.assert.calledTwice(executeActionStub);
-
-      assert.deepStrictEqual(executeActionStub.getCall(0).args, [
-        deferredAction1,
-        0,
-        0,
-      ]);
-
-      assert.deepStrictEqual(executeActionStub.getCall(1).args, [
-        deferredAction2,
-        0,
-        0,
-      ]);
-    });
-
-    // A single focusout flushes every pending slot on the element at once, so a queue of several
-    // is the ordinary case and they have nothing to do with one another - the same bargain the
-    // debouncer makes with the callbacks it flushes.
-    it("delivers every waiting dispatch when one of them raises, and raises the first error", () => {
-      const executed = [];
-
-      sinon.stub(Hologram, "executeAction").callsFake((action) => {
-        executed.push(action);
-
-        if (action === deferredAction1) {
-          throw new Error("action failed");
-        }
-      });
-
-      stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
-        clock.tick(0);
-      });
-
-      assert.throws(() => Hologram.render(), Error, "action failed");
-
-      assert.deepStrictEqual(executed, [deferredAction1, deferredAction2]);
-    });
-
-    // A render that raised left the DOM and the virtual document describing different pages, so
-    // running the queue against that repairs nothing. It waits for a render that finishes.
-    it("keeps a waiting dispatch when the render raises, and runs it on the next render", () => {
-      const executeActionStub = sinon.stub(Hologram, "executeAction");
-
-      let patchCount = 0;
-
-      stubRender(() => {
-        patchCount += 1;
-
-        if (patchCount === 1) {
-          Hologram.scheduleAction(deferredAction1);
-          clock.tick(0);
-        }
-      });
-
-      let reconcileCount = 0;
-
-      // The reconcile runs after the patch, so the dispatch is already held when this raises.
-      EventListenerRegistry.reconcile.callsFake(() => {
-        reconcileCount += 1;
-
-        if (reconcileCount === 1) {
-          throw new Error("reconcile failed");
-        }
-      });
-
-      assert.throws(() => Hologram.render(), Error, "reconcile failed");
-
-      sinon.assert.notCalled(executeActionStub);
-
-      Hologram.render();
-
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        deferredAction1,
-        0,
-        0,
-      );
-    });
-  });
-
-  describe("requestChunks()", () => {
-    const chunkScripts = () =>
-      Array.from(
-        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
-      );
-
-    afterEach(() => {
-      chunkScripts().forEach((script) => script.remove());
-      ScriptRegistry.statuses.clear();
-    });
-
-    it("fetches each chunk from the path its digest names", () => {
-      Hologram.requestChunks(["AAAAAAAA", "BBBBBBBB"]);
-
-      assert.deepStrictEqual(
-        chunkScripts().map((script) => script.getAttribute("src")),
-        ["/hologram/chunk-AAAAAAAA.js", "/hologram/chunk-BBBBBBBB.js"],
-      );
-
-      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
-        ["AAAAAAAA", "requested"],
-        ["BBBBBBBB", "requested"],
-      ]);
-    });
-
-    it("passes over a chunk the tab has", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.requestChunks(["AAAAAAAA"]);
-
-      assert.deepStrictEqual(chunkScripts(), []);
-    });
-
-    it("raises when a chunk fails to load", () => {
-      Hologram.requestChunks(["AAAAAAAA"]);
-
-      const [script] = chunkScripts();
-
-      assertRaisedLater(
-        () => script.onerror(),
-        HologramRuntimeError,
-        "Failed to load script: /hologram/chunk-AAAAAAAA.js",
-      );
-
-      assert.equal(ScriptRegistry.statuses.get("AAAAAAAA"), "failed");
     });
   });
 
@@ -11834,7 +5090,7 @@ describe("Hologram", () => {
     const runDocument = async () => {
       IdentityTracker.init(bootData.identityTag, bootData.userSeal);
       ScriptRegistry.defineLoaded({});
-      Hologram.readBootData();
+      BootData.read();
       Hologram.run();
       await waitForEventLoop();
     };
@@ -11857,11 +5113,11 @@ describe("Hologram", () => {
       sandbox.stub(document, "addEventListener");
       sandbox.stub(window, "scrollTo");
       sandbox.stub(Client, "connect");
-      sandbox.stub(Hologram, "defineDataModel").resolves();
+      sandbox.stub(PageCode, "defineDataModel").resolves();
       sandbox.stub(Interpreter, "defineManuallyPortedFunction");
       sandbox.stub(Sse, "start");
       sandbox.stub(BackForward, "isBackForwardLoad").returns(true);
-      sandbox.stub(Hologram, "render");
+      sandbox.stub(PageRender, "render");
 
       window.requestAnimationFrame = (callback) => callback();
 
@@ -11885,7 +5141,7 @@ describe("Hologram", () => {
       block.remove();
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of globalFieldNames) {
         globalThis.Hologram[name] = originalGlobalFields[name];
@@ -11904,13 +5160,13 @@ describe("Hologram", () => {
       ComponentRegistry.clear();
       BootState.state = "pending";
       BootState.waiters = [];
-      Hologram.domEpoch = 0;
+      PageEpochs.domEpoch = 0;
       BackForward.historyId = originalHistoryId;
       Hologram.isMounting = false;
       Hologram.isServedStateMounted = false;
-      Hologram.pageIdentityPeriod = null;
+      PageUser.identityPeriod = null;
       BackForward.pagePath = originalPagePath;
-      Hologram.registryEpoch = 0;
+      PageEpochs.registryEpoch = 0;
       LiveReload.pageBundleDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
@@ -12015,7 +5271,7 @@ describe("Hologram", () => {
 
     it("fails the start when its mount raises", async () => {
       const error = new Error("my mount error");
-      sandbox.stub(Hologram, "queueActionsFromServerInits").throws(error);
+      sandbox.stub(ActionScheduler, "queueServerInits").throws(error);
       const waiter = sinon.spy();
       BootState.waiters = [waiter];
 
@@ -12044,892 +5300,6 @@ describe("Hologram", () => {
 
       assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
-    });
-  });
-
-  describe("scheduleAction()", () => {
-    let clock, executeActionStub;
-
-    const action1 = Type.actionStruct({
-      name: Type.atom("test_action"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers();
-
-      executeActionStub = sinon
-        .stub(Hologram, "executeAction")
-        .callsFake((_action) => null);
-    });
-
-    afterEach(() => {
-      clock.restore();
-      sinon.restore();
-    });
-
-    it("schedules action execution with setTimeout and 0 delay", () => {
-      // Before scheduling, executeAction should not have been called
-      sinon.assert.notCalled(executeActionStub);
-
-      Hologram.scheduleAction(action1);
-
-      // Action should not execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Advance time by 0ms to trigger setTimeout callback
-      clock.tick(0);
-
-      // Now the action should have been executed
-      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
-    });
-
-    // The ordinary case: nothing is in flight, so the page on screen is the page the registry
-    // answers for and the action it carries resolves against it.
-    it("executes an action stamped with the current stable epoch", () => {
-      Hologram.scheduleAction(action1);
-      clock.tick(0);
-
-      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
-    });
-
-    // The shape a history restoration leaves behind: the registry has moved on while the page the
-    // action came from is still on screen, so the page it was aimed at is already gone.
-    it("drops an action stamped below the current epoch", () => {
-      const warnStub = sinon.stub(console, "warn");
-
-      try {
-        Hologram.registryEpoch = 1;
-
-        Hologram.scheduleAction(action1, 0);
-        clock.tick(0);
-
-        sinon.assert.notCalled(executeActionStub);
-        sinon.assert.calledOnce(warnStub);
-      } finally {
-        Hologram.registryEpoch = 0;
-        warnStub.restore();
-      }
-    });
-
-    it("schedules multiple actions independently", () => {
-      const action2 = Type.actionStruct({
-        name: Type.atom("test_action_2"),
-        params: Type.map(),
-        target: Type.bitstring("component_2"),
-      });
-
-      Hologram.scheduleAction(action1);
-      Hologram.scheduleAction(action2);
-
-      // Neither should execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Both should execute after time advancement
-      clock.tick(0);
-
-      sinon.assert.calledTwice(executeActionStub);
-      sinon.assert.calledWith(executeActionStub.getCall(0), action1, 0);
-      sinon.assert.calledWith(executeActionStub.getCall(1), action2, 0);
-    });
-
-    it("schedules action execution with custom delay", () => {
-      const actionWithDelay = Type.actionStruct({
-        name: Type.atom("test_action_with_delay"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(500),
-      });
-
-      sinon.assert.notCalled(executeActionStub);
-
-      Hologram.scheduleAction(actionWithDelay);
-
-      // Action should not execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Action should not execute after short delay
-      clock.tick(100);
-      sinon.assert.notCalled(executeActionStub);
-
-      // Action should execute after specified delay
-      clock.tick(400);
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        actionWithDelay,
-        0,
-        0,
-      );
-    });
-
-    it("schedules multiple actions with different delays in correct order", () => {
-      const actionDelayed100 = Type.actionStruct({
-        name: Type.atom("action_100ms"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(100),
-      });
-
-      const actionDelayed300 = Type.actionStruct({
-        name: Type.atom("action_300ms"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(300),
-      });
-
-      Hologram.scheduleAction(actionDelayed300);
-      Hologram.scheduleAction(actionDelayed100);
-
-      // Neither should execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // After 100ms, only the first action should execute
-      clock.tick(100);
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        actionDelayed100,
-        0,
-        0,
-      );
-
-      // After another 200ms (total 300ms), the second action should execute
-      clock.tick(200);
-      sinon.assert.calledTwice(executeActionStub);
-      sinon.assert.calledWith(
-        executeActionStub.getCall(1),
-        actionDelayed300,
-        0,
-      );
-    });
-
-    it("handles action with zero delay same as no delay specified", () => {
-      const actionZeroDelay = Type.actionStruct({
-        name: Type.atom("test_action_zero_delay"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(0),
-      });
-
-      Hologram.scheduleAction(actionZeroDelay);
-
-      // Action should not execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Action should execute after 0ms timeout
-      clock.tick(0);
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        actionZeroDelay,
-        0,
-        0,
-      );
-    });
-  });
-
-  describe("schedulePushedAction()", () => {
-    let originalComponentsEpoch, originalRegistryEpoch, scheduleActionStub;
-
-    const action = Type.actionStruct({
-      name: Type.atom("pushed_action"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    const chunkScripts = () =>
-      Array.from(
-        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
-      );
-
-    // Lets the continuations of the promises settled so far run.
-    const flushPromises = () =>
-      new Promise((resolve) => setTimeout(resolve, 0));
-
-    const announce = (digest) => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: digest},
-      ];
-      ScriptRegistry.defineLoaded({});
-    };
-
-    beforeEach(() => {
-      originalComponentsEpoch = Hologram.componentsEpoch;
-      originalRegistryEpoch = Hologram.registryEpoch;
-      Hologram.componentsEpoch = 3;
-      Hologram.registryEpoch = 3;
-
-      scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-    });
-
-    afterEach(() => {
-      Hologram.componentsEpoch = originalComponentsEpoch;
-      Hologram.registryEpoch = originalRegistryEpoch;
-      scheduleActionStub.restore();
-
-      chunkScripts().forEach((script) => script.remove());
-      ScriptRegistry.statuses.clear();
-      ScriptRegistry.waiters = [];
-      delete globalThis.Hologram.pendingScripts;
-    });
-
-    it("fetches the chunks the tab lacks", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.schedulePushedAction(action, ["AAAAAAAA", "BBBBBBBB"]);
-
-      assert.deepStrictEqual(
-        chunkScripts().map((script) => script.getAttribute("src")),
-        ["/hologram/chunk-BBBBBBBB.js"],
-      );
-    });
-
-    // A change of user while the chunks load leaves the action stamped with the user it arrived
-    // for, so that the queue drops it.
-    it("schedules the action once its chunks have loaded, stamped with the count of changes of the logged-in user it arrived in", async () => {
-      let actorKeyChanges = 0;
-      Hologram.dataLayer = {actorKeyChanges: () => actorKeyChanges};
-
-      try {
-        Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
-
-        actorKeyChanges = 1;
-        announce("AAAAAAAA");
-        await flushPromises();
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          action,
-          3,
-          0,
-          true,
-        );
-      } finally {
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // A mount that takes up another user keeps what the page dispatched, not what the server pushed.
-    it("schedules the action marked as pushed", () => {
-      Hologram.schedulePushedAction(action, []);
-
-      assert.isTrue(scheduleActionStub.firstCall.args[3]);
-    });
-
-    it("schedules the action at once when it needs no chunk", () => {
-      Hologram.schedulePushedAction(action, []);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-    });
-
-    it("schedules the action at once when the tab has its chunks", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-      assert.deepStrictEqual(chunkScripts(), []);
-    });
-
-    // A navigation while the chunk is fetched must leave the action stamped with the page it was
-    // sent to, so that the queue drops it as stale.
-    it("schedules the action once its chunks have loaded, stamped with the epoch it arrived in", async () => {
-      Hologram.schedulePushedAction(action, ["AAAAAAAA", "BBBBBBBB"]);
-      Hologram.componentsEpoch = 4;
-      Hologram.registryEpoch = 4;
-
-      announce("AAAAAAAA");
-      await flushPromises();
-
-      sinon.assert.notCalled(scheduleActionStub);
-
-      announce("BBBBBBBB");
-      await flushPromises();
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-    });
-
-    // A history restore moves the registry's epoch on before its snapshot is in place.
-    it("schedules the action stamped with the page whose components the registry holds", () => {
-      Hologram.registryEpoch = 4;
-
-      Hologram.schedulePushedAction(action, []);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-    });
-
-    // A command reply names the page the command was sent from, which the registry may have
-    // moved past by the time the reply arrives.
-    it("schedules the action with the epoch it is given", () => {
-      Hologram.schedulePushedAction(action, [], 7);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        7,
-        0,
-        true,
-      );
-    });
-
-    it("schedules the action once its chunks have loaded, stamped with the epoch it is given", async () => {
-      Hologram.schedulePushedAction(action, ["AAAAAAAA"], 7);
-      Hologram.componentsEpoch = 4;
-      Hologram.registryEpoch = 4;
-
-      announce("AAAAAAAA");
-      await flushPromises();
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        7,
-        0,
-        true,
-      );
-    });
-
-    it("drops the action, and says so, when one of its chunks fails to load", async () => {
-      const warnStub = sinon.stub(console, "warn");
-
-      try {
-        Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
-
-        const [script] = chunkScripts();
-
-        assert.lengthOf(
-          errorsRaisedLater(() => script.onerror()),
-          1,
-        );
-        await flushPromises();
-
-        sinon.assert.notCalled(scheduleActionStub);
-
-        sinon.assert.calledOnceWithExactly(
-          warnStub,
-          "Hologram: dropped a pushed action whose chunk failed to load:",
-          ":pushed_action",
-          "AAAAAAAA",
-        );
-      } finally {
-        warnStub.restore();
-      }
-    });
-  });
-
-  describe("trackInitialScripts()", () => {
-    const globalFieldNames = [
-      "assetManifest",
-      "csrfToken",
-      "identityTag",
-      "initialChunkDigests",
-      "initialPageDigest",
-      "instanceId",
-    ];
-
-    const url = (path) => new URL(path, document.baseURI).href;
-
-    const chunkUrl = url("/hologram/chunk-CCCCCCCC.js");
-    const pageUrl = url("/hologram/page-MyPage-my_page_digest.js");
-
-    let block,
-      documentAddEventListenerStub,
-      originalGlobalFields,
-      originalPendingScripts,
-      windowAddEventListenerStub;
-
-    // The capture-phase listener the call adds to the target for the event.
-    const listener = (addEventListenerStub, eventType) => {
-      const call = addEventListenerStub
-        .getCalls()
-        .find((call) => call.args[0] === eventType);
-
-      assert.isTrue(call.args[2]);
-
-      return call.args[1];
-    };
-
-    // A load event doesn't reach the window, so it is listened for on the document.
-    const loadListener = () => listener(documentAddEventListenerStub, "load");
-
-    const errorListener = () => listener(windowAddEventListenerStub, "error");
-
-    const scriptWithSrc = (src) => {
-      const script = document.createElement("script");
-      script.src = src;
-
-      return script;
-    };
-
-    const statuses = () => Array.from(ScriptRegistry.statuses);
-
-    beforeEach(() => {
-      originalGlobalFields = Object.fromEntries(
-        globalFieldNames.map((name) => [name, globalThis.Hologram[name]]),
-      );
-
-      originalPendingScripts = globalThis.Hologram.pendingScripts;
-
-      block = document.createElement("script");
-      block.type = "application/json";
-      block.id = "hologram-boot-data";
-
-      block.textContent = JSON.stringify({
-        assetManifest: {},
-        chunks: ["CCCCCCCC"],
-        pageDigest: "my_page_digest",
-        pageModule: JSON.parse(
-          Serializer.serialize(Type.atom("Elixir.MyPage"), "server"),
-        ),
-      });
-
-      document.body.appendChild(block);
-      Hologram.readBootData();
-
-      ScriptRegistry.statuses.set("CCCCCCCC", "requested");
-      ScriptRegistry.statuses.set("my_page_digest", "requested");
-
-      documentAddEventListenerStub = sinon.stub(document, "addEventListener");
-      windowAddEventListenerStub = sinon.stub(window, "addEventListener");
-    });
-
-    afterEach(() => {
-      documentAddEventListenerStub.restore();
-      windowAddEventListenerStub.restore();
-      block.remove();
-
-      // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
-
-      for (const name of globalFieldNames) {
-        globalThis.Hologram[name] = originalGlobalFields[name];
-      }
-
-      globalThis.Hologram.pendingScripts = originalPendingScripts;
-      delete globalThis.Hologram._failedScripts;
-      delete globalThis.Hologram._loadedScripts;
-      Hologram.deadEpochs.clear();
-      MountGate.require([]);
-      MountGate.cancel();
-      ScriptRegistry.statuses.clear();
-    });
-
-    // What the start does before it tracks the scripts (see Hologram.#init).
-    const requireInitialScripts = () => {
-      ScriptRegistry.statuses.clear();
-
-      ScriptRegistry.markRequested([
-        {
-          digest: "my_page_digest",
-          path: "/hologram/page-MyPage-my_page_digest.js",
-        },
-        {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"},
-      ]);
-
-      MountGate.require(["my_page_digest", "CCCCCCCC"]);
-    };
-
-    const messages = (errors) =>
-      errors.map((error) => [error.constructor, error.message]);
-
-    const pageEpoch = () => Math.max(Hologram.domEpoch, Hologram.registryEpoch);
-
-    // Left in place, the shell's listeners would record every script loaded later, for good.
-    it("removes the shell's listeners and what they recorded once it has replayed it", () => {
-      const documentRemoveEventListenerStub = sinon.stub(
-        document,
-        "removeEventListener",
-      );
-
-      const windowRemoveEventListenerStub = sinon.stub(
-        window,
-        "removeEventListener",
-      );
-
-      const recordFailedScript = () => {};
-      const recordLoadedScript = () => {};
-
-      requireInitialScripts();
-
-      globalThis.Hologram._failedScripts = [];
-      globalThis.Hologram._loadedScripts = [];
-      globalThis.Hologram._recordFailedScript = recordFailedScript;
-      globalThis.Hologram._recordLoadedScript = recordLoadedScript;
-
-      try {
-        Hologram.trackInitialScripts();
-
-        sinon.assert.calledOnceWithExactly(
-          windowRemoveEventListenerStub,
-          "error",
-          recordFailedScript,
-          true,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          documentRemoveEventListenerStub,
-          "load",
-          recordLoadedScript,
-          true,
-        );
-
-        assert.notProperty(globalThis.Hologram, "_failedScripts");
-        assert.notProperty(globalThis.Hologram, "_loadedScripts");
-        assert.notProperty(globalThis.Hologram, "_recordFailedScript");
-        assert.notProperty(globalThis.Hologram, "_recordLoadedScript");
-      } finally {
-        documentRemoveEventListenerStub.restore();
-        windowRemoveEventListenerStub.restore();
-        delete globalThis.Hologram._recordFailedScript;
-        delete globalThis.Hologram._recordLoadedScript;
-      }
-    });
-
-    // An empty or cut-off file, for one, which would otherwise leave a dead page and a clean
-    // console.
-    it("reports the document's own scripts that failed before it, records the page's epoch dead and tracks the rest", () => {
-      requireInitialScripts();
-
-      globalThis.Hologram._failedScripts = [pageUrl];
-      globalThis.Hologram._loadedScripts = [chunkUrl];
-
-      const errors = errorsRaisedLater(() => Hologram.trackInitialScripts());
-
-      assert.deepStrictEqual(messages(errors), [
-        [
-          HologramRuntimeError,
-          "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
-        ],
-        [
-          HologramRuntimeError,
-          "Failed to run script: /hologram/chunk-CCCCCCCC.js",
-        ],
-      ]);
-
-      assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
-      assert.isFunction(errorListener());
-      assert.isFunction(loadListener());
-    });
-
-    it("reports the document's own scripts that fail after it, and ends the mount that waits for them", () => {
-      requireInitialScripts();
-      MountGate.mountWhenReady(() => null);
-
-      Hologram.trackInitialScripts();
-
-      assertRaisedLater(
-        () => errorListener()({target: scriptWithSrc(pageUrl)}),
-        HologramRuntimeError,
-        "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
-      );
-
-      assert.isNull(MountGate.pendingMount);
-      assert.deepStrictEqual(Array.from(Hologram.deadEpochs), [pageEpoch()]);
-    });
-
-    // The document's own page bundle runs whether or not its first mount does, so a live reload
-    // must know of it from the start.
-    it("records the document's own page bundle for live reload before the first mount", () => {
-      LiveReload.requestedPageDigests = new Map();
-
-      try {
-        Hologram.trackInitialScripts();
-
-        assert.deepStrictEqual(
-          LiveReload.requestedPageDigests,
-          new Map([["Elixir.MyPage", new Set(["my_page_digest"])]]),
-        );
-      } finally {
-        LiveReload.requestedPageDigests = new Map();
-      }
-    });
-
-    // Another tool can add a script with the same file under a query string of its own.
-    it("keeps a document's own script loaded when a script with its path fails later", () => {
-      requireInitialScripts();
-      ScriptRegistry.statuses.set("CCCCCCCC", "loaded");
-
-      Hologram.trackInitialScripts();
-
-      const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(chunkUrl)}),
-      );
-
-      assert.deepStrictEqual(errors, []);
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "loaded"],
-      ]);
-    });
-
-    it("leaves a document's own script loading when a script with its path and a query string fails", () => {
-      requireInitialScripts();
-
-      Hologram.trackInitialScripts();
-
-      const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(`${chunkUrl}?v=2`)}),
-      );
-
-      assert.deepStrictEqual(errors, []);
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "requested"],
-      ]);
-    });
-
-    it("leaves a document's own script loading when a script with its path and an empty query string fails", () => {
-      requireInitialScripts();
-
-      Hologram.trackInitialScripts();
-
-      const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(`${chunkUrl}?`)}),
-      );
-
-      assert.deepStrictEqual(errors, []);
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "requested"],
-      ]);
-    });
-
-    it("leaves a document's own script loading when the shell recorded a failed script with its path and a fragment", () => {
-      requireInitialScripts();
-      globalThis.Hologram._failedScripts = [`${chunkUrl}#v2`];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "requested"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that failed before it, from the URLs the shell recorded", () => {
-      globalThis.Hologram._failedScripts = [chunkUrl, pageUrl];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts served under a path of the app's own", () => {
-      globalThis.Hologram._failedScripts = [
-        url("/app/hologram/chunk-CCCCCCCC.js"),
-      ];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when another tool's script whose file name ends with the same digest fails", () => {
-      globalThis.Hologram._failedScripts = [url("/assets/widget-CCCCCCCC.js")];
-
-      Hologram.trackInitialScripts();
-
-      const onError = errorListener();
-      onError({target: scriptWithSrc(url("/assets/widget-CCCCCCCC.js"))});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that failed before it when a script whose src isn't a URL failed too", () => {
-      globalThis.Hologram._failedScripts = ["http://[", chunkUrl];
-
-      Hologram.trackInitialScripts();
-
-      errorListener()({
-        target: {
-          localName: "script",
-          namespaceURI: "http://www.w3.org/1999/xhtml",
-          src: "http://[",
-        },
-      });
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    // Safari before version 17.
-    it("marks failed the document's own scripts that failed before it where the browser has no URL.canParse", () => {
-      const canParse = URL.canParse;
-      delete URL.canParse;
-
-      try {
-        globalThis.Hologram._failedScripts = [chunkUrl];
-
-        Hologram.trackInitialScripts();
-      } finally {
-        URL.canParse = canParse;
-      }
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that fail after it", () => {
-      Hologram.trackInitialScripts();
-
-      const onError = errorListener();
-      onError({target: scriptWithSrc(chunkUrl)});
-      onError({target: scriptWithSrc(pageUrl)});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when other scripts fail", () => {
-      globalThis.Hologram._failedScripts = [
-        url("/assets/app.js"),
-        url("/hologram/chunk-DDDDDDDD.js"),
-      ];
-
-      Hologram.trackInitialScripts();
-
-      errorListener()({
-        target: scriptWithSrc(url("/hologram/page-MyPage-other.js")),
-      });
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when an element other than a script fails", () => {
-      Hologram.trackInitialScripts();
-
-      const image = document.createElement("img");
-      image.src = chunkUrl;
-
-      errorListener()({target: image});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when an SVG script fails or loads", () => {
-      Hologram.trackInitialScripts();
-
-      const svgScript = document.createElementNS(
-        "http://www.w3.org/2000/svg",
-        "script",
-      );
-
-      errorListener()({target: svgScript});
-      loadListener()({target: svgScript});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    // A script that runs without announcing itself never defines anything, so nothing waiting for
-    // it would ever be done.
-    it("marks failed the document's own scripts that ran before it without announcing themselves, from the URLs the shell recorded", () => {
-      globalThis.Hologram._loadedScripts = [chunkUrl, pageUrl];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that run after it without announcing themselves", () => {
-      Hologram.trackInitialScripts();
-
-      const onLoad = loadListener();
-      onLoad({target: scriptWithSrc(chunkUrl)});
-      onLoad({target: scriptWithSrc(pageUrl)});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("leaves the document's own scripts that ran and announced themselves as they are", () => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: "CCCCCCCC"},
-      ];
-
-      ScriptRegistry.statuses.set("my_page_digest", "loaded");
-      globalThis.Hologram._loadedScripts = [chunkUrl];
-
-      Hologram.trackInitialScripts();
-
-      loadListener()({target: scriptWithSrc(pageUrl)});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "loaded"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when other scripts or other elements load", () => {
-      globalThis.Hologram._loadedScripts = [url("/hologram/chunk-DDDDDDDD.js")];
-
-      Hologram.trackInitialScripts();
-
-      const image = document.createElement("img");
-      image.src = chunkUrl;
-
-      const onLoad = loadListener();
-      onLoad({target: scriptWithSrc(url("/assets/app.js"))});
-      onLoad({target: image});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
     });
   });
 });

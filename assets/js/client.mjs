@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
@@ -13,15 +14,37 @@ import HttpTransport from "./http_transport.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
+import Navigation from "./navigation.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import Serializer from "./serializer.mjs";
 import Sse from "./sse.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 export default class Client {
+  // The commands on their way, each in an object of its own, so that a command sent twice at once is
+  // held until both are settled. A native value or a compiled pattern can come back in a reply's
+  // actions after only the command held it. It still resolves, because the command is held here, and
+  // its terms with it, until the copies in the reply are linked to their entries (see
+  // ERTS.copiedReference). A local variable wouldn't do: an engine may free it while the request is
+  // out.
+  static sentCommands = new Set();
+
   // How long to wait before each question in settleIdentity. They add up to about four seconds,
   // which a login's response can take to arrive after the stream has announced it.
   static IDENTITY_ASK_DELAYS_MS = [0, 100, 250, 500, 1000, 2000];
+
+  // The number of the last request that switched the tab's subscriptions (see #nextSwitchNumber).
+  // Starts at the current time, not at 0: a reloaded document can take its instance id from a
+  // snapshot while the previous document's stream is still registered on the server, which would
+  // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
+  // when the clock went back in between (see Hologram.restorePageState).
+  static switchNumber = Date.now();
+
+  // The run that binds the mounted page's subscriptions on the server, if any (see
+  // bindSubscriptions): {controller, isAborted, settled}, the abort controller of its request in
+  // flight, whether it was called off and the promise of the whole run, which never rejects.
+  static #binding = null;
 
   static #identitySettling = null;
 
@@ -33,6 +56,38 @@ export default class Client {
 
   // The tag the last reply that joined a settlement under way named (see settleIdentity).
   static #namedWhileSettling = null;
+
+  // Calls off the run of bindSubscriptions under way, if any, for a page that is being left.
+  static abortBinding() {
+    if ($.#binding !== null) {
+      $.#binding.isAborted = true;
+      $.#binding.controller?.abort();
+    }
+  }
+
+  // Makes the server bind the tab's stream to the subscriptions whose receipts the tab holds, for
+  // the page mounted under the given epoch. Answers the promise of the whole run, which never
+  // rejects.
+  //
+  // Commands and the page requests of navigations wait for the run (see #postCommand and
+  // fetchPage), since the server replaces the bindings when it takes the request in: a command
+  // under way by then would be refused as stale, and a request of the next page could be overtaken.
+  // The run of the page mounted before is called off, and waited for too.
+  static bindSubscriptions(epoch) {
+    const previous = $.#binding;
+    $.abortBinding();
+
+    const binding = {controller: null, isAborted: false, settled: null};
+    $.#binding = binding;
+
+    binding.settled = $.#runBinding(binding, previous, epoch).finally(() => {
+      if ($.#binding === binding) {
+        $.#binding = null;
+      }
+    });
+
+    return binding.settled;
+  }
 
   // The identity is the one the payload names (see DataLayer.commandIdentity).
   // Deps: [:maps.get/2]
@@ -142,7 +197,10 @@ export default class Client {
   // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
   // build turns the page down rather than hand this tab rows it would file under its own model. A
   // build without a data model sends neither, having no rows to file.
-  static buildPageRequestPayload() {
+  //
+  // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
+  // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
+  static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -159,6 +217,20 @@ export default class Client {
         [Type.atom("data_model_digest"), Type.bitstring(sync.dataModelDigest)],
         [Type.atom("protocol_version"), Type.integer(sync.protocolVersion)],
       );
+    }
+
+    if (isPrefetch) {
+      // A string key, since a server of an earlier release, which a rolling deploy can still be
+      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+      entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
+    }
+
+    if (switchNumber !== null) {
+      // A string key for the same reason.
+      entries.push([
+        Type.bitstring("switch_number"),
+        Type.integer(switchNumber),
+      ]);
     }
 
     return Type.map(entries);
@@ -188,7 +260,7 @@ export default class Client {
   }
 
   // Asks the server for the tag of the identity the browser's session holds now (see
-  // Hologram.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
+  // PageUser.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
   // about the identity, and so does a server that doesn't answer in time: navigations and the sync
   // stream wait on this (see settleIdentity).
   static async fetchIdentityTag() {
@@ -245,7 +317,18 @@ export default class Client {
   // caller to hand to the browser - which is also where an opaque redirect lands, redirects being
   // left to the browser rather than followed here, and where a server of another build's refusal
   // lands, the document it loads being that build's.
-  static async fetchPage(toParam, onSuccess, onNotPage) {
+  //
+  // The request of a navigation makes the server replace the tab's bindings, so it waits for the
+  // run that binds the page on screen (see bindSubscriptions). A prefetch replaces nothing, and
+  // doesn't wait. A navigation another one took over from during the wait, as isTakenOver tells,
+  // isn't sent: its request would bind the tab to a page that is never shown. It ends in onNotPage,
+  // where the caller lets go of what it holds for the page, as for any late answer.
+  static async fetchPage(
+    toParam,
+    onSuccess,
+    onNotPage,
+    {isPrefetch = false, isTakenOver = () => false} = {},
+  ) {
     let claimedSubReceipts, pageModule, queryString;
 
     if (Type.isAlias(toParam)) {
@@ -256,6 +339,17 @@ export default class Client {
       queryString = $.buildPageQueryString(toParam.data[1]);
     }
 
+    if (!isPrefetch && $.#binding !== null) {
+      // Again for a run started meanwhile.
+      while ($.#binding !== null) {
+        await $.#binding.settled;
+      }
+
+      if (isTakenOver()) {
+        return onNotPage();
+      }
+    }
+
     try {
       const pageModuleName = Interpreter.moduleExName(pageModule);
       const url = `/hologram/page/${pageModuleName}${queryString}`;
@@ -264,10 +358,17 @@ export default class Client {
       // together with the payload, so that the two hold the same entries.
       claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
 
+      // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
+      // switches nothing.
+      const switchNumber = isPrefetch ? null : $.#nextSwitchNumber();
+
       const response = await fetch(url, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: Serializer.serialize($.buildPageRequestPayload(), "server"),
+        body: Serializer.serialize(
+          $.buildPageRequestPayload(isPrefetch, switchNumber),
+          "server",
+        ),
         redirect: "manual",
       });
 
@@ -291,6 +392,13 @@ export default class Client {
 
         // The mount starts the registry from these (see Hologram.#mountPage).
         payload.claimedSubReceipts = claimedSubReceipts;
+
+        // The server left the tab's subscriptions as they are, so the page's mount binds its own
+        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
+        if (isPrefetch) {
+          payload.isPrefetched = true;
+        }
 
         await onSuccess(payload);
       } else {
@@ -362,11 +470,11 @@ export default class Client {
   // A redirect the reply carries, which the command's middleware ended it with, is followed only
   // when no navigation began since the command was sent, so that what the visitor did last is what
   // they get.
-  static async sendCommand(command, epoch = Hologram.registryEpoch) {
+  static async sendCommand(command, epoch = PageEpochs.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
 
-    const navigation = Hologram.navigationCount;
+    const navigation = Navigation.count;
 
     // Serialized once: a command sent again goes as it went the first time, to the module it was
     // sent to even when the user has navigated since.
@@ -375,26 +483,33 @@ export default class Client {
       "server",
     );
 
-    const refusal = await $.#postCommand(
-      command,
-      epoch,
-      sentIdentity,
-      navigation,
-      body,
-      true,
-    );
+    const sentCommand = {command};
+    $.sentCommands.add(sentCommand);
 
-    if (refusal !== null) {
-      await $.#recoverToken(refusal);
-
-      await $.#postCommand(
+    try {
+      const refusal = await $.#postCommand(
         command,
         epoch,
         sentIdentity,
         navigation,
         body,
-        false,
+        true,
       );
+
+      if (refusal !== null) {
+        await $.#recoverToken(refusal);
+
+        await $.#postCommand(
+          command,
+          epoch,
+          sentIdentity,
+          navigation,
+          body,
+          false,
+        );
+      }
+    } finally {
+      $.sentCommands.delete(sentCommand);
     }
   }
 
@@ -521,6 +636,7 @@ export default class Client {
   // Sends a command's request and takes in its reply. Answers the refusal to recover from when the
   // CSRF check refused it, the browser having moved to another session of the same user, and
   // mayRecover allows it, and null otherwise.
+  // Deps: [:maps.get/2]
   static async #postCommand(
     command,
     epoch,
@@ -529,17 +645,40 @@ export default class Client {
     body,
     mayRecover,
   ) {
-    // Read when sent, so that a command sent again goes with the token and the seal it was
-    // recovered with.
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by. Read
+    // before the wait below, during which another page can take the place of the command's own, and
+    // on each call, so that a command sent again goes with the seal the page holds by then.
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
+    // Sent while its page's subscriptions are being bound, it could be refused as stale. Once the
+    // page is left it no longer waits: sent after the next page's subscriptions are bound, it would
+    // change those. Awaited right here, so that it goes out ahead of the next page's run, which
+    // started waiting for the same promise later.
+    if ($.#binding !== null && !PageEpochs.isLeft(epoch)) {
+      const userStamp = $.#userStamp();
+
+      do {
+        await $.#binding.settled;
+      } while ($.#binding !== null && !PageEpochs.isLeft(epoch));
+
+      // The server would run it as the new user, with what the previous one typed.
+      if ($.#userStamp() !== userStamp) {
+        console.warn(
+          "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
+          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
+        );
+
+        return null;
+      }
+    }
+
+    // Read when sent, so that a command sent again goes with the token it was recovered with.
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
       "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
-
-    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
-    const sentSeal = globalThis.Hologram.pageUserSeal;
 
     if (sentSeal) {
       headers["X-Hologram-User-Seal"] = sentSeal;
@@ -695,6 +834,88 @@ export default class Client {
     await $.#recovery;
   }
 
+  // Numbers a request that switches the tab's subscriptions. The server can handle such requests out
+  // of order, and refuses a switch with a lower number than the last one it applied. Always higher
+  // than the number before, also when the clock stands still or goes back.
+  static #nextSwitchNumber() {
+    $.switchNumber = Math.max($.switchNumber + 1, Date.now());
+
+    return $.switchNumber;
+  }
+
+  // Posts the receipts the tab holds now for the server to bind, and answers whether it took them.
+  static async #postBinding(binding) {
+    const controller = new AbortController();
+    binding.controller = controller;
+
+    const deadline = setTimeout(
+      () => controller.abort(),
+      Config.clientFetchTimeoutMs,
+    );
+
+    try {
+      const receipts = Array.from(
+        App.subscriptionReceiptRegistry.entries.values(),
+      ).map((triple) => triple.data[2]);
+
+      const payload = Type.map([
+        [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
+        [Type.atom("receipts"), Type.list(receipts)],
+        // A string key, as in buildPageRequestPayload.
+        [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
+      ]);
+
+      const response = await fetch("/hologram/subscriptions", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: Serializer.serialize(payload, "server"),
+        signal: controller.signal,
+      });
+
+      return response.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  // Binds the page's subscriptions (see bindSubscriptions). A failed request is sent once more. So
+  // is one the server took while the identity changed: it may have gone with the previous cookie,
+  // and bound the previous user's receipts after the stream dropped them. When that doesn't settle
+  // it, the stream is opened again, whose handshake presents the receipts and keeps retrying.
+  static async #runBinding(binding, previous, epoch) {
+    if (previous !== null) {
+      await previous.settled;
+    }
+
+    const isOver = () => binding.isAborted || PageEpochs.isLeft(epoch);
+
+    let hasFailed = false;
+    let isResent = false;
+
+    while (!isOver()) {
+      const period = IdentityTracker.period;
+      const isTaken = await $.#postBinding(binding);
+
+      if (isOver() || (isTaken && IdentityTracker.isCurrent(period))) {
+        return;
+      }
+
+      if (isTaken ? isResent : hasFailed) {
+        // Not awaited: what waits for the run doesn't wait for the stream.
+        Sse.reconnect();
+        return;
+      }
+
+      if (isTaken) {
+        isResent = true;
+      } else {
+        hasFailed = true;
+      }
+    }
+  }
+
   static async #settle() {
     await $.#askForIdentity();
 
@@ -742,7 +963,7 @@ export default class Client {
     identity,
   ) {
     // The chunks are the ones the struct types in the next action and in the self echoes need
-    // (see Hologram.schedulePushedAction). A reply from a server that names none has none.
+    // (see ActionScheduler.schedulePushed). A reply from a server that names none has none.
     const {
       action,
       chunks = [],
@@ -782,7 +1003,7 @@ export default class Client {
     // Past the identity check, so that a reply made for another identity changes no receipts
     // either. A reply whose page has been left changes none: the registry answers for the page
     // mounted since, whose subscriptions the left page's command knew nothing of.
-    if (!Hologram.isPageLeft(epoch)) {
+    if (!PageEpochs.isLeft(epoch)) {
       App.subscriptionReceiptRegistry.mergeReply(
         Deserializer.deserialize(serializedSubReceiptAdds),
         Deserializer.deserialize(serializedSubReceiptDrops),
@@ -804,7 +1025,7 @@ export default class Client {
     if (
       userSeal !== null &&
       identity.period === IdentityTracker.period &&
-      !Hologram.isPageLeft(epoch)
+      !PageEpochs.isLeft(epoch)
     ) {
       globalThis.Hologram.pageUserSeal = userSeal;
     }
@@ -815,7 +1036,7 @@ export default class Client {
     }
 
     if (!Type.isNil(nextAction)) {
-      Hologram.schedulePushedAction(nextAction, chunks, epoch);
+      ActionScheduler.schedulePushed(nextAction, chunks, epoch);
     }
 
     // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
@@ -830,7 +1051,7 @@ export default class Client {
     // command's reply carries may still be on its way. A reply from a server of an earlier release
     // names no channels, and its echoes get the target check alone.
     const selfEchoChannels =
-      serializedSelfEchoChannels === undefined || !Hologram.isPageLeft(epoch)
+      serializedSelfEchoChannels === undefined || !PageEpochs.isLeft(epoch)
         ? null
         : Deserializer.deserialize(serializedSelfEchoChannels).data;
 
@@ -842,7 +1063,7 @@ export default class Client {
         (selfEchoChannels === null ||
           App.subscriptionReceiptRegistry.has(selfEchoChannels[index], target))
       ) {
-        Hologram.schedulePushedAction(action, chunks);
+        ActionScheduler.schedulePushed(action, chunks);
       }
     });
 
@@ -855,7 +1076,7 @@ export default class Client {
 
       // Not awaited: a page that fails to load reports itself, and checking the stream's identity
       // doesn't wait for a page.
-      Hologram.followCommandRedirect(redirect, epoch, navigation);
+      Navigation.followCommandRedirect(redirect, epoch, navigation);
     }
   }
 
@@ -881,6 +1102,13 @@ export default class Client {
 
   static #handleFetchPageError(message) {
     throw new HologramRuntimeError(`page fetch failed: ${message}`);
+  }
+
+  // Compared with an earlier one, tells whether the logged-in user changed since. An app with no
+  // data layer has no count of the changes, and there the identity period stands in for it, which
+  // ends with every login and logout, but also when the same user moves to another session.
+  static #userStamp() {
+    return Hologram.dataLayer?.actorKeyChanges() ?? IdentityTracker.period;
   }
 }
 

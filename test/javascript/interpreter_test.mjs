@@ -15,6 +15,7 @@ import {
   buildWithClauseErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  resetNodeTable,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -2824,6 +2825,32 @@ describe("Interpreter", () => {
               ),
               Type.integer(1),
             ],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
           ]),
         );
 
@@ -7846,7 +7873,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.pid("my_node@my_host", [11, 222, 3]);
         const result = Interpreter.inspect(term);
@@ -7864,7 +7891,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.port("my_node@my_host", [11, 3]);
         const result = Interpreter.inspect(term);
@@ -7882,7 +7909,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.reference("my_node@my_host", 7, [6, 5, 4]);
         const result = Interpreter.inspect(term);
@@ -8149,6 +8176,31 @@ describe("Interpreter", () => {
       const right = Type.tuple([Type.integer(1)]);
 
       assert.isFalse(Interpreter.isEqual(left, right));
+    });
+
+    // fun == fun
+    it("returns true for a boxed local function compared to itself", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+
+      assert.isTrue(Interpreter.isEqual(fun, fun));
+    });
+
+    // {fun} == {fun}
+    it("returns true for boxed tuples holding the same local function", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const left = Type.tuple([fun]);
+      const right = Type.tuple([fun]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
+    // %{a: fun} == %{a: fun}
+    it("returns true for boxed maps whose value is the same local function", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const left = Type.map([[Type.atom("a"), fun]]);
+      const right = Type.map([[Type.atom("a"), fun]]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
     });
   });
 
@@ -8540,6 +8592,26 @@ describe("Interpreter", () => {
         const function2 = structuredClone(function1);
 
         assert.isFalse(isStrictlyEqual(function1, function2));
+      });
+
+      it("the same local function", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(fun, fun));
+      });
+
+      it("the same local function inside a tuple", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(Type.tuple([fun]), Type.tuple([fun])));
+      });
+
+      it("the same local function as a map value", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const map1 = Type.map([[Type.atom("a"), fun]]);
+        const map2 = Type.map([[Type.atom("a"), fun]]);
+
+        assert.isTrue(isStrictlyEqual(map1, map2));
       });
     });
 

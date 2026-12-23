@@ -214,12 +214,14 @@ export default class Type {
         return Type.#encodeAnonymousFunctionTypeMapKey(term);
 
       case "atom":
-      case "float":
       case "integer":
         return Type.#encodePrimitiveTypeMapKey(term);
 
       case "bitstring":
         return Bitstring.encodeMapKey(term);
+
+      case "float":
+        return Type.#encodeFloatTypeMapKey(term);
 
       case "list":
       case "tuple":
@@ -585,17 +587,34 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
+  // A capture keys by the function it names, since captures of one function are equal terms (see
+  // Interpreter.#areFunctionsEqual()). Any other function keys by its own number.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
+    if (anonymousFunction.capturedModule !== null) {
+      const captureStr = JSON.stringify([
+        anonymousFunction.capturedModule,
+        anonymousFunction.capturedFunction,
+        anonymousFunction.arity,
+      ]);
+
+      return "function_capture(" + captureStr + ")";
+    }
+
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
   // An improper list holds its tail as the last item of its data, so it is labelled apart from the
   // proper list holding the same items: [1, 2 | 3] and [1, 2, 3] are two keys.
   static #encodeEnumTypeMapKey(term) {
-    const itemsStr = term.data.map((item) => Type.encodeMapKey(item)).join(",");
+    const itemKeys = term.data.map((item) => Type.encodeMapKey(item));
     const label = term.isProper === false ? "improper_list" : term.type;
 
-    return label + "(" + itemsStr + ")";
+    return label + "(" + Type.#joinMapKeyParts(itemKeys) + ")";
+  }
+
+  // 0.0 and -0.0 are two keys, but both stringify to "0".
+  static #encodeFloatTypeMapKey(term) {
+    return Object.is(term.value, -0) ? "float(-0)" : `float(${term.value})`;
   }
 
   // The node goes last, so whatever characters it holds can't shift the segments.
@@ -604,12 +623,11 @@ export default class Type {
   }
 
   static #encodeMapTypeMapKey(map) {
-    const itemsStr = Object.keys(map.data)
+    const entryKeys = Object.keys(map.data)
       .sort()
-      .map((key) => key + ":" + Type.encodeMapKey(map.data[key][1]))
-      .join(",");
+      .flatMap((key) => [key, Type.encodeMapKey(map.data[key][1])]);
 
-    return "map(" + itemsStr + ")";
+    return "map(" + Type.#joinMapKeyParts(entryKeys) + ")";
   }
 
   static #encodePrimitiveTypeMapKey(term) {
@@ -627,5 +645,13 @@ export default class Type {
 
   static #getOption(options, key) {
     return typeof options[key] !== "undefined" ? options[key] : null;
+  }
+
+  // Joins the encoded keys nested in a container's key. Each one carries its length, so the text
+  // splits back into the same parts whatever they hold. With separators alone, an atom or node name
+  // holding the punctuation could read as several parts, and {:a, :b} and {:"a),atom(b"} would share
+  // a key.
+  static #joinMapKeyParts(parts) {
+    return parts.map((part) => `${part.length}:${part}`).join("");
   }
 }

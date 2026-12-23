@@ -4871,12 +4871,12 @@ defmodule Hologram.CompilerTest do
       assert normalize_newlines(result) == normalize_newlines(expected)
     end
 
-    # The runtime calls the function with these deps (see defineDataModel() in hologram.mjs).
+    # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
     test "takes from the deps the classes the runtime hands every script" do
       [_full_match, deps_body] =
         Regex.run(
           ~r/static #deps = \{(.*?)\};/s,
-          File.read!(Path.join([@root_dir, "assets", "js", "hologram.mjs"]))
+          File.read!(Path.join([@root_dir, "assets", "js", "page_code.mjs"]))
         )
 
       runtime_deps = Regex.scan(~r/(\w+):/, deps_body, capture: :all_but_first)
@@ -5959,7 +5959,7 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(js, "globalThis.Hologram.sync")
     end
 
-    # So the runtime waits for no data model bundle (see defineDataModel() in hologram.mjs).
+    # So the runtime waits for no data model bundle (see PageCode.defineDataModel() in page_code.mjs).
     test "sets the data layer constants to null for a build without the data layer" do
       js =
         build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
@@ -8803,11 +8803,641 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    test "puts the placeholder as the default of each server-only attribute in __attributes__/0" do
+      # The IR of the attribute list __attributes__/0 sorts, by attribute name.
+      attributes_ir = fn module_def ->
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: Enum},
+          function: :sort,
+          args: [%IR.ListType{data: data}]
+        } = body_ir(module_def, :__attributes__)
+
+        Map.new(data, fn %IR.TupleType{data: [%IR.AtomType{value: name} | _rest]} = tuple ->
+          {name, tuple}
+        end)
+      end
+
+      result = hide_server_only_defaults(IR.for_module(ReadersReport))
+      sentinel = %ServerOnly{__meta__: %{field: :reviewed}}
+
+      # steward_id declares no default, so it gets none.
+      assert attributes_ir.(result) == %{
+               reviewed:
+                 IR.for_term!({:reviewed, :boolean, default: sentinel, server_only: true}),
+               steward_id: IR.for_term!({:steward_id, :id, server_only: true})
+             }
+    end
+
+    test "encodes __attributes__/0 to JavaScript with no server-only default or constraint" do
+      module = __MODULE__.AttributeList
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "code-default", format: ~r/-(default|format)$/, server_only: true
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+        attribute :label, :string, default: "label-default", max_length: 7001
+        attribute :token, :string, max_length: 7002, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      encode = fn module_def ->
+        module_def
+        |> function_clause_ir(:__attributes__)
+        |> Encoder.encode_ir(%Context{module: module})
+      end
+
+      js_before = encode.(module_def)
+
+      js =
+        module_def
+        |> hide_server_only_defaults()
+        |> encode.()
+
+      for text <- ["code-default", "-(default|format)", "2031", "7002"] do
+        assert String.contains?(js_before, text)
+        refute String.contains?(js, text)
+      end
+
+      for text <- ["label-default", "max_length", "7001"] do
+        assert String.contains?(js, text)
+      end
+    end
+
+    # Compiles an entity type and a module that holds copies of the type's attribute list in module
+    # attributes. Returns the second module's IR.
+    defp attribute_list_copies_ir(caller, functions) do
+      module = "#{inspect(caller)}.Declared"
+
+      code = """
+      defmodule #{module} do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "code-default", max_length: 20, server_only: true
+        attribute :kind, :enum, default: :a, server_only: true, values: [:a, :b]
+        attribute :label, :string, default: "label-default", max_length: 30, server_only: false
+        attribute :note, :string, default: "note-default", max_length: 40
+      end
+
+      defmodule #{inspect(caller)} do
+        @attributes #{module}.__attributes__()
+        @opts_by_name Map.new(@attributes, fn {name, _type, opts} -> {name, opts} end)
+        @opts_maps_by_name Map.new(@opts_by_name, fn {name, opts} -> {name, Map.new(opts)} end)
+
+        #{functions}
+      end
+      """
+
+      IR.for_module(caller, compile_modules(code)[caller])
+    end
+
+    # The attribute list attribute_list_copies_ir/2 copies, as the client may have it. The given function
+    # returns the placeholder for an attribute name.
+    defp hidden_attribute_list(placeholder) do
+      [
+        {:code, :string, default: placeholder.(:code), server_only: true},
+        {:kind, :enum, default: placeholder.(:kind), server_only: true, values: [:a, :b]},
+        {:label, :string, default: "label-default", max_length: 30, server_only: false},
+        {:note, :string, default: "note-default", max_length: 40}
+      ]
+    end
+
+    defp hidden_opts_by_name do
+      fn _name -> %ServerOnly{} end
+      |> hidden_attribute_list()
+      |> Map.new(fn {name, _type, opts} -> {name, opts} end)
+    end
+
+    defp hidden_opts_maps_by_name do
+      Map.new(hidden_opts_by_name(), fn {name, opts} -> {name, Map.new(opts)} end)
+    end
+
+    # The given literal's IR with the pairs of each map in it sorted, since their order differs between
+    # the beam and the IR of the same term.
+    defp sort_map_pairs(%IR.MapType{data: data}) do
+      sorted_data =
+        data
+        |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
+        |> Enum.sort()
+
+      %IR.MapType{data: sorted_data}
+    end
+
+    defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
+      %{ir | data: Enum.map(data, &sort_map_pairs/1)}
+    end
+
+    defp sort_map_pairs(ir), do: ir
+
+    test "puts the placeholder in the copies of an attribute list" do
+      functions = """
+      def list, do: @attributes
+
+      def opts_by_name, do: @opts_by_name
+
+      def opts_maps_by_name, do: @opts_maps_by_name
+
+      def variable_map(limit), do: %{default: 1, max: limit, server_only: true}
+
+      def variable_opts(limit), do: [default: limit + 1, max: limit, server_only: true]
+
+      def variable_tuple(limit), do: {:code, :integer, [default: 1, max: limit, server_only: true]}
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeListCopies, functions)
+      result = hide_server_only_defaults(module_def)
+
+      expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
+
+      assert sort_map_pairs(body_ir(result, :list)) ==
+               sort_map_pairs(IR.for_term!(expected_list))
+
+      assert sort_map_pairs(body_ir(result, :opts_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
+
+      assert sort_map_pairs(body_ir(result, :opts_maps_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_maps_by_name()))
+
+      # A copy never holds a variable, so the developer wrote these.
+      for name <- [:variable_map, :variable_opts, :variable_tuple] do
+        assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
+      end
+    end
+
+    test "goes by the first server_only option when an attribute repeats it" do
+      module = __MODULE__.RepeatedServerOnly
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :hidden, :string, server_only: true, default: "a", max_length: 20, server_only: false
+        attribute :public, :string, server_only: false, default: "b", max_length: 30, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert Entity.server_only_attribute_names(module) == [:hidden]
+
+      assert %IR.RemoteFunctionCall{args: [list_before]} = body_ir(module_def, :__attributes__)
+
+      assert %IR.RemoteFunctionCall{args: [list]} =
+               module_def
+               |> hide_server_only_defaults()
+               |> body_ir(:__attributes__)
+
+      attribute = fn %IR.ListType{data: data}, name ->
+        Enum.find(data, &match?(%IR.TupleType{data: [%IR.AtomType{value: ^name} | _rest]}, &1))
+      end
+
+      sentinel = %ServerOnly{__meta__: %{field: :hidden}}
+
+      assert attribute.(list, :hidden) ==
+               IR.for_term!(
+                 {:hidden, :string, server_only: true, default: sentinel, server_only: false}
+               )
+
+      assert attribute.(list, :public) == attribute.(list_before, :public)
+    end
+
+    test "puts the placeholder in a copy of an attribute's options that holds a function capture" do
+      functions = """
+      @code Keyword.put(@opts_by_name.code, :check, &String.valid?/1)
+
+      def code, do: @code
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeOptsCapture, functions)
+      result = hide_server_only_defaults(module_def)
+
+      %IR.ListType{data: [check | _opts]} = body_ir(module_def, :code)
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :check},
+                 %IR.AnonymousFunctionType{captured_function: :valid?}
+               ]
+             } = check
+
+      %IR.ListType{data: hidden_opts} = IR.for_term!(default: %ServerOnly{}, server_only: true)
+
+      assert sort_map_pairs(body_ir(result, :code)) ==
+               sort_map_pairs(%IR.ListType{data: [check | hidden_opts]})
+    end
+
+    test "puts the placeholder in the copies of an attribute list in a clause head" do
+      functions = """
+      defstruct [:default, :max, :server_only]
+
+      def list(@attributes), do: 1
+
+      def opts_by_name(@opts_by_name), do: 1
+
+      def opts_maps_by_name(@opts_maps_by_name), do: 1
+
+      def partial_bind({:code, :string, [default: default, server_only: true]}), do: default
+
+      def partial_map(%{default: default, server_only: true}), do: default
+
+      def partial_pin(x, y) do
+        case x do
+          [default: ^y, server_only: true] -> 1
+        end
+      end
+
+      def partial_skip(default: "code-default", max_length: _, server_only: true), do: 1
+
+      def struct_fields(%__MODULE__{default: 1, max: 2, server_only: true}), do: 1
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeListPatterns, functions)
+      result = hide_server_only_defaults(module_def)
+
+      expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
+
+      expected_by_function = [
+        list: expected_list,
+        opts_by_name: hidden_opts_by_name(),
+        opts_maps_by_name: hidden_opts_maps_by_name()
+      ]
+
+      for {name, expected} <- expected_by_function do
+        assert function_clause_ir(module_def, name).blame
+
+        clause = function_clause_ir(result, name)
+
+        assert [param] = clause.params
+        assert sort_map_pairs(param) == sort_map_pairs(IR.for_term!(expected))
+        assert clause.blame == nil
+      end
+
+      # A pattern of a struct, or one that binds or skips a part of the options, is what the developer wrote.
+      for name <- [:partial_bind, :partial_map, :partial_pin, :partial_skip, :struct_fields] do
+        assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
+      end
+    end
+
+    # Compiles an entity type with a rule of each form a condition is stored in, and a module that holds a
+    # copy of the rules in a module attribute. Returns the beams by module and the entity type.
+    defp compile_policy_rules(caller, functions \\ "") do
+      module = "#{inspect(caller)}.Declared"
+
+      code = """
+      defmodule #{module} do
+        use Hologram.Entity
+
+        attribute :any, :string, server_only: true
+        attribute :code, :string, server_only: true
+        attribute :label, :string
+        attribute :none, :string, server_only: true
+        attribute :or, :string, server_only: true
+        attribute :rank, :integer, server_only: true
+
+        relationship :children, [__MODULE__]
+        relationship :parent, __MODULE__, optional: true
+
+        role :admin
+
+        allow :read, when: code == "secret-1"
+        allow :read, when: label != "secret-2" and code in ["secret-3", "secret-4"]
+        allow :read, when: ^[code: "secret-5", label: nil, rank: [{:>, 7001}, {:<, 7002}]]
+        allow :read, when: code == nil
+        allow :read, when: starts_with(code, "secret-6", mode: :exact) and contains(label, "secret-7")
+        allow :read, when: parent.code == "secret-8"
+        allow :read, when: code == "secret-9" or (logged_in() and rank > 7003)
+        allow :read, when: any(child <- children, child.code == "secret-10")
+
+        allow :read,
+          when: none(c <- children, any(g <- c.children, c.code == "secret-11" and g.code == code))
+
+        allow :read, when: all(c <- children, any(g <- children, g.code == "secret-17" and c.rank > 7005))
+
+        allow :read, when: ^[any: {:in, ["secret-12"]}, none: {:not_in, ["secret-13"]}, or: ["secret-14"]]
+        allow :read, when: id == user_id() and code == label
+        allow :read, when: ^[id: {:actor}, code: {:attribute, :label}]
+        allow {:grant_role, :admin}, to: :admin, when: code == "secret-15"
+        allow :update, as: :rename, only: [label], when: rank >= 7004
+        allow :update, when: can(:update, new(parent)) and has_role(:admin, new(parent)) and new(code) == "secret-16"
+        allow :update, except: [label], when: label == "secret-18"
+        allow :delete, to: :admin, via: {:update, parent}
+      end
+
+      defmodule #{inspect(caller)} do
+        @policies #{module}.__policies__()
+
+        #{functions}
+      end
+      """
+
+      {compile_modules(code), Module.safe_concat([module])}
+    end
+
+    # The rules compile_policy_rules/2 declares, as the client may have them.
+    defp hidden_policies do
+      hidden = %ServerOnly{}
+
+      [
+        {:read, nil, nil, [code: {:==, hidden}], nil, nil},
+        {:read, nil, nil, [label: {:!=, hidden}, code: {:in, hidden}], nil, nil},
+        {:read, nil, nil, [code: hidden, label: hidden, rank: hidden], nil, nil},
+        {:read, nil, nil, [code: {:==, hidden}], nil, nil},
+        {:read, nil, nil,
+         [code: {:starts_with, hidden, [mode: :exact]}, label: {:contains, hidden}], nil, nil},
+        {:read, nil, nil, [{[:parent, :code], {:==, hidden}}], nil, nil},
+        {:read, nil, nil, [or: [[code: {:==, hidden}], [{:logged_in}, {:rank, {:>, hidden}}]]],
+         nil, nil},
+        {:read, nil, nil, [any: {[:children], [code: {:==, hidden}]}], nil, nil},
+        {:read, nil, nil,
+         [
+           none:
+             {[:children],
+              [
+                any:
+                  {[:children],
+                   [
+                     {{:outer, 1, :code}, {:==, hidden}},
+                     {:code, {:==, {:attribute, {:outer, 2, :code}}}}
+                   ]}
+              ]}
+         ], nil, nil},
+        {:read, nil, nil,
+         [
+           all:
+             {[:children],
+              [
+                any:
+                  {{:outer, 1, [:children]},
+                   [{:code, {:==, hidden}}, {{:outer, 1, :rank}, {:>, hidden}}]}
+              ]}
+         ], nil, nil},
+        {:read, nil, nil, [any: {:in, hidden}, none: {:not_in, hidden}, or: hidden], nil, nil},
+        {:read, nil, nil, [id: {:==, {:actor}}, code: {:==, {:attribute, :label}}], nil, nil},
+        {:read, nil, nil, [id: {:actor}, code: {:attribute, :label}], nil, nil},
+        {{:grant_role, :admin}, :admin, nil, [code: {:==, hidden}], nil, nil},
+        {:update, nil, nil, [rank: {:>=, hidden}], :rename, {:only, [:label]}},
+        {:update, nil, nil,
+         [
+           {{:can, :update}, [:parent]},
+           {{:has_role, :admin}, [:parent]},
+           {{:outer, 1, :code}, {:==, hidden}}
+         ], nil, nil},
+        {:update, nil, nil, [label: {:==, hidden}], nil, {:except, [:label]}},
+        {:delete, :admin, {:update, :parent}, [], nil, nil}
+      ]
+    end
+
+    test "puts the placeholder in place of the values the rules in __policies__/0 compare with" do
+      {beams, module} = compile_policy_rules(__MODULE__.PolicyRules)
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      # The function reverses the list the rules were accumulated in.
+      assert %IR.RemoteFunctionCall{function: :reverse, args: [policies]} =
+               body_ir(result, :__policies__)
+
+      expected_policies = Enum.reverse(hidden_policies())
+
+      assert sort_map_pairs(policies) == sort_map_pairs(IR.for_term!(expected_policies))
+
+      # The server runs the module itself.
+      assert hd(module.__policies__()) == {:read, nil, nil, [code: {:==, "secret-1"}], nil, nil}
+    end
+
+    test "encodes __policies__/0 to JavaScript with no value a rule compares with" do
+      {beams, module} = compile_policy_rules(__MODULE__.PolicyRulesEncoded)
+      module_def = IR.for_module(module, beams[module])
+
+      encode = fn module_def ->
+        module_def
+        |> function_clause_ir(:__policies__)
+        |> Encoder.encode_ir(%Context{module: module})
+      end
+
+      js_before = encode.(module_def)
+
+      js =
+        module_def
+        |> hide_server_only_defaults()
+        |> encode.()
+
+      secrets = Enum.map(1..18, &~s("secret-#{&1}"))
+
+      for text <- secrets ++ ["7001", "7002", "7003", "7004", "7005"] do
+        assert String.contains?(js_before, text)
+        refute String.contains?(js, text)
+      end
+    end
+
+    test "puts the placeholder in the copies of an entity type's rules" do
+      functions = """
+      def body, do: @policies
+
+      def head(@policies), do: 1
+      """
+
+      caller = __MODULE__.PolicyRuleCopies
+      {beams, _module} = compile_policy_rules(caller, functions)
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected = sort_map_pairs(IR.for_term!(hidden_policies()))
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of six items that aren't a copied rule" do
+      module = __MODULE__.PolicyRuleLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def fields, do: {:read, nil, nil, [code: {:==, "a"}], nil, [:code]}
+
+        def name, do: {:read, nil, nil, [code: {:==, "a"}], "name", nil}
+
+        def operation, do: {:archive, nil, nil, [code: {:==, "a"}], nil, nil}
+
+        def pattern({:read, nil, nil, [code: {:==, code}], nil, nil}), do: code
+
+        def predicates, do: {:read, nil, nil, "a", nil, nil}
+
+        def skip({:read, _, nil, [code: {:==, "a"}], nil, nil}), do: 1
+
+        def variable(code), do: {:read, nil, nil, [code: {:==, code}, label: {:==, "a"}], nil, nil}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
+    # Compiles a policy module with allow lines with and without a condition and a role, and a module that
+    # holds a copy of its declarations in a module attribute. Returns the beams by module and the policy
+    # module.
+    defp compile_policy_declarations(caller) do
+      module = "#{inspect(caller)}.Declared"
+
+      code = """
+      defmodule #{module} do
+        use Hologram.Policy
+
+        role :admin, extends: :editor
+
+        allow :read
+        allow :read, when: code == "secret-1" or (logged_in() and rank in [7001, 7002])
+        allow :update, to: :admin, as: :rename, only: [label], when: ^[code: "secret-2", label: {:attribute, :code}]
+        allow {:grant_role, [:editor]}, to: :admin, when: starts_with(code, "secret-3", mode: :exact)
+        allow :cancel, when: parent.code != "secret-4"
+      end
+
+      defmodule #{inspect(caller)} do
+        @declarations #{module}.__declarations__()
+
+        def body, do: @declarations
+
+        def head(@declarations), do: 1
+      end
+      """
+
+      {compile_modules(code), Module.safe_concat([module])}
+    end
+
+    # The declarations compile_policy_declarations/1 makes, as the client may have them.
+    defp hidden_declarations(module) do
+      hidden = %ServerOnly{}
+
+      expected_conditions = [
+        nil,
+        [or: [[code: {:==, hidden}], [{:logged_in}, {:rank, {:in, hidden}}]]],
+        [code: hidden, label: {:attribute, :code}],
+        [code: {:starts_with, hidden, [mode: :exact]}],
+        [{[:parent, :code], {:!=, hidden}}]
+      ]
+
+      [role | allows] = module.__declarations__()
+
+      hidden_allows =
+        Enum.zip_with(allows, expected_conditions, fn
+          allow, nil ->
+            allow
+
+          {:allow, operation, spec}, condition ->
+            {:allow, operation, Keyword.replace!(spec, :when, condition)}
+        end)
+
+      [role | hidden_allows]
+    end
+
+    test "puts the placeholder in place of the values the rules in __declarations__/0 compare with" do
+      {beams, module} = compile_policy_declarations(__MODULE__.PolicyDeclarations)
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :__declarations__)) == expected
+
+      # The server runs the module itself.
+      assert {:allow, :cancel, [when: [{[:parent, :code], {:!=, "secret-4"}}]]} in module.__declarations__()
+    end
+
+    test "encodes __declarations__/0 to JavaScript with no value a rule compares with" do
+      {beams, module} = compile_policy_declarations(__MODULE__.PolicyDeclarationsEncoded)
+      module_def = IR.for_module(module, beams[module])
+
+      encode = fn module_def ->
+        module_def
+        |> function_clause_ir(:__declarations__)
+        |> Encoder.encode_ir(%Context{module: module})
+      end
+
+      js_before = encode.(module_def)
+
+      js =
+        module_def
+        |> hide_server_only_defaults()
+        |> encode.()
+
+      for text <- ["secret-1", "secret-2", "secret-3", "secret-4", "7001", "7002"] do
+        assert String.contains?(js_before, text)
+        refute String.contains?(js, text)
+      end
+    end
+
+    test "puts the placeholder in the copies of a policy module's declarations" do
+      caller = __MODULE__.PolicyDeclarationCopies
+      {beams, module} = compile_policy_declarations(caller)
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of three items that aren't a copied allow declaration" do
+      module = __MODULE__.PolicyDeclarationLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def condition, do: {:allow, :read, [when: "a"]}
+
+        def name, do: {:deny, :read, [when: [code: {:==, "a"}]]}
+
+        def operation, do: {:allow, :archive, [when: [code: {:==, "a"}]]}
+
+        def pattern({:allow, :read, [when: [code: {:==, code}]]}), do: code
+
+        def skip({:allow, :read, [to: _, when: [code: {:==, "a"}]]}), do: 1
+
+        def variable(code), do: {:allow, :read, [when: [code: {:==, code}, label: {:==, "a"}]]}
+
+        def variable_operation(role), do: {:allow, {:grant_role, role}, [when: [code: {:==, "a"}]]}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
     test "keeps the other functions of an entity type" do
       other_functions = fn module_def ->
         Enum.reject(
           module_def.body.expressions,
-          &match?(%IR.FunctionDefinition{name: :__struct__}, &1)
+          &match?(
+            %IR.FunctionDefinition{name: name}
+            when name in [:__attributes__, :__policies__, :__struct__],
+            &1
+          )
         )
       end
 

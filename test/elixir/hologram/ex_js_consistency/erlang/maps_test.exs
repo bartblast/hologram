@@ -213,6 +213,19 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
       assert :maps.get(:b, %{a: 1, b: 2}) == 2
     end
 
+    test "keeps apart tuple keys whose atoms would join the same way" do
+      map = %{{:a, :b} => 1, {:"a),atom(b"} => 2}
+
+      assert :maps.get({:a, :b}, map) == 1
+      assert :maps.get({:"a),atom(b"}, map) == 2
+    end
+
+    test "finds the value by another capture of the same function" do
+      map = %{&String.length/1 => 1}
+
+      assert :maps.get(&String.length/1, map) == 1
+    end
+
     for size <- [3, 40] do
       test "decoded identifier keys, finds the values in a map of #{size} keys" do
         # NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
@@ -500,6 +513,13 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
 
     test "returns false if the given map doesn't have the given key" do
       assert :maps.is_key(:c, %{a: 1, b: 2}) == false
+    end
+
+    test "keeps apart tuple keys whose atoms would join the same way" do
+      map = %{{:a, :b} => 1}
+
+      assert :maps.is_key({:a, :b}, map) == true
+      assert :maps.is_key({:"a),atom(b"}, map) == false
     end
 
     test "raises BadMapError if the second argument is not a map" do
@@ -908,6 +928,20 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
 
     test "when the map already has the given key" do
       assert :maps.put(:b, 3, %{a: 1, b: 2}) == %{a: 1, b: 3}
+    end
+
+    test "keeps apart tuple keys whose atoms would join the same way" do
+      result = :maps.put({:"a),atom(b"}, 2, %{{:a, :b} => 1})
+
+      assert result == %{{:a, :b} => 1, {:"a),atom(b"} => 2}
+    end
+
+    test "keeps apart 0.0 and -0.0 keys" do
+      result = :maps.put(-0.0, 2, %{0.0 => 1})
+
+      assert map_size(result) == 2
+      assert :maps.get(0.0, result) == 1
+      assert :maps.get(-0.0, result) == 2
     end
 
     test "raises BadMapError if the third argument is not a map" do

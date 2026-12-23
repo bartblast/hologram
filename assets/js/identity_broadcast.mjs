@@ -167,8 +167,8 @@ export default class IdentityBroadcast {
 
   // Opens the channel again on a page the browser brought back from its back/forward cache. Posts
   // nothing: the session can have left the tag the page holds, and the identity check that follows
-  // confirms it or moves the tracker (see Hologram.checkIdentity). Does nothing unless suspend closed
-  // the channel.
+  // confirms it or moves the tracker (see PageUser.checkIdentity). Does nothing unless suspend
+  // closed the channel.
   static resume() {
     if (!$.#suspended) {
       return;

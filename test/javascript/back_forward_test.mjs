@@ -16,6 +16,7 @@ import {
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
+import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -29,7 +30,13 @@ import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -50,7 +57,7 @@ describe("BackForward", () => {
     BackForward.pageUrl = ownUrl();
 
     ScriptRegistry.failureHandler = (digest) =>
-      Hologram.handleScriptFailure(digest);
+      PageCode.handleScriptFailure(digest);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -99,7 +106,7 @@ describe("BackForward", () => {
     block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
     document.body.appendChild(block);
 
-    Hologram.readBootData();
+    BootData.read();
   };
 
   // Both ways a snapshot is restored: into the document on screen, on a popstate, and into a
@@ -192,7 +199,7 @@ describe("BackForward", () => {
     const assertDocumentLeftAsItIs = () => {
       sinon.assert.notCalled(fetchPageStub);
       sinon.assert.notCalled(reloadStub);
-      assert.strictEqual(Hologram.registryEpoch, registryEpoch);
+      assert.strictEqual(PageEpochs.registryEpoch, registryEpoch);
     };
 
     // The identity changes back too: the page can hold what the one in between put in it.
@@ -228,11 +235,11 @@ describe("BackForward", () => {
       originalHistoryId = BackForward.historyId;
       originalState = history.state;
       originalUrl = window.location.href;
-      registryEpoch = Hologram.registryEpoch;
+      registryEpoch = PageEpochs.registryEpoch;
 
       IdentityTracker.init("1.tag-1");
       BootState.state = "rendered";
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+      PageRender.virtualDocument = {sel: "html", data: {}, children: []};
 
       loadDocument({
         ...serializedPage(pageModule, Type.map()),
@@ -282,7 +289,7 @@ describe("BackForward", () => {
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of documentFieldNames) {
         globalThis.Hologram[name] = originalFields[name];
@@ -291,11 +298,11 @@ describe("BackForward", () => {
       BackForward.historyId = originalHistoryId;
       globalThis.Hologram.config.liveReload = false;
       BootState.state = "pending";
-      Hologram.deadEpochs.clear();
-      Hologram.domEpoch = 0;
+      PageEpochs.deadEpochs.clear();
+      PageEpochs.domEpoch = 0;
       Hologram.loadingPageModule = null;
-      Hologram.registryEpoch = 0;
-      Hologram.virtualDocument = null;
+      PageEpochs.registryEpoch = 0;
+      PageRender.virtualDocument = null;
     });
 
     for (const {assertAddressRefused, assertRefused, name, restore} of paths) {
@@ -453,7 +460,7 @@ describe("BackForward", () => {
         globalThis.Hologram.config.liveReload = true;
 
         const isRegisteredStub = sinon
-          .stub(Hologram, "isPageModuleRegistered")
+          .stub(PageCode, "isPageModuleRegistered")
           .returns(false);
 
         fetchPageDigestStub.callsFake(() => {
@@ -529,10 +536,22 @@ describe("BackForward", () => {
       });
     }
 
+    it("tells the fetch of the entry's page when a later navigation takes over", async () => {
+      changeIdentity();
+      await goBackTo(snapshot());
+      await waitForEventLoop();
+
+      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+      assert.isFalse(isTakenOver());
+
+      Navigation.begin();
+      assert.isTrue(isTakenOver());
+    });
+
     // Nothing else says the navigation is over: the tab keeps the page being left.
     it("ends the navigation when the page's bundle fails after the chunks are in, on Back or Forward in a document", async () => {
       ScriptRegistry.failureHandler = (digest) =>
-        Hologram.handleScriptFailure(digest);
+        PageCode.handleScriptFailure(digest);
 
       await goBackTo(snapshot());
       await waitForEventLoop();
@@ -540,16 +559,16 @@ describe("BackForward", () => {
       announce("CHECKED-CHUNK");
       await waitForEventLoop();
 
-      const epoch = Hologram.registryEpoch;
+      const epoch = PageEpochs.registryEpoch;
 
-      assert.isFalse(Hologram.deadEpochs.has(epoch));
+      assert.isFalse(PageEpochs.deadEpochs.has(epoch));
 
       const errors = errorsRaisedLater(() => pageBundleScripts()[0].onerror());
 
       await waitForEventLoop();
 
       assert.strictEqual(errors.length, 1);
-      assert.isTrue(Hologram.deadEpochs.has(epoch));
+      assert.isTrue(PageEpochs.deadEpochs.has(epoch));
       sinon.assert.notCalled(restorePageStateStub);
     });
   });
@@ -630,15 +649,55 @@ describe("BackForward", () => {
     beforeEach(() => {
       IdentityTracker.init("1.tag-1");
       BootState.state = "rendered";
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+      PageRender.virtualDocument = {sel: "html", data: {}, children: []};
     });
 
     afterEach(() => {
       clearIdentityTracker();
       BootState.state = "pending";
       BootState.waiters = [];
-      Hologram.pageIdentityPeriod = null;
-      Hologram.virtualDocument = null;
+      PageUser.identityPeriod = null;
+      PageRender.virtualDocument = null;
+    });
+
+    describe("the binding of the left page's subscriptions", () => {
+      let abortStub, registryEpochAtAbort, reloadStub;
+
+      beforeEach(() => {
+        registryEpochAtAbort = null;
+
+        abortStub = sinon
+          .stub(Client, "abortBinding")
+          .callsFake(() => (registryEpochAtAbort = PageEpochs.registryEpoch));
+
+        reloadStub = sinon.stub(BrowserLocation, "reload");
+      });
+
+      afterEach(() => {
+        reloadStub.restore();
+        abortStub.restore();
+        sessionStorage.clear();
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
+      });
+
+      it("is called off once the page is left", async () => {
+        await BackForward.handlePopstateEvent({state: "history-binding-1"});
+
+        sinon.assert.calledOnce(abortStub);
+        assert.equal(registryEpochAtAbort, 1);
+      });
+
+      it("goes on when a navigation takes over before the page is left", async () => {
+        const restoring = BackForward.handlePopstateEvent({
+          state: "history-binding-2",
+        });
+
+        Navigation.count += 1;
+        await restoring;
+
+        sinon.assert.notCalled(abortStub);
+      });
     });
 
     // A click on a Link, say, while the snapshot is read. What the visitor did last is that.
@@ -674,7 +733,7 @@ describe("BackForward", () => {
         .rejects(new Error("not to be fetched"));
 
       const historyId = BackForward.historyId;
-      const registryEpoch = Hologram.registryEpoch;
+      const registryEpoch = PageEpochs.registryEpoch;
 
       try {
         const restoring = BackForward.handlePopstateEvent({
@@ -685,14 +744,14 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchStub);
 
-        Hologram.navigationCount += 1;
+        Navigation.count += 1;
 
         answer("overtaken-digest");
         await restoring;
 
         sinon.assert.notCalled(fetchPageStub);
         assert.equal(BackForward.historyId, historyId);
-        assert.equal(Hologram.registryEpoch, registryEpoch);
+        assert.equal(PageEpochs.registryEpoch, registryEpoch);
       } finally {
         fetchPageStub.restore();
         fetchStub.restore();
@@ -725,8 +784,8 @@ describe("BackForward", () => {
       afterEach(() => {
         reloadStub.restore();
         Hologram.dataLayer = null;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       it("loads the entry afresh once what the person wrote is saved", async () => {
@@ -751,7 +810,7 @@ describe("BackForward", () => {
 
         await waitForEventLoop();
 
-        Hologram.navigationCount += 1;
+        Navigation.count += 1;
 
         record();
         await restoring;
@@ -902,8 +961,8 @@ describe("BackForward", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       }
     });
 
@@ -944,8 +1003,8 @@ describe("BackForward", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       }
     });
 
@@ -992,7 +1051,7 @@ describe("BackForward", () => {
         await Promise.all([firstPopstate, secondPopstate]);
 
         sinon.assert.notCalled(reloadStub);
-        assert.equal(Hologram.registryEpoch, 1);
+        assert.equal(PageEpochs.registryEpoch, 1);
       } finally {
         reloadStub.restore();
         fetchStub.restore();
@@ -1000,8 +1059,8 @@ describe("BackForward", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       }
     });
 
@@ -1096,8 +1155,8 @@ describe("BackForward", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       // The entry's page is asked for the way a navigation asks for one, and goes into the entry
@@ -1126,7 +1185,7 @@ describe("BackForward", () => {
 
         assert.deepStrictEqual(toParam, Type.tuple([pageModule, Type.map()]));
 
-        const loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
+        const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
         const payload = {type: "page"};
 
         try {
@@ -1263,8 +1322,8 @@ describe("BackForward", () => {
         let domEpochDuringRender = null;
 
         const renderStub = sinon
-          .stub(Hologram, "render")
-          .callsFake(() => (domEpochDuringRender = Hologram.domEpoch));
+          .stub(PageRender, "render")
+          .callsFake(() => (domEpochDuringRender = PageEpochs.domEpoch));
 
         const scrollToStub = sinon.stub(window, "scrollTo");
         const sseStartStub = sinon.stub(Sse, "start");
@@ -1287,8 +1346,8 @@ describe("BackForward", () => {
           await flushPromises();
 
           assert.isNotNull(frame);
-          assert.equal(Hologram.registryEpoch, 1);
-          assert.equal(Hologram.domEpoch, 0);
+          assert.equal(PageEpochs.registryEpoch, 1);
+          assert.equal(PageEpochs.domEpoch, 0);
 
           // Whatever a navigation left behind, the mount's render is the last thing that reads it.
           Hologram.isPageShown = true;
@@ -1296,7 +1355,7 @@ describe("BackForward", () => {
           frame();
 
           assert.equal(domEpochDuringRender, 1);
-          assert.equal(Hologram.domEpoch, 1);
+          assert.equal(PageEpochs.domEpoch, 1);
           assert.isFalse(Hologram.isMounting);
           assert.isFalse(Hologram.isPageShown);
         } finally {
@@ -1321,7 +1380,7 @@ describe("BackForward", () => {
         );
 
         const assetPathEntries = AssetPathRegistry.entries;
-        const renderStub = sinon.stub(Hologram, "render");
+        const renderStub = sinon.stub(PageRender, "render");
         const scrollToStub = sinon.stub(window, "scrollTo");
         const sseStartStub = sinon.stub(Sse, "start");
 
@@ -1502,7 +1561,7 @@ describe("BackForward", () => {
             return Promise.resolve(servedDigest);
           });
 
-        renderStub = sinon.stub(Hologram, "render");
+        renderStub = sinon.stub(PageRender, "render");
         scrollToStub = sinon.stub(window, "scrollTo");
         sseStartStub = sinon.stub(Sse, "start");
 
@@ -1539,8 +1598,8 @@ describe("BackForward", () => {
         App.instanceId = instanceId;
         Hologram.isMounting = false;
         Hologram.isPageShown = false;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       const pageModuleOf = (name) => {
@@ -1766,13 +1825,13 @@ describe("BackForward", () => {
           });
           await flushPromises();
 
-          const epoch = Hologram.registryEpoch;
+          const epoch = PageEpochs.registryEpoch;
 
           try {
             sinon.assert.calledOnce(reloadStub);
-            assert.isTrue(Hologram.deadEpochs.has(epoch));
+            assert.isTrue(PageEpochs.deadEpochs.has(epoch));
           } finally {
-            Hologram.deadEpochs.delete(epoch);
+            PageEpochs.deadEpochs.delete(epoch);
           }
 
           assert.strictEqual(App.instanceId, instanceId);
@@ -1785,7 +1844,7 @@ describe("BackForward", () => {
           const pageModule = pageModuleOf("UnregisteredLookupFailedSuperseded");
 
           failWith(() => {
-            Hologram.registryEpoch += 1;
+            PageEpochs.registryEpoch += 1;
           });
 
           seedSnapshot("history-lookup-failed-superseded", pageModule);
@@ -1798,7 +1857,9 @@ describe("BackForward", () => {
 
           sinon.assert.notCalled(reloadStub);
           sinon.assert.notCalled(fetchPageStub);
-          assert.isFalse(Hologram.deadEpochs.has(Hologram.registryEpoch - 1));
+          assert.isFalse(
+            PageEpochs.deadEpochs.has(PageEpochs.registryEpoch - 1),
+          );
           assert.strictEqual(App.instanceId, instanceId);
         });
       });
@@ -1836,8 +1897,8 @@ describe("BackForward", () => {
 
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       it("saves nothing for the page it leaves", async () => {
@@ -1846,13 +1907,13 @@ describe("BackForward", () => {
         Hologram.isPageOnItsWay = false;
 
         sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         try {
           await BackForward.handlePopstateEvent({state: "history-other-entry"});
         } finally {
-          Hologram.pageModule.restore();
+          MountedPage.module.restore();
         }
 
         const snapshotKeys = Object.keys(sessionStorage).filter((key) =>
@@ -1877,7 +1938,7 @@ describe("BackForward", () => {
 
         sinon.assert.notCalled(replaceStateStub);
         sinon.assert.notCalled(reloadStub);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
       });
     });
 
@@ -1953,8 +2014,8 @@ describe("BackForward", () => {
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
         BackForward.untaggedEntries = new Map();
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       // The page on screen is one a link from the listed page went to, which has an id of its own.
@@ -1994,7 +2055,7 @@ describe("BackForward", () => {
         assert.equal(BackForward.historyId, "history-untagged-page-2");
         assert.equal(BackForward.untaggedEntries.size, 0);
         assert.isNull(storedList());
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
         sinon.assert.notCalled(fetchStub);
         sinon.assert.notCalled(reloadStub);
       });
@@ -2105,7 +2166,7 @@ describe("BackForward", () => {
         await popstate;
 
         assert.equal(BackForward.historyId, "history-untagged-link-8");
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
         sinon.assert.notCalled(fetchStub);
         sinon.assert.notCalled(reloadStub);
       });
@@ -2136,7 +2197,7 @@ describe("BackForward", () => {
           await popstate;
 
           assert.equal(BackForward.historyId, "history-untagged-link-9");
-          assert.equal(Hologram.registryEpoch, 0);
+          assert.equal(PageEpochs.registryEpoch, 0);
           sinon.assert.notCalled(fetchStub);
           sinon.assert.notCalled(reloadStub);
         } finally {
@@ -2391,8 +2452,8 @@ describe("BackForward", () => {
         reloadStub.restore();
         consoleErrorStub.restore();
         sessionStorage.removeItem("hologram_reload_note");
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       // Without the note the reload would be checked again, and a script's push taken for a press
@@ -2471,7 +2532,7 @@ describe("BackForward", () => {
         replaceStateStub = sinon.stub(history, "replaceState");
 
         // A page is on screen and no navigation's page is on its way, so leaving it saves it.
-        pageModuleStub = sinon.stub(Hologram, "pageModule").returns(pageModule);
+        pageModuleStub = sinon.stub(MountedPage, "module").returns(pageModule);
 
         Hologram.isPageOnItsWay = false;
 
@@ -2487,9 +2548,9 @@ describe("BackForward", () => {
 
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.domEpoch = 0;
+        PageEpochs.domEpoch = 0;
         Hologram.isMounting = false;
-        Hologram.registryEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       it("takes the id of the page on screen, and the page stays as it is", async () => {
@@ -2502,7 +2563,7 @@ describe("BackForward", () => {
         );
 
         sinon.assert.notCalled(serializeSpy);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
       });
 
       it("leaves the page as it is on Back or Forward between #fragments of the page on screen", async () => {
@@ -2510,7 +2571,7 @@ describe("BackForward", () => {
 
         sinon.assert.notCalled(replaceStateStub);
         sinon.assert.notCalled(serializeSpy);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
       });
 
       // The page on screen is then giving way to another, whose id the history id does not hold
@@ -2519,7 +2580,7 @@ describe("BackForward", () => {
         const fetchPageStub = sinon.stub(Client, "fetchPage");
 
         // A restore that has been decided on and is not mounted yet.
-        Hologram.registryEpoch = 1;
+        PageEpochs.registryEpoch = 1;
 
         try {
           await BackForward.handlePopstateEvent({
@@ -2528,7 +2589,7 @@ describe("BackForward", () => {
 
           sinon.assert.calledOnce(serializeSpy);
           sinon.assert.calledOnce(fetchPageStub);
-          assert.isAbove(Hologram.registryEpoch, 1);
+          assert.isAbove(PageEpochs.registryEpoch, 1);
         } finally {
           fetchPageStub.restore();
           sessionStorage.clear();
@@ -2541,7 +2602,7 @@ describe("BackForward", () => {
         const reloadStub = sinon.stub(BrowserLocation, "reload");
 
         // A restore that has been decided on and is not mounted yet.
-        Hologram.registryEpoch = 1;
+        PageEpochs.registryEpoch = 1;
 
         try {
           await BackForward.handlePopstateEvent({state: null});
@@ -2617,8 +2678,8 @@ describe("BackForward", () => {
         fetchPageStub.restore();
         consoleErrorStub.restore();
         sessionStorage.clear();
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       }
     });
 
@@ -2650,8 +2711,8 @@ describe("BackForward", () => {
         fetchPageStub.restore();
         consoleErrorStub.restore();
         sessionStorage.clear();
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       }
     });
 
@@ -2740,7 +2801,7 @@ describe("BackForward", () => {
 
         // A page is on screen and no navigation's page is on its way, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(leftPageModule);
 
         Hologram.isPageOnItsWay = false;
@@ -2773,10 +2834,10 @@ describe("BackForward", () => {
         history.replaceState(originalState, null, originalUrl);
 
         App.instanceId = instanceId;
-        Hologram.domEpoch = 0;
+        PageEpochs.domEpoch = 0;
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.registryEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       it("is the address bar's, and is kept in the snapshot", () => {
@@ -3022,7 +3083,7 @@ describe("BackForward", () => {
 
         globalThis.Hologram.config.liveReload = true;
         BackForward.historyId = "history-url-13";
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+        PageRender.virtualDocument = {sel: "html", data: {}, children: []};
 
         seedSnapshot(
           PageSnapshots.key("history-url-restored-13", "/restored?tab=1"),
@@ -3044,7 +3105,7 @@ describe("BackForward", () => {
         } finally {
           fetchPageStub.restore();
           globalThis.Hologram.config.liveReload = originalLiveReload;
-          Hologram.virtualDocument = null;
+          PageRender.virtualDocument = null;
         }
       });
 
@@ -3101,7 +3162,7 @@ describe("BackForward", () => {
           );
 
           try {
-            await Hologram.loadNewPage("/clicked", payload);
+            await Navigation.loadNewPage("/clicked", payload);
             await deciding;
 
             // The popstate's save and the navigation's.
@@ -3125,7 +3186,7 @@ describe("BackForward", () => {
             state: "history-url-elsewhere-14",
           });
 
-          await Hologram.loadNewPage("/clicked", payload);
+          await Navigation.loadNewPage("/clicked", payload);
           await deciding;
 
           sinon.assert.notCalled(reloadStub);
@@ -3152,7 +3213,7 @@ describe("BackForward", () => {
           .throws(new Error("not to be shown"));
 
         try {
-          await Hologram.loadNewPage("/clicked", {
+          await Navigation.loadNewPage("/clicked", {
             chunks: [],
             identityPeriod: null,
             pageDigest: "clicked",
@@ -3223,7 +3284,7 @@ describe("BackForward", () => {
 
         const mirrorStub = sinon.stub(Vdom, "mirror").returns(pageRender);
 
-        Hologram.render();
+        PageRender.render();
 
         return mirrorStub;
       };
@@ -3236,7 +3297,7 @@ describe("BackForward", () => {
 
       beforeEach(() => {
         BootState.state = "pending";
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         instanceId = App.instanceId;
         originalHistoryId = BackForward.historyId;
         sinon.stub(console, "error");
@@ -3269,7 +3330,7 @@ describe("BackForward", () => {
         MountGate.require([]);
         MountGate.cancel();
         LiveReload.pageBundleDigests.delete(pageModule.value);
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -3278,13 +3339,13 @@ describe("BackForward", () => {
         Renderer.resetFocusCandidates();
         App.instanceId = instanceId;
         BackForward.historyId = originalHistoryId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       it("waits for the first render, which mirrors the page's own render, and then restores the entry's snapshot", async () => {
         seedSnapshot("history-before-first-render-1", IdentityTracker.period);
-        const navigationCount = Hologram.navigationCount;
+        const navigationCount = Navigation.count;
 
         const popstate = BackForward.handlePopstateEvent({
           state: "history-before-first-render-1",
@@ -3292,7 +3353,7 @@ describe("BackForward", () => {
 
         await flushPromises();
 
-        assert.equal(Hologram.navigationCount, navigationCount);
+        assert.equal(Navigation.count, navigationCount);
         sinon.assert.notCalled(fetchPageDigestStub);
 
         const mirrorStub = firstRender();
@@ -3365,7 +3426,7 @@ describe("BackForward", () => {
       it("reloads the entry at once when the start failed", async () => {
         BootState.state = "failed";
         seedSnapshot("history-before-first-render-3", IdentityTracker.period);
-        const navigationCount = Hologram.navigationCount;
+        const navigationCount = Navigation.count;
 
         await BackForward.handlePopstateEvent({
           state: "history-before-first-render-3",
@@ -3373,7 +3434,7 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(reloadStub);
         sinon.assert.notCalled(fetchPageDigestStub);
-        assert.equal(Hologram.navigationCount, navigationCount);
+        assert.equal(Navigation.count, navigationCount);
       });
 
       // Without the note the reload would be checked again, and a script's push taken for a press
@@ -3415,7 +3476,7 @@ describe("BackForward", () => {
 
         sinon.stub(Renderer, "renderPage").throws(new Error("my render error"));
 
-        assert.throws(() => Hologram.render(), "my render error");
+        assert.throws(() => PageRender.render(), "my render error");
 
         await popstate;
 
@@ -3466,7 +3527,7 @@ describe("BackForward", () => {
 
         // A page is on screen, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         // The tab does not hold the page's code, so the server is asked which bundle serves it.
@@ -3503,8 +3564,8 @@ describe("BackForward", () => {
         ComponentRegistry.clear();
         App.instanceId = instanceId;
         BackForward.historyId = originalHistoryId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       // No page has mounted in a document that is still starting.
@@ -3569,7 +3630,7 @@ describe("BackForward", () => {
 
           const assetPathEntries = AssetPathRegistry.entries;
           const moveSpy = sinon.spy(PageSnapshots, "moveSessionCopies");
-          const renderStub = sinon.stub(Hologram, "render");
+          const renderStub = sinon.stub(PageRender, "render");
           const scrollToStub = sinon.stub(window, "scrollTo");
           const sseStartStub = sinon.stub(Sse, "start");
 
@@ -3592,6 +3653,10 @@ describe("BackForward", () => {
             await BackForward.handlePopstateEvent({state: "history-move-14"});
             await waitForEventLoop();
             sinon.assert.notCalled(moveSpy);
+            sinon.assert.calledOnce(fetchStub);
+
+            // The mounts below read the module of the page they mount.
+            pageModuleStub.callThrough();
 
             globalThis.Hologram.pendingScripts = [
               {define: () => null, digest: "restored-1"},
@@ -3609,6 +3674,7 @@ describe("BackForward", () => {
 
             sinon.assert.calledTwice(renderStub);
             sinon.assert.calledOnce(moveSpy);
+            sinon.assert.calledOnce(fetchStub);
           } finally {
             delete window.requestAnimationFrame;
             delete globalThis.Hologram.assetManifest;
@@ -3654,8 +3720,8 @@ describe("BackForward", () => {
 
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       // For a query string of the page's own, a tab or a filter, with Back and Forward to it
@@ -3802,7 +3868,7 @@ describe("BackForward", () => {
 
         await goTo(resetHistoryId);
 
-        const requestedPageAfterReset = Hologram.requestedPageModule();
+        const requestedPageAfterReset = MountedPage.requestedPageModule();
 
         mountWhenReadyStub.restore();
         fetchPageDigestStub.restore();
@@ -3823,9 +3889,9 @@ describe("BackForward", () => {
         ComponentRegistry.clear();
         App.instanceId = instanceId;
         BackForward.historyId = originalHistoryId;
-        Hologram.pageIdentityPeriod = null;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageUser.identityPeriod = null;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
 
         assert.isNull(requestedPageAfterReset);
       });
@@ -3885,10 +3951,10 @@ describe("BackForward", () => {
         await goTo("history-error-page-2");
 
         assert.strictEqual(App.instanceId, "restored-instance");
-        assert.deepStrictEqual(Hologram.pageModule(), errorPageModule);
+        assert.deepStrictEqual(MountedPage.module(), errorPageModule);
 
         assert.deepStrictEqual(
-          Hologram.requestedPageModule(),
+          MountedPage.requestedPageModule(),
           requestedPageModule,
         );
 
@@ -3934,7 +4000,7 @@ describe("BackForward", () => {
         await goTo("history-error-page-5");
         await goTo("history-error-page-6");
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
 
       it("leaves no requested page behind when a snapshot taken before snapshots saved it is restored after it", async () => {
@@ -3950,7 +4016,7 @@ describe("BackForward", () => {
         await goTo("history-error-page-7");
         await goTo("history-error-page-8");
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
     });
 
@@ -4041,8 +4107,8 @@ describe("BackForward", () => {
         ComponentRegistry.clear();
         App.instanceId = instanceId;
         BackForward.historyId = originalHistoryId;
-        Hologram.domEpoch = 0;
-        Hologram.registryEpoch = 0;
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
       });
 
       describe("the answers it saved", () => {
@@ -4245,11 +4311,11 @@ describe("BackForward", () => {
         await BackForward.handlePopstateEvent({state: "history-identity-6"});
         await flushPromises();
 
-        // What a click on a link does (see executeLoadPrefetchedPageAction).
-        Hologram.navigationCount += 1;
+        // What a click on a link does (see PagePrefetch.load).
+        Navigation.count += 1;
 
         const [_toParam, showPage] = fetchPageStub.firstCall.args;
-        const loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
+        const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
 
         try {
           showPage({type: "page"});
@@ -4272,7 +4338,7 @@ describe("BackForward", () => {
         await flushPromises();
 
         assert.strictEqual(App.instanceId, "restored-instance");
-        assert.equal(Hologram.pageIdentityPeriod, IdentityTracker.period);
+        assert.equal(PageUser.identityPeriod, IdentityTracker.period);
         sinon.assert.notCalled(fetchPageStub);
       });
 
@@ -4359,7 +4425,7 @@ describe("BackForward", () => {
           await flushPromises();
 
           assert.strictEqual(App.instanceId, "restored-instance");
-          assert.equal(Hologram.pageIdentityPeriod, IdentityTracker.period);
+          assert.equal(PageUser.identityPeriod, IdentityTracker.period);
           assert.equal(Sse.receiptsPeriod, IdentityTracker.period);
           sinon.assert.notCalled(fetchPageStub);
         } finally {
@@ -4531,8 +4597,8 @@ describe("BackForward", () => {
       BootState.state = "pending";
       BackForward.historyId = originalHistoryId;
       BackForward.untaggedEntries = new Map();
-      Hologram.domEpoch = 0;
-      Hologram.registryEpoch = 0;
+      PageEpochs.domEpoch = 0;
+      PageEpochs.registryEpoch = 0;
     });
 
     // The browser is on the entry the document was loaded for, unless a test says otherwise.
@@ -4806,7 +4872,7 @@ describe("BackForward", () => {
         await goBackAndForward("history-init-document-4");
 
         assert.equal(BackForward.historyId, "history-init-document-4");
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
         sinon.assert.notCalled(fetchStub);
         sinon.assert.notCalled(reloadStub);
       });
@@ -4822,7 +4888,7 @@ describe("BackForward", () => {
 
         assert.equal(BackForward.historyId, pageId);
         assert.equal(BackForward.untaggedEntries.size, 0);
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
         sinon.assert.notCalled(fetchStub);
         sinon.assert.notCalled(reloadStub);
       });
@@ -4845,7 +4911,7 @@ describe("BackForward", () => {
           assert.equal(BackForward.historyId, pageId);
           assert.equal(history.state, pageId);
           assert.equal(BackForward.untaggedEntries.size, 0);
-          assert.equal(Hologram.registryEpoch, 0);
+          assert.equal(PageEpochs.registryEpoch, 0);
           sinon.assert.notCalled(fetchStub);
           sinon.assert.notCalled(reloadStub);
         } finally {
@@ -4865,7 +4931,7 @@ describe("BackForward", () => {
         await BackForward.handlePopstateEvent({state: "history-init-page-6"});
 
         assert.equal(BackForward.historyId, "history-init-page-6");
-        assert.equal(Hologram.registryEpoch, 0);
+        assert.equal(PageEpochs.registryEpoch, 0);
         sinon.assert.notCalled(fetchStub);
         sinon.assert.notCalled(reloadStub);
       });
@@ -5246,11 +5312,13 @@ describe("BackForward", () => {
     let ingestMountDataSpy,
       instanceId,
       originalBootFields,
+      originalSwitchNumber,
       restoreAnswersSpy,
       restoreCountsSpy;
 
     beforeEach(() => {
       instanceId = App.instanceId;
+      originalSwitchNumber = Client.switchNumber;
       IdentityTracker.init("1.tag-1");
 
       originalBootFields = Object.fromEntries(
@@ -5267,14 +5335,16 @@ describe("BackForward", () => {
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
+        syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
+        syncPolicyDigest: "p0",
         syncRebuildSeq: 3,
         syncRows: syncRows,
         syncTokensDigest: "digest-1",
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       ingestMountDataSpy = sinon.spy();
       restoreAnswersSpy = sinon.spy();
@@ -5297,7 +5367,7 @@ describe("BackForward", () => {
         .forEach((block) => block.remove());
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of bootFieldNames) {
         globalThis.Hologram[name] = originalBootFields[name];
@@ -5307,15 +5377,16 @@ describe("BackForward", () => {
       ComponentRegistry.clear();
       LiveReload.pageBundleDigests.delete(pageModule.value);
       App.instanceId = instanceId;
-      Hologram.domEpoch = 0;
-      Hologram.registryEpoch = 0;
+      Client.switchNumber = originalSwitchNumber;
+      PageEpochs.domEpoch = 0;
+      PageEpochs.registryEpoch = 0;
     });
 
     it("restores the snapshot's state", () => {
       BackForward.restoreDocumentSnapshot(pageSnapshot);
 
       assert.strictEqual(App.instanceId, "restored-instance");
-      assert.strictEqual(Hologram.registryEpoch, 1);
+      assert.strictEqual(PageEpochs.registryEpoch, 1);
     });
 
     // The mount after a restore reads no mount data, and a new document's database holds neither
@@ -5331,7 +5402,9 @@ describe("BackForward", () => {
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
+        syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
+        syncPolicyDigest: "p0",
         syncRebuildSeq: 3,
         syncRows: syncRows,
         syncTokensDigest: "digest-1",
@@ -5398,6 +5471,37 @@ describe("BackForward", () => {
         BackForward.restoreDocumentSnapshot(pageSnapshot),
       );
     });
+
+    // The clock went back since the document that saved the snapshot.
+    it("numbers subscription switches on from the snapshot's number when it is higher", () => {
+      Client.switchNumber = 1_000;
+
+      BackForward.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        switchNumber: 2_000,
+      });
+
+      assert.equal(Client.switchNumber, 2_000);
+    });
+
+    it("keeps the document's own switch number when it is higher than the snapshot's", () => {
+      Client.switchNumber = 2_000;
+
+      BackForward.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        switchNumber: 1_000,
+      });
+
+      assert.equal(Client.switchNumber, 2_000);
+    });
+
+    it("keeps the document's own switch number for a snapshot taken before snapshots saved it", () => {
+      Client.switchNumber = 2_000;
+
+      BackForward.restoreDocumentSnapshot(pageSnapshot);
+
+      assert.equal(Client.switchNumber, 2_000);
+    });
   });
 
   describe("restoreStartSnapshot()", () => {
@@ -5450,7 +5554,7 @@ describe("BackForward", () => {
     };
 
     beforeEach(() => {
-      requestChunksStub = sinon.stub(Hologram, "requestChunks");
+      requestChunksStub = sinon.stub(PageCode, "requestChunks");
       restoreStub = sinon.stub(BackForward, "restoreDocumentSnapshot");
 
       IdentityTracker.init("1.tag-1");
@@ -5479,7 +5583,7 @@ describe("BackForward", () => {
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of documentFieldNames) {
         globalThis.Hologram[name] = originalFields[name];
@@ -5604,7 +5708,7 @@ describe("BackForward", () => {
 
     it("passes over a snapshot in a document with no boot data", async () => {
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       await assertPassedOver(snapshot());
     });
@@ -5728,6 +5832,53 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
       });
+    });
+  });
+
+  describe("savePageSnapshot()", () => {
+    let originalHistoryId, originalInstanceId, originalSwitchNumber;
+
+    beforeEach(() => {
+      originalHistoryId = BackForward.historyId;
+      originalInstanceId = App.instanceId;
+      originalSwitchNumber = Client.switchNumber;
+    });
+
+    afterEach(() => {
+      sessionStorage.removeItem(snapshotKeyOf("history-switch-number"));
+
+      BackForward.historyId = originalHistoryId;
+      App.instanceId = originalInstanceId;
+      Client.switchNumber = originalSwitchNumber;
+
+      ComponentRegistry.clear();
+      PageEpochs.domEpoch = 0;
+      PageEpochs.registryEpoch = 0;
+    });
+
+    it("saves the number of the last subscription switch", async () => {
+      Hologram.restorePageState(
+        {
+          componentRegistryEntries: Type.map(),
+          instanceId: "saved-instance",
+          pageModule: Type.atom("Elixir.MyApp.SavedPage"),
+          pageParams: Type.map(),
+          scrollPosition: [0, 0],
+          subscriptionReceipts: [],
+        },
+        null,
+      );
+
+      BackForward.historyId = "history-switch-number";
+      Client.switchNumber = 3_000;
+
+      await BackForward.savePageSnapshot(true);
+
+      const savedSnapshot = Deserializer.deserialize(
+        sessionStorage.getItem(snapshotKeyOf("history-switch-number")),
+      );
+
+      assert.equal(savedSnapshot.switchNumber, 3_000);
     });
   });
 

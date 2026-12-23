@@ -49,6 +49,10 @@ defmodule Hologram.Migration.GrantStoreTest do
     hologram_version: "0.5.0"
   }
 
+  @project_id "00000000-0000-0000-0000-0000000000d1"
+
+  @task_id "00000000-0000-0000-0000-0000000000b1"
+
   @user_id "00000000-0000-0000-0000-0000000000a1"
 
   # The grant id the given labels derive, its ids written as the store's text reads them - in the
@@ -93,6 +97,48 @@ defmodule Hologram.Migration.GrantStoreTest do
       {:ok, %{rows: [[table]]}} -> table
       {:ok, %{rows: []}} -> :absent
     end
+  end
+
+  # Every grant whole, to tell whether a refused migration left them as they were.
+  defp full_grant_rows do
+    statement = """
+    SELECT "id"::text, "role"::text, "entity_type"::text, "entity_id"::text
+    FROM "hologram_data"."hologram_role_grant"
+    ORDER BY "id"
+    """
+
+    {:ok, %{rows: rows}} = Connection.query(statement)
+
+    rows
+  end
+
+  # Every grant by its labels, as {entity_type, entity_id, role}.
+  defp grant_labels do
+    full_grant_rows()
+    |> Enum.map(fn [_id, role, entity_type, entity_id] -> {entity_type, entity_id, role} end)
+    |> Enum.sort()
+  end
+
+  # Applies the history but its last migration, inserts the grants, applies the last one, and
+  # asserts that the setup's grants and the given ones are left, each under the id it derives.
+  defp assert_grants_left(history, grants, left) do
+    [model | earlier_models] =
+      Enum.reduce(history, [Model.empty()], fn migration, [model | _earlier] = models ->
+        [Model.fold(model, migration.ops) | models]
+      end)
+
+    :ok = run(Enum.drop(history, -1), hd(earlier_models), @context)
+
+    Enum.each(grants, fn {entity_type, entity_id, role} ->
+      insert_grant(entity_type, entity_id, role)
+    end)
+
+    assert run(history, model, @context) == :ok
+
+    setup_grants = [{nil, nil, "editor"}, {"MyApp.User", @user_id, "editor"}]
+
+    assert grant_labels() == Enum.sort(setup_grants ++ left)
+    assert_ids_derived()
   end
 
   defp grant_rows do
@@ -207,6 +253,76 @@ defmodule Hologram.Migration.GrantStoreTest do
     """
 
     {:ok, _result} = Connection.query(statement, [Ecto.UUID.dump!(@user_id)])
+  end
+
+  # A migration giving MyApp.Project the roles MyApp.Task has, and then deleting the given roles.
+  # A role one of the two types deletes stays in the store's role type while the other declares it,
+  # so a grant of it inserted afterwards stands for one an older delete_role left.
+  defp projects_migration(deleted_roles) do
+    delete_ops =
+      Enum.map(deleted_roles, fn {entity_type, name} ->
+        %{op: :delete_role, entity_type: entity_type, name: name, line: 6}
+      end)
+
+    create_ops = [
+      %{op: :create_entity_type, entity_type: MyApp.Project, line: 3},
+      %{op: :add_role, entity_type: MyApp.Project, name: :editor, opts: [], line: 4},
+      %{op: :add_role, entity_type: MyApp.Project, name: :viewer, opts: [], line: 5}
+    ]
+
+    migration("20260813120000000", create_ops ++ delete_ops)
+  end
+
+  # Renames MyApp.Task's :editor to :viewer, after the given ops of the same file.
+  defp rename_migration(ops_above \\ []) do
+    rename_op = %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :viewer, line: 4}
+
+    migration("20260813142237000", Enum.concat(ops_above, [rename_op]))
+  end
+
+  # Deletes MyApp.Task's :viewer, before the given ops of the same file.
+  defp viewer_delete_migration(ops_below \\ []) do
+    delete_op = %{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 3}
+
+    migration("20260813142237000", [delete_op | ops_below])
+  end
+
+  # Applies the history, inserts the grants, the leftover ones an older delete_role left among them,
+  # and asserts that the rename is refused naming the given leftover grants and the way out, and
+  # leaves everything as it was.
+  defp assert_rename_refused(
+         history,
+         renamed,
+         first_model,
+         grants,
+         leftovers,
+         way_out \\ "delete those rows before this migration runs"
+       ) do
+    [_create | later] = history
+    history_model = Enum.reduce(later, first_model, &Model.fold(&2, &1.ops))
+    full_model = Model.fold(history_model, renamed.ops)
+
+    :ok = run(history, history_model, @context)
+
+    Enum.each(grants, fn {entity_type, entity_id, role} ->
+      insert_grant(entity_type, entity_id, role)
+    end)
+
+    rows = full_grant_rows()
+
+    expected_msg =
+      ~s(cannot rename role "editor" of MyApp.Task to "viewer" - it would give a user the same ) <>
+        "role twice on one entity - grants left over from deleted roles are in the way in " <>
+        ~s("hologram_role_grant": #{leftovers} - #{way_out})
+
+    assert_error RuntimeError, expected_msg, fn ->
+      run(Enum.concat(history, [renamed]), full_model, @context)
+    end
+
+    assert full_grant_rows() == rows
+    refute renamed.version in applied_versions()
+
+    full_model
   end
 
   defp migration(version, ops) do
@@ -521,6 +637,415 @@ defmodule Hologram.Migration.GrantStoreTest do
         assert run([create, renamed], full_model, context) == :ok
 
         assert grant_roles() == ["admin", "admin", "admin", "admin", "admin", "editor", "editor"]
+        assert_ids_derived()
+      end)
+    end
+
+    test "refuses a role rename that would repeat a grant an older role delete left", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      # MyApp.Project still declares :editor, so only MyApp.Task's grants move, and the user's two
+      # live roles on a project aren't in the way.
+      history = [create, projects_migration([{MyApp.Task, :viewer}])]
+
+      grants = [
+        {"MyApp.Project", @project_id, "editor"},
+        {"MyApp.Project", @project_id, "viewer"},
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "viewer"}
+      ]
+
+      leftovers = ~s(1 with role "viewer" and entity_type "MyApp.Task")
+
+      route(scratch, fn ->
+        assert_rename_refused(history, rename_migration(), first_model, grants, leftovers)
+      end)
+    end
+
+    test "refuses such a rename when no other entity type declares the old role", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      history = [
+        create,
+        projects_migration([{MyApp.Task, :viewer}, {MyApp.Project, :editor}])
+      ]
+
+      grants = [
+        {"MyApp.Project", @project_id, "viewer"},
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "viewer"}
+      ]
+
+      leftovers = ~s(1 with role "viewer" and entity_type "MyApp.Task")
+
+      route(scratch, fn ->
+        assert_rename_refused(history, rename_migration(), first_model, grants, leftovers)
+      end)
+    end
+
+    # The store's unique index takes two grants without an entity as holding the same key.
+    test "refuses a role rename that would repeat a grant on a whole entity type", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      history = [create, projects_migration([{MyApp.Task, :viewer}])]
+      grants = [{"MyApp.Task", nil, "editor"}, {"MyApp.Task", nil, "viewer"}]
+      leftovers = ~s(1 with role "viewer" and entity_type "MyApp.Task")
+
+      route(scratch, fn ->
+        assert_rename_refused(history, rename_migration(), first_model, grants, leftovers)
+      end)
+    end
+
+    # The rename moves the grants of the old name on every entity type. MyApp.Project deleted that
+    # role and still declares the new one, so its grants of the old name are the ones to delete.
+    test "refuses a role rename naming the grants an older role delete left on another type", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      history = [
+        create,
+        projects_migration([{MyApp.Task, :viewer}, {MyApp.Project, :editor}])
+      ]
+
+      grants = [
+        {"MyApp.Project", @project_id, "editor"},
+        {"MyApp.Project", @project_id, "viewer"},
+        {"MyApp.Task", @project_id, "editor"},
+        {"MyApp.Task", @project_id, "viewer"},
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "viewer"}
+      ]
+
+      leftovers =
+        ~s(1 with role "editor" and entity_type "MyApp.Project", ) <>
+          ~s(2 with role "viewer" and entity_type "MyApp.Task")
+
+      route(scratch, fn ->
+        assert_rename_refused(history, rename_migration(), first_model, grants, leftovers)
+      end)
+    end
+
+    # Only rows written by hand hold an entity role without an entity type.
+    test "refuses a role rename naming the grants without an entity type", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      history = [
+        create,
+        projects_migration([{MyApp.Task, :viewer}, {MyApp.Project, :editor}])
+      ]
+
+      # The setup's grant of "editor" has no entity type either.
+      grants = [{nil, nil, "viewer"}]
+      leftovers = ~s(1 with role "editor" and no entity_type)
+
+      route(scratch, fn ->
+        assert_rename_refused(history, rename_migration(), first_model, grants, leftovers)
+      end)
+    end
+
+    test "renames a role to the name of a role the same file deletes, for a user holding both", %{
+      create: create,
+      scratch: scratch
+    } do
+      renamed =
+        rename_migration([%{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 3}])
+
+      grants = [
+        {"MyApp.Project", @project_id, "viewer"},
+        {"MyApp.Task", @project_id, "viewer"},
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "viewer"}
+      ]
+
+      left = [{"MyApp.Project", @project_id, "viewer"}, {"MyApp.Task", @task_id, "viewer"}]
+
+      route(scratch, fn ->
+        assert_grants_left([create, projects_migration([]), renamed], grants, left)
+      end)
+    end
+
+    test "deletes a deleted role's grants and keeps another entity type's of the same name", %{
+      create: create,
+      scratch: scratch
+    } do
+      grants = [
+        {"MyApp.Project", @project_id, "viewer"},
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "viewer"}
+      ]
+
+      left = [{"MyApp.Project", @project_id, "viewer"}, {"MyApp.Task", @task_id, "editor"}]
+
+      route(scratch, fn ->
+        assert_grants_left(
+          [create, projects_migration([]), viewer_delete_migration()],
+          grants,
+          left
+        )
+      end)
+    end
+
+    # The role type loses the label, and its rebuild is refused over a row still holding it.
+    test "deletes the grants of a deleted role no other entity type declares", %{
+      create: create,
+      scratch: scratch
+    } do
+      grants = [{"MyApp.Task", @task_id, "editor"}, {"MyApp.Task", @task_id, "viewer"}]
+      left = [{"MyApp.Task", @task_id, "editor"}]
+
+      route(scratch, fn ->
+        assert_grants_left([create, viewer_delete_migration()], grants, left)
+
+        assert enum_values("hologram_role_grant_role_$enum") == ["editor"]
+      end)
+    end
+
+    test "deletes a deleted role's grant on the whole entity type", %{
+      create: create,
+      scratch: scratch
+    } do
+      grants = [{"MyApp.Task", nil, "editor"}, {"MyApp.Task", nil, "viewer"}]
+      left = [{"MyApp.Task", nil, "editor"}]
+
+      route(scratch, fn ->
+        assert_grants_left([create, viewer_delete_migration()], grants, left)
+      end)
+    end
+
+    test "deletes the grants of a deleted global role", %{create: create, scratch: scratch} do
+      added =
+        migration("20260813120000000", [
+          %{op: :create_role, role: MyApp.Roles.Maintainer, opts: [], line: 3},
+          %{op: :create_role, role: MyApp.Roles.Moderator, opts: [], line: 4}
+        ])
+
+      deleted =
+        migration("20260813142237000", [
+          %{op: :delete_role, role: MyApp.Roles.Moderator, line: 3}
+        ])
+
+      grants = [{nil, nil, "MyApp.Roles.Maintainer"}, {nil, nil, "MyApp.Roles.Moderator"}]
+
+      route(scratch, fn ->
+        assert_grants_left([create, added, deleted], grants, [
+          {nil, nil, "MyApp.Roles.Maintainer"}
+        ])
+      end)
+    end
+
+    # The entity type leaves the store's entity type enum, whose rebuild is refused over a row still
+    # holding it.
+    test "deletes the grants on a deleted entity type", %{create: create, scratch: scratch} do
+      deleted =
+        migration("20260813142237000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Project, line: 3}
+        ])
+
+      left = [{"MyApp.Task", nil, "viewer"}, {"MyApp.Task", @task_id, "editor"}]
+
+      grants = [
+        {"MyApp.Project", nil, "viewer"},
+        {"MyApp.Project", @project_id, "editor"},
+        {"MyApp.Project", @project_id, "viewer"} | left
+      ]
+
+      route(scratch, fn ->
+        assert_grants_left([create, projects_migration([]), deleted], grants, left)
+
+        refute "MyApp.Project" in enum_values("hologram_role_grant_entity_type_$enum")
+      end)
+    end
+
+    test "keeps the grants of an entity role named by the module of a deleted global role", %{
+      create: create,
+      scratch: scratch
+    } do
+      added =
+        migration("20260813120000000", [
+          %{op: :create_role, role: MyApp.Roles.Moderator, opts: [], line: 3},
+          %{
+            op: :add_role,
+            entity_type: MyApp.Task,
+            name: MyApp.Roles.Moderator,
+            opts: [],
+            line: 4
+          }
+        ])
+
+      deleted =
+        migration("20260813142237000", [
+          %{op: :delete_role, role: MyApp.Roles.Moderator, line: 3}
+        ])
+
+      left = [
+        {"MyApp.Task", nil, "MyApp.Roles.Moderator"},
+        {"MyApp.Task", @task_id, "MyApp.Roles.Moderator"}
+      ]
+
+      grants = [{nil, nil, "MyApp.Roles.Moderator"} | left]
+
+      route(scratch, fn -> assert_grants_left([create, added, deleted], grants, left) end)
+    end
+
+    test "deletes the grants of a role one file deletes and adds again", %{
+      create: create,
+      scratch: scratch
+    } do
+      readded =
+        viewer_delete_migration([
+          %{op: :add_role, entity_type: MyApp.Task, name: :viewer, opts: [], line: 4}
+        ])
+
+      grants = [{"MyApp.Task", @task_id, "editor"}, {"MyApp.Task", @task_id, "viewer"}]
+      left = [{"MyApp.Task", @task_id, "editor"}]
+
+      route(scratch, fn -> assert_grants_left([create, readded], grants, left) end)
+    end
+
+    test "deletes the grants of a role one file renames and then deletes", %{
+      create: create,
+      scratch: scratch
+    } do
+      renamed =
+        migration("20260813142237000", [
+          %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :reader, line: 3},
+          %{op: :delete_role, entity_type: MyApp.Task, name: :reader, line: 4}
+        ])
+
+      grants = [
+        {"MyApp.Project", @project_id, "viewer"},
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "viewer"}
+      ]
+
+      left = [{"MyApp.Project", @project_id, "viewer"}, {"MyApp.Task", @task_id, "editor"}]
+
+      route(scratch, fn ->
+        assert_grants_left([create, projects_migration([]), renamed], grants, left)
+      end)
+    end
+
+    test "gives a deleted role's holder no role a later migration renames to its name", %{
+      create: create,
+      scratch: scratch
+    } do
+      deleted_history = [create, projects_migration([]), viewer_delete_migration()]
+
+      renamed =
+        migration("20260813150000000", [
+          %{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :viewer, line: 3}
+        ])
+
+      route(scratch, fn ->
+        assert_grants_left(deleted_history, [{"MyApp.Task", @task_id, "viewer"}], [])
+        assert_grants_left(Enum.concat(deleted_history, [renamed]), [], [])
+      end)
+    end
+
+    # Deleting the grants by the names in the message would delete the live :viewer one, since the
+    # leftover goes by :reader again once the file is taken back.
+    test "refuses a role rename saying the renames above it changed the names it gives", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      projects =
+        migration("20260813120000000", [
+          %{op: :create_entity_type, entity_type: MyApp.Project, line: 3},
+          %{op: :add_role, entity_type: MyApp.Project, name: :reader, opts: [], line: 4},
+          %{op: :add_role, entity_type: MyApp.Task, name: :reader, opts: [], line: 5},
+          %{op: :delete_role, entity_type: MyApp.Task, name: :reader, line: 6}
+        ])
+
+      renamed =
+        rename_migration([
+          %{op: :rename_role, entity_type: MyApp.Task, from: :viewer, to: :admin, line: 2},
+          %{op: :rename_role, entity_type: MyApp.Project, from: :reader, to: :viewer, line: 3}
+        ])
+
+      grants = [
+        {"MyApp.Task", @task_id, "editor"},
+        {"MyApp.Task", @task_id, "reader"},
+        {"MyApp.Task", @project_id, "viewer"}
+      ]
+
+      leftovers = ~s(1 with role "viewer" and entity_type "MyApp.Task")
+
+      way_out =
+        "these are the names after the renames above it in this file - the renames this run " <>
+          "made are now undone, so find the rows by the names they had before, if one of those " <>
+          "changed them, and delete them before this migration runs"
+
+      route(scratch, fn ->
+        assert_rename_refused(
+          [create, projects],
+          renamed,
+          first_model,
+          grants,
+          leftovers,
+          way_out
+        )
+      end)
+    end
+
+    test "applies a refused role rename once the leftover grant is deleted", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      history = [create, projects_migration([{MyApp.Task, :viewer}])]
+      renamed = rename_migration()
+      grants = [{"MyApp.Task", @task_id, "editor"}, {"MyApp.Task", @task_id, "viewer"}]
+      leftovers = ~s(1 with role "viewer" and entity_type "MyApp.Task")
+
+      route(scratch, fn ->
+        full_model = assert_rename_refused(history, renamed, first_model, grants, leftovers)
+
+        {:ok, _result} =
+          Connection.query("""
+          DELETE FROM "hologram_data"."hologram_role_grant"
+          WHERE "role"::text = 'viewer' AND "entity_type"::text = 'MyApp.Task'
+          """)
+
+        assert run(Enum.concat(history, [renamed]), full_model, @context) == :ok
+
+        assert grant_id("MyApp.Task", @task_id, "viewer") ==
+                 derived_id(@user_id, "MyApp.Task", @task_id, "viewer")
+
+        assert_ids_derived()
+      end)
+    end
+
+    test "applies a role rename to a role name with leftover grants when no user holds both", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      projects = projects_migration([{MyApp.Task, :viewer}])
+      renamed = rename_migration()
+
+      projects_model = Model.fold(first_model, projects.ops)
+      full_model = Model.fold(projects_model, renamed.ops)
+
+      route(scratch, fn ->
+        :ok = run([create, projects], projects_model, @context)
+
+        insert_grant("MyApp.Task", @task_id, "editor")
+        leftover_id = insert_grant("MyApp.Task", @project_id, "viewer")
+
+        assert run([create, projects, renamed], full_model, @context) == :ok
+
+        assert grant_roles() == ["editor", "editor", "viewer", "viewer"]
+        assert grant_id("MyApp.Task", @project_id, "viewer") == leftover_id
         assert_ids_derived()
       end)
     end

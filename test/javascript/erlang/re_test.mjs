@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
+  collectGarbage,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -315,6 +316,30 @@ describe("Erlang_Re", () => {
       const ref = assertOkResult(result, 0, 0, 0);
 
       assert.isNotNull(ERTS.regexPatternRegistry.get(ref));
+    });
+
+    // Client-only mechanics, no Elixir consistency test counterpart
+    it("releases the compiled patterns that are no longer in memory", async () => {
+      ERTS.regexPatternRegistry.clear();
+      const heldPattern = compilePattern("a(b)");
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          compilePattern("ab");
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.regexPatternRegistry.size, 1);
+
+      assertMatchResult(
+        Erlang_Re["run/3"](Type.bitstring("xab"), heldPattern, Type.list()),
+        [
+          [1, 2],
+          [2, 1],
+        ],
+      );
     });
 
     it("returns a compile error tuple on invalid pattern", () => {
@@ -930,35 +955,49 @@ describe("Erlang_Re", () => {
         );
       });
 
-      it("raises on options that share the import key of an earlier import", () => {
-        const source = Type.bitstring("ab");
+      it("keeps a pattern dropped from the import cache only while it's held", async () => {
+        const registry = ERTS.regexPatternRegistry;
 
-        assert.equal(
-          ERTS.regexPatternRegistry.importKey(
-            source,
-            Type.list([Type.atom("caseless"), Type.atom("unicode")]),
-          ),
-          ERTS.regexPatternRegistry.importKey(
-            source,
-            Type.list([Type.atom("caseless),atom(unicode")]),
-          ),
+        const heldPattern = importPattern(
+          buildExported("ab", [Type.atom("export")]),
         );
 
+        // One more than the cache keeps, so the first of these is dropped too
+        for (let i = 0; i <= registry.MAX_IMPORTS; i++) {
+          importPattern(buildExported(`a${i}`, [Type.atom("export")]));
+        }
+
+        await collectGarbage();
+
+        assert.equal(registry.size, registry.MAX_IMPORTS + 1);
+
+        assertMatchResult(
+          Erlang_Re["run/3"](Type.bitstring("xab"), heldPattern, Type.list()),
+          [[1, 2]],
+        );
+      });
+
+      // No two option lists share an import key, so the earlier import is stored
+      // under the key of other options by hand
+      it("raises on options that share the import key of an earlier import", () => {
+        const registry = ERTS.regexPatternRegistry;
+        const source = Type.bitstring("ab");
+
         importPattern(
-          buildExported("ab", [
-            Type.atom("export"),
-            Type.atom("caseless"),
-            Type.atom("unicode"),
-          ]),
+          buildExported("ab", [Type.atom("export"), Type.atom("caseless")]),
+        );
+
+        registry.putImport(
+          registry.importKey(source, Type.list([Type.atom("invalid")])),
+          registry.getImport(
+            registry.importKey(source, Type.list([Type.atom("caseless")])),
+          ),
         );
 
         assertBoxedError(
           () =>
             importPattern(
-              buildExported("ab", [
-                Type.atom("export"),
-                Type.atom("caseless),atom(unicode"),
-              ]),
+              buildExported("ab", [Type.atom("export"), Type.atom("invalid")]),
             ),
           "ArgumentError",
           buildArgumentErrorMsg(1, "not an exported regular expression"),

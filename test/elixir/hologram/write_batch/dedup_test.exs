@@ -168,6 +168,7 @@ defmodule Hologram.WriteBatch.DedupTest do
              matched_by: :batch_id,
              replica_id: batch["replica_id"],
              result: @confirmed,
+             seq: 1,
              translation: nil
            }
 
@@ -287,6 +288,7 @@ defmodule Hologram.WriteBatch.DedupTest do
              matched_by: :batch_id,
              replica_id: batch["replica_id"],
              result: @confirmed,
+             seq: 1,
              translation: nil
            }
 

@@ -56,6 +56,7 @@ defmodule Hologram.WriteBatch do
   alias Hologram.WriteBatch.Record
   alias Hologram.WriteBatch.Ref
   alias Hologram.WriteBatch.Translation
+  alias Hologram.WriteBatch.Translation.Past
   alias Hologram.WriteBatch.Write
 
   # How far ahead of this node's wall clock a writer's stamp may run. A stamp is stored as given -
@@ -68,7 +69,8 @@ defmodule Hologram.WriteBatch do
   @clock_allowance_ms 300_000
 
   # How many times an older build's batch is rewritten while other saves keep changing the references it
-  # makes rows for. A second time is enough unless one is set and cleared again in between.
+  # makes rows for or the fields it settles. A second time is enough unless a reference is set and cleared
+  # again in between.
   @max_translations 5
 
   @type rejection ::
@@ -86,6 +88,12 @@ defmodule Hologram.WriteBatch do
           | {:untranslatable, String.t()}
           | %Hologram.AccessDeniedError{}
           | map
+
+  @doc """
+  Returns how many milliseconds a writer's stamp may run ahead of the clock of the node taking it.
+  """
+  @spec clock_allowance_ms() :: pos_integer
+  def clock_allowance_ms, do: @clock_allowance_ms
 
   @doc """
   Applies the given batch, as the request decoded it, on behalf of the given session.
@@ -181,10 +189,19 @@ defmodule Hologram.WriteBatch do
 
   # A job's framework fields don't count when its delete is weighed: no app code can write them, so
   # there's no edit to keep, and a job kept for one of them could run again after a retry.
+  #
+  # A fill can leave a row with a revision newer than any edit of it, so a delete from before the fill goes
+  # by the oplog when it loses to the revisions. One refused then for the rows pointing at its row loses
+  # after all, as refusing it would take the batch's other writes with it.
   defp apply_delete(write, row, index, batch) do
     case Merge.resolve_delete(write.base_revisions, write.stamp, weighed_revisions(row)) do
-      :delete -> run_delete(write, index, batch)
-      :drop -> {lost_values(write, stored_columns(row)), :row}
+      :delete ->
+        run_delete(write, index, batch)
+
+      :drop ->
+        if only_filled_since?(write, batch) and delete_row(write) == :ok,
+          do: {%{}, nil},
+          else: {lost_values(write, stored_columns(row)), :row}
     end
   end
 
@@ -272,7 +289,7 @@ defmodule Hologram.WriteBatch do
       references = widened_references(envelope.writes, translation)
       last_serial = if references != [], do: Oplog.last_serial()
 
-      {answer, dropped} = apply_writes(envelope.writes, envelope.copy, envelope.answered_through)
+      {answer, dropped} = apply_writes(envelope)
 
       result =
         answer
@@ -313,23 +330,30 @@ defmodule Hologram.WriteBatch do
       {:error, :retranslate} ->
         :retranslate
 
+      {:error, {:rejected, _index, _reason}}
+      when translation != nil and translation.info.settled not in [nil, %{}] ->
+        :translate_unsettled
+
       {:error, {:rejected, index, reason}} ->
         keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
     end
   end
 
-  defp apply_translated(translation, server_struct, clock_allowance_ms, translations_left) do
+  # A batch that settles fields is refused only when it's refused without that too: a merged value can be one
+  # no rule lets the sender set, or too long.
+  defp apply_translated(translation, server_struct, clock_allowance_ms, attempt) do
     %{info: info, raw: raw, translated: translated} = translation
 
     case parse_and_apply(translated, server_struct, translation, clock_allowance_ms) do
       :retranslate ->
-        translate_new(
-          raw,
-          server_struct,
-          clock_allowance_ms,
-          info.unchanged,
-          translations_left - 1
-        )
+        attempt = %{attempt | left: attempt.left - 1, unchanged: info.unchanged}
+
+        translate_new(raw, server_struct, clock_allowance_ms, attempt)
+
+      :translate_unsettled ->
+        attempt = %{attempt | settles?: false, unchanged: info.unchanged}
+
+        translate_new(raw, server_struct, clock_allowance_ms, attempt)
 
       answer ->
         warn_untranslated_values(translation)
@@ -338,11 +362,17 @@ defmodule Hologram.WriteBatch do
     end
   end
 
+  # The settled values won before the batch got here, so they don't go through the merge.
   defp apply_update(write, row, followers, index, batch) do
-    edges = edge_ops(followers)
+    check_settled(row, write, batch)
 
-    {changes, lost} =
-      Merge.resolve(write.new_data, write.base_revisions, write.stamp, row.__meta__.revisions)
+    edges = edge_ops(followers)
+    {settled, merged} = Map.split(write.new_data, Map.keys(write.settled))
+
+    {winners, lost} =
+      Merge.resolve(merged, write.base_revisions, write.stamp, row.__meta__.revisions)
+
+    changes = Map.merge(winners, settled)
 
     restore_targets(
       to_one_targets(write.entity_type, write.entity_id, changes) ++
@@ -503,19 +533,22 @@ defmodule Hologram.WriteBatch do
   # far that a later write is judged by: the rows it created and the rows whose delete it dropped.
   # Those rows come back beside the answer, for the batch's record to keep: a later batch of the same
   # replica judges a delete by them too. It also keeps up to which of its replica's batches the
-  # writer had the answers, when the batch says.
-  defp apply_writes(writes, copy, answered_through) do
+  # writer had the answers, when the batch says, and what the oplog is asked with about a batch
+  # with a delete built against an older model.
+  defp apply_writes(%{writes: writes} = envelope) do
     verdicts =
       writes
       |> calls()
       |> Enum.reduce(
         %{
-          answered_through: answered_through,
-          copy_place: copy_place(copy),
+          answered_through: envelope.answered_through,
+          copy_place: Cursor.held_place(envelope.copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
           dropped_writes: MapSet.new(),
           overridden_values: %{},
+          past_log: past_log(envelope),
+          settled: settled_revisions(writes),
           specs: %{}
         },
         &collect_verdicts/2
@@ -546,6 +579,19 @@ defmodule Hologram.WriteBatch do
     end)
     |> Enum.reverse()
     |> Enum.map(fn {lead, index, followers} -> {lead, index, Enum.reverse(followers)} end)
+  end
+
+  # What an update settles was worked out from the row as it was when the batch was rewritten, so the batch
+  # is rewritten again when another save changed a settled field since. Asked at the batch's first update of
+  # the row, for every write of it, as the batch's own writes change the revisions after that. The row stays
+  # locked from then on.
+  defp check_settled(row, write, batch) do
+    changed? =
+      batch.settled
+      |> Map.get({write.entity_type, write.entity_id}, [])
+      |> Enum.any?(fn {name, revision} -> row.__meta__.revisions[name] != revision end)
+
+    if changed?, do: Connection.rollback(:retranslate)
   end
 
   # Every value of an update is judged, the ones about to lose the merge too. The writer only sees
@@ -584,6 +630,12 @@ defmodule Hologram.WriteBatch do
       Enum.any?(base_revisions, fn {_name, revision} -> stamp <= revision end)
   end
 
+  defp delete_row(write) do
+    write
+    |> Write.to_entity()
+    |> Writer.delete()
+  end
+
   # What each write LOST and what its answer is to say stands in its place
   # (readable_replacement_values/2), both keyed by the write's position. A call answers under its
   # leading write's: the writes that follow it are edges, which have no merge and so lose nothing,
@@ -598,6 +650,7 @@ defmodule Hologram.WriteBatch do
     verdicts
     |> put_created(write)
     |> put_dropped(write, spec)
+    |> put_checked(write, spec)
     |> put_verdict(:overridden_values, key, lost)
     |> put_dropped_followers(followers, index, spec)
     |> put_verdict(:specs, key, if(spec == :dropped, do: nil, else: spec))
@@ -888,12 +941,13 @@ defmodule Hologram.WriteBatch do
   # place it had in the batch as sent, merged when one write became several. A dropped value takes
   # the field name and value the write gave it, and one a fill gave that the write didn't send is
   # answered by what it was made from (see `old_overridden_values/4`). What no current write could
-  # carry is dropped too, and so is what wrote nothing or was sent back unchanged, as the browser
-  # files as saved whatever isn't. A kept row goes through the lens the batch's model is served by,
-  # the way a frame would reach its tab - left out when there is none, or when the rewritten writes
-  # to say what type each row is are gone, as on a replay after a deploy since: answered with
-  # nothing in its place, the browser keeps what it holds. A withheld row names no field, so it is
-  # answered withheld either way, which keeps the browser off the write's row.
+  # carry is dropped too, and so is what wrote nothing, was sent back unchanged or was replaced by a
+  # newer edit before its field was deleted, as the browser files as saved whatever isn't. A kept row
+  # goes through the lens the batch's model is served by, the way a frame would reach its tab - left
+  # out when there is none, or when the rewritten writes to say what type each row is are gone, as on a
+  # replay after a deploy since: answered with nothing in its place, the browser keeps what it holds. A
+  # withheld row names no field, so it is answered withheld either way, which keeps the browser off the
+  # write's row.
   defp old_answer(answer, nil), do: answer
 
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
@@ -922,7 +976,12 @@ defmodule Hologram.WriteBatch do
 
     overridden_values =
       Enum.reduce(
-        [untranslated_values, translation.info.unwritten, unchanged_values(translation)],
+        [
+          untranslated_values,
+          translation.info.unwritten,
+          sent_values(translation, translation.info.superseded || %{}),
+          sent_values(translation, translation.info.unchanged)
+        ],
         lost,
         fn unsaved, acc ->
           Map.merge(acc, unsaved, fn _position, named, more -> merge_answered(named, more) end)
@@ -956,9 +1015,10 @@ defmodule Hologram.WriteBatch do
     end)
   end
 
-  # What the writes sent back unchanged. The browser keeps the value it held, with its revision.
-  defp unchanged_values(%{info: info, sent: sent}) do
-    for {position, names} <- info.unchanged,
+  # What the writes sent of the given fields, which nothing was written of. The browser keeps the value it
+  # held, with its revision.
+  defp sent_values(%{sent: sent}, fields) do
+    for {position, names} <- fields,
         %{"new_data" => %{} = new_data} <- [sent_write(sent, position)],
         into: %{},
         do: {position, Map.take(new_data, names)}
@@ -1164,6 +1224,7 @@ defmodule Hologram.WriteBatch do
       {:ok, envelope} ->
         envelope
         |> Map.update!(:writes, &put_made_for(&1, translation, clock_allowance_ms))
+        |> Map.update!(:writes, &put_settled(&1, translation))
         |> apply_batch(arrived, server_struct, translation, clock_allowance_ms)
 
       {:invalid, message} ->
@@ -1190,6 +1251,13 @@ defmodule Hologram.WriteBatch do
   defp put_edges(entity, edges) do
     update_in(entity.__meta__.relationship_ops, &Map.merge(&1, edges))
   end
+
+  # The settled revisions left to check are those of rows no update of the batch has landed on yet.
+  defp put_checked(verdicts, %Write{op: :update} = write, spec) when spec != :dropped do
+    Map.update!(verdicts, :settled, &Map.delete(&1, {write.entity_type, write.entity_id}))
+  end
+
+  defp put_checked(verdicts, _write, _spec), do: verdicts
 
   # The rows this batch has made, which is what tells a creator's own grant from any other: a
   # creator grant names a row an earlier write of the same batch created, and nothing else can.
@@ -1286,6 +1354,22 @@ defmodule Hologram.WriteBatch do
   end
 
   defp put_made_for(writes, _translation, _clock_allowance_ms), do: writes
+
+  defp put_settled(writes, %{info: %{settled: settled}}) when settled not in [nil, %{}] do
+    writes
+    |> Enum.with_index()
+    |> Enum.map(fn {write, index} ->
+      fields = Map.get(settled, Integer.to_string(index), %{})
+
+      %{
+        write
+        | settled:
+            Map.new(fields, fn {name, revision} -> {String.to_existing_atom(name), revision} end)
+      }
+    end)
+  end
+
+  defp put_settled(writes, _translation), do: writes
 
   # A reference that became links but changed none is answered as dropped. No frame follows it, and
   # the old tab can have been showing another of the links than the one it picked or cleared, so it
@@ -1476,12 +1560,36 @@ defmodule Hologram.WriteBatch do
       "data_model_digest" => History.client_digest(),
       "filled" => info.filled,
       "holds" => info.holds,
+      "late_edits" => info.late_edits,
       "moved" => info.moved,
       "names" => info.names,
       "positions" => info.positions,
+      "settled" => info.settled,
+      "superseded" => info.superseded,
       "unchanged" => info.unchanged,
       "unwritten" => info.unwritten
     }
+  end
+
+  # Whether the oplog has a fill of the row and no change of it that the delete would lose to (see
+  # `Hologram.WriteBatch.Translation.Past.only_filled_since?/2`). Asked with the row locked, so none can land
+  # in between.
+  defp only_filled_since?(_write, %{past_log: nil}), do: false
+
+  defp only_filled_since?(write, %{past_log: log}) do
+    log
+    |> Past.read(write.entity_type, length(log.steps), write.entity_id)
+    |> Past.only_filled_since?(write.stamp)
+  end
+
+  defp past_log(%{data_model_digest: data_model_digest, writes: writes}) do
+    with true <- Enum.any?(writes, &(&1.op == :delete)),
+         {:ok, points} <- History.points_since(data_model_digest),
+         {:ok, steps} <- History.steps_since(data_model_digest) do
+      Past.log(points, steps, Ref.get())
+    else
+      _none_or_current_or_unknown -> nil
+    end
   end
 
   # What a refusal of a rewritten write answers: the write's place in the batch as sent - for a call
@@ -1618,23 +1726,26 @@ defmodule Hologram.WriteBatch do
     native_answer(answer, raw, actor_id)
   end
 
-  defp replay(%{result: answer, translation: recorded}, raw, actor_id) do
+  defp replay(%{result: answer, translation: recorded} = record, raw, actor_id) do
     info = %{
       filled: recorded["filled"],
       holds: recorded["holds"],
+      late_edits: [],
       leads: %{},
       made: %{},
       made_for: %{},
       moved: recorded["moved"],
       names: recorded["names"],
       positions: recorded["positions"],
+      settled: recorded["settled"],
+      superseded: recorded["superseded"],
       unchanged: recorded["unchanged"],
       untranslated_values: %{},
       unwritten: recorded["unwritten"]
     }
 
     case recorded["data_model_digest"] == History.client_digest() &&
-           retranslate(raw, info, actor_id) do
+           retranslate(recorded_as(raw, record), info, actor_id) do
       {translated, writes} ->
         answer
         |> current_answer(writes, actor_id)
@@ -1644,6 +1755,11 @@ defmodule Hologram.WriteBatch do
         old_answer(answer, new_translation(raw, info, nil))
     end
   end
+
+  # The batch under the replica and the number it landed under, which the oplog has its entries by, as a
+  # resend can come under others.
+  defp recorded_as(raw, %{replica_id: replica_id, seq: seq}),
+    do: Map.merge(raw, %{"replica_id" => replica_id, "seq" => seq})
 
   # The revisions the row made for an older build's update is stored with in place of its stamp. The batch
   # was rewritten before its transaction, so the reference is read again here, with its row locked until the
@@ -1688,17 +1804,20 @@ defmodule Hologram.WriteBatch do
   defp native_answer(%{"status" => "confirmed"} = answer, raw, actor_id) do
     rejudged = current_answer(answer, [], actor_id)
 
-    case retranslate_taking(raw, %{}, actor_id) do
+    case retranslate_taking(raw, %{}, actor_id, fn -> :unknown end, %{}) do
       {translated, writes, positions} ->
         info = %{
           filled: %{},
           holds: %{},
+          late_edits: [],
           leads: %{},
           made: %{},
           made_for: %{},
           moved: %{},
           names: %{},
           positions: positions,
+          settled: %{},
+          superseded: %{},
           unchanged: %{},
           untranslated_values: %{},
           unwritten: %{}
@@ -1728,18 +1847,31 @@ defmodule Hologram.WriteBatch do
 
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same. What the resend leaves unchanged is
-  # what the recorded rewriting found so, as the rows may have changed since.
-  defp retranslate(raw, %{positions: positions, unchanged: unchanged}, actor_id) do
-    case retranslate_taking(raw, unchanged, actor_id) do
+  # what the recorded rewriting found so, as the rows may have changed since. A record with nothing on what
+  # was superseded is of a rewriting that didn't ask the oplog, so the resend doesn't either. What was as the
+  # migration filled it was so before the batch landed, and can have been edited since. A record with nothing
+  # on what was settled is of a rewriting that settled nothing for good.
+  defp retranslate(raw, %{positions: positions, unchanged: unchanged} = info, actor_id) do
+    points = if info.superseded, do: points(raw), else: fn -> :unknown end
+
+    case retranslate_taking(raw, unchanged, actor_id, points, settled_fields(info)) do
       {translated, writes, ^positions} -> {translated, writes}
       _rewritten_otherwise -> nil
     end
   end
 
-  defp retranslate_taking(raw, unchanged, actor_id) do
+  defp retranslate_taking(raw, unchanged, actor_id, points, as_filled) do
     with {:ok, steps} <- History.steps_since(raw["data_model_digest"]),
          {:ok, translated, %{positions: positions}} <-
-           Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)),
+           Translation.translate(
+             raw,
+             steps,
+             actor_id,
+             unchanged,
+             earlier_steps(raw),
+             points,
+             as_filled
+           ),
          {:ok, envelope} <- Envelope.parse(translated) do
       {translated, envelope.writes, positions}
     else
@@ -1765,12 +1897,7 @@ defmodule Hologram.WriteBatch do
   # is one whose copy this server can't place. The delete's own statement was undone with it, and
   # the row stays locked by its read, so nothing can point at it meanwhile.
   defp run_delete(write, index, batch) do
-    result =
-      write
-      |> Write.to_entity()
-      |> Writer.delete()
-
-    case result do
+    case delete_row(write) do
       :ok ->
         {%{}, nil}
 
@@ -1823,21 +1950,6 @@ defmodule Hologram.WriteBatch do
   # count.
   defp set_by_other?(referrer, writers, replica_id) do
     Map.has_key?(writers, referrer) and writers[referrer] != replica_id
-  end
-
-  # The place the writer's copy stood at, when it's one in this log: under the digest of the sync
-  # tokens it has now, at an entry it still holds. Anything else, no copy included, is nil.
-  defp copy_place(nil), do: nil
-
-  defp copy_place(copy) do
-    with {:ok, place, sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} <-
-           Cursor.decode(copy),
-         true <- sync_tokens_digest == Oplog.sync_tokens_digest(),
-         true <- Oplog.holds_place?(place) do
-      place
-    else
-      _no_place -> nil
-    end
   end
 
   defp copy_seq({seq, _transaction_id, _at}), do: seq
@@ -1958,6 +2070,24 @@ defmodule Hologram.WriteBatch do
     |> Enum.sort()
   end
 
+  # The settled fields of each write, by its place in the batch as sent.
+  defp settled_fields(%{settled: nil}), do: nil
+
+  defp settled_fields(%{positions: positions, settled: settled}) do
+    Map.new(settled, fn {place, fields} ->
+      {position_key(positions, String.to_integer(place)), Map.keys(fields)}
+    end)
+  end
+
+  # The revisions the settled fields of each row had when the batch was rewritten. Two writes of a row can
+  # have read different ones.
+  defp settled_revisions(writes) do
+    writes
+    |> Enum.filter(&(&1.settled != %{}))
+    |> Enum.group_by(&{&1.entity_type, &1.entity_id}, & &1.settled)
+    |> Map.new(fn {row, settled} -> {row, Enum.flat_map(settled, &Map.to_list/1)} end)
+  end
+
   # The stamp of each field the row made has of the batch, given the place of the write that sent it last.
   # Read off the batch as it arrived, as a write whose values all went to the row is gone, and checked here,
   # as only the rewritten writes are checked otherwise. One that doesn't pass leaves the row's own stamp, and
@@ -2043,32 +2173,39 @@ defmodule Hologram.WriteBatch do
     end
   end
 
-  # A batch whose rows were made for references set meanwhile is rewritten again, from what stands now. One
-  # that never gets through answers nothing, so nothing of it is lost and its sender sends it again. What
-  # the first rewriting found unchanged stays so: compared with a row changed meanwhile, a value sent back
-  # as the tab was given it would pass for an edit.
+  # A batch whose rows were made for references set meanwhile, or that settles fields changed meanwhile, is
+  # rewritten again, from what stands now. One that never gets through answers nothing, so nothing of it is
+  # lost and its sender sends it again. What the first rewriting found unchanged stays so: compared with a row
+  # changed meanwhile, a value sent back as the tab was given it would pass for an edit.
   defp translate_new(
          raw,
          server_struct,
          clock_allowance_ms,
-         unchanged \\ nil,
-         translations_left \\ @max_translations
+         attempt \\ %{left: @max_translations, settles?: true, unchanged: nil}
        )
 
-  defp translate_new(raw, _server_struct, _clock_allowance_ms, _unchanged, 0) do
-    raise "batch #{raw["replica_id"]}/#{raw["seq"]} makes rows for references other saves kept changing"
+  defp translate_new(raw, _server_struct, _clock_allowance_ms, %{left: 0}) do
+    raise "batch #{raw["replica_id"]}/#{raw["seq"]} makes rows for references, or settles fields, other saves kept changing"
   end
 
-  defp translate_new(raw, server_struct, clock_allowance_ms, unchanged, translations_left) do
+  defp translate_new(raw, server_struct, clock_allowance_ms, attempt) do
     case History.steps_since(raw["data_model_digest"]) do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
-        case Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)) do
+        case Translation.translate(
+               raw,
+               steps,
+               actor_id,
+               attempt.unchanged,
+               earlier_steps(raw),
+               points(raw),
+               if(attempt.settles?, do: %{})
+             ) do
           {:ok, translated, info} ->
-            translation = new_translation(raw, info, translated)
-
-            apply_translated(translation, server_struct, clock_allowance_ms, translations_left)
+            raw
+            |> new_translation(put_settling(info, attempt.settles?), translated)
+            |> apply_translated(server_struct, clock_allowance_ms, attempt)
 
           {:rejected, position, reason} ->
             refuse_untranslated(raw, server_struct, rejection(position, reason))
@@ -2081,6 +2218,14 @@ defmodule Hologram.WriteBatch do
 
   defp earlier_steps(%{"data_model_digest" => data_model_digest}),
     do: fn -> History.steps_before(data_model_digest) end
+
+  defp points(%{"data_model_digest" => data_model_digest}),
+    do: fn -> History.points_since(data_model_digest) end
+
+  # A record with nothing on what was settled has a resend settle nothing either.
+  defp put_settling(info, true), do: info
+
+  defp put_settling(info, false), do: %{info | settled: nil}
 
   # A write of something deleted since is refused before its writes are parsed, and they're kept as
   # they arrived like any refusal's. A batch whose own fields are wrong was wrong as it arrived, and is
