@@ -82,6 +82,29 @@ defmodule Hologram.Test.StdlibCaseTest do
                [":a is listed as failing, but it didn't fail"]
     end
 
+    test "finds a case listed as failing that timed out, also when it failed in another of its groups" do
+      results = [
+        result(:a, {:failed, "my message"}),
+        result(:a, {:failed, {:timeout, 1_000}}, [:outer]),
+        result(:b, {:failed, {:timeout, 1_000}}, [:outer])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a, :b]}], not_run: []) == [
+               ":a in :outer is listed as failing, but it timed out, so list it as not run: " <>
+                 "no answer within 1000 ms",
+               ":b is listed as failing, but it timed out, so list it as not run: " <>
+                 "no answer within 1000 ms"
+             ]
+    end
+
+    test "finds a case that timed out and isn't listed" do
+      results = [result(:a, {:failed, {:timeout, 1_000}})]
+
+      assert problems(@cases, results, failing: [], not_run: []) == [
+               ":a failed: no answer within 1000 ms"
+             ]
+    end
+
     test "accepts a case listed as failing that has no result" do
       assert problems(@cases, [result(:b, :passed)], failing: [{"", [:a]}], not_run: []) == []
     end

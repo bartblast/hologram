@@ -39,6 +39,9 @@ defmodule Hologram.Test.StdlibRunner do
   # The name of the test's exit callback that kills the current browser. A test has one per name.
   @kill_callback {__MODULE__, :kill_browser}
 
+  # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
+  @type failure :: String.t() | {:timeout, integer}
+
   # The groups are the names of the ones the case sits in, outermost first. A callback of the suite or
   # of a group has a result only when it failed, or was never called because of a new browser, with
   # the callback's name, and the group itself comes last in its groups.
@@ -47,7 +50,7 @@ defmodule Hologram.Test.StdlibRunner do
           name: atom,
           groups: [atom],
           callback?: boolean,
-          status: :passed | :not_called | {:failed, String.t()} | {:skipped, term},
+          status: :passed | :not_called | {:failed, failure} | {:skipped, term},
           time_ms: non_neg_integer
         }
 
@@ -133,6 +136,13 @@ defmodule Hologram.Test.StdlibRunner do
       Supervisor.stop(server)
     end
   end
+
+  @doc """
+  Returns the text of the reason of a `:failed` status.
+  """
+  @spec failure_text(failure) :: String.t()
+  def failure_text({:timeout, timeout_ms}), do: "no answer within #{timeout_ms} ms"
+  def failure_text(message), do: message
 
   @doc """
   Returns the names of the groups the case sits in, outermost first, as in its result.
@@ -383,7 +393,8 @@ defmodule Hologram.Test.StdlibRunner do
   # uploads the ChromeDriver logs when there's a hangs.txt.
   defp report_recovery(module, name, groups, error, %{log_dir: log_dir}) do
     message =
-      "#{inspect(module)} #{label(name, groups)} answered only in a second browser: #{error}"
+      "#{inspect(module)} #{label(name, groups)} answered only in a second browser: " <>
+        failure_text(error)
 
     prefix =
       if System.get_env("GITHUB_ACTIONS") == "true",
@@ -441,10 +452,10 @@ defmodule Hologram.Test.StdlibRunner do
         {:ok, json}
 
       {:ok, {:ok, %{"value" => %{"message" => "script timeout" <> _details}}}} ->
-        {:error, "no answer within #{case_timeout} ms"}
+        {:error, {:timeout, case_timeout}}
 
       nil ->
-        {:error, "no answer within #{case_timeout} ms"}
+        {:error, {:timeout, case_timeout}}
 
       {:ok, {:ok, %{"value" => %{"message" => message}}}} ->
         {:error, message}

@@ -43,7 +43,7 @@ defmodule Hologram.Test.StdlibCase do
     * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms
       (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
-      shrinks once they pass (default: none)
+      shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
       group whose init callback can't run on the client (default: none)
   """
@@ -89,11 +89,11 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Returns a message for each case that failed without being listed, name listed as failing that
-  has a result but didn't fail in any of its groups, listed name no case has, and name listed more
-  than once, and one for a suite without cases. A failed callback of the suite or of a group always
-  gets a message, since the lists hold only cases. Takes the suite's cases, the results of the run,
-  and the lists as in `assert_suite_passes/3`.
+  Returns a message for each case that failed without being listed, case listed as failing that timed
+  out, name listed as failing that has a result but didn't fail in any of its groups, listed name no
+  case has, and name listed more than once, and one for a suite without cases. A failed callback of
+  the suite or of a group always gets a message, since the lists hold only cases. Takes the suite's
+  cases, the results of the run, and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
           failing: case_list,
@@ -107,18 +107,26 @@ defmodule Hologram.Test.StdlibCase do
     case_names = Enum.map(cases, & &1.name)
 
     failed =
-      for %{status: {:failed, message}} = result <- results,
+      for %{status: {:failed, failure}} = result <- results,
           result.callback? or result.name not in failing,
-          do: "#{label(result, cases)} failed: #{message}"
+          do: "#{label(result, cases)} failed: #{StdlibRunner.failure_text(failure)}"
 
     case_results = Enum.reject(results, & &1.callback?)
+
+    # A timeout says nothing about the reason the case is listed for, and takes long.
+    timed_out =
+      for %{status: {:failed, {:timeout, _timeout_ms} = failure}} = result <- case_results,
+          result.name in failing,
+          do:
+            "#{label(result, cases)} is listed as failing, but it timed out, so list it as not run: " <>
+              StdlibRunner.failure_text(failure)
 
     result_names =
       case_results
       |> Enum.map(& &1.name)
       |> Enum.uniq()
 
-    failed_names = for %{name: name, status: {:failed, _message}} <- case_results, do: name
+    failed_names = for %{name: name, status: {:failed, _failure}} <- case_results, do: name
 
     not_failed =
       for name <- result_names,
@@ -133,7 +141,7 @@ defmodule Hologram.Test.StdlibCase do
 
     no_cases = if cases == [], do: ["the suite has no cases"], else: []
 
-    no_cases ++ failed ++ not_failed ++ unknown ++ repeated
+    no_cases ++ failed ++ timed_out ++ not_failed ++ unknown ++ repeated
   end
 
   @doc """
@@ -147,7 +155,7 @@ defmodule Hologram.Test.StdlibCase do
     {callback_results, case_results} = Enum.split_with(results, & &1.callback?)
 
     passed = Enum.count(case_results, &(&1.status == :passed))
-    failed = Enum.count(case_results, &match?({:failed, _message}, &1.status))
+    failed = Enum.count(case_results, &match?({:failed, _failure}, &1.status))
 
     skipped =
       for %{status: {:skipped, reason}} = result <- case_results,

@@ -44,8 +44,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
                returns_skip: {:skipped, ~c"returned"},
                saves_skip: {:skipped, ~c"saved"},
                throws_skip: {:skipped, ~c"thrown"},
-               loops: {:failed, "no answer within 1000 ms"},
-               never_settles: {:failed, "no answer within 1000 ms"},
+               loops: {:failed, {:timeout, 1_000}},
+               never_settles: {:failed, {:timeout, 1_000}},
                passes_after_hangs: :passed,
                passes: :passed
              ] = statuses
@@ -149,7 +149,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       ]
 
       assert results == [
-               {:loops, [:hangs, :hangs_inner], false, {:failed, "no answer within 1000 ms"}},
+               {:loops, [:hangs, :hangs_inner], false, {:failed, {:timeout, 1_000}}},
                {:after_loop, [:hangs, :hangs_inner], false, :passed},
                {:top, [], false, :passed},
                {:in_outer, [:outer], false, :passed},
@@ -206,7 +206,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
          %{tmp_dir: tmp_dir} do
       page = %{open: @hang_js, close: "{end: #{@ok_result_js}}"}
 
-      assert {[{:init_per_suite, [], true, {:failed, "no answer within 1000 ms"}}], _output} =
+      assert {[{:init_per_suite, [], true, {:failed, {:timeout, 1_000}}}], _output} =
                run_pages(tmp_dir, page, page)
     end
 
@@ -240,7 +240,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       page = %{open: "group === 'inner' ? #{@hang_js} : {}"}
 
       assert {[
-                {:init_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:init_per_group, [:outer, :inner], true, {:failed, {:timeout, 1_000}}},
                 {:in_outer, [:outer], false, :passed},
                 {:top, [], false, :passed}
               ], _output} = run_pages(tmp_dir, page, page)
@@ -256,7 +256,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       second_page = %{open: "group === 'outer' ? {init: #{@skip_js}} : {}"}
 
       assert {[
-                {:init_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:init_per_group, [:outer, :inner], true, {:failed, {:timeout, 1_000}}},
                 {:in_inner, [:outer, :inner], false, {:skipped, :my_reason}},
                 {:in_outer, [:outer], false, {:skipped, :my_reason}},
                 {:top, [], false, :passed}
@@ -268,7 +268,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       first_page = %{case: "name === 'in_inner' ? #{@hang_js} : #{@ok_js}"}
 
       assert {[
-                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_inner, [:outer, :inner], false, {:failed, {:timeout, 1_000}}},
                 {:in_outer, [:outer], false, {:skipped, :my_reason}},
                 {:top, [], false, :passed}
               ], _output} =
@@ -282,7 +282,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert {[
                 {:init_per_group, [:outer], true, {:failed, "returned :ok"}},
-                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_inner, [:outer, :inner], false, {:failed, {:timeout, 1_000}}},
                 {:top, [], false, :passed}
               ], _output} =
                run_pages(tmp_dir, first_page, %{
@@ -294,7 +294,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       # The second page's end callback would pass.
       assert {[
                 {:in_inner, [:outer, :inner], false, :passed},
-                {:end_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:end_per_group, [:outer, :inner], true, {:failed, {:timeout, 1_000}}},
                 {:in_outer, [:outer], false, :passed},
                 {:top, [], false, :passed}
               ], _output} = run_pages(tmp_dir, %{close: @hang_js}, %{})
@@ -309,7 +309,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert {[
                 {:in_inner, [:outer, :inner], false, :passed},
                 {:in_outer, [:outer], false, :passed},
-                {:top, [], false, {:failed, "no answer within 1000 ms"}},
+                {:top, [], false, {:failed, {:timeout, 1_000}}},
                 {:end_per_suite, [], true, :not_called}
               ], _output} = run_pages(tmp_dir, page, page, callbacks)
     end
@@ -320,7 +320,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       # The next case opens the outer group and the suite again, and they're closed after it.
       assert {[
-                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_inner, [:outer, :inner], false, {:failed, {:timeout, 1_000}}},
                 {:in_outer, [:outer], false, :passed},
                 {:top, [], false, :passed},
                 {:end_per_group, [:outer, :inner], true, :not_called}
@@ -332,9 +332,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
       page = %{case: @hang_js}
 
       assert {[
-                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
-                {:in_outer, [:outer], false, {:failed, "no answer within 1000 ms"}},
-                {:top, [], false, {:failed, "no answer within 1000 ms"}},
+                {:in_inner, [:outer, :inner], false, {:failed, {:timeout, 1_000}}},
+                {:in_outer, [:outer], false, {:failed, {:timeout, 1_000}}},
+                {:top, [], false, {:failed, {:timeout, 1_000}}},
                 {:end_per_suite, [], true, :not_called}
               ], _output} = run_pages(tmp_dir, page, page, end_per_suite: 1)
     end
@@ -344,11 +344,11 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert {[
                 {:in_inner, [:outer, :inner], false, :passed},
-                {:end_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:end_per_group, [:outer, :inner], true, {:failed, {:timeout, 1_000}}},
                 {:in_outer, [:outer], false, :passed},
-                {:end_per_group, [:outer], true, {:failed, "no answer within 1000 ms"}},
+                {:end_per_group, [:outer], true, {:failed, {:timeout, 1_000}}},
                 {:top, [], false, :passed},
-                {:end_per_suite, [], true, {:failed, "no answer within 1000 ms"}}
+                {:end_per_suite, [], true, {:failed, {:timeout, 1_000}}}
               ], _output} =
                run_pages(tmp_dir, page, page, end_per_group: 2, end_per_suite: 1)
     end

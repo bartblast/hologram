@@ -11909,6 +11909,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_tuple, [[1, 2 | 3]]}
     end
 
+    test "accepts a list as long as the max tuple size" do
+      list = :lists.duplicate(16_777_215, :a)
+
+      assert tuple_size(:erlang.list_to_tuple(list)) == 16_777_215
+    end
+
     test "raises ArgumentError if the list is longer than the max tuple size" do
       list = :lists.duplicate(16_777_216, :a)
 

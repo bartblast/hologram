@@ -21568,6 +21568,18 @@ describe("Erlang", () => {
       );
     });
 
+    it("accepts a list as long as the max tuple size", () => {
+      // Only the cached length is at the limit, since building a list this long takes seconds.
+      const list = Type.list([Type.atom("a")]);
+      // eslint-disable-next-line hologram/no-term-field-access -- fakes the cached length
+      list.itemCount = 16_777_215;
+
+      const result = list_to_tuple(list);
+
+      assert.equal(Type.tupleSize(result), 16_777_215);
+      assert.equal(Type.tupleGet(result, 0), Type.atom("a"));
+    });
+
     it("raises ArgumentError if the list is longer than the max tuple size", () => {
       // Only the cached length is past the limit, since building and printing a list this long
       // takes seconds.
