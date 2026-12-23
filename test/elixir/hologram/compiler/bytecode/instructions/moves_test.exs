@@ -281,6 +281,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                  "default: "
     end
 
+    test "select_val on nonode@nohost in an Elixir module matches only that name" do
+      list = [{:atom, :nonode@nohost}, {:f, 3}, {:atom, :a}, {:f, 4}]
+      body = [{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]
+
+      js =
+        MyModule
+        |> beam_file([function(body, 1)])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/case "nonode@nohost": label = 3; continue body;\n/
+      refute js =~ "hologram_client"
+    end
+
     test "select_val on nonode@nohost and the client's node name keeps their cases apart" do
       list = [{:atom, :nonode@nohost}, {:f, 3}, {:atom, :hologram_client}, {:f, 4}]
 

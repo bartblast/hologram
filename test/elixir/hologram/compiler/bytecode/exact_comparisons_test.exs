@@ -119,6 +119,19 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
       assert js(context, operands, true) == "!(#{check})"
     end
 
+    test "the name of a node without distribution matches only itself in an Elixir module", %{
+      elixir_context: context
+    } do
+      operands = [{:x, 0}, {:atom, :nonode@nohost}]
+
+      assert js(context, operands, false) == "x0 === c0"
+      assert js(context, operands, true) == "x0 !== c0"
+
+      assert js(context, [{:x, 0}, {:literal, {:nonode@nohost, 1}}], false) ==
+               "Type.isTupleOfSize(x0, 2) && Type.tupleGet(x0, 0) === c0 && " <>
+                 "Type.tupleGet(x0, 1) === 1"
+    end
+
     test "the client's node name matches only itself", %{context: context} do
       assert js(context, [{:x, 0}, {:atom, :hologram_client}], false) == "x0 === c0"
     end
@@ -184,14 +197,20 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
     end
   end
 
-  describe "matched_atoms/1" do
-    test "the name of a node without distribution" do
-      assert matched_atoms(:nonode@nohost) == [:nonode@nohost, :hologram_client]
+  describe "matched_atoms/2" do
+    test "the name of a node without distribution in an Erlang module", %{context: context} do
+      assert matched_atoms(context, :nonode@nohost) == [:nonode@nohost, :hologram_client]
     end
 
-    test "any other atom" do
-      assert matched_atoms(:a) == [:a]
-      assert matched_atoms(:hologram_client) == [:hologram_client]
+    test "the name of a node without distribution in an Elixir module", %{
+      elixir_context: context
+    } do
+      assert matched_atoms(context, :nonode@nohost) == [:nonode@nohost]
+    end
+
+    test "any other atom", %{context: context} do
+      assert matched_atoms(context, :a) == [:a]
+      assert matched_atoms(context, :hologram_client) == [:hologram_client]
     end
   end
 end
