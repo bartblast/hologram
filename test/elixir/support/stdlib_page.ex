@@ -86,7 +86,9 @@ defmodule Hologram.Test.StdlibPage do
 
   # Returns the script with the functions the cases reach, the regex scripts they need, by name, and
   # the script that starts the runtime and holds the suite's own Elixir modules. Those are compiled
-  # from bytecode, while the Elixir modules of a page script are rendered from IR.
+  # from bytecode here, as their BEAM files aren't on the code path. The first script is built like an
+  # app's page, so the standard library in it is compiled from bytecode and other Elixir modules, like
+  # ExUnit's, are rendered from IR.
   defp build_scripts(suite, sup) do
     suite_modules = Enum.filter(suite.modules, &Reflection.alias?/1)
     module_info_plt = build_module_info_plt(suite, suite_modules, sup)
@@ -95,7 +97,7 @@ defmodule Hologram.Test.StdlibPage do
 
     call_graph =
       CallGraph.start(
-        beam_elixir_modules: MapSet.new(suite_modules),
+        beam_elixir_modules: MapSet.new(suite_modules ++ Hologram.bytecode_elixir_modules()),
         erlang_info_plt: erlang_info_plt,
         erlang_js_dir: Path.join(@js_dir, "erlang"),
         module_info_plt: module_info_plt,

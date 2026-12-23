@@ -218,7 +218,7 @@ jobs:
 
       # Steps: Execute the Unicode differences tests again, on a Node.js for each other Unicode
       # version supported browsers have. They check lib/hologram/compiler/unicode_differences.txt
-      # with the Unicode data of the Node.js they run on:
+      # and assets/js/elixir/string/unicode.mjs with the Unicode data of the Node.js they run on:
       # - 20.1.0 has Unicode 15.0
       # - 22.3.0 has Unicode 15.1
       # - 24.13.0, the matrix one, has Unicode 16.0, and the lib Elixir tests above cover it

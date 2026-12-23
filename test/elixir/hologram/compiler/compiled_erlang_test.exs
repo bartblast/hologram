@@ -541,7 +541,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], [], compiler_digests, otp_version, false}
+        {path, beam_digest, [], [], [], compiler_digests, otp_version, false, false}
         |> :erlang.term_to_binary(minor_version: 2)
         |> :erlang.md5()
 
@@ -621,12 +621,24 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], ported, compiler_digests, otp_version, false}
+        {path, beam_digest, [], [], ported, compiler_digests, otp_version, false, true}
         |> :erlang.term_to_binary(minor_version: 2)
         |> :erlang.md5()
 
       assert ported != []
       assert digest(String, @erlang_js_dir) == expected
+    end
+
+    test "changes with the client stacktraces setting, unlike an Erlang module's" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      Application.put_env(:hologram, :client_stacktraces, true)
+      elixir_digest = digest(Protocol1, @erlang_js_dir)
+      erlang_digest = digest(:lists, @erlang_js_dir)
+
+      Application.put_env(:hologram, :client_stacktraces, false)
+      assert digest(Protocol1, @erlang_js_dir) != elixir_digest
+      assert digest(:lists, @erlang_js_dir) == erlang_digest
     end
 
     test "reads the given consolidated BEAM file" do

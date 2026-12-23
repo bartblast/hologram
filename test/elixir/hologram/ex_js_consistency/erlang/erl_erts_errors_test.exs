@@ -598,6 +598,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iolist term"}
     end
 
+    test "erlang list_to_bitstring: not a bitstring list" do
+      stacktrace = [{:erlang, :list_to_bitstring, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a bitstring list"}
+    end
+
     test "erlang list_to_existing_atom: flat char list" do
       stacktrace = [{:erlang, :list_to_existing_atom, [[104, 105]], @error_info}]
 

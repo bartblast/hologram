@@ -723,6 +723,9 @@ const Erlang_Erl_Erts_Errors = {
       case "list_to_binary":
         return ["not_iolist"];
 
+      case "list_to_bitstring":
+        return ["not a bitstring list"];
+
       case "list_to_existing_atom": {
         if (args?.length !== 1) {
           return [];

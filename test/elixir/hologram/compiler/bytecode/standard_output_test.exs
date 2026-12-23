@@ -1,6 +1,6 @@
 defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
-  # Not async: a format error sent to :standard_error while another test captures it crashes
-  # ExUnit's capture server, and every later capture of it fails.
+  # Not async, because the calls write to :standard_error on the BEAM: a format error sent to it while
+  # another test captures it crashes ExUnit's capture server, and every later capture of it fails.
   use Hologram.Test.BasicCase, async: false
 
   import ExUnit.CaptureIO

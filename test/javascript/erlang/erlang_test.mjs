@@ -20052,6 +20052,159 @@ describe("Erlang", () => {
     });
   });
 
+  describe("list_to_bitstring/1", () => {
+    const list_to_bitstring = Erlang["list_to_bitstring/1"];
+
+    it("empty list", () => {
+      assert.deepStrictEqual(
+        list_to_bitstring(Type.list()),
+        Type.bitstring(""),
+      );
+    });
+
+    it("nested list of integers and binaries", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.integer(1),
+          Type.list([Bitstring.fromBytes([2, 3]), Type.integer(4)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
+    });
+
+    it("bitstrings with leftover bits", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.bitstring([1, 0, 1]),
+          Type.integer(255),
+          Type.bitstring([0, 1]),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]),
+      );
+    });
+
+    it("bitstrings with leftover bits, text already read", () => {
+      const bitstring1 = Type.bitstring([0, 1, 0, 0]);
+      const bitstring2 = Type.bitstring([0, 1, 0, 0]);
+
+      assert.equal(Bitstring.toText(bitstring1), "@");
+      assert.equal(Bitstring.toText(bitstring2), "@");
+
+      const result = list_to_bitstring(Type.list([bitstring1, bitstring2]));
+
+      assertBoxedStrictEqual(result, Type.bitstring("D"));
+    });
+
+    it("improper list with a bitstring tail", () => {
+      const result = list_to_bitstring(
+        Type.improperList([Type.integer(255), Type.bitstring([1, 0])]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 1, 1, 1, 1, 1, 1, 1, 1, 0]),
+      );
+    });
+
+    it("nested improper list with a bitstring tail inside a proper list", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.improperList([Type.bitstring([1]), Type.bitstring([0, 1])]),
+          Type.integer(255),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+      );
+    });
+
+    it("deeply nested list", () => {
+      const result = list_to_bitstring(
+        deepIolistFixture({leaf: Type.list([Type.integer(3)])}),
+      );
+
+      const expected = Bitstring.fromBytes([
+        ...Array(DEEP_NESTING).fill(1),
+        3,
+        ...Array(DEEP_NESTING).fill(2),
+      ]);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+    });
+
+    it("raises ArgumentError if the argument is not a list", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a binary", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.bitstring("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if list contains an atom", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.list([Type.atom("abc")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if list contains an integer greater than 255", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.list([Type.integer(256)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if list contains a negative integer", () => {
+      assertBoxedError(
+        () => list_to_bitstring(Type.list([Type.integer(-1)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("raises ArgumentError if improper list has a non-bitstring tail", () => {
+      assertBoxedError(
+        () =>
+          list_to_bitstring(
+            Type.improperList([Type.integer(1), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        list_to_bitstring(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("list_to_bitstring", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   // The client version works exactly the same as list_to_atom/1.
   describe("list_to_existing_atom/1", () => {

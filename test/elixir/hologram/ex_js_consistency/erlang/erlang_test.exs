@@ -11260,6 +11260,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "list_to_bitstring/1" do
+    test "empty list" do
+      assert :erlang.list_to_bitstring([]) == <<>>
+    end
+
+    test "nested list of integers and binaries" do
+      assert :erlang.list_to_bitstring([1, [<<2, 3>>, 4]]) == <<1, 2, 3, 4>>
+    end
+
+    test "bitstrings with leftover bits" do
+      assert :erlang.list_to_bitstring([<<0b101::3>>, 255, <<0b01::2>>]) ==
+               <<0b1011111111101::13>>
+    end
+
+    test "bitstrings with leftover bits, text already read" do
+      assert :erlang.list_to_bitstring([<<0b0100::4>>, <<0b0100::4>>]) == "D"
+    end
+
+    test "improper list with a bitstring tail" do
+      assert :erlang.list_to_bitstring([255 | <<0b10::2>>]) == <<0b1111111110::10>>
+    end
+
+    test "nested improper list with a bitstring tail inside a proper list" do
+      assert :erlang.list_to_bitstring([[<<1::1>> | <<0b01::2>>], 255]) == <<0b10111111111::11>>
+    end
+
+    test "deeply nested list" do
+      expected = :binary.copy(<<1>>, @deep_nesting) <> <<3>> <> :binary.copy(<<2>>, @deep_nesting)
+
+      iolist = deep_iolist([3])
+
+      assert :erlang.list_to_bitstring(iolist) == expected
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, ["abc"]}
+    end
+
+    test "raises ArgumentError if list contains an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[:abc]]}
+    end
+
+    test "raises ArgumentError if list contains an integer greater than 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[256]]}
+    end
+
+    test "raises ArgumentError if list contains a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[-1]]}
+    end
+
+    test "raises ArgumentError if improper list has a non-bitstring tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[1 | 2]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.list_to_bitstring(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :list_to_bitstring, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   # The client version works exactly the same as list_to_atom/1.
   describe "list_to_existing_atom/1" do

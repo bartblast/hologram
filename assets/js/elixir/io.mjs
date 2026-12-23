@@ -5,6 +5,7 @@ import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
+// Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page.
 const Elixir_IO = {
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
   "inspect/1": (term) => {
