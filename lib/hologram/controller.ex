@@ -1596,8 +1596,12 @@ defmodule Hologram.Controller do
   # redirect or the denial never happened.
   defp ensure_no_status!(%Server{status: nil}, _module), do: :ok
 
-  defp ensure_no_status!(%Server{status: status}, module) do
-    raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands."
+  defp ensure_no_status!(%Server{status: status} = server, module) do
+    if redirect_target(server) do
+      raise "#{Reflection.module_name(module)} redirected in command/3, but a command can't redirect. To open another page, put an action that calls put_page. To open a URL, put an action that sends the browser there. For a check that covers all of the module's commands, redirect in middleware."
+    else
+      raise "#{Reflection.module_name(module)} set the response status to #{status} in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands."
+    end
   end
 
   # The error page shown for the given response, nil when it is sent as it stands: it isn't an error,

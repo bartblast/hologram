@@ -4210,7 +4210,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a redirect" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   "Hologram.Test.Fixtures.Controller.Module58 redirected in command/3, but a command can't redirect. To open another page, put an action that calls put_page. To open a URL, put an action that sends the browser there. For a check that covers all of the module's commands, redirect in middleware.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,
