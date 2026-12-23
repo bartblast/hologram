@@ -6045,14 +6045,18 @@ const Erlang = {
 
   // Start is_process_alive/1
   "is_process_alive/1": (pid) => {
-    const scheduler = Interpreter.scheduler();
-
     // A PID of the client's node from another creation is fine, its process has ended.
     if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
       Interpreter.raiseBifError("badarg", "erlang", "is_process_alive", [pid]);
     }
 
-    return Type.boolean(scheduler.lookup(pid) !== null);
+    // Without a scheduler the root process is the only one that lives.
+    const isAlive =
+      ERTS.scheduler === null
+        ? Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)
+        : ERTS.scheduler.lookup(pid) !== null;
+
+    return Type.boolean(isAlive);
   },
   // End is_process_alive/1
   // Deps: []

@@ -1,0 +1,13 @@
+defmodule Hologram.Stdlib.OTP.SofsSuiteTest do
+  use Hologram.Test.StdlibCase, async: false
+
+  test "sofs_SUITE", %{tmp_dir: tmp_dir} do
+    assert_suite_passes({:otp, "sofs_SUITE"}, tmp_dir,
+      failing: [
+        {"calls ets:select/2, which the client doesn't have yet (#2690)", [:digraph]},
+        {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
+           "and past that needs its BEAM file, which the browser doesn't have", [:doctests]}
+      ]
+    )
+  end
+end

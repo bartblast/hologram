@@ -19046,17 +19046,32 @@ describe("Erlang", () => {
     });
 
     // Client-only, with no Elixir consistency twin - the server always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      const pid = Scheduler.current().pid;
+    it("only the root process is alive when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      for (const arg of [pid, Type.atom("abc")]) {
-        assert.throw(
-          () => is_process_alive(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
+      const {node, segments} = ERTS.INIT_PID;
+      const copy = Type.pid(node, segments.slice());
+
+      assertBoxedTrue(is_process_alive(ERTS.INIT_PID));
+      assertBoxedTrue(is_process_alive(copy));
+      assertBoxedFalse(is_process_alive(Scheduler.pidFor(1)));
+    });
+
+    // Client-only, with no Elixir consistency twin - the server always has a scheduler.
+    it("raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assertBoxedError(
+        () => is_process_alive(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+
+      assertBoxedError(
+        () => is_process_alive(Type.pid("a@host", [5, 0, 7])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local pid"),
+      );
     });
   });
 
