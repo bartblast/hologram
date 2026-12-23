@@ -45,6 +45,7 @@ describe("Sse", () => {
   let fetchStub;
   let mockEventSource;
   let originalInstanceId;
+  let originalSwitchNumber;
   let originalWindow;
 
   const binding = (channel, cid) => Type.tuple([channel, Type.bitstring(cid)]);
@@ -142,6 +143,9 @@ describe("Sse", () => {
 
     originalInstanceId = App.instanceId;
     App.instanceId = "test-instance-id";
+
+    originalSwitchNumber = Client.switchNumber;
+    Client.switchNumber = 1_000;
   });
 
   afterEach(() => {
@@ -152,6 +156,7 @@ describe("Sse", () => {
     Hologram.dataLayer = null;
 
     App.instanceId = originalInstanceId;
+    Client.switchNumber = originalSwitchNumber;
 
     ComponentRegistry.clear();
     Replica.reset();
@@ -1745,14 +1750,28 @@ describe("Sse", () => {
       });
     });
 
-    it("opens the EventSource with both instance_id and handshake_id", async () => {
+    it("opens the EventSource with instance_id, handshake_id and switch_number", async () => {
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
 
       await Sse.connect();
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000",
+      );
+    });
+
+    // The stream's subscriptions start from the receipts the handshake presents.
+    it("opens the EventSource with the switch number read before the handshake was sent", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      const connecting = Sse.connect();
+      Client.switchNumber = 2_000;
+      await connecting;
+
+      sinon.assert.calledOnceWithExactly(
+        globalThis.EventSource,
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000",
       );
     });
 
@@ -1778,7 +1797,7 @@ describe("Sse", () => {
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000",
       );
 
       assert.notProperty(mockEventSource.listeners, "sync_deltas");
@@ -1801,7 +1820,7 @@ describe("Sse", () => {
 
       sinon.assert.calledOnceWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef",
       );
     });
 
@@ -1901,7 +1920,7 @@ describe("Sse", () => {
 
       sinon.assert.calledWithExactly(
         globalThis.EventSource,
-        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
+        "/hologram/sse?instance_id=test-instance-id&handshake_id=abc-handshake-id&switch_number=1000&data_model_digest=a3f9c2&page=MyApp.BoardPage&protocol_version=1&policy_digest=0123456789abcdef&cursor=Nzc4LjA",
       );
     });
 
@@ -3021,7 +3040,7 @@ describe("Sse", () => {
 
         sinon.assert.calledOnceWithExactly(
           globalThis.EventSource,
-          "/hologram/sse?instance_id=test-instance-id&handshake_id=fresh-handshake-id",
+          "/hologram/sse?instance_id=test-instance-id&handshake_id=fresh-handshake-id&switch_number=1000",
         );
       });
     });

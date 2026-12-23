@@ -24,6 +24,12 @@ export default class Client {
   // which a login's response can take to arrive after the stream has announced it.
   static IDENTITY_ASK_DELAYS_MS = [0, 100, 250, 500, 1000, 2000];
 
+  // The number of the last request that switched the tab's subscriptions (see #nextSwitchNumber).
+  // Starts at the current time, not at 0: a reloaded document can take its instance id from a
+  // snapshot while the previous document's stream is still registered on the server, which would
+  // refuse its switches as older ones.
+  static switchNumber = Date.now();
+
   // The run that binds the mounted page's subscriptions on the server, if any (see
   // bindSubscriptions): {controller, isAborted, settled}, the abort controller of its request in
   // flight, whether it was called off and the promise of the whole run, which never rejects.
@@ -182,7 +188,8 @@ export default class Client {
   // build without a data model sends neither, having no rows to file.
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
-  static buildPageRequestPayload(isPrefetch = false) {
+  // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
+  static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -205,6 +212,14 @@ export default class Client {
       // A string key, since a server of an earlier release, which a rolling deploy can still be
       // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
+    }
+
+    if (switchNumber !== null) {
+      // A string key for the same reason.
+      entries.push([
+        Type.bitstring("switch_number"),
+        Type.integer(switchNumber),
+      ]);
     }
 
     return Type.map(entries);
@@ -332,11 +347,15 @@ export default class Client {
       // together with the payload, so that the two hold the same entries.
       claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
 
+      // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
+      // switches nothing.
+      const switchNumber = isPrefetch ? null : $.#nextSwitchNumber();
+
       const response = await fetch(url, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: Serializer.serialize(
-          $.buildPageRequestPayload(isPrefetch),
+          $.buildPageRequestPayload(isPrefetch, switchNumber),
           "server",
         ),
         redirect: "manual",
@@ -865,6 +884,15 @@ export default class Client {
     await $.#recovery;
   }
 
+  // Numbers a request that switches the tab's subscriptions. The server can handle such requests out
+  // of order, and refuses a switch with a lower number than the last one it applied. Always higher
+  // than the number before, also when the clock stands still or goes back.
+  static #nextSwitchNumber() {
+    $.switchNumber = Math.max($.switchNumber + 1, Date.now());
+
+    return $.switchNumber;
+  }
+
   // Posts the receipts the tab holds now for the server to bind, and answers whether it took them.
   static async #postBinding(binding) {
     const controller = new AbortController();
@@ -883,6 +911,8 @@ export default class Client {
       const payload = Type.map([
         [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
         [Type.atom("receipts"), Type.list(receipts)],
+        // A string key, as in buildPageRequestPayload.
+        [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
       ]);
 
       const response = await fetch("/hologram/subscriptions", {
