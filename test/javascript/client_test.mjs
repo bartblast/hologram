@@ -1616,12 +1616,13 @@ describe("Client", () => {
       assert.equal(options.method, "POST");
 
       assert.deepStrictEqual(options.headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
       });
 
+      assert.instanceOf(options.body, Uint8Array);
+
       assert.deepStrictEqual(
-        options.body,
+        new TextDecoder().decode(options.body),
         Serializer.serialize(
           Type.map([
             [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
@@ -1752,6 +1753,33 @@ describe("Client", () => {
       sinon.assert.notCalled(schedulePushedActionStub);
     });
 
+    it("command fails with the server's text when it goes over one of the server's limits", async () => {
+      const text = "the command takes more than the limit of 8000000 bytes";
+
+      sinon.stub(globalThis, "fetch").resolves(
+        new Response(text, {
+          headers: {"hologram-command-too-large": "true"},
+          status: 413,
+        }),
+      );
+
+      const error = await Client.sendCommand(command).catch((error) => error);
+
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.equal(error.message, `command failed: ${text}`);
+    });
+
+    it("command fails with the status when a 413 is not the server's own", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(new Response("<html></html>", {status: 413}));
+
+      const error = await Client.sendCommand(command).catch((error) => error);
+
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.equal(error.message, "command failed: 413");
+    });
+
     it("takes in the identity tag the reply carries", async () => {
       sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
@@ -1835,7 +1863,6 @@ describe("Client", () => {
         await Client.sendCommand(command);
 
         assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
-          "Content-Type": "application/json",
           "X-Csrf-Token": "test-csrf-token-123",
           "X-Hologram-User-Seal": "seal-1",
         });
@@ -2043,10 +2070,10 @@ describe("Client", () => {
 
         const [first, second] = fetchStub.args.map(([, opts]) => opts);
 
-        assert.equal(second.body, first.body);
+        assert.instanceOf(second.body, Uint8Array);
+        assert.deepStrictEqual(second.body, first.body);
 
         assert.deepStrictEqual(second.headers, {
-          "Content-Type": "application/json",
           "X-Csrf-Token": "token-2",
           "X-Hologram-User-Seal": "seal-1",
         });

@@ -364,10 +364,15 @@ export default class Client {
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
 
     // Serialized once: a command sent again goes as it went the first time, to the module it was
-    // sent to even when the user has navigated since.
-    const body = Serializer.serialize(
-      $.buildCommandPayload(command, sentIdentity),
-      "server",
+    // sent to even when the user has navigated since. Sent as bytes, since a browser adds a content
+    // type to a string and none to bytes. The host's Plug.Parsers leaves a body without one unread,
+    // whatever it is configured with, so the server's command endpoint reads it, with a limit of its
+    // own.
+    const body = new TextEncoder().encode(
+      Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     );
 
     const refusal = await $.#postCommand(
@@ -514,7 +519,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -551,7 +555,12 @@ export default class Client {
           return refusal;
         }
 
-        $.#failCommand(response.status);
+        // Set only when the server itself refused the command over one of its limits, which the body
+        // names. The body of a proxy's 413 can be anything, an HTML page say.
+        const isTooLarge =
+          response.headers.get("hologram-command-too-large") === "true";
+
+        $.#failCommand(isTooLarge ? await response.text() : response.status);
       }
 
       // The chunks are the ones the struct types in the next action and in the self echoes need
