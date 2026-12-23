@@ -3838,13 +3838,14 @@ defmodule MyApp.Middleware.RequireAdmin do
 end
 ```
 
-Middleware also runs before each command. If it sets a status, the command never runs, and the status decides what the visitor sees:
+Middleware runs before a command, so it can stop the command from running. Say a visitor clicks Save after their session has expired. The middleware sees they aren't logged in and calls `put_redirect(server, LoginPage)`. The browser opens the login page, and the Save command never runs.
 
-- **A redirect**: the browser goes to the page or URL the middleware chose, for example a login page when the session has expired. If the visitor has already gone to another page, nothing happens.
+The command itself can't redirect. Calling `put_redirect` or `put_status` in `command/3` raises an error. To open another page from a command, return an action that calls `put_page`.
+
+Middleware can also stop a command without a redirect:
+
 - **A 2xx status** leaves the page as it is and reports no error. Hologram doesn't send the body you set.
 - **An error status** leaves the page as it is too, and the browser reports an uncaught error like `command failed: 403`. To show the visitor why, check in the command itself and put an action.
-
-Calling `put_redirect` or `put_status` inside `command/3` raises an error. To open another page from a command, return an action that calls `put_page`.
 
 A page's `init/3` can end the request the same way, as described in the Pages documentation. A component's or layout's `init/3` and a command can't. A status set there raises. Broadcasts queued before the response are sent. See the Realtime documentation.
 
