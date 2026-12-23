@@ -22,6 +22,8 @@ defmodule Hologram.Migration.Renderer do
     columns: %{},
     fill_count: 0,
     filled: [],
+    grant_enum_types: %{},
+    grant_relabels: [],
     new_columns: MapSet.new(),
     new_tables: MapSet.new(),
     removals: [],
@@ -72,8 +74,9 @@ defmodule Hologram.Migration.Renderer do
   each nil when the file leaves none. :removals names each column and table the file drops that
   stood before it, under the table and column names it had then, for the log entries of the values
   it held - all but a widened to-one's column, whose values move to the join table - and the role
-  grant store when the file empties it. A dropped table's removal takes the place of its columns'
-  and its rows' the file removed before it. A widened to-one whose join table the file drops again
+  grant store when the file empties it. The grants a file deletes with a role or an entity type are
+  named by the labels they held then. A dropped table's removal takes the place of its columns'
+  and its rows' the file removed before it, as an emptied store's does of its grants'. A widened to-one whose join table the file drops again
   is removed as its column, since its values go with the join table. :filled names each step that
   writes a column's values, numbered in the order they apply, under the names the file leaves, for
   the log entries of the rows it wrote: the :scope of rows it writes, :all for a constant or
@@ -1545,7 +1548,7 @@ defmodule Hologram.Migration.Renderer do
       born: MapSet.new(),
       created: [],
       indexes: start_indexes(pre_term),
-      names: @initial_names,
+      names: %{@initial_names | grant_enum_types: grant_enum_types(pre_term)},
       pending: [],
       retiring: [],
       transactional: []
@@ -1766,14 +1769,43 @@ defmodule Hologram.Migration.Renderer do
     put_filled(names, op, :ids)
   end
 
-  # Emptying a table removes its rows the way dropping it does, unless the file made the table.
+  # The grants are named by the labels they held before the file, so the ones a rename above moved
+  # to other labels are traced back. A store the file made held none then.
+  defp track_names(%{op: :delete_grants} = op, names) do
+    grants =
+      if MapSet.member?(names.new_tables, op.table),
+        do: [],
+        else: origin_grants(op.grants, names.grant_relabels)
+
+    if grants == [] do
+      names
+    else
+      removal = %{
+        op: :delete_grants,
+        table: Map.get(names.tables, op.table, op.table),
+        grants: grants
+      }
+
+      %{names | removals: [removal | names.removals]}
+    end
+  end
+
+  # Emptying a table removes its rows the way dropping it does, unless the file made the table. It
+  # stands for the grants the file deleted earlier too, by role or all at once, so each is logged
+  # once.
   defp track_names(%{op: :delete_role_grants} = op, names) do
     if MapSet.member?(names.new_tables, op.table) do
       names
     else
-      removal = %{op: :delete_rows, table: Map.get(names.tables, op.table, op.table)}
+      origin = Map.get(names.tables, op.table, op.table)
 
-      %{names | removals: [removal | names.removals]}
+      kept =
+        Enum.reject(
+          names.removals,
+          &(&1.op in [:delete_grants, :delete_rows] and &1.table == origin)
+        )
+
+      %{names | removals: [%{op: :delete_rows, table: origin} | kept]}
     end
   end
 
@@ -1853,6 +1885,12 @@ defmodule Hologram.Migration.Renderer do
     }
   end
 
+  defp track_names(%{op: :rebuild_enum_type} = op, names) do
+    op
+    |> Map.get(:remap, [])
+    |> Enum.reduce(names, &put_grant_relabel(&2, op.enum_type, &1))
+  end
+
   defp track_names(%{op: :rename_column} = op, names) do
     from = {op.table, op.from}
     to = {op.table, op.to}
@@ -1869,6 +1907,10 @@ defmodule Hologram.Migration.Renderer do
         new_columns: MapSet.new(names.new_columns, rename),
         widened: MapSet.new(names.widened, rename)
     }
+  end
+
+  defp track_names(%{op: :rename_enum_value} = op, names) do
+    put_grant_relabel(names, op.enum_type, %{from: op.from, to: op.to, scope: nil})
   end
 
   defp track_names(%{op: :rename_table} = op, names) do
@@ -1922,6 +1964,53 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp track_names(_op, names), do: names
+
+  # The enum types of the role grant store, each with the column holding its labels. The op
+  # renaming a value names only the type, and renders for an app's enum attributes too.
+  defp grant_enum_types(term) do
+    store = Mapper.table_name(RoleGrant)
+
+    for {enum_type, _values} <- term.enum_types,
+        {^store, column} <- Schema.enum_type_columns(enum_type, term.tables),
+        into: %{} do
+      {enum_type, column}
+    end
+  end
+
+  # Newest first, the order the labels are traced back in.
+  defp put_grant_relabel(names, enum_type, relabel) do
+    case names.grant_enum_types do
+      %{^enum_type => column} ->
+        %{names | grant_relabels: [Map.put(relabel, :column, column) | names.grant_relabels]}
+
+      _other ->
+        names
+    end
+  end
+
+  # The labels the grants holding the given ones held before the given relabels.
+  defp origin_grants(grants, relabels) do
+    Enum.reduce(relabels, grants, fn relabel, acc ->
+      acc
+      |> Enum.flat_map(&labels_before(&1, relabel))
+      |> Enum.uniq()
+    end)
+  end
+
+  # No grant holds the old label right after the relabel. One holding the new label held the old
+  # one, or the new one already: another entity type can declare a role under it, whose grants keep
+  # it.
+  defp labels_before(labels, %{column: column, from: from, to: to} = relabel) do
+    case {relabeled?(labels, relabel), labels} do
+      {true, %{^column => ^from}} -> []
+      {true, %{^column => ^to}} -> [Map.put(labels, column, from), labels]
+      _untouched -> [labels]
+    end
+  end
+
+  defp relabeled?(_labels, %{scope: nil}), do: true
+
+  defp relabeled?(labels, %{scope: {column, label}}), do: labels[column] == label
 
   defp rename_widening(widening, from, to) do
     rename = &if(&1 == from, do: to, else: &1)
