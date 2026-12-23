@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -14,8 +15,10 @@ import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
+import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
 import ScriptRegistry from "./script_registry.mjs";
@@ -419,7 +422,7 @@ export default class BackForward {
 
           // What the document's scripts dispatched before its first mount was for its own page.
           // Emptied in the shim's array too, which the init may have yet to take over.
-          Hologram.pendingJsInteropActions = [];
+          ActionScheduler.dropPendingJsInterop();
           globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
           $.#restore(pageSnapshot);
@@ -658,7 +661,7 @@ export default class BackForward {
 
     // A document that hasn't rendered has no tree to patch a fetched page onto, and its memory can
     // already hold rows of the user the snapshot was for. The server renders the entry afresh.
-    if (Hologram.virtualDocument === null) {
+    if (PageRender.virtualDocument === null) {
       BrowserLocation.reload();
       return;
     }
@@ -823,7 +826,7 @@ export default class BackForward {
   // page's, and the page is saved under its own (see pageUrl).
   static async savePageSnapshot(forceSync = false) {
     const {pageModule, pageParams, requestedPage, scrollPosition} =
-      Hologram.pageState();
+      MountedPage.state();
 
     // The document has neither mounted a page nor restored one yet, while it starts and while the
     // entry's snapshot waits to be restored. There is no state to save, and a save would put one
@@ -883,6 +886,9 @@ export default class BackForward {
       subscriptionReceipts: Array.from(
         App.subscriptionReceiptRegistry.entries.entries(),
       ),
+      // A document that restores the page numbers its requests on from here (see
+      // Client.switchNumber).
+      switchNumber: Client.switchNumber,
       url: $.pageUrl,
     };
 

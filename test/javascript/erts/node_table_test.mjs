@@ -75,6 +75,29 @@ describe("NodeTable", () => {
     });
   });
 
+  describe("hasLocalIncarnationId()", () => {
+    it("returns true for client node with creation 0", () => {
+      assert.isTrue(NodeTable.hasLocalIncarnationId("hologram_client", 0));
+    });
+
+    it("returns true for a node and creation that have an ID", () => {
+      NodeTable.getLocalIncarnationId("server1", 5);
+
+      assert.isTrue(NodeTable.hasLocalIncarnationId("server1", 5));
+    });
+
+    it("returns false for a node or creation that has no ID, without giving it one", () => {
+      NodeTable.getLocalIncarnationId("server1", 5);
+
+      assert.isFalse(NodeTable.hasLocalIncarnationId("hologram_client", 7));
+      assert.isFalse(NodeTable.hasLocalIncarnationId("server1", 6));
+      assert.isFalse(NodeTable.hasLocalIncarnationId("server2", 5));
+
+      assert.equal(NodeTable.data.size, 1);
+      assert.equal(NodeTable.sequence, 1);
+    });
+  });
+
   describe("reset()", () => {
     it("clears the data and resets the sequence", () => {
       // Populate the NodeTable with some data

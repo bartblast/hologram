@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
@@ -20,9 +21,24 @@ import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 export default class Client {
+  // The commands on their way, each in an object of its own, so that a command sent twice at once is
+  // held until both are settled. A native value or a compiled pattern can come back in a reply's
+  // actions after only the command held it. It still resolves, because the command is held here, and
+  // its terms with it, until the copies in the reply are linked to their entries (see
+  // ERTS.copiedReference). A local variable wouldn't do: an engine may free it while the request is
+  // out.
+  static sentCommands = new Set();
+
   // How long to wait before each question in settleIdentity. They add up to about four seconds,
   // which a login's response can take to arrive after the stream has announced it.
   static IDENTITY_ASK_DELAYS_MS = [0, 100, 250, 500, 1000, 2000];
+
+  // The number of the last request that switched the tab's subscriptions (see #nextSwitchNumber).
+  // Starts at the current time, not at 0: a reloaded document can take its instance id from a
+  // snapshot while the previous document's stream is still registered on the server, which would
+  // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
+  // when the clock went back in between (see Hologram.restorePageState).
+  static switchNumber = Date.now();
 
   // The run that binds the mounted page's subscriptions on the server, if any (see
   // bindSubscriptions): {controller, isAborted, settled}, the abort controller of its request in
@@ -182,7 +198,8 @@ export default class Client {
   // build without a data model sends neither, having no rows to file.
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
-  static buildPageRequestPayload(isPrefetch = false) {
+  // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
+  static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -205,6 +222,14 @@ export default class Client {
       // A string key, since a server of an earlier release, which a rolling deploy can still be
       // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
+    }
+
+    if (switchNumber !== null) {
+      // A string key for the same reason.
+      entries.push([
+        Type.bitstring("switch_number"),
+        Type.integer(switchNumber),
+      ]);
     }
 
     return Type.map(entries);
@@ -332,11 +357,15 @@ export default class Client {
       // together with the payload, so that the two hold the same entries.
       claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
 
+      // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
+      // switches nothing.
+      const switchNumber = isPrefetch ? null : $.#nextSwitchNumber();
+
       const response = await fetch(url, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: Serializer.serialize(
-          $.buildPageRequestPayload(isPrefetch),
+          $.buildPageRequestPayload(isPrefetch, switchNumber),
           "server",
         ),
         redirect: "manual",
@@ -364,7 +393,8 @@ export default class Client {
         payload.claimedSubReceipts = claimedSubReceipts;
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
-        // (see Hologram.#mountPage).
+        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // Hologram.executePrefetchPageAction and Hologram.handlePrefetchPageSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;
         }
@@ -446,17 +476,24 @@ export default class Client {
       "server",
     );
 
-    const refusal = await $.#postCommand(
-      command,
-      epoch,
-      sentIdentity,
-      body,
-      true,
-    );
+    const sentCommand = {command};
+    $.sentCommands.add(sentCommand);
 
-    if (refusal !== null) {
-      await $.#recoverToken(refusal);
-      await $.#postCommand(command, epoch, sentIdentity, body, false);
+    try {
+      const refusal = await $.#postCommand(
+        command,
+        epoch,
+        sentIdentity,
+        body,
+        true,
+      );
+
+      if (refusal !== null) {
+        await $.#recoverToken(refusal);
+        await $.#postCommand(command, epoch, sentIdentity, body, false);
+      }
+    } finally {
+      $.sentCommands.delete(sentCommand);
     }
   }
 
@@ -654,7 +691,7 @@ export default class Client {
       }
 
       // The chunks are the ones the struct types in the next action and in the self echoes need
-      // (see Hologram.schedulePushedAction). A reply from a server that names none has none.
+      // (see ActionScheduler.schedulePushed). A reply from a server that names none has none.
       const {
         action,
         chunks = [],
@@ -731,7 +768,7 @@ export default class Client {
       }
 
       if (!Type.isNil(nextAction)) {
-        Hologram.schedulePushedAction(nextAction, chunks, epoch);
+        ActionScheduler.schedulePushed(nextAction, chunks, epoch);
       }
 
       // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
@@ -761,7 +798,7 @@ export default class Client {
               target,
             ))
         ) {
-          Hologram.schedulePushedAction(action, chunks);
+          ActionScheduler.schedulePushed(action, chunks);
         }
       });
 
@@ -865,6 +902,15 @@ export default class Client {
     await $.#recovery;
   }
 
+  // Numbers a request that switches the tab's subscriptions. The server can handle such requests out
+  // of order, and refuses a switch with a lower number than the last one it applied. Always higher
+  // than the number before, also when the clock stands still or goes back.
+  static #nextSwitchNumber() {
+    $.switchNumber = Math.max($.switchNumber + 1, Date.now());
+
+    return $.switchNumber;
+  }
+
   // Posts the receipts the tab holds now for the server to bind, and answers whether it took them.
   static async #postBinding(binding) {
     const controller = new AbortController();
@@ -883,6 +929,8 @@ export default class Client {
       const payload = Type.map([
         [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
         [Type.atom("receipts"), Type.list(receipts)],
+        // A string key, as in buildPageRequestPayload.
+        [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
       ]);
 
       const response = await fetch("/hologram/subscriptions", {

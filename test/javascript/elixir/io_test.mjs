@@ -5,12 +5,12 @@ import {
   buildFunctionClauseErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  resetNodeTable,
   sinon,
 } from "../support/helpers.mjs";
 
 import Elixir_IO from "../../../assets/js/elixir/io.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
-import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -140,7 +140,7 @@ describe("Elixir_IO", () => {
       const opts = Type.keywordList();
 
       it("raises HologramInterpreterError if the given device is a PID", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const device = Type.pid("my_node@my_host", [11, 222, 3]);
 

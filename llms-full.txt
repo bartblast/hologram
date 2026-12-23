@@ -577,6 +577,8 @@ Write element and attribute names the way the browser stores them. That's all lo
 
 These build errors end with the file and line of each tag they name, like `<div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)`.
 
+As in HTML, Hologram ignores a line break right after a `<pre>`, `<textarea>` or `<listing>` start tag, so you can start the text on its own line. It ignores only the first one, so leave an empty line there if the text has to start with a line break. A line break at the start of an interpolated value stays, like the one in `<pre>{@code}</pre>` when `@code` is `"\nhello"`.
+
 ##### Nesting
 
 The browser's HTML parser doesn't keep every element where the markup puts it. A `<div>` inside a `<p>` closes the `<p>`, so the `<div>` lands after it. A `<table>` moves text and most elements out in front of it. Hologram needs the page the browser builds to match the template, so each element has to be valid where it sits.
@@ -5221,7 +5223,7 @@ Server code reads and writes it like any other attribute. In the browser, the fi
 
 Hologram removes server-only values from the entities it sends to the browser, on its own. That covers the HTML the server renders, page and component state, props, context, and every entity the data layer syncs: wherever such a value would leave the server, Hologram puts `%ServerOnly{}` in its place. So in the browser, and in any template, even one rendered on the server, a server-only attribute holds `%ServerOnly{}`.
 
-This works on entities. A value you copy out of one, like `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the browser like any other. Keep server-only values in server code, and put the entity in state, not the value.
+This works on entities. A value you copy out of one, like `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the browser like any other. A value copied out while the app compiles, like into a module attribute, is a plain value too. Keep server-only values in server code, and put the entity in state, not the value.
 
 Your server code works with the real value. An entity that `init/3`, a command or a job reads through `DB` holds it, and you don't need to remove it yourself before putting the entity in state or passing it as a prop. A prop holds `%ServerOnly{}` in a component's `init/3` too, so when `init/3` needs the real value, read the entity through `DB`. A prop's `default:` and the props a page's `layout` line spells out hold `%ServerOnly{}` too.
 
@@ -7522,12 +7524,14 @@ A tab running the old code can write, whether it keeps syncing or shows the noti
 Values the tab got through `old_clients_get:` need more care when they come back:
 
 - A value sent back unchanged is left alone. A form that saves all its fields doesn't overwrite the real status with the older one the tab was shown. The other side of this is that picking the value the tab already shows changes nothing.
-- An edit of a value that moved to another entity is saved there. This works when `old_clients_get:` is a path to the new place, like `client.name`, and a migration's backfill copied the value there unchanged. A copy made by a job or a script doesn't count. The access rules of the other entity apply, and if they refuse the edit, the server refuses the whole batch.
+- An edit of a value that moved to another entity is saved there. This works when `old_clients_get:` is a path to the new place, like `client.name`, and a migration's backfill copied the value there unchanged. A copy made by a job or a script doesn't count. When the backfill picked the value from several entities with `most_common`, the server can leave the edit out if one of them was deleted or pointed elsewhere between the edit and the migration, as the picked value is then the newer one. The access rules of the other entity apply, and if they refuse the edit, the server refuses the whole batch.
 - When a to-one relationship became a to-many one, picking another entity in the old tab removes the link it had and adds the new one. If the entity then has several links, the tab shows the one `old_clients_get:` names, which may not be the one the user picked.
 
 A value with nowhere to go, like an edit of an attribute the deploy deleted, is left out. The server applies the rest and logs a warning with the entity type and the field, never the value, and a tab that edited an entity goes back to the value it had before. The server's answer lists the value as left out, and the server keeps it in the batch's record, but an app can't see in the browser what was left out yet.
 
-This can lose part of an edit after a migration that merges fields, like one that fills `full_name` from `first_name` and `last_name`, then deletes both. An offline update that set only `first_name` can't be merged, since the stored `last_name` is gone, so `full_name` stays as it was. An update that sets every field the merge reads is merged. Before the deploy, while the fields still exist, the server takes the ones an update doesn't set from the stored entity.
+Some migrations merge fields, like one that fills `full_name` from `first_name` and `last_name`, then deletes both. When an offline update that set only `first_name` arrives after the migration, the server merges it with the `last_name` the entity had before the deploy, which it reads from its log. If two tabs each changed one of the names offline, `full_name` gets both changes, whichever arrives first. If two edits changed the same name, the newer one wins, even when the older one arrives after the migration.
+
+Once someone has edited `full_name` itself, an update that set only one of the names is left out, and `full_name` stays as it is. The same happens when the server's log can't tell what the other name was. An update that set both names doesn't need the log for that, so it competes with the edit of `full_name`, and the newer one wins.
 
 The server refuses the batch when it can't fill in a required value or convert a value to an attribute's new type. It also refuses one that creates or updates an entity of a deleted type, sets a deleted enum value, or grants a deleted role.
 
@@ -7741,9 +7745,9 @@ An entity type's module in a migration, like `MyApp.Task` in `update_entity_type
 
 These operations go at the top level of a migration:
 
-- `create_entity_type`, `update_entity_type` and `delete_entity_type` create, update and delete an entity type. Deleting one deletes its entities.
+- `create_entity_type`, `update_entity_type` and `delete_entity_type` create, update and delete an entity type. Deleting one deletes its entities and every role grant on that type.
 - `rename_entity_type` renames an entity type and keeps its entities. It goes first in the file, and the lines below it use the new name.
-- `create_role`, `update_role`, `rename_role` and `delete_role` work on global role modules.
+- `create_role`, `update_role`, `rename_role` and `delete_role` work on global role modules. Deleting a role deletes its grants.
 - `set_user_entity_type` says which entity type is the user one. Changing or removing an existing one also needs `delete_role_grants()`, because grants belong to users of the old type.
 
 These go inside an `update_entity_type` block:
@@ -7752,7 +7756,7 @@ These go inside an `update_entity_type` block:
 - `add_relationship`, `update_relationship`, `rename_relationship` and `delete_relationship`.
 - `add_enum_value`, `rename_enum_value`, `delete_enum_value` and `reorder_enum_values`.
 - `add_unique` and `delete_unique`, for unique keys.
-- `add_role`, `update_role`, `rename_role` and `delete_role`, for the roles of the entity type. Deleting a role deletes its grants.
+- `add_role`, `update_role`, `rename_role` and `delete_role`, for the roles of the entity type. Deleting a role deletes its grants on this entity type. A role with the same name on another entity type keeps its grants.
 
 Here's a migration that uses some of them:
 
@@ -9554,6 +9558,8 @@ Values are automatically converted when crossing the Elixir/JavaScript boundary.
 * Determined by `Number.isInteger()`: values like `42` or `3.0` become `integer`, values like `3.14` become `float`.
 
 **Opaque native values** are JavaScript values that don't have a direct Elixir equivalent. They are represented as `Hologram.JS.NativeValue` structs and can be passed back to JS interop functions. You can pattern match on the `type` field (`:bigint`, `:function`, `:object`, `:symbol`, `:undefined`).
+
+Hologram keeps the JavaScript value for as long as your Elixir code in the browser holds its native value, for example in the state of the current page or of a page the user can return to with the Back button. When you send a native value in a command's params, Hologram also keeps it until the command's reply arrives, so the action the command puts can use it. If you need the value after that, for example because the server sends it back later in a broadcast, keep it in component state. Otherwise the browser can free the JavaScript value, and the native value that comes back no longer works.
 
 #### DOM Patching
 

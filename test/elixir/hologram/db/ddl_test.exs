@@ -948,6 +948,25 @@ defmodule Hologram.DB.DDLTest do
     end
   end
 
+  describe "statements/1 for delete_grants" do
+    test "renders the delete of the rows holding every label of one of the maps" do
+      op = %{
+        op: :delete_grants,
+        table: "hologram_role_grant",
+        grants: [
+          %{"entity_type" => "MyApp.Task", "role" => "it's"},
+          %{"entity_type" => nil, "role" => "MyApp.Admin"}
+        ]
+      }
+
+      assert statements(op) == [
+               ~s{DELETE FROM "hologram_data"."hologram_role_grant" } <>
+                 ~s{WHERE ("entity_type"::text = 'MyApp.Task' AND "role"::text = 'it''s') } <>
+                 ~s{OR ("entity_type" IS NULL AND "role"::text = 'MyApp.Admin')}
+             ]
+    end
+  end
+
   describe "statements/1 for delete_role_grants" do
     test "renders the schema-qualified delete" do
       op = %{op: :delete_role_grants, table: "hologram_role_grant"}

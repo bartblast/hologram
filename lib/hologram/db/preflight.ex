@@ -49,13 +49,13 @@ defmodule Hologram.DB.Preflight do
   the migrator puts in, and the op's line.
 
   An enum rebuild the renderer marks with :renamed_role_of renames an entity type's role to a label
-  the role grant store can already hold. Deleting a role leaves its grants behind, so a user can
-  hold both labels on one entity, and the rename is refused naming the leftover grants. They are
-  named by the labels they hold right before the op, which are the ones the database holds once
-  the refusal takes the file back, unless a rename above it in the file moved grants to other
-  labels. The renderer marks an op below any such rename with :grants_relabeled too, and the
-  refusal then says the rows may go by earlier names, since deleting by the ones it gives could
-  take live grants.
+  the role grant store can already hold. An older `delete_role` left the role's grants behind,
+  so a user can hold both labels on one entity, and the rename is refused naming the leftover
+  grants. They are named by the labels they hold right before the op, which are the ones the
+  database holds once the refusal takes the file back, unless a rename above it in the file moved
+  grants to other labels. The renderer marks an op below any such rename with :grants_relabeled
+  too, and the refusal then says the rows may go by earlier names, since deleting by the ones it
+  gives could take live grants.
   """
   @spec check!(%{atom => any}) :: :ok
   def check!(%{retarget: retarget} = op) do

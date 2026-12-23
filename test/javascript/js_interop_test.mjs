@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {
+  assert,
+  collectGarbage,
+  defineRuntimeGlobals,
+} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import JsInterop from "../../assets/js/js_interop.mjs";
@@ -9,6 +13,30 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("JsInterop", () => {
+  describe("box()", () => {
+    it("releases the native objects whose terms are no longer in memory", async () => {
+      ERTS.nativeObjectRegistry.clear();
+
+      const heldDate = new Date();
+      const heldTerm = JsInterop.box(heldDate);
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          JsInterop.box(new Date());
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.nativeObjectRegistry.size, 1);
+
+      const valueKey = Type.encodeMapKey(Type.atom("value"));
+      const ref = heldTerm.data[valueKey][1];
+
+      assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), heldDate);
+    });
+  });
+
   describe("boxActionParam()", () => {
     describe("delegates to box() for leaf values", () => {
       it("null -> nil", () => {
