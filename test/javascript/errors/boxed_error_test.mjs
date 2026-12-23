@@ -136,27 +136,18 @@ describe("HologramBoxedError", () => {
     // Extra enumerable own-properties on a thrown Error blank out the message that
     // the browser's uncaught-error reporting surfaces, so the internal carriers
     // must stay non-enumerable.
-    it("defines the internal carriers as non-enumerable", () => {
-      const struct = Type.errorStruct("MyType", "my message");
-      const error = new HologramBoxedError(struct);
+    it("has no enumerable properties besides the name", () => {
+      const error = new HologramBoxedError(
+        Type.errorStruct("MyType", "my message"),
+      );
 
-      const carriers = [
-        "blamedStruct",
-        "kind",
-        "stacktrace",
-        "struct",
-        "text",
-        "type",
-        "value",
-      ];
+      const names = [];
 
-      for (const carrier of carriers) {
-        assert.equal(
-          Object.getOwnPropertyDescriptor(error, carrier).enumerable,
-          false,
-          `${carrier} must be non-enumerable`,
-        );
+      for (const name in error) {
+        names.push(name);
       }
+
+      assert.deepStrictEqual(names, ["name"]);
     });
 
     it("can throw and catch", () => {
@@ -462,6 +453,24 @@ describe("HologramBoxedError", () => {
       }
     });
 
+    it("carries out an error raised while the type is worked out", () => {
+      const raised = new HologramBoxedError(Type.atom("badarg"));
+
+      const getErrorTypeStub = sinon
+        .stub(Interpreter, "getErrorType")
+        .throws(raised);
+
+      try {
+        assert.throws(
+          () =>
+            new HologramBoxedError(Type.errorStruct("MyType", "my message")),
+          raised,
+        );
+      } finally {
+        getErrorTypeStub.restore();
+      }
+    });
+
     it("derives the next error normally once the raise has unwound", () => {
       deriveByRaising(Type.atom("badarg"));
 
@@ -650,6 +659,39 @@ describe("HologramBoxedError", () => {
       );
     });
 
+    it("rederive doesn't inspect the value again", () => {
+      const error = new HologramBoxedError(
+        Type.integer(42),
+        Type.atom("throw"),
+      );
+
+      const inspectSpy = sinon.spy(Interpreter, "inspect");
+
+      try {
+        error.rederive();
+        assert.isFalse(inspectSpy.calledWith(Type.integer(42)));
+      } finally {
+        inspectSpy.restore();
+      }
+    });
+
+    it("carries out what inspecting the value raises", () => {
+      const fault = new RangeError("my fault");
+      const inspectStub = sinon.stub(Interpreter, "inspect");
+      inspectStub.onFirstCall().throws(fault);
+      inspectStub.returns("42");
+
+      try {
+        assert.throws(
+          () => new HologramBoxedError(Type.integer(42), Type.atom("throw")),
+          RangeError,
+          "my fault",
+        );
+      } finally {
+        inspectStub.restore();
+      }
+    });
+
     it("carries the kind and the inspected value as the message parts", () => {
       const error = new HologramBoxedError(
         Type.integer(42),
@@ -678,6 +720,370 @@ describe("HologramBoxedError", () => {
       const error = new HologramBoxedError(value, Type.atom("exit"));
 
       assert.equal(boxedErrorMessage(error), "(exit) 42");
+    });
+  });
+
+  describe("deferring", () => {
+    const badarg = Type.atom("badarg");
+    const errorKind = Type.atom("error");
+    const partNames = ["struct", "blamedStruct", "type", "text", "message"];
+    const struct = Type.errorStruct("MyType", "my message");
+    const throwKind = Type.atom("throw");
+
+    const rawText =
+      '%{__struct__: MyType, __exception__: true, message: "my message"}';
+
+    const kinds = [
+      ["error", badarg],
+      ["throw", Type.integer(42)],
+      ["exit", Type.integer(42)],
+    ];
+
+    const readParts = (error) => partNames.map((name) => error[name]);
+
+    const thrownBy = (fn) => {
+      try {
+        fn();
+      } catch (error) {
+        return error;
+      }
+
+      return assert.fail("nothing was thrown");
+    };
+
+    // Builds an error the way the runtime does: the raising frame is attached
+    // after construction.
+    const buildRederived = (value, kind) => {
+      const error = new HologramBoxedError(value, kind);
+      error.stacktrace = [{...myModuleFrame}];
+      error.rederive();
+
+      return error;
+    };
+
+    const spyOnDerivation = () => ({
+      blameError: sinon.spy(Interpreter, "blameError"),
+      boxFrame: sinon.spy(CallStack, "boxFrame"),
+      formatBoxedError: sinon.spy(Interpreter, "formatBoxedError"),
+      inspect: sinon.spy(Interpreter, "inspect"),
+      normalizeError: sinon.spy(Interpreter, "normalizeError"),
+    });
+
+    const calledNames = (spies) =>
+      Object.keys(spies).filter((name) => spies[name].called);
+
+    beforeEach(() => {
+      HologramBoxedError.deferring = true;
+    });
+
+    afterEach(() => {
+      HologramBoxedError.deferring = false;
+      sinon.restore();
+    });
+
+    for (const [kindName, value] of kinds) {
+      describe(`${kindName} kind`, () => {
+        const kind = Type.atom(kindName);
+
+        it("works nothing out when constructed", () => {
+          const spies = spyOnDerivation();
+          CallStack.push(myModuleFrame);
+
+          const error = new HologramBoxedError(value, kind);
+
+          assert.deepStrictEqual(calledNames(spies), []);
+          assert.isFalse(Object.hasOwn(error, "message"));
+        });
+
+        it("works nothing out when rederived", () => {
+          const spies = spyOnDerivation();
+          const error = buildRederived(value, kind);
+
+          assert.deepStrictEqual(calledNames(spies), []);
+          assert.isFalse(Object.hasOwn(error, "message"));
+        });
+
+        it("works nothing out again at a second read", () => {
+          const error = buildRederived(value, kind);
+          const parts = readParts(error);
+          const spies = spyOnDerivation();
+
+          assert.deepStrictEqual(readParts(error), parts);
+          assert.deepStrictEqual(calledNames(spies), []);
+        });
+
+        it("gives the parts an error built at once has", () => {
+          const deferred = buildRederived(value, kind);
+          HologramBoxedError.deferring = false;
+          const builtAtOnce = buildRederived(value, kind);
+
+          assert.deepStrictEqual(readParts(deferred), readParts(builtAtOnce));
+        });
+
+        it("gives the same parts when they are read in the reverse order", () => {
+          const expected = readParts(buildRederived(value, kind));
+          const error = buildRederived(value, kind);
+
+          const parts = partNames
+            .toReversed()
+            .map((name) => error[name])
+            .reverse();
+
+          assert.deepStrictEqual(parts, expected);
+        });
+      });
+    }
+
+    it("gives the parts an error that isn't rederived has when built at once", () => {
+      CallStack.push(myModuleFrame);
+      const deferred = new HologramBoxedError(badarg);
+      HologramBoxedError.deferring = false;
+      const builtAtOnce = new HologramBoxedError(badarg);
+
+      assert.deepStrictEqual(readParts(deferred), readParts(builtAtOnce));
+    });
+
+    it("only normalizes the reason when the struct is read", () => {
+      const error = buildRederived(struct, errorKind);
+      const spies = spyOnDerivation();
+
+      assert.deepStrictEqual(error.struct, struct);
+      assert.deepStrictEqual(calledNames(spies), ["normalizeError"]);
+    });
+
+    it("derives from the frames as they are at the first read", () => {
+      const error = buildRederived(badarg, errorKind);
+      error.stacktrace[0] = {...myModuleFrame, line: 22};
+
+      assert.include(error.message, "lib/my_module.ex:22: MyModule.my_fun/1");
+    });
+
+    it("has no enumerable properties besides the name once it is read", () => {
+      const error = buildRederived(badarg, errorKind);
+      readParts(error);
+
+      assert.deepStrictEqual(Object.keys(error), ["name"]);
+    });
+
+    it("drops the parts when rederived", () => {
+      const error = new HologramBoxedError(Type.atom("undef"));
+      const {message, struct: oldStruct} = error;
+
+      error.stacktrace = [myModuleFrame];
+      error.rederive();
+
+      assert.notDeepEqual(error.struct, oldStruct);
+      assert.notEqual(error.message, message);
+      assert.include(error.message, "MyModule.my_fun/1");
+    });
+
+    it("keeps the parts when the stacktrace is written", () => {
+      const error = new HologramBoxedError(Type.atom("undef"));
+      const parts = readParts(error);
+
+      error.stacktrace = [myModuleFrame];
+
+      assert.deepStrictEqual(readParts(error), parts);
+    });
+
+    it("makes an assigned message a real own property", () => {
+      const error = new HologramBoxedError(badarg);
+      error.message = "my assigned message";
+
+      assert.deepStrictEqual(
+        Object.getOwnPropertyDescriptor(error, "message"),
+        {
+          value: "my assigned message",
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        },
+      );
+
+      error.message = "my other message";
+      assert.equal(error.message, "my other message");
+    });
+
+    describe("derivation that fails", () => {
+      it("leaves an error raised by it in the raw form when read afterwards", () => {
+        const stub = sinon.stub(Interpreter, "normalizeError").callsFake(() => {
+          throw new HologramBoxedError(struct);
+        });
+
+        const raised = thrownBy(() => new HologramBoxedError(badarg).struct);
+        stub.restore();
+        const spies = spyOnDerivation();
+
+        assert.deepStrictEqual(raised.struct, struct);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(raised.text, rawText);
+        assert.isFalse(spies.normalizeError.called);
+        assert.isFalse(spies.blameError.called);
+      });
+
+      it("raises at the first read and gives the raw form at the second", () => {
+        const stub = sinon.stub(Interpreter, "blameError").callsFake(() => {
+          throw new HologramBoxedError(badarg);
+        });
+
+        const error = new HologramBoxedError(struct);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const raised = thrownBy(() => error.text);
+
+        assert.instanceOf(raised, HologramBoxedError);
+        assert.notStrictEqual(raised, error);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.text, rawText);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.type, "MyType");
+        assert.isTrue(stub.calledOnce);
+      });
+
+      it("gives the raw form after an exit signal ended the process in it", () => {
+        const processExit = new ProcessExit(Type.atom("my_reason"));
+        sinon.stub(Interpreter, "normalizeError").throws(processExit);
+
+        const error = new HologramBoxedError(struct);
+
+        assert.strictEqual(
+          thrownBy(() => error.struct),
+          processExit,
+        );
+
+        assert.deepStrictEqual(error.struct, struct);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.text, rawText);
+      });
+
+      for (const functionName of ["blameError", "resolveErrorMessage"]) {
+        it(`keeps the struct when ${functionName} faults`, () => {
+          sinon
+            .stub(Interpreter, functionName)
+            .throws(new TypeError("my fault"));
+
+          const error = new HologramBoxedError(badarg);
+          const {struct: readStruct} = error;
+
+          assert.isTrue(Type.isStruct(readStruct));
+
+          assert.equal(
+            boxedErrorMessage(error),
+            "(error) :badarg (message derivation failed: my fault)",
+          );
+
+          assert.strictEqual(error.struct, readStruct);
+          assert.isNull(error.blamedStruct);
+        });
+      }
+
+      it("derives the next error normally", () => {
+        const stub = sinon
+          .stub(Interpreter, "normalizeError")
+          .throws(new TypeError("my fault"));
+
+        assert.isNull(new HologramBoxedError(badarg).struct);
+        stub.restore();
+
+        assert.equal(
+          boxedErrorMessage(new HologramBoxedError(struct)),
+          "(MyType) my message",
+        );
+      });
+    });
+
+    describe("settle()", () => {
+      it("builds the report of a boxed error when the flag was off", () => {
+        const error = new HologramBoxedError(struct);
+
+        assert.strictEqual(HologramBoxedError.settle(error, false), error);
+        assert.isFalse(HologramBoxedError.deferring);
+
+        assert.deepStrictEqual(
+          Object.getOwnPropertyDescriptor(error, "message"),
+          {
+            value: "\n\n** (MyType) my message\nJavaScript stacktrace:",
+            writable: true,
+            enumerable: false,
+            configurable: true,
+          },
+        );
+      });
+
+      it("doesn't build the report when the flag was on", () => {
+        const error = new HologramBoxedError(struct);
+        HologramBoxedError.deferring = false;
+
+        assert.strictEqual(HologramBoxedError.settle(error, true), error);
+        assert.isTrue(HologramBoxedError.deferring);
+        assert.isFalse(Object.hasOwn(error, "message"));
+      });
+
+      it("keeps a message that is already set", () => {
+        const error = new HologramBoxedError(Type.integer(42), throwKind);
+        error.message = "my assigned message";
+
+        HologramBoxedError.settle(error, false);
+
+        assert.equal(error.message, "my assigned message");
+      });
+
+      it("returns any other thrown value as it is", () => {
+        const {proxy, revoke} = Proxy.revocable({}, {});
+        revoke();
+
+        for (const value of [new TypeError("my fault"), null, "a", proxy]) {
+          HologramBoxedError.deferring = true;
+
+          assert.isTrue(HologramBoxedError.settle(value, false) === value);
+          assert.isFalse(HologramBoxedError.deferring);
+        }
+      });
+
+      it("throws what a derivation raises, with the flag put back", () => {
+        sinon.stub(Interpreter, "blameError").callsFake(() => {
+          throw new HologramBoxedError(badarg);
+        });
+
+        const error = new HologramBoxedError(struct);
+        const raised = thrownBy(() => HologramBoxedError.settle(error, false));
+
+        assert.notStrictEqual(raised, error);
+        assert.isTrue(Object.hasOwn(raised, "message"));
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+    });
+
+    describe("withoutDeferring()", () => {
+      it("runs the function with the flag off and returns its result", () => {
+        const result = HologramBoxedError.withoutDeferring(() => [
+          HologramBoxedError.deferring,
+          Object.hasOwn(new HologramBoxedError(struct), "message"),
+        ]);
+
+        assert.deepStrictEqual(result, [false, true]);
+        assert.isTrue(HologramBoxedError.deferring);
+      });
+
+      it("puts the flag back after a throw", () => {
+        const fault = new TypeError("my fault");
+
+        const thrown = thrownBy(() =>
+          HologramBoxedError.withoutDeferring(() => {
+            throw fault;
+          }),
+        );
+
+        assert.strictEqual(thrown, fault);
+        assert.isTrue(HologramBoxedError.deferring);
+      });
+
+      it("leaves the flag off when it was off", () => {
+        HologramBoxedError.deferring = false;
+        HologramBoxedError.withoutDeferring(() => null);
+
+        assert.isFalse(HologramBoxedError.deferring);
+      });
     });
   });
 });
