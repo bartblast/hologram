@@ -33,7 +33,8 @@ defmodule Hologram.Runtime.Cookie do
   the prefix, Base64-decodes the remaining string, and safely converts it back to the
   original Elixir term using binary_to_term/2 with the :safe option. The browser can forge the
   value, so the term then goes through ClientTerm.sanitize_deep/1: an entity in it carries no
-  trust claim or stamp, and a query, a file, trusted HTML or a function raises.
+  trust claim or stamp, and a query, a file, trusted HTML, a function or a stream over something
+  the server holds, like a `%File.Stream{}`, raises.
 
   If the input string does not have the "%H" prefix, it returns the string unchanged,
   treating it as a plain cookie value.

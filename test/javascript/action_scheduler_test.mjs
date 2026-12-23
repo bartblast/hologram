@@ -1,0 +1,994 @@
+"use strict";
+
+import {
+  assert,
+  defineRuntimeGlobals,
+  errorsRaisedLater,
+  registerWebApis,
+  sinon,
+} from "./support/helpers.mjs";
+
+import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
+import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import Hologram from "../../assets/js/hologram.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
+import ScriptRegistry from "../../assets/js/script_registry.mjs";
+import Type from "../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+registerWebApis();
+
+const cid1 = Type.bitstring("my_component_1");
+
+describe("ActionScheduler", () => {
+  describe("dispatch()", () => {
+    let clock, executeActionStub;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers();
+
+      executeActionStub = sinon
+        .stub(ActionRunner, "execute")
+        .callsFake((_action) => null);
+    });
+
+    afterEach(() => {
+      clock.restore();
+      executeActionStub.restore();
+    });
+
+    // The counterpart of the hold covered in "showing and mounting a page" in hologram_test.mjs:
+    // with no page swap in flight the page on screen is the page the registry answers for, so
+    // there is nothing to wait for.
+    it("dispatches an action right away when no page swap is in flight", () => {
+      ActionScheduler.dispatch("my_action", "my_component_1", {a: 1});
+
+      clock.tick(0);
+
+      sinon.assert.calledOnce(executeActionStub);
+
+      const action = executeActionStub.firstCall.args[0];
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](Type.atom("name"), action),
+        Type.atom("my_action"),
+      );
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](Type.atom("target"), action),
+        Type.bitstring("my_component_1"),
+      );
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](Type.atom("params"), action),
+        Type.map([[Type.atom("a"), Type.integer(1)]]),
+      );
+    });
+  });
+
+  describe("dropPendingJsInterop()", () => {
+    afterEach(() => {
+      ActionScheduler.pendingJsInteropActions = [];
+    });
+
+    it("empties the buffer and leaves the array it held alone", () => {
+      const buffer = [["my_action", "page", {}]];
+      ActionScheduler.pendingJsInteropActions = buffer;
+
+      ActionScheduler.dropPendingJsInterop();
+
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+      assert.deepStrictEqual(buffer, [["my_action", "page", {}]]);
+    });
+  });
+
+  describe("enqueue()", () => {
+    let executeActionStub, warnStub;
+
+    const actionNamed = (name) =>
+      Type.actionStruct({
+        name: Type.atom(name),
+        params: Type.map(),
+        target: cid1,
+      });
+
+    const action1 = actionNamed("action_1");
+    const action2 = actionNamed("action_2");
+
+    beforeEach(() => {
+      ActionQueue.entries = [];
+
+      executeActionStub = sinon
+        .stub(ActionRunner, "execute")
+        .callsFake(() => undefined);
+
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      ActionQueue.entries = [];
+      PageRender.isRendering = false;
+      sinon.restore();
+    });
+
+    // The ordinary case: nothing is in flight, so the action runs on the enqueuer's own stack -
+    // which is what keeps a DOM dispatch synchronous.
+    it("runs the action at once when nothing is ahead of it", () => {
+      ActionScheduler.enqueue(action1, 0);
+
+      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    it("stamps an entry with no change when the app has no data layer", () => {
+      Hologram.dataLayer = null;
+
+      PageRender.isRendering = true;
+      ActionScheduler.enqueue(action1, 0);
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {action: action1, epoch: 0, actorKeyChanges: 0, isPushed: false},
+      ]);
+
+      PageRender.isRendering = false;
+      ActionScheduler.enqueue(action2, 0);
+
+      assert.deepStrictEqual(
+        executeActionStub.getCalls().map((call) => call.args),
+        [
+          [action1, 0, 0],
+          [action2, 0, 0],
+        ],
+      );
+
+      sinon.assert.notCalled(warnStub);
+    });
+  });
+
+  describe("enqueueAfterDelay()", () => {
+    let scheduleActionStub;
+
+    const action = Type.actionStruct({
+      name: Type.atom("my_action"),
+      params: Type.map(),
+      target: cid1,
+    });
+
+    const delayedAction = Type.actionStruct({
+      name: Type.atom("my_delayed_action"),
+      params: Type.map(),
+      target: cid1,
+      delay: Type.integer(500),
+    });
+
+    beforeEach(() => {
+      ActionQueue.entries = [];
+      scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
+    });
+
+    afterEach(() => {
+      ActionQueue.entries = [];
+      sinon.restore();
+    });
+
+    it("puts an action without a delay on the queue at once", () => {
+      ActionScheduler.enqueueAfterDelay(action, 3);
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {action: action, epoch: 3, actorKeyChanges: 0, isPushed: false},
+      ]);
+      sinon.assert.notCalled(scheduleActionStub);
+    });
+
+    // The same timer every other delayed action serves: the queue runs an entry as soon as it can,
+    // so a delayed action must not be an entry until its delay has elapsed.
+    it("puts an action with a delay through the timer", () => {
+      ActionScheduler.enqueueAfterDelay(delayedAction, 3);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        delayedAction,
+        3,
+        0,
+      );
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+  });
+
+  describe("queuePendingJsInterop()", () => {
+    let originalDomEpoch, originalRegistryEpoch;
+
+    beforeEach(() => {
+      originalDomEpoch = PageEpochs.domEpoch;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+
+      ActionQueue.entries = [];
+    });
+
+    afterEach(() => {
+      PageEpochs.domEpoch = originalDomEpoch;
+      PageEpochs.registryEpoch = originalRegistryEpoch;
+
+      ActionQueue.entries = [];
+      ActionScheduler.pendingJsInteropActions = [];
+    });
+
+    it("queues what is buffered in order, boxed and stamped with the registry's epoch, and empties the buffer", () => {
+      PageEpochs.domEpoch = 4;
+      PageEpochs.registryEpoch = 3;
+
+      ActionScheduler.pendingJsInteropActions = [
+        ["action_1", "page", {a: 1}],
+        ["action_2", "my_component_1", {}],
+      ];
+
+      ActionScheduler.queuePendingJsInterop();
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {
+          action: Type.actionStruct({
+            name: Type.atom("action_1"),
+            params: Type.map([[Type.atom("a"), Type.integer(1)]]),
+            target: Type.bitstring("page"),
+          }),
+          epoch: 3,
+          actorKeyChanges: 0,
+          isPushed: false,
+        },
+        {
+          action: Type.actionStruct({
+            name: Type.atom("action_2"),
+            params: Type.map(),
+            target: cid1,
+          }),
+          epoch: 3,
+          actorKeyChanges: 0,
+          isPushed: false,
+        },
+      ]);
+
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+  });
+
+  describe("queueSelfEchoes()", () => {
+    const action1 = Type.actionStruct({
+      name: Type.atom("self_echo_a"),
+      params: Type.map(),
+      target: Type.bitstring("page"),
+    });
+
+    const action2 = Type.actionStruct({
+      name: Type.atom("self_echo_b"),
+      params: Type.map([[Type.atom("text"), Type.bitstring("hi")]]),
+      target: Type.bitstring("page"),
+    });
+
+    beforeEach(() => {
+      ActionQueue.entries = [];
+    });
+
+    // Nothing runs the queue in these tests, so what they enqueue would be ahead of the next
+    // test's dispatch.
+    afterEach(() => {
+      ActionQueue.entries = [];
+    });
+
+    it("does not enqueue anything when the list is empty", () => {
+      ActionScheduler.queueSelfEchoes(Type.list([]));
+
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    it("enqueues each action in order, stamped with the page the registry answers for", () => {
+      ActionScheduler.queueSelfEchoes(Type.list([action1, action2]));
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {
+          action: action1,
+          epoch: PageEpochs.registryEpoch,
+          actorKeyChanges: 0,
+          isPushed: false,
+        },
+        {
+          action: action2,
+          epoch: PageEpochs.registryEpoch,
+          actorKeyChanges: 0,
+          isPushed: false,
+        },
+      ]);
+    });
+
+    it("schedules a delayed self echo instead of queueing it", () => {
+      const scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
+
+      const delayedAction = Type.actionStruct({
+        name: Type.atom("delayed_self_echo"),
+        params: Type.map(),
+        target: Type.bitstring("page"),
+        delay: Type.integer(3000),
+      });
+
+      try {
+        ActionScheduler.queueSelfEchoes(Type.list([action1, delayedAction]));
+
+        sinon.assert.calledOnceWithExactly(
+          scheduleActionStub,
+          delayedAction,
+          PageEpochs.registryEpoch,
+          0,
+        );
+
+        assert.deepStrictEqual(ActionQueue.entries, [
+          {
+            action: action1,
+            epoch: PageEpochs.registryEpoch,
+            actorKeyChanges: 0,
+            isPushed: false,
+          },
+        ]);
+      } finally {
+        scheduleActionStub.restore();
+      }
+    });
+  });
+
+  describe("queueServerInits()", () => {
+    const cid1 = Type.bitstring("component_1");
+    const cid2 = Type.bitstring("component_2");
+    const cid3 = Type.bitstring("component_3");
+    const cid4 = Type.bitstring("component_4");
+    const cid5 = Type.bitstring("component_5");
+    const cid6 = Type.bitstring("component_6");
+
+    const action1 = Type.actionStruct({
+      name: Type.atom("action_1"),
+      params: Type.map(),
+      target: Type.bitstring("my_target_1"),
+    });
+
+    const action2 = Type.actionStruct({
+      name: Type.atom("action_2"),
+      params: Type.map([[Type.atom("my_param"), Type.integer(42)]]),
+      target: Type.bitstring("my_target_2"),
+    });
+
+    const action3 = Type.actionStruct({
+      name: Type.atom("action_3"),
+      params: Type.map(),
+      target: Type.nil(),
+    });
+
+    const action6 = Type.actionStruct({
+      name: Type.atom("action_6"),
+      params: Type.map(),
+      target: Type.bitstring("my_target_6"),
+    });
+
+    const delayedAction = Type.actionStruct({
+      name: Type.atom("delayed_action"),
+      params: Type.map(),
+      target: Type.nil(),
+      delay: Type.integer(3000),
+    });
+
+    let entry1, entry2, entry3, entry4, entry5, entry6, delayedEntry;
+
+    beforeEach(() => {
+      ComponentRegistry.clear();
+      ActionQueue.entries = [];
+
+      entry1 = Type.map([
+        [Type.atom("module"), Type.alias("Module1")],
+        [Type.atom("struct"), Type.componentStruct({nextAction: action1})],
+      ]);
+
+      entry2 = Type.map([
+        [Type.atom("module"), Type.alias("Module2")],
+        [Type.atom("struct"), Type.componentStruct({nextAction: action2})],
+      ]);
+
+      entry3 = Type.map([
+        [Type.atom("module"), Type.alias("Module3")],
+        [Type.atom("struct"), Type.componentStruct({nextAction: action3})],
+      ]);
+
+      entry4 = Type.map([
+        [Type.atom("module"), Type.alias("Module4")],
+        [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
+      ]);
+
+      entry5 = Type.map([
+        [Type.atom("module"), Type.alias("Module5")],
+        [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
+      ]);
+
+      entry6 = Type.map([
+        [Type.atom("module"), Type.alias("Module6")],
+        [Type.atom("struct"), Type.componentStruct({nextAction: action6})],
+      ]);
+
+      delayedEntry = Type.map([
+        [Type.atom("module"), Type.alias("DelayedModule")],
+        [
+          Type.atom("struct"),
+          Type.componentStruct({nextAction: delayedAction}),
+        ],
+      ]);
+    });
+
+    // Nothing runs the queue in these tests, so what they enqueue would be ahead of the next
+    // test's dispatch.
+    afterEach(() => {
+      ActionQueue.entries = [];
+      ComponentRegistry.clear();
+    });
+
+    it("queues actions from all components that have next_action set", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid1, entry1],
+        [cid2, entry2],
+      ]);
+
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+      assert.equal(queuedActions.length, 2);
+
+      assert.deepStrictEqual(queuedActions[0], action1);
+      assert.deepStrictEqual(queuedActions[1], action2);
+    });
+
+    it("skips components that don't have next_action set", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid1, entry1],
+        [cid4, entry4],
+        [cid2, entry2],
+      ]);
+
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+      assert.equal(queuedActions.length, 2);
+
+      assert.deepStrictEqual(queuedActions[0], action1);
+      assert.deepStrictEqual(queuedActions[1], action2);
+    });
+
+    it("handles empty component registry", () => {
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+      assert.equal(queuedActions.length, 0);
+    });
+
+    it("handles component registry with only components without next_action", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid4, entry4],
+        [cid5, entry5],
+      ]);
+
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+      assert.equal(queuedActions.length, 0);
+    });
+
+    it("preserves existing target when action already has one", () => {
+      ComponentRegistry.entries = Type.map([[cid1, entry1]]);
+
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+
+      // Should not modify the action
+      assert.deepStrictEqual(queuedActions[0], action1);
+
+      assert.equal(ActionQueue.entries[0].epoch, PageEpochs.registryEpoch);
+    });
+
+    it("adds component ID as target when action has nil target", () => {
+      ComponentRegistry.entries = Type.map([[cid3, entry3]]);
+
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+
+      const expectedAction = Erlang_Maps["put/3"](
+        Type.atom("target"),
+        cid3,
+        action3,
+      );
+
+      assert.deepStrictEqual(queuedActions[0], expectedAction);
+    });
+
+    it("processes components in the order they appear in the registry", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid2, entry2],
+        [cid6, entry6],
+        [cid1, entry1],
+      ]);
+
+      ActionScheduler.queueServerInits();
+
+      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
+      assert.equal(queuedActions.length, 3);
+
+      assert.deepStrictEqual(queuedActions[0], action2);
+      assert.deepStrictEqual(queuedActions[1], action6);
+      assert.deepStrictEqual(queuedActions[2], action1);
+    });
+
+    it("clears next_action from the component struct in the registry after queueing", () => {
+      ComponentRegistry.entries = Type.map([
+        [cid1, entry1],
+        [cid3, entry3],
+      ]);
+
+      ActionScheduler.queueServerInits();
+
+      const struct1 = ComponentRegistry.getComponentStruct(cid1);
+      const struct3 = ComponentRegistry.getComponentStruct(cid3);
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](Type.atom("next_action"), struct1),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(
+        Erlang_Maps["get/2"](Type.atom("next_action"), struct3),
+        Type.nil(),
+      );
+    });
+
+    // A delay in init/3 means "this long after the mount", and an entry runs as soon as it can.
+    it("schedules a delayed action instead of queueing it", () => {
+      const scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
+
+      try {
+        ComponentRegistry.entries = Type.map([[cid1, delayedEntry]]);
+
+        ActionScheduler.queueServerInits();
+
+        const expectedAction = Erlang_Maps["put/3"](
+          Type.atom("target"),
+          cid1,
+          delayedAction,
+        );
+
+        sinon.assert.calledOnceWithExactly(
+          scheduleActionStub,
+          expectedAction,
+          PageEpochs.registryEpoch,
+          0,
+        );
+
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      } finally {
+        scheduleActionStub.restore();
+      }
+    });
+  });
+
+  describe("schedule()", () => {
+    let clock, executeActionStub;
+
+    const action1 = Type.actionStruct({
+      name: Type.atom("test_action"),
+      params: Type.map(),
+      target: cid1,
+    });
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers();
+
+      executeActionStub = sinon
+        .stub(ActionRunner, "execute")
+        .callsFake((_action) => null);
+    });
+
+    afterEach(() => {
+      clock.restore();
+      sinon.restore();
+    });
+
+    it("schedules action execution with setTimeout and 0 delay", () => {
+      // Before scheduling, ActionRunner.execute should not have been called
+      sinon.assert.notCalled(executeActionStub);
+
+      ActionScheduler.schedule(action1);
+
+      // Action should not execute immediately
+      sinon.assert.notCalled(executeActionStub);
+
+      // Advance time by 0ms to trigger setTimeout callback
+      clock.tick(0);
+
+      // Now the action should have been executed
+      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    // The ordinary case: nothing is in flight, so the page on screen is the page the registry
+    // answers for and the action it carries resolves against it.
+    it("executes an action stamped with the current stable epoch", () => {
+      ActionScheduler.schedule(action1);
+      clock.tick(0);
+
+      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    // The shape a history restoration leaves behind: the registry has moved on while the page the
+    // action came from is still on screen, so the page it was aimed at is already gone.
+    it("drops an action stamped below the current epoch", () => {
+      const warnStub = sinon.stub(console, "warn");
+
+      try {
+        PageEpochs.registryEpoch = 1;
+
+        ActionScheduler.schedule(action1, 0);
+        clock.tick(0);
+
+        sinon.assert.notCalled(executeActionStub);
+        sinon.assert.calledOnce(warnStub);
+      } finally {
+        PageEpochs.registryEpoch = 0;
+        warnStub.restore();
+      }
+    });
+
+    it("schedules multiple actions independently", () => {
+      const action2 = Type.actionStruct({
+        name: Type.atom("test_action_2"),
+        params: Type.map(),
+        target: Type.bitstring("component_2"),
+      });
+
+      ActionScheduler.schedule(action1);
+      ActionScheduler.schedule(action2);
+
+      // Neither should execute immediately
+      sinon.assert.notCalled(executeActionStub);
+
+      // Both should execute after time advancement
+      clock.tick(0);
+
+      sinon.assert.calledTwice(executeActionStub);
+      sinon.assert.calledWith(executeActionStub.getCall(0), action1, 0);
+      sinon.assert.calledWith(executeActionStub.getCall(1), action2, 0);
+    });
+
+    it("schedules action execution with custom delay", () => {
+      const actionWithDelay = Type.actionStruct({
+        name: Type.atom("test_action_with_delay"),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.integer(500),
+      });
+
+      sinon.assert.notCalled(executeActionStub);
+
+      ActionScheduler.schedule(actionWithDelay);
+
+      // Action should not execute immediately
+      sinon.assert.notCalled(executeActionStub);
+
+      // Action should not execute after short delay
+      clock.tick(100);
+      sinon.assert.notCalled(executeActionStub);
+
+      // Action should execute after specified delay
+      clock.tick(400);
+      sinon.assert.calledOnceWithExactly(
+        executeActionStub,
+        actionWithDelay,
+        0,
+        0,
+      );
+    });
+
+    it("schedules multiple actions with different delays in correct order", () => {
+      const actionDelayed100 = Type.actionStruct({
+        name: Type.atom("action_100ms"),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.integer(100),
+      });
+
+      const actionDelayed300 = Type.actionStruct({
+        name: Type.atom("action_300ms"),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.integer(300),
+      });
+
+      ActionScheduler.schedule(actionDelayed300);
+      ActionScheduler.schedule(actionDelayed100);
+
+      // Neither should execute immediately
+      sinon.assert.notCalled(executeActionStub);
+
+      // After 100ms, only the first action should execute
+      clock.tick(100);
+      sinon.assert.calledOnceWithExactly(
+        executeActionStub,
+        actionDelayed100,
+        0,
+        0,
+      );
+
+      // After another 200ms (total 300ms), the second action should execute
+      clock.tick(200);
+      sinon.assert.calledTwice(executeActionStub);
+      sinon.assert.calledWith(
+        executeActionStub.getCall(1),
+        actionDelayed300,
+        0,
+      );
+    });
+
+    it("handles action with zero delay same as no delay specified", () => {
+      const actionZeroDelay = Type.actionStruct({
+        name: Type.atom("test_action_zero_delay"),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.integer(0),
+      });
+
+      ActionScheduler.schedule(actionZeroDelay);
+
+      // Action should not execute immediately
+      sinon.assert.notCalled(executeActionStub);
+
+      // Action should execute after 0ms timeout
+      clock.tick(0);
+      sinon.assert.calledOnceWithExactly(
+        executeActionStub,
+        actionZeroDelay,
+        0,
+        0,
+      );
+    });
+  });
+
+  describe("schedulePushed()", () => {
+    let originalChunkDigests,
+      originalComponentsEpoch,
+      originalRegistryEpoch,
+      scheduleActionStub;
+
+    const action = Type.actionStruct({
+      name: Type.atom("pushed_action"),
+      params: Type.map(),
+      target: cid1,
+    });
+
+    const chunkScripts = () =>
+      Array.from(
+        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
+      );
+
+    // Lets the continuations of the promises settled so far run.
+    const flushPromises = () =>
+      new Promise((resolve) => setTimeout(resolve, 0));
+
+    const announce = (digest) => {
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: digest},
+      ];
+      ScriptRegistry.defineLoaded({});
+    };
+
+    beforeEach(() => {
+      originalChunkDigests = PageCode.chunkDigests;
+      originalComponentsEpoch = PageEpochs.componentsEpoch;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+      PageCode.chunkDigests = new Set();
+      PageEpochs.componentsEpoch = 3;
+      PageEpochs.registryEpoch = 3;
+
+      scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
+    });
+
+    afterEach(() => {
+      PageCode.chunkDigests = originalChunkDigests;
+      PageEpochs.componentsEpoch = originalComponentsEpoch;
+      PageEpochs.registryEpoch = originalRegistryEpoch;
+      scheduleActionStub.restore();
+
+      chunkScripts().forEach((script) => script.remove());
+      ScriptRegistry.paths.clear();
+      ScriptRegistry.statuses.clear();
+      ScriptRegistry.waiters = [];
+      delete globalThis.Hologram.pendingScripts;
+    });
+
+    it("fetches the chunks the tab lacks", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+
+      ActionScheduler.schedulePushed(action, ["AAAAAAAA", "BBBBBBBB"]);
+
+      assert.deepStrictEqual(
+        chunkScripts().map((script) => script.getAttribute("src")),
+        ["/hologram/chunk-BBBBBBBB.js"],
+      );
+    });
+
+    // A change of user while the chunks load leaves the action stamped with the user it arrived
+    // for, so that the queue drops it.
+    it("schedules the action once its chunks have loaded, stamped with the count of changes of the logged-in user it arrived in", async () => {
+      let actorKeyChanges = 0;
+      Hologram.dataLayer = {actorKeyChanges: () => actorKeyChanges};
+
+      try {
+        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+
+        actorKeyChanges = 1;
+        announce("AAAAAAAA");
+        await flushPromises();
+
+        sinon.assert.calledOnceWithExactly(
+          scheduleActionStub,
+          action,
+          3,
+          0,
+          true,
+        );
+      } finally {
+        Hologram.dataLayer = null;
+      }
+    });
+
+    // A mount that takes up another user keeps what the page dispatched, not what the server pushed.
+    it("schedules the action marked as pushed", () => {
+      ActionScheduler.schedulePushed(action, []);
+
+      assert.isTrue(scheduleActionStub.firstCall.args[3]);
+    });
+
+    it("schedules the action at once when it needs no chunk", () => {
+      ActionScheduler.schedulePushed(action, []);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
+    });
+
+    it("schedules the action at once when the tab has its chunks", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+
+      ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
+      assert.deepStrictEqual(chunkScripts(), []);
+    });
+
+    // A navigation while the chunk is fetched must leave the action stamped with the page it was
+    // sent to, so that the queue drops it as stale.
+    it("schedules the action once its chunks have loaded, stamped with the epoch it arrived in", async () => {
+      ActionScheduler.schedulePushed(action, ["AAAAAAAA", "BBBBBBBB"]);
+      PageEpochs.componentsEpoch = 4;
+      PageEpochs.registryEpoch = 4;
+
+      announce("AAAAAAAA");
+      await flushPromises();
+
+      sinon.assert.notCalled(scheduleActionStub);
+
+      announce("BBBBBBBB");
+      await flushPromises();
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
+    });
+
+    // A history restore moves the registry's epoch on before its snapshot is in place.
+    it("schedules the action stamped with the page whose components the registry holds", () => {
+      PageEpochs.registryEpoch = 4;
+
+      ActionScheduler.schedulePushed(action, []);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        0,
+        true,
+      );
+    });
+
+    // A command reply names the page the command was sent from, which the registry may have
+    // moved past by the time the reply arrives.
+    it("schedules the action with the epoch it is given", () => {
+      ActionScheduler.schedulePushed(action, [], 7);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        7,
+        0,
+        true,
+      );
+    });
+
+    it("schedules the action once its chunks have loaded, stamped with the epoch it is given", async () => {
+      ActionScheduler.schedulePushed(action, ["AAAAAAAA"], 7);
+      PageEpochs.componentsEpoch = 4;
+      PageEpochs.registryEpoch = 4;
+
+      announce("AAAAAAAA");
+      await flushPromises();
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        7,
+        0,
+        true,
+      );
+    });
+
+    it("drops the action, and says so, when one of its chunks fails to load", async () => {
+      const warnStub = sinon.stub(console, "warn");
+
+      try {
+        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+
+        const [script] = chunkScripts();
+
+        assert.lengthOf(
+          errorsRaisedLater(() => script.onerror()),
+          1,
+        );
+        await flushPromises();
+
+        sinon.assert.notCalled(scheduleActionStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped a pushed action whose chunk failed to load:",
+          ":pushed_action",
+          "AAAAAAAA",
+        );
+      } finally {
+        warnStub.restore();
+      }
+    });
+  });
+
+  describe("takeOverShim()", () => {
+    afterEach(() => {
+      ActionScheduler.pendingJsInteropActions = [];
+      delete globalThis.Hologram._pendingJsInteropActions;
+    });
+
+    it("takes the shim's buffer and removes it from the global", () => {
+      const buffer = [["my_action", "page", {}]];
+      globalThis.Hologram._pendingJsInteropActions = buffer;
+
+      ActionScheduler.takeOverShim();
+
+      assert.strictEqual(ActionScheduler.pendingJsInteropActions, buffer);
+      assert.notProperty(globalThis.Hologram, "_pendingJsInteropActions");
+    });
+  });
+});

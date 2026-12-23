@@ -1,0 +1,151 @@
+"use strict";
+
+import Debouncer from "./debouncer.mjs";
+
+// Holds what a click that ran a $click_outside binding dispatches, until the click is over.
+export default class ClickHold {
+  // Made public to make tests easier
+  // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
+  // none (see hold): the dispatches that wait, in order, each a function that runs it, the
+  // $click_outside bindings that ran, as the sets of their slots by element, and what ends the hold,
+  // the window's click listener and the timer.
+  static current = null;
+
+  // Whether a submit event is running the debounced dispatches of its form, which a click's hold
+  // doesn't apply to (see flushForm).
+  static #isFlushingForm = false;
+
+  // Puts a dispatch, a function that runs it, behind the ones that already wait for the release.
+  // Called only while isHolding() is true.
+  static defer(dispatch) {
+    $.current.dispatches.push(dispatch);
+  }
+
+  // Submit is a commit point: everything entered into the form is logically before it, so the
+  // form's pending debounced dispatches run first. They run at once even when a click holds its
+  // dispatches (see hold): pressing Enter in a field clicks the form's submit button, and what was
+  // typed before that click is no part of it. Held, they would render only after the submit event's
+  // params are read from the form. One of them can submit another form, whose flush ends inside this
+  // one.
+  static flushForm(event) {
+    const wasFlushingForm = $.#isFlushingForm;
+    $.#isFlushingForm = true;
+
+    try {
+      Debouncer.flushWithin(event.target);
+    } finally {
+      $.#isFlushingForm = wasFlushingForm;
+    }
+  }
+
+  // Holds the dispatches of a click until the click is over. Called when the click runs a
+  // $click_outside binding, whose listener comes first, in the document's capture phase: were its
+  // action to render there, an element the render removes would lose its listeners and its
+  // connection to the document before the click reached it. So would a form or an input, whose
+  // submit or change event the browser fires only after the click, and a button whose popover or
+  // dialog the browser opens only then. What the click and that event dispatch, actions, commands
+  // and links alike, waits behind the $click_outside action and runs in the order it was
+  // dispatched, with the values of the markup that was clicked.
+  //
+  // The hold ends with the click, on the window, when nothing can follow the click: an action run
+  // inside the click can still do what browsers allow only there, like opening the keyboard for a
+  // focused input. When a submit or change event can follow, or a popover or dialog can open, it
+  // ends in a timer, which comes after that. The timer also ends the hold of a click that never
+  // gets to the window, because its propagation was stopped. A control that opens a picker, like a
+  // file input, is the exception: its change event comes once the user has picked, long after the
+  // hold.
+  //
+  // Returns whether the $click_outside binding, named by its element and its slot there, is to
+  // dispatch. It dispatches once in a hold: a click on a label makes the browser click the label's
+  // input too, and the binding would see both clicks, since its first action hasn't run in between.
+  static hold(event, element, slotKey) {
+    $.current ??= $.#start(event);
+
+    const {slotsByElement} = $.current;
+    const slots = slotsByElement.get(element) ?? new Set();
+
+    if (slots.has(slotKey)) {
+      return false;
+    }
+
+    slotsByElement.set(element, slots.add(slotKey));
+
+    return true;
+  }
+
+  // Whether what is dispatched now has to wait for the release.
+  static isHolding() {
+    return $.current !== null && !$.#isFlushingForm;
+  }
+
+  // Ends the hold on the dispatches of a click and runs the ones that waited, in order. Every one
+  // runs when one raises, and the first error is raised at the end.
+  static release() {
+    if ($.current === null) {
+      return;
+    }
+
+    const {dispatches, listener, timer} = $.current;
+
+    $.current = null;
+    window.removeEventListener("click", listener);
+    clearTimeout(timer);
+
+    let firstError;
+
+    for (const dispatch of dispatches) {
+      try {
+        dispatch();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+
+    if (firstError !== undefined) {
+      throw firstError;
+    }
+  }
+
+  // Whether the browser can act on the click once it is over: fire a submit or change event, or open
+  // or close the popover or dialog a button names, for which the button has to be in the document.
+  // A click on a label clicks its input.
+  static #canBrowserActAfterClick(event) {
+    if (event.defaultPrevented) {
+      return false;
+    }
+
+    // The document, which a script can click, has no closest().
+    const control = event.target.closest?.("button, input, label");
+
+    if (!control) {
+      return false;
+    }
+
+    return (
+      control.tagName !== "BUTTON" ||
+      control.form !== null ||
+      control.hasAttribute("popovertarget") ||
+      control.hasAttribute("commandfor")
+    );
+  }
+
+  static #start(event) {
+    const listener = (windowEvent) => {
+      // A listener can click another element while the click is on its way.
+      if (windowEvent === event && !$.#canBrowserActAfterClick(event)) {
+        $.release();
+      }
+    };
+
+    window.addEventListener("click", listener);
+
+    return {
+      dispatches: [],
+      listener: listener,
+      slotsByElement: new Map(),
+      timer: setTimeout(() => $.release(), 0),
+    };
+  }
+}
+
+const $ = ClickHold;

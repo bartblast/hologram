@@ -4,6 +4,7 @@ import {
   assert,
   contextFixture,
   defineRuntimeGlobals,
+  resetNodeTable,
 } from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
@@ -796,7 +797,7 @@ describe("Type", () => {
     });
 
     it("reference type", () => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
       const ref = Type.reference(node, 0, [3, 2, 1]);

@@ -38,6 +38,15 @@ export default class NodeTable {
     return $.reverseData.get(localIncarnationId) || null;
   }
 
+  // Tells whether getLocalIncarnationId() has an ID for the node and creation already, without
+  // giving them one.
+  static hasLocalIncarnationId(node, creation) {
+    return (
+      (node === $.CLIENT_NODE && creation === 0) ||
+      $.data.has(`${node}:${creation}`)
+    );
+  }
+
   static reset() {
     $.data = new Map();
     $.reverseData = new Map([[0, {node: $.CLIENT_NODE, creation: 0}]]);

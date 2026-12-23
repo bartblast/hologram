@@ -3,7 +3,7 @@ defmodule Hologram.JS do
     defstruct type: nil, value: nil
 
     @type t :: %__MODULE__{
-            type: :bigint | :function | :object | :undefined,
+            type: :bigint | :function | :object | :symbol | :undefined,
             value: any
           }
   end

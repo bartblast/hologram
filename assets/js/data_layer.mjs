@@ -809,6 +809,13 @@ export default class DataLayer {
   static ingestMountData(mountData) {
     $.leavePage();
 
+    // The tab moved before the page's registry was loaded, and the page isn't rendered yet. Done
+    // first, so that no return below skips it. A move made below marks the components itself (see
+    // followIdentity).
+    if ($.isRenderedForPreviousUser) {
+      ComponentRegistry.markForPreviousUser();
+    }
+
     $.#shownCounts = new Set(Object.keys(mountData.syncCounts ?? {}));
     $.#unfiledCounts = [];
 
@@ -910,11 +917,6 @@ export default class DataLayer {
         mountData.syncCounts ?? {},
         mountData.syncCountTypes ?? {},
       );
-    }
-
-    // The tab moved before the page's registry was loaded, and the page isn't rendered yet.
-    if ($.isRenderedForPreviousUser) {
-      ComponentRegistry.markForPreviousUser();
     }
   }
 

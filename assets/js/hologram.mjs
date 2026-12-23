@@ -1,91 +1,52 @@
 "use strict";
 
-import ActionLock from "./action_lock.mjs";
 import ActionQueue from "./action_queue.mjs";
+import ActionRunner from "./action_runner.mjs";
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
-import Bitstring from "./bitstring.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
-import BrowserLocation from "./browser_location.mjs";
+import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
-import Config from "./config.mjs";
 import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
-import Dispatch from "./dispatch.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EtsStorage from "./ets_storage.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
-import EventListeners from "./event_listeners.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
-import HologramRuntimeError from "./errors/runtime_error.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
-import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
+import MountedPage from "./mounted_page.mjs";
+import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PagePrefetch from "./page_prefetch.mjs";
+import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
-import PerformanceTimer from "./performance_timer.mjs";
 import PortedFunctions from "./ported_functions.mjs";
 import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
-import Type from "./type.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
-import Utils from "./utils.mjs";
-import Vdom from "./vdom.mjs";
-
-// Events
-import ChangeEvent from "./events/change_event.mjs";
-import ClickEvent from "./events/click_event.mjs";
-import ClickOutsideEvent from "./events/click_outside_event.mjs";
-import DragEvent from "./events/drag_event.mjs";
-import DropEvent from "./events/drop_event.mjs";
-import FocusEvent from "./events/focus_event.mjs";
-import InputEvent from "./events/input_event.mjs";
-import KeyboardEvent from "./events/keyboard_event.mjs";
-import MouseEvent from "./events/mouse_event.mjs";
-import PointerEvent from "./events/pointer_event.mjs";
-import ReachEvent from "./events/reach_event.mjs";
-import ResizeEvent from "./events/resize_event.mjs";
-import ScrollEvent from "./events/scroll_event.mjs";
-import SelectEvent from "./events/select_event.mjs";
-import SubmitEvent from "./events/submit_event.mjs";
-import TransitionEvent from "./events/transition_event.mjs";
 
 // TODO: test
 export default class Hologram {
-  // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
-  // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
-  static #MAX_REDIRECT_HOPS = 10;
-
-  // Made public to make tests easier
-  // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
-  // none (see holdForClick): the dispatches that wait, in order, each a function that runs it, the
-  // $click_outside bindings that ran, as the sets of their slots by element, and what ends the hold,
-  // the window's click listener and the timer.
-  static clickHold = null;
-
-  // Whether a submit event is running the debounced dispatches of its form, which a click's hold
-  // doesn't apply to (see handleSubmitEvent).
-  static #isFlushingForm = false;
-
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
 
-  // Made public to make tests easier
   // True from the start of a mount to the end of its first render. The registry arrives with every
   // struct's props empty and that render is what writes them, so no action may run before it. Set
   // and cleared by #mountPage.
@@ -93,52 +54,22 @@ export default class Hologram {
 
   // Made public to make tests easier
   // Whether a navigation has put its page on screen under the page's own entry while the registry
-  // still holds the page it was left from. Set by #showNewPage and cleared when the registry takes
+  // still holds the page it was left from. Set by showNewPage and cleared when the registry takes
   // a page, in #loadMountData or restorePageState. A history restore waiting for its page
   // leaves it alone: the page being left stays on screen under its own entry until the restore.
   static isPageOnItsWay = false;
 
-  // Made public to make tests easier
   // Whether the destination of the navigation in progress is on screen already, put there by the
-  // interim patch in #showNewPage. That patch is where the page appears, so it is where focus is
+  // interim patch in showNewPage. That patch is where the page appears, so it is where focus is
   // settled, and the mount's render then has nothing of the kind to do. A history restore has no
   // interim patch - the left page stays up until the mount's render - so there the mount's render
   // is where the page appears. Cleared when a navigation starts and when a mount's render is done.
   static isPageShown = false;
 
-  // Made public to make tests easier
-  // Whether a render is on the stack - its patch walking the live DOM, or its event bindings
-  // being reconciled onto it. Set by render() alone: a patch made outside a render is not
-  // covered, and has to keep a dispatch out by its own means.
-  static isRendering = false;
-
-  // Made public to make tests easier
   // Whether the page mounted last was mounted with the state the document was served with, read
   // from its boot data block. False when it was mounted with a navigation's state, or with a
   // snapshot's, as on a history restore. Set by #mountPage.
   static isServedStateMounted = false;
-
-  // Made public to make tests easier
-  // The navigations begun so far: every click on a link and every page an action puts, every page
-  // loadNewPage is asked for, and every popstate. A page on its way - its fetch, a redirect's hop,
-  // the frame it is shown in - is dropped when a navigation was begun after it, so that what the
-  // visitor did last is what they get.
-  static navigationCount = 0;
-
-  // Made public to make tests easier
-  static prefetchedPages = new Map();
-
-  // Made public to make tests easier
-  static virtualDocument = null;
-
-  // Component ids whose action is running asynchronously, each with the epoch of the page it
-  // belongs to, from the action's start to the commit of its result. The queue waits for it on
-  // that component only: the next action for the component reads its state, and the state it must
-  // read is the one the running action is about to write. Other components' actions are not held -
-  // an action never writes another component's struct, so there is nothing for them to wait for.
-  // Emptied when the page is left: what was awaiting belongs to the page being left, and the
-  // destination may hold the same cids.
-  static #awaitingTargets = new Map();
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
   // starting and handed by run() to the restore, which can still pass it over (see
@@ -147,947 +78,9 @@ export default class Hologram {
 
   static #isInitiated = false;
 
-  // True while #runActions walks the queue. A running action can enqueue another one synchronously
-  // (an event its own code fires on the DOM, a debounce flush), and that one is picked up by the
-  // walk already on the stack rather than by a nested one, which would run it in the middle of its
-  // parent.
-  static #isRunningActions = false;
-
   // The module of the page a navigation in flight is to mount, which hasn't mounted or been
   // restored since, or null.
   static loadingPageModule = null;
-
-  static #pageModule = null;
-  static #pageParams = null;
-
-  // The action lock takes the running action's batch out of the slot and puts it back through the
-  // data layer, and runs the queue once an action stops at Task.await/1.
-  static {
-    ActionLock.configure({
-      putBatch: (batch) => Hologram.dataLayer?.resumeBatch(batch),
-      takeBatch: () => Hologram.dataLayer?.suspendBatch(),
-      wake: () => Hologram.#runActions(),
-    });
-  }
-  // Made public to make tests easier
-  static pendingJsInteropActions = [];
-
-  // The page that was asked for when the page this tab shows is an error page rendered in its
-  // place, with its params. Null on any other page.
-  static #requestedPage = null;
-
-  // Public API for dispatching actions from JavaScript.
-  // Converts plain JS values to Hologram types and schedules the action for execution.
-  // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
-  static dispatchAction(actionName, target, params = {}) {
-    const action = Type.actionStruct({
-      name: Type.atom(actionName),
-      params: JsInterop.boxActionParam(params),
-      target: Type.bitstring(target),
-    });
-
-    // Everything arriving here comes from script the page's own markup carries, so it belongs to
-    // the page on screen - which during a transition is not yet the page the registry answers
-    // for. The stamp is what lets it wait for that page's mount instead of resolving against the
-    // page being left.
-    Hologram.scheduleAction(action, PageEpochs.domEpoch);
-  }
-
-  // Puts an action on the queue and runs the queue: a DOM event's dispatch, a timer scheduleAction
-  // set, a command's reply, a server push. A mount and a render put their own actions on the queue
-  // directly, through enqueueActionAfterDelay, since they run it themselves once they are done. An
-  // action carries the epoch of the page it was reasoning about when it was created, and how many
-  // times the logged-in user had changed by then, and #runActions compares both against where the
-  // client has got to by the time the action reaches the head of the queue. A pushed action is
-  // marked as such (see schedulePushedAction).
-  static enqueueAction(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-    isPushed = false,
-  ) {
-    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
-    Hologram.#runActions();
-  }
-
-  // Puts an action the mount or a render brings on the queue: at once, or once its delay has
-  // elapsed, like any delayed action. The queue is not run here - the mount and the render run it
-  // themselves once they are done, and a delayed one enters through scheduleAction's timer, which
-  // runs it.
-  // Deps: [:maps.get/3]
-  static enqueueActionAfterDelay(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-  ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
-      action,
-      Type.integer(0),
-    );
-
-    if (delay.value === 0n) {
-      ActionQueue.enqueue(action, epoch, actorKeyChanges);
-    } else {
-      Hologram.scheduleAction(action, epoch, actorKeyChanges);
-    }
-  }
-
-  // This function is intentionally NOT async. Actions that use Task.await/1 return
-  // a Promise, but we handle it with .then() instead of async/await. Making this
-  // function async would wrap ALL errors (including from sync actions) in rejected
-  // Promises, breaking ChromeDriver/Wallaby error detection which relies on the
-  // synchronous "error" event. Async action errors are caught separately via the
-  // "unhandledrejection" event listener in #init().
-  //
-  // Returns the promise of an asynchronous action, settled once its result has been processed - or
-  // dropped, when the page it ran on has been left - so that a caller can wait for the commit. A
-  // synchronous action returns nothing.
-  // TODO: make private (tested implicitely in feature tests)
-  // Deps: [:maps.get/2]
-  static executeAction(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-  ) {
-    // Before the target is looked up: the new user's page may be the one that holds it.
-    if (Hologram.dataLayer?.isRenderedForPreviousUser) {
-      $.#renderForNewUser();
-    }
-
-    const startTime = performance.now();
-    globalThis.Hologram.isProfilingEnabled = true;
-
-    const name = Erlang_Maps["get/2"](Type.atom("name"), action);
-    const params = Erlang_Maps["get/2"](Type.atom("params"), action);
-    const target = Erlang_Maps["get/2"](Type.atom("target"), action);
-
-    // getComponentModule() answers with plain null for a cid the registry does not hold, and null
-    // reaching callNamedFunction faults on reading a module name off it - a raw TypeError naming
-    // neither the cid nor the action, which UncaughtErrors.handle drops because it isn't boxed.
-    // An action reaches here only through #runActions, which runs it when its epoch is the
-    // current one and the two epochs agree - so it was created while the registry answered for
-    // the page it answers for now. A target that does not resolve is therefore a cid that page
-    // never held, not a dispatch that outlived its own page - raised boxed, the way the error
-    // overlay reads it.
-    if (!ComponentRegistry.isCidRegistered(target)) {
-      Interpreter.raiseArgumentError(
-        `invalid action target, there is no component with CID: ${Interpreter.inspect(target)}`,
-      );
-    }
-
-    // The target left the page, or the render above raised before it finished with the target.
-    const isTargetForPreviousUser = ComponentRegistry.isForPreviousUser(target);
-
-    if (isTargetForPreviousUser) {
-      Renderer.refreshSessionUser(target);
-    }
-
-    // The last render computed the target's derived fields from the rows it saw, and a frame may
-    // have changed them while its own render waits for an animation frame. And a target that left
-    // the page is one no render reaches any more, while its state or the rows it reads can change.
-    if (
-      Hologram.dataLayer?.rowsChangedSinceRender() ||
-      !ComponentRegistry.isDerivedCurrent(target)
-    ) {
-      try {
-        Renderer.refreshDerived(target);
-      } catch (error) {
-        // A field that can't be computed for the new user doesn't stop the action, whether it's the
-        // reason the page can't render (see #renderForNewUser) or the target left the page. The
-        // fields the target holds can be the previous user's, so they go, and an action that reads
-        // one raises.
-        if (!isTargetForPreviousUser) {
-          throw error;
-        }
-
-        ComponentRegistry.clearComponentDerived(target);
-      }
-    }
-
-    const componentModule = ComponentRegistry.getComponentModule(target);
-    const componentStruct = ComponentRegistry.getComponentStruct(target);
-    const args = [name, params, componentStruct];
-
-    const context = Interpreter.buildContext({
-      module: componentModule,
-      vars: {},
-    });
-
-    // An action's writes are one batch: opened here, sealed when it returns, discarded when it
-    // raises. That is what makes "the writes of one action" need no bookkeeping from the app - a
-    // DB verb writes to whichever batch is open, and there is one open only while an action runs.
-    // The action names its own batch when it ends, rather than whatever the slot holds then.
-    const batch = Hologram.dataLayer?.openBatch(target) ?? null;
-
-    // The action holds the lock from here until it stops at Task.await/1 or ends, so no other
-    // action's code runs inside it (see ActionLock). #runActions runs an action only while the lock
-    // is free. Taken after the batch opens, so that an open that raises leaves no lock behind.
-    const lock = ActionLock.acquire();
-    lock.batch = batch;
-
-    let resultComponentStruct;
-
-    try {
-      resultComponentStruct = Interpreter.callNamedFunction(
-        componentModule,
-        Type.atom("action"),
-        Type.list(args),
-        context,
-      );
-    } catch (error) {
-      // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is
-      // the whole of putting them back. The error goes on to UncaughtErrors.handle as it always
-      // did.
-      Hologram.dataLayer?.discardBatch(batch);
-      ActionLock.end(lock);
-
-      throw error;
-    }
-
-    if (resultComponentStruct instanceof Promise) {
-      return resultComponentStruct.then(
-        (resolved) => {
-          try {
-            $.#endAsyncAction(
-              resolved,
-              batch,
-              componentModule,
-              name,
-              target,
-              startTime,
-              epoch,
-              actorKeyChanges,
-            );
-          } finally {
-            ActionLock.end(lock);
-          }
-        },
-        (error) => {
-          Hologram.dataLayer?.discardBatch(batch);
-          ActionLock.end(lock);
-
-          throw error;
-        },
-      );
-    }
-
-    try {
-      Hologram.#processActionResult(
-        resultComponentStruct,
-        batch,
-        componentModule,
-        name,
-        target,
-        startTime,
-        epoch,
-        actorKeyChanges,
-      );
-    } finally {
-      ActionLock.end(lock);
-    }
-  }
-
-  // Made public to make tests easier
-  static executeLoadPrefetchedPageAction(action, eventTargetNode) {
-    const toParam = Hologram.#getToParam(action);
-    const pagePath = Hologram.#buildPagePath(toParam);
-
-    if ($.isStopped()) {
-      $.loadAfresh($.beginNavigation(), pagePath);
-      return;
-    }
-
-    // A click that no pointer press came before - Enter on a focused link, a screen reader,
-    // element.click() - finds nothing prefetched, and one whose press came long ago finds a stale
-    // page, so the click fetches the page itself then. Its fetch is still on its way below, so the
-    // click confirms the navigation and the fetch finishes it. Being a navigation's, the fetch
-    // binds the page's subscriptions with its request.
-    Hologram.executePrefetchPageAction(action, eventTargetNode, false);
-
-    const mapKey = Hologram.#buildPrefetchedPagesMapKey(
-      eventTargetNode,
-      pagePath,
-    );
-
-    const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-    if (mapValue.isPage === false) {
-      // Handed to the browser, which takes over from any page still on its way.
-      const navigation = $.beginNavigation();
-
-      Hologram.prefetchedPages.delete(mapKey);
-      $.loadAfresh(navigation, pagePath);
-    } else if (mapValue.payload === null) {
-      // The navigation begins at the click, while the page is still being fetched, so that going
-      // back or forward meanwhile, or another click, takes over from it.
-      mapValue.isNavigateConfirmed = true;
-      mapValue.navigation = $.beginNavigation();
-    } else {
-      Hologram.prefetchedPages.delete(mapKey);
-      Hologram.loadNewPage(pagePath, mapValue.payload);
-    }
-  }
-
-  // Made public to make tests easier
-  //
-  // With isPrefetch false the fetch is the one of a click that found nothing prefetched (see
-  // executeLoadPrefetchedPageAction).
-  static executePrefetchPageAction(action, eventTargetNode, isPrefetch = true) {
-    // The page will be loaded afresh rather than from what a prefetch would bring.
-    if ($.isStopped()) {
-      return;
-    }
-
-    Hologram.#ensureDomNodeHasHologramId(eventTargetNode);
-
-    const toParam = Hologram.#getToParam(action);
-    const pagePath = Hologram.#buildPagePath(toParam);
-
-    const mapKey = Hologram.#buildPrefetchedPagesMapKey(
-      eventTargetNode,
-      pagePath,
-    );
-
-    if (
-      !Hologram.prefetchedPages.has(mapKey) ||
-      Hologram.#isPrefetchPageTimedOut(mapKey)
-    ) {
-      // The page it replaces is never mounted, and its claim would otherwise be kept up to date
-      // until the next mount.
-      Hologram.#releasePrefetchClaim(Hologram.prefetchedPages.get(mapKey));
-
-      const mapValue = {
-        isNavigateConfirmed: false,
-        isPage: true,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: Date.now(),
-      };
-
-      Hologram.prefetchedPages.set(mapKey, mapValue);
-
-      // The click sets its navigation after the fetch starts, so it is read when asked for.
-      const fetchOpts = isPrefetch
-        ? {isPrefetch: true}
-        : {isTakenOver: () => $.navigationCount !== mapValue.navigation};
-
-      // A prefetch keeps whatever the server described, a page or a redirect, and acts on it only
-      // once the user commits to going there - following a redirect on hover would fetch pages
-      // nobody asked for.
-      Client.fetchPage(
-        toParam,
-        (payload) => Hologram.handlePrefetchPageSuccess(mapKey, payload),
-        () => {
-          // The entry can have timed out and been replaced by one of the same link, which is
-          // answered by a fetch of its own.
-          if (Hologram.prefetchedPages.get(mapKey) === mapValue) {
-            Hologram.handlePrefetchPageNotPage(mapKey);
-          }
-        },
-        fetchOpts,
-      );
-    }
-  }
-
-  // Made public to make tests easier
-  //
-  // What a prefetch found instead of a page: a denial that has no error page, or a response the
-  // page's middleware or init/3 wrote itself. The entry is kept rather than dropped, so that a click
-  // hands the target straight to the browser instead of fetching it again.
-  static handlePrefetchPageNotPage(mapKey) {
-    const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-    if (typeof mapValue === "undefined") {
-      return;
-    }
-
-    // A navigation begun after the click takes over (see executeLoadPrefetchedPageAction).
-    if (mapValue.isNavigateConfirmed) {
-      Hologram.prefetchedPages.delete(mapKey);
-
-      if ($.navigationCount !== mapValue.navigation) {
-        return;
-      }
-
-      $.loadAfresh(mapValue.navigation, mapValue.pagePath);
-    } else {
-      mapValue.isPage = false;
-    }
-  }
-
-  static handlePrefetchPageSuccess(mapKey, payload) {
-    const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-    if (typeof mapValue === "undefined") {
-      return;
-    }
-
-    // A prefetch made before the last mount, answering into an entry the same link made since: the
-    // receipts its request claimed went with that mount, and the page mounted from them would lose
-    // the ones the tab holds now. The entry's own fetch answers it.
-    if (
-      payload.claimedSubReceipts &&
-      !App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts)
-    ) {
-      return;
-    }
-
-    Hologram.#releasePrefetchClaim(mapValue);
-
-    // A navigation begun after the click takes over (see executeLoadPrefetchedPageAction).
-    if (mapValue.isNavigateConfirmed) {
-      Hologram.prefetchedPages.delete(mapKey);
-
-      if ($.navigationCount === mapValue.navigation) {
-        Hologram.loadNewPage(mapValue.pagePath, payload);
-      } else {
-        // Dropped for the later navigation, so no mount will take its claim.
-        $.releaseClaimOf(payload);
-      }
-    } else {
-      mapValue.payload = payload;
-    }
-  }
-
-  // Processes a UI event and returns a dispatch function that runs the resulting action or
-  // command, or null when the binding is disabled or the event is ignored. The edge concerns
-  // that must happen during the event itself - the disabled-binding check, the ignored-event
-  // check, preventDefault, stopPropagation, and reading the event payload (the browser nulls
-  // currentTarget once dispatch returns) - run synchronously here. Callers invoke the returned
-  // dispatch immediately, or hand it to the debouncer so that only the dispatch is deferred
-  // while preventDefault still takes effect on every event. While a click is held, the returned
-  // dispatch only puts the action or command on the list that waits for the release (see
-  // holdForClick).
-  // Deps: [:maps.get/2, :maps.get/3]
-  static handleUiEvent(
-    event,
-    eventType,
-    dispatchSpecDom,
-    defaultTarget,
-    allowDefault = false,
-    stopPropagation = false,
-    forcePreventDefault = false,
-  ) {
-    // The guard runs before preventDefault and stopPropagation, so a disabled binding leaves
-    // native browser behavior fully untouched.
-    if (Dispatch.isDisabled(dispatchSpecDom)) {
-      return null;
-    }
-
-    // A binding that evaluates to true names no action: it is almost always $focused written as the
-    // event it is one letter away from, which the build catches only when the value is a literal.
-    // Nothing is said about false - whether it should disable the binding the way nil does is a
-    // separate question - so it dispatches as it always did.
-    if (Dispatch.isTrue(dispatchSpecDom)) {
-      const hint =
-        eventType === "focus" ? " - to control focus, use $focused" : "";
-
-      throw new HologramRuntimeError(
-        `an event binding evaluated to true, which is not an action or command name${hint}`,
-      );
-    }
-
-    const eventImpl = Hologram.#getEventImplementation(eventType);
-
-    if (eventImpl.isEventIgnored(event)) {
-      return null;
-    }
-
-    // allowDefault is the binding's allow_default modifier: it opts this binding out of the
-    // framework's preventDefault so the browser's native default proceeds. forcePreventDefault is
-    // the binding's prevent_default modifier: it forces preventDefault even on events that allow
-    // the default by design (above all keyboard events). Optional call: some event payloads are
-    // not DOM events and have no preventDefault method, e.g. a resize binding's ResizeObserverEntry.
-    if (forcePreventDefault || (!eventImpl.isDefaultAllowed && !allowDefault)) {
-      event.preventDefault?.();
-    }
-
-    // stopPropagation is the binding's stop_propagation modifier: it stops the event from
-    // bubbling past the bound element, so ancestor and document/window listeners do not fire.
-    // Optional call: some event payloads are not DOM events and have no stopPropagation method,
-    // e.g. a resize binding's ResizeObserverEntry.
-    if (stopPropagation) {
-      event.stopPropagation?.();
-    }
-
-    // Some events need a change made to them while their listener still runs, like the placeholder
-    // data a drag needs to start in Firefox. It runs after the disabled and ignored checks, so a nil
-    // binding leaves the event alone.
-    eventImpl.prepareEvent?.(event);
-
-    const eventParam = eventImpl.buildEventParam(event);
-    const eventTarget = event.target;
-
-    // The dispatch below can run later than the event that caused it - a debounce, a throttle or a
-    // click (see holdForClick) holds it, and a navigation can start in between - so the page the
-    // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
-    // user it was acting as.
-    const epoch = PageEpochs.domEpoch;
-    const actorKeyChanges = PageUser.actorKeyChanges();
-
-    const runDispatch = (dispatch) => {
-      if (Dispatch.isAction(dispatch)) {
-        switch (Hologram.#getActionName(dispatch)) {
-          case "__load_prefetched_page__":
-            return Hologram.executeLoadPrefetchedPageAction(
-              dispatch,
-              eventTarget,
-            );
-
-          // The press is checked here rather than in PointerEvent.isEventIgnored(), because an app's
-          // own $pointer_down binding must still run for every press.
-          case "__prefetch_page__":
-            if (!$.#canPressNavigate(event)) {
-              return;
-            }
-
-            return Hologram.executePrefetchPageAction(dispatch, eventTarget);
-
-          default: {
-            const delay = Erlang_Maps["get/3"](
-              Type.atom("delay"),
-              dispatch,
-              Type.integer(0),
-            );
-
-            // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page, unless a
-            // click holds it - an idle queue runs it at once - which is what lets a raising action
-            // reach the "error" event the feature tests read.
-            if (delay.value === 0n) {
-              return Hologram.enqueueAction(dispatch, epoch, actorKeyChanges);
-            } else {
-              return Hologram.scheduleAction(dispatch, epoch, actorKeyChanges);
-            }
-          }
-        }
-      } else {
-        // Only a page that has been left can dispatch a command while a transition is open. The
-        // markup a navigation patches in carries no bindings until the mount's first render wires
-        // them, so every binding live in that time is the left page's: after a history restore
-        // has moved the registry on, and through the mount that follows it, up to the render that
-        // replaces the left page's markup. Sent then, the command would name the left page's
-        // components to the page the registry answers for - so it is dropped, as the queue drops
-        // an action whose page has been left.
-        if (
-          PageEpochs.isLeft(epoch) ||
-          !PageEpochs.isSettled() ||
-          $.isMounting
-        ) {
-          console.warn(
-            "Hologram: dropped a command dispatched on a page that has been left:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), dispatch),
-            ),
-          );
-        } else if (!PageUser.isCurrent(epoch, actorKeyChanges)) {
-          // A debounce or a throttle held it while someone logged in or out. The server would run
-          // it as the new user, with what the previous one typed.
-          console.warn(
-            "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), dispatch),
-            ),
-          );
-        } else {
-          Client.sendCommand(dispatch, epoch);
-        }
-      }
-    };
-
-    return () => {
-      const dispatch = Dispatch.fromSpecDom(
-        dispatchSpecDom,
-        defaultTarget,
-        eventParam,
-      );
-
-      if ($.clickHold === null || $.#isFlushingForm) {
-        return runDispatch(dispatch);
-      }
-
-      const actionName = Dispatch.isAction(dispatch)
-        ? $.#getActionName(dispatch)
-        : null;
-
-      // Renders nothing and sends nothing that an action could depend on.
-      if (actionName === "__prefetch_page__") {
-        return runDispatch(dispatch);
-      }
-
-      // The navigation begins at the click, so that it takes over from a page still on its way.
-      if (actionName === "__load_prefetched_page__") {
-        $.beginNavigation();
-      }
-
-      $.clickHold.dispatches.push(() => runDispatch(dispatch));
-    };
-  }
-
-  // Holds the dispatches of a click until the click is over. Called when the click runs a
-  // $click_outside binding, whose listener comes first, in the document's capture phase: were its
-  // action to render there, an element the render removes would lose its listeners and its
-  // connection to the document before the click reached it. So would a form or an input, whose
-  // submit or change event the browser fires only after the click, and a button whose popover or
-  // dialog the browser opens only then. What the click and that event dispatch, actions, commands
-  // and links alike, waits behind the $click_outside action and runs in the order it was
-  // dispatched, with the values of the markup that was clicked.
-  //
-  // The hold ends with the click, on the window, when nothing can follow the click: an action run
-  // inside the click can still do what browsers allow only there, like opening the keyboard for a
-  // focused input. When a submit or change event can follow, or a popover or dialog can open, it
-  // ends in a timer, which comes after that. The timer also ends the hold of a click that never
-  // gets to the window, because its propagation was stopped. A control that opens a picker, like a
-  // file input, is the exception: its change event comes once the user has picked, long after the
-  // hold.
-  //
-  // Returns whether the $click_outside binding, named by its element and its slot there, is to
-  // dispatch. It dispatches once in a hold: a click on a label makes the browser click the label's
-  // input too, and the binding would see both clicks, since its first action hasn't run in between.
-  static holdForClick(event, element, slotKey) {
-    $.clickHold ??= $.#startClickHold(event);
-
-    const {slotsByElement} = $.clickHold;
-    const slots = slotsByElement.get(element) ?? new Set();
-
-    if (slots.has(slotKey)) {
-      return false;
-    }
-
-    slotsByElement.set(element, slots.add(slotKey));
-
-    return true;
-  }
-
-  // Made public to make tests easier
-  //
-  // Takes the page the server described, or where it says to go instead. A redirect is followed by
-  // asking for the page it names, so only the page actually arrived at is mounted and only its path
-  // enters history - the same trail a browser leaves, where the pages passed through on the way are
-  // not places the user can go back to.
-  //
-  // The page goes into a new history entry, unless the id of an entry is given: that entry exists
-  // already (the browser went back or forward to it) and the page is shown in its place.
-  static async loadNewPage(
-    pagePath,
-    payload,
-    hopCount = 0,
-    historyEntryId = null,
-  ) {
-    const navigation = $.beginNavigation();
-
-    // Asked for before the server stopped serving the tab, and answered after (see loadAfresh).
-    // Ahead of the identity's check below, which waits for the server.
-    if ($.isStopped()) {
-      return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-    }
-
-    // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
-    // the previous identity too.
-    if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
-      return $.#fetchForCurrentIdentity(
-        payload,
-        pagePath,
-        hopCount,
-        historyEntryId,
-        navigation,
-      );
-    }
-
-    // The page it leads to is fetched with a claim of its own.
-    if (payload.type === "redirect") {
-      $.releaseClaimOf(payload);
-
-      return Hologram.#followRedirect(
-        payload,
-        hopCount,
-        historyEntryId,
-        navigation,
-      );
-    }
-
-    const pageModule = Deserializer.deserialize(payload.pageModule);
-
-    // The tab holds this page's code from an earlier visit, and a live reload has rebuilt it since.
-    // Running the held copy would show the page as it was before the edit, so the browser loads
-    // the page afresh instead.
-    if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
-      return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-    }
-
-    // A page going into an entry the browser went to saves nothing here: the page being left was
-    // saved when the browser left its entry.
-    let savedUrl = null;
-
-    if (historyEntryId === null) {
-      const saving = BackForward.savePageSnapshot();
-      savedUrl = BackForward.pageUrl;
-
-      await saving;
-    }
-
-    window.requestAnimationFrame(() => {
-      // A navigation begun since takes over: another page asked for, or the browser gone back or
-      // forward. Showing this page now would undo what the visitor did last, and the entry it was
-      // meant for may not be the browser's any more.
-      if ($.navigationCount !== navigation) {
-        $.releaseClaimOf(payload);
-        return;
-      }
-
-      // The server can have stopped serving the tab while the snapshot was saved or the frame was
-      // awaited, and the page then loads afresh like any other (see loadAfresh).
-      if ($.isStopped()) {
-        $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-        return;
-      }
-
-      // The identity can have changed while the snapshot was saved or the frame was awaited.
-      if (PageUser.isOfEndedIdentity(payload)) {
-        $.releaseClaimOf(payload);
-
-        $.#fetchForCurrentIdentity(
-          payload,
-          pagePath,
-          hopCount,
-          historyEntryId,
-          navigation,
-        );
-
-        return;
-      }
-
-      // App code can have changed the left page's URL since it was saved, and Back looks for its
-      // snapshot under the URL its entry has. Waiting for this save would hold the new page back. When
-      // the document is left right after, the write to OPFS can be lost, and a Back to the entry from
-      // another document renders its page fresh.
-      if (
-        historyEntryId === null &&
-        BackForward.isPageAtLocation &&
-        BackForward.entryUrl() !== savedUrl
-      ) {
-        BackForward.savePageSnapshot();
-      }
-
-      // The entry's id is taken in the frame that shows the page. Until then the page being left
-      // is on screen, and a popstate meanwhile saves it under its own entry's id, or takes an
-      // entry the browser makes for a jump to a #fragment for it (see
-      // BackForward.handlePopstateEvent).
-      BackForward.historyId = historyEntryId ?? BackForward.newHistoryId();
-
-      // Before the destination appears, so that the focus its appearance settles leaves the
-      // focused element scrolled into view, as on a document load, rather than being scrolled
-      // back off screen.
-      window.scrollTo(0, 0);
-      Hologram.#showNewPage(payload);
-
-      if (historyEntryId === null) {
-        history.pushState(BackForward.historyId, null, pagePath);
-      } else {
-        // A redirect can have led to another path than the one the entry held.
-        history.replaceState(BackForward.historyId, null, pagePath);
-      }
-
-      BackForward.pagePath = window.location.pathname;
-      BackForward.markPageAtLocation();
-    });
-  }
-
-  // The module of the page this tab shows, as the last mount or restore set it.
-  static pageModule() {
-    return Hologram.#pageModule;
-  }
-
-  // What the page's snapshot saves of the state kept here (see BackForward.savePageSnapshot).
-  static pageState() {
-    return {
-      pageModule: Hologram.pageModule(),
-      pageParams: Hologram.#pageParams,
-      requestedPage: Hologram.#requestedPage,
-      scrollPosition: MountData.scrollPosition,
-    };
-  }
-
-  // Made public to make tests easier
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
-  static queueActionsFromServerInits() {
-    for (const [cid, entry] of Object.values(ComponentRegistry.entries.data)) {
-      const componentStruct = Erlang_Maps["get/2"](Type.atom("struct"), entry);
-
-      const nextAction = Erlang_Maps["get/3"](
-        Type.atom("next_action"),
-        componentStruct,
-        Type.nil(),
-      );
-
-      if (!Type.isNil(nextAction)) {
-        ComponentRegistry.clearNextAction(cid);
-
-        let actionWithTarget = nextAction;
-
-        if (
-          Type.isNil(
-            Erlang_Maps["get/3"](Type.atom("target"), nextAction, Type.nil()),
-          )
-        ) {
-          actionWithTarget = Erlang_Maps["put/3"](
-            Type.atom("target"),
-            cid,
-            nextAction,
-          );
-        }
-
-        Hologram.enqueueActionAfterDelay(
-          actionWithTarget,
-          PageEpochs.registryEpoch,
-        );
-      }
-    }
-  }
-
-  // Made public to make tests easier
-  static queueSelfEchoes(selfEchoes) {
-    for (const action of selfEchoes.data) {
-      Hologram.enqueueActionAfterDelay(action, PageEpochs.registryEpoch);
-    }
-  }
-
-  // Made public to make tests easier
-  static render() {
-    const startTime = performance.now();
-
-    // A synchronous DOM event can reach a dispatch from inside this render: removing the element
-    // that has focus makes the browser fire focusout before the removal returns, and the document
-    // listener flushes that element's pending debounced dispatches there and then. An action
-    // running at that point renders into a tree this render is still walking, and the two renders
-    // leave the DOM and the virtual document describing different pages. While this flag is set a
-    // dispatch waits instead of running.
-    $.isRendering = true;
-
-    // What this render computes the derived fields from is the rows as they stand now.
-    Hologram.dataLayer?.markRendered();
-
-    try {
-      // On a full document load there is no previous render to diff against, only the page the
-      // server sent. That page is on screen already, and the browser applied its autofocus, so
-      // this render settles no focus.
-      const isBootRender = Hologram.virtualDocument === null;
-
-      // The page on screen is a render of the state the document was served with. When the page
-      // mounted with other state, a snapshot's on a history restore, the mirror is built from a
-      // render of the served state, so that it matches what the server sent, and the patch then
-      // goes from there to the mounted state's render. Rendered before the page's own render,
-      // since each render resets the bindings it collects.
-      const servedVirtualDocument =
-        isBootRender && !$.isServedStateMounted && BootData.data !== null
-          ? $.#renderServedPage()
-          : null;
-
-      const newVirtualDocument = Renderer.renderPage(
-        Hologram.#pageModule,
-        Hologram.#pageParams,
-      );
-
-      // A page appears either with a navigation's interim patch, which settles focus itself (see
-      // #showNewPage), or with the mount's first render, as after a history restore. The boot
-      // render is a mount too, but its page appeared with the document.
-      Renderer.isPageArrival = $.isMounting && !$.isPageShown && !isBootRender;
-      Renderer.resetFocusCandidates();
-
-      // On a full document load the old side is built by mirroring a render onto the page the
-      // server sent: this render, or the served state's when the page mounted with other state.
-      // The patch then adopts those nodes instead of recreating the whole page.
-      if (isBootRender) {
-        // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
-        // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader(),
-        // BootData.removeBlock() and InitialScripts.remove()).
-        LiveReload.removePhoenixReloader();
-        BootData.removeBlock();
-        InitialScripts.remove();
-
-        Hologram.virtualDocument = Vdom.mirror(
-          servedVirtualDocument ?? newVirtualDocument,
-          document.documentElement,
-        );
-      }
-
-      Hologram.virtualDocument = Vdom.patchVirtualDocument(
-        Hologram.virtualDocument,
-        newVirtualDocument,
-      );
-
-      // renderPage() collected this render's <window>/<document> bindings into
-      // Renderer.listenerBindings, its capture-phase drag listeners into Renderer.dragBindings, and
-      // its deferred element bindings (reach, resize) into Renderer.reachBindings and
-      // Renderer.resizeBindings. Now that the DOM is patched, reconcile them into real listeners on
-      // their targets. The deferred bindings are resolved here because their target is a live DOM
-      // element, which exists only after patch. Each resolve also drops a binding whose once modifier
-      // has fired (for the drag bindings, a <window>/<document> drop target whose $drop bindings have
-      // all fired), so reconcile tears it down. A navigation has already detached the previous
-      // page's listeners at its boundary, so a mount's reconcile attaches against an empty
-      // registry: every mount attaches fresh, and no listener's private state crosses from one
-      // page to the next.
-      EventListenerRegistry.reconcile([
-        ...Renderer.resolveDragBindings(),
-        ...Renderer.resolveListenerBindings(),
-        ...Renderer.resolveReachBindings(),
-        ...Renderer.resolveResizeBindings(),
-      ]);
-
-      // A ref names the element this render put under it, which exists only now that the DOM is
-      // patched.
-      ElementRefRegistry.replace(
-        Renderer.resolveRefBindings(),
-        Hologram.pageModule(),
-      );
-
-      // Reach listeners persist across renders, so reconcile alone does not re-run them. Recheck them
-      // now that the DOM is patched, so each re-syncs the children it watches and recomputes - firing
-      // again as content this render added extends or fills the container.
-      EventListeners.recheckScrollEdges();
-
-      // Focus moves while the render flag is still set. Its own focus and blur events reach no
-      // $focus or $blur binding (see FocusEvent.isRuntimeFocusChange), but what else a move sets
-      // off - the focusout flush of pending debounced dispatches, a change event of a field that
-      // loses focus - dispatches into the queue, which holds until the render is done.
-      Renderer.settleFocus(isBootRender);
-
-      if (BootState.state !== "rendered") {
-        BootState.settle("rendered");
-      }
-    } catch (error) {
-      BootState.fail();
-      throw error;
-    } finally {
-      // A template expression is app code and can raise, so the flag is cleared on the way out
-      // either way. Leaving it set would silence every dispatch from here on.
-      $.isRendering = false;
-    }
-
-    console.log("Hologram: page rendered in", PerformanceTimer.diff(startTime));
-
-    // Over the page rather than in it: what the data layer puts in front of the person is its own
-    // element, which the patch above leaves alone. Reached only when the render finished, like the
-    // queue below.
-    Hologram.dataLayer?.rendered();
-
-    // Run after the reconcile above rather than straight after the patch: a waiting action
-    // renders, and a render collects the page's <window>/<document> bindings into
-    // Renderer.listenerBindings. Running one earlier would leave this render reconciling the
-    // other render's bindings.
-    //
-    // Reached only when the render finished. A render that raised left the DOM and the virtual
-    // document describing different pages, and running the queue against that repairs nothing -
-    // it waits for the next render that finishes.
-    Hologram.#runActions();
-  }
-
-  // The module of the page asked for when this tab shows an error page in its place, else null.
-  static requestedPageModule() {
-    return Hologram.#requestedPage?.pageModule ?? null;
-  }
 
   static run() {
     Hologram.#onReady(async () => {
@@ -1129,135 +122,6 @@ export default class Hologram {
     await BackForward.restoreStartSnapshot(pageSnapshot);
   }
 
-  // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
-  // can paint before the action runs, with no delay too.
-  // Deps: [:maps.get/3]
-  // The stamp is the page the action belongs to, which every caller knows better than this
-  // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
-  // and a pushed action the page it was sent to (see schedulePushedAction). The count of changes of
-  // the logged-in user is read when the action is scheduled, not when the timer fires, so an action
-  // whose user changed during the delay is dropped rather than run as the new one. A pushed action
-  // stays marked as such on the queue (see schedulePushedAction).
-  static scheduleAction(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-    isPushed = false,
-  ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
-      action,
-      Type.integer(0),
-    );
-
-    setTimeout(() => {
-      Hologram.enqueueAction(action, epoch, actorKeyChanges, isPushed);
-    }, Number(delay.value));
-  }
-
-  // Schedules an action the server pushed: a command reply's next action or self echo, or an action
-  // or a broadcast that came over SSE. Such an action can carry a value of a struct type, or the
-  // type's module, whose struct functions and protocol implementations the tab has not loaded, and
-  // must not run before the chunks that hold them are in. The server names those chunks, by digest.
-  //
-  // The wait happens here, before the action queue, since an action still waiting for its chunks
-  // has not arrived as far as the page is concerned: nothing the user does queues up behind it.
-  // An action triggered on the client never waits, because the state only ever holds values whose
-  // chunks the tab has.
-  //
-  // Realtime promises no order, so two pushed actions can run in the other order than the one
-  // they were sent in, when the first of them waits for a chunk.
-  //
-  // The epoch is the page the action belongs to: a command reply's next action carries the page
-  // the command was sent from, and a broadcast - one that came over SSE, or a command reply's self
-  // echo - takes the page whose components the registry holds when it arrives, since its target was
-  // found among them. So one that arrives while a history restore waits for its page's code belongs
-  // to the page being left, and the queue drops it as stale, even when the restored page holds a
-  // component with the same cid. A navigation while the chunks are fetched leaves the action
-  // stamped with the page it arrived on, and the queue drops it the same way. The count of
-  // changes of the logged-in user is read on arrival too - for a command reply after the reply's
-  // user has been taken up, so a sign-in's own action runs - and a change of user while the chunks
-  // are fetched drops it the same way.
-  //
-  // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
-  // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
-  // page's own scripts dispatched (see PageUser.isCurrent).
-  // Deps: [:maps.get/2]
-  static schedulePushedAction(
-    action,
-    chunkDigests,
-    epoch = PageEpochs.componentsEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-  ) {
-    PageCode.requestChunks(chunkDigests);
-
-    if (ScriptRegistry.isLoaded(chunkDigests)) {
-      $.scheduleAction(action, epoch, actorKeyChanges, true);
-      return;
-    }
-
-    ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.scheduleAction(action, epoch, actorKeyChanges, true),
-      (digest) => {
-        console.warn(
-          "Hologram: dropped a pushed action whose chunk failed to load:",
-          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
-          digest,
-        );
-      },
-    );
-  }
-
-  // Takes the next number for a navigation the visitor began (see navigationCount).
-  static beginNavigation() {
-    $.navigationCount += 1;
-
-    return $.navigationCount;
-  }
-
-  // Whether the browser can act on the click once it is over: fire a submit or change event, or open
-  // or close the popover or dialog a button names, for which the button has to be in the document.
-  // A click on a label clicks its input.
-  static #canBrowserActAfterClick(event) {
-    if (event.defaultPrevented) {
-      return false;
-    }
-
-    // The document, which a script can click, has no closest().
-    const control = event.target.closest?.("button, input, label");
-
-    if (!control) {
-      return false;
-    }
-
-    return (
-      control.tagName !== "BUTTON" ||
-      control.form !== null ||
-      control.hasAttribute("popovertarget") ||
-      control.hasAttribute("commandfor")
-    );
-  }
-
-  static #buildPagePath(toParam) {
-    return Bitstring.toText(
-      Elixir_Hologram_Router_Helpers["page_path/1"](toParam),
-    );
-  }
-
-  static #buildPrefetchedPagesMapKey(eventTargetNode, pagePath) {
-    return `${eventTargetNode.__hologramId__}:${pagePath}`;
-  }
-
-  // Whether a press can become a click that navigates: one of the main button or the first finger,
-  // judged by the same modifier rule as the click itself. A touch that turns into a scroll or a long
-  // press passes too, since it looks the same as a tap when it starts, and the head start on taps is
-  // worth more than the requests those waste.
-  static #canPressNavigate(event) {
-    return (
-      event.isPrimary && event.button === 0 && !ClickEvent.isEventIgnored(event)
-    );
-  }
-
   // Everything the page being left armed is dropped at the boundary: a debounce or throttle
   // timer, every registry listener - a <window>/<document> binding, a click_outside, a reach or
   // resize observer - and the elements its refs named. A timer outlives the page that armed it,
@@ -1276,7 +140,7 @@ export default class Hologram {
 
     // What was awaiting belongs to the page being left, and the destination may hold the same
     // cids. Emptied here for the same reason the timers are cancelled here.
-    $.#awaitingTargets.clear();
+    ActionRunner.forgetAwaiting();
 
     // A page left before it mounted never showed its exception.
     MountData.holdServerError(null);
@@ -1310,167 +174,6 @@ export default class Hologram {
     }
   }
 
-  // The rest of an asynchronous action, once its promise resolved, still holding the lock.
-  static #endAsyncAction(
-    resolved,
-    batch,
-    componentModule,
-    name,
-    target,
-    startTime,
-    epoch,
-    actorKeyChanges,
-  ) {
-    // The await can span a navigation, and the result belongs to the page the action ran on. Its
-    // target may resolve on the destination too - "page", "layout", a cid both pages use - to an
-    // instance that never produced it, and when it does not resolve the registry write faults. So
-    // the result is dropped whole: the struct, the next command, the render, the next page, as
-    // the queue would drop the next action. The synchronous path needs no such check: the queue
-    // compared the epoch just before running the action, and nothing can navigate inside a
-    // synchronous call. Resolved rather than rejected, so that the queue's finally releases the
-    // component and goes on.
-    if (PageEpochs.isLeft(epoch)) {
-      // The action's writes are not the page's: a batch outlives the page that made it, so it is
-      // sealed as the action returned rather than dropped with the result.
-      Hologram.dataLayer?.closeBatch(batch);
-
-      // A batch of a user who logged out during the await was stamped when it opened, so the close
-      // sets it aside, and the flush sends only the acting user's writes.
-      Hologram.dataLayer?.flush();
-
-      globalThis.Hologram.isProfilingEnabled = false;
-
-      console.warn(
-        "Hologram: dropped the result of an action whose page has been left:",
-        Interpreter.inspect(name),
-      );
-
-      return;
-    }
-
-    Hologram.#processActionResult(
-      resolved,
-      batch,
-      componentModule,
-      name,
-      target,
-      startTime,
-      epoch,
-      actorKeyChanges,
-    );
-  }
-
-  // A document load leaves a shim that buffers whatever the page's script dispatches before the
-  // runtime exists, since there is nothing yet to dispatch it to. The mount is the first moment
-  // any of it can be answered, so that is where it enters the queue, stamped with the mount's
-  // page. A dispatch made once the runtime is up needs no buffer - it carries the epoch of the
-  // page that made it and waits on that instead.
-  static #enqueuePendingJsInteropActions() {
-    const actions = Hologram.pendingJsInteropActions;
-    Hologram.pendingJsInteropActions = [];
-
-    actions.forEach(([actionName, target, params]) => {
-      const action = Type.actionStruct({
-        name: Type.atom(actionName),
-        params: JsInterop.boxActionParam(params),
-        target: Type.bitstring(target),
-      });
-
-      ActionQueue.enqueue(
-        action,
-        PageEpochs.registryEpoch,
-        PageUser.actorKeyChanges(),
-      );
-    });
-  }
-
-  static #ensureDomNodeHasHologramId(eventNode) {
-    if (typeof eventNode.__hologramId__ === "undefined") {
-      eventNode.__hologramId__ = Utils.uuidv7();
-    }
-  }
-
-  // Deps: [:maps.get/2]
-  static #getActionName(action) {
-    return Erlang_Maps["get/2"](Type.atom("name"), action).value;
-  }
-
-  static #getEventImplementation(eventType) {
-    switch (eventType) {
-      case "blur":
-      case "focus":
-        return FocusEvent;
-
-      case "change":
-        return ChangeEvent;
-
-      case "click":
-        return ClickEvent;
-
-      case "click_outside":
-        return ClickOutsideEvent;
-
-      case "drag":
-      case "dragend":
-      case "dragenter":
-      case "dragleave":
-      case "dragover":
-      case "dragstart":
-        return DragEvent;
-
-      case "drop":
-        return DropEvent;
-
-      case "input":
-        return InputEvent;
-
-      case "keydown":
-      case "keyup":
-        return KeyboardEvent;
-
-      case "mousemove":
-        return MouseEvent;
-
-      case "pointercancel":
-      case "pointerdown":
-      case "pointermove":
-      case "pointerup":
-        return PointerEvent;
-
-      case "reach_bottom":
-      case "reach_left":
-      case "reach_right":
-      case "reach_top":
-        return ReachEvent;
-
-      case "resize":
-        return ResizeEvent;
-
-      case "scroll":
-        return ScrollEvent;
-
-      case "select":
-        return SelectEvent;
-
-      case "submit":
-        return SubmitEvent;
-
-      case "transitioncancel":
-      case "transitionend":
-      case "transitionrun":
-      case "transitionstart":
-        return TransitionEvent;
-    }
-  }
-
-  // Deps: [:maps.get/2]
-  static #getToParam(dispatch) {
-    return Erlang_Maps["get/2"](
-      Type.atom("to"),
-      Erlang_Maps["get/2"](Type.atom("params"), dispatch),
-    );
-  }
-
   // Made public to make tests easier
   //
   // Saves the page to session storage, which is written synchronously: a write to OPFS is async
@@ -1482,7 +185,7 @@ export default class Hologram {
   // $click_outside action's render in place. An action that raises doesn't stop the saves.
   static handleBeforeunloadEvent() {
     try {
-      $.releaseClickHold();
+      ClickHold.release();
     } finally {
       BackForward.savePageSnapshot(true);
 
@@ -1511,27 +214,7 @@ export default class Hologram {
     }
   }
 
-  // Made public to make tests easier
-  //
-  // Submit is a commit point: everything entered into the form is logically before it, so the
-  // form's pending debounced dispatches run first. They run at once even when a click holds its
-  // dispatches (see holdForClick): pressing Enter in a field clicks the form's submit button, and
-  // what was typed before that click is no part of it. Held, they would render only after the
-  // submit event's params are read from the form. One of them can submit another form, whose flush
-  // ends inside this one.
-  static handleSubmitEvent(event) {
-    const wasFlushingForm = $.#isFlushingForm;
-    $.#isFlushingForm = true;
-
-    try {
-      Debouncer.flushWithin(event.target);
-    } finally {
-      $.#isFlushingForm = wasFlushingForm;
-    }
-  }
-
   // Executed only once, on the initial page load.
-  // Deps: [:maps.get/2]
   static async #init() {
     // First, since everything below can read the data model: the handlers registered here as much
     // as the boot itself.
@@ -1550,7 +233,7 @@ export default class Hologram {
     });
 
     // Async action errors surface as rejected Promises (from the .then() path
-    // in executeAction) and fire "unhandledrejection" instead of "error".
+    // in ActionRunner.execute) and fire "unhandledrejection" instead of "error".
     window.addEventListener("unhandledrejection", (event) => {
       UncaughtErrors.handle(event.reason);
     });
@@ -1594,7 +277,7 @@ export default class Hologram {
 
     // Capture phase guarantees the flush precedes the form's own bound handler reading the event
     // payload and dispatching.
-    document.addEventListener("submit", Hologram.handleSubmitEvent, true);
+    document.addEventListener("submit", ClickHold.flushForm, true);
 
     PageUser.initIdentity();
 
@@ -1636,17 +319,16 @@ export default class Hologram {
     PortedFunctions.define();
     Hologram.dataLayer?.defineManuallyPortedFunctions();
 
-    // virtualDocument stays null here: the first render() mirrors itself onto the server's DOM,
-    // which is what makes those nodes survive the first patch. Reading the page into a vdom of
-    // its own instead would describe it in terms the render never uses - the keys it carries are
-    // the render's, not the markup's - and every node would fail to match and be rebuilt.
+    // PageRender.virtualDocument stays null here: the first PageRender.render() mirrors itself onto
+    // the server's DOM, which is what makes those nodes survive the first patch. Reading the page
+    // into a vdom of its own instead would describe it in terms the render never uses - the keys it
+    // carries are the render's, not the markup's - and every node would fail to match and be
+    // rebuilt.
 
     console.inspect = (term) => console.log(Interpreter.inspect(term));
 
-    $.pendingJsInteropActions = globalThis.Hologram._pendingJsInteropActions;
-    globalThis.Hologram.dispatchAction = $.dispatchAction;
-
-    delete globalThis.Hologram._pendingJsInteropActions;
+    ActionScheduler.takeOverShim();
+    globalThis.Hologram.dispatchAction = ActionScheduler.dispatch;
 
     // A page bundle or a chunk announces itself when it has run (see ScriptRegistry), which can be
     // before or after this point: the ones that ran already are defined here, the rest as they
@@ -1695,66 +377,15 @@ export default class Hologram {
     );
   }
 
-  // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
-  // registry would otherwise keep updating until the next mount.
-  static releaseClaimOf(payload) {
-    const claim = payload?.claimedSubReceipts;
-
-    if (claim) {
-      App.subscriptionReceiptRegistry.releaseClaim(claim);
-    }
-  }
-
-  // Ends the hold on the dispatches of a click and runs the ones that waited, in order. Every one
-  // runs when one raises, and the first error is raised at the end.
-  static releaseClickHold() {
-    if ($.clickHold === null) {
-      return;
-    }
-
-    const {dispatches, listener, timer} = $.clickHold;
-
-    $.clickHold = null;
-    window.removeEventListener("click", listener);
-    clearTimeout(timer);
-
-    let firstError;
-
-    for (const dispatch of dispatches) {
-      try {
-        dispatch();
-      } catch (error) {
-        firstError ??= error;
-      }
-    }
-
-    if (firstError !== undefined) {
-      throw firstError;
-    }
-  }
-
-  static #releasePrefetchClaim(mapValue) {
-    $.releaseClaimOf(mapValue?.payload);
-  }
-
-  static #isPrefetchPageTimedOut(mapKey) {
-    return (
-      Date.now() - Hologram.prefetchedPages.get(mapKey).timestamp >
-      Config.fetchPageTimeoutMs
-    );
-  }
-
   // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
-  // which #showNewPage decodes and holds. A loaded document has no payload, so it carries the same
+  // which showNewPage decodes and holds. A loaded document has no payload, so it carries the same
   // values in its boot data block.
   static #loadMountData(isPageModuleRegistered) {
     const mountData = MountData.take(BootData.data);
 
-    Hologram.#pageModule = mountData.pageModule;
+    MountedPage.set(mountData);
     Hologram.loadingPageModule = null;
     Hologram.isPageOnItsWay = false;
-    Hologram.#pageParams = mountData.pageParams;
-    Hologram.#requestedPage = mountData.requestedPage;
 
     PageUser.takePeriod(mountData.identityPeriod ?? null);
 
@@ -1780,7 +411,7 @@ export default class Hologram {
 
   static #mountPage(isPageModuleRegistered = false) {
     // Nothing pending from the page the user left is dropped here. It is dropped at the instant
-    // the user leaves instead - in #showNewPage and BackForward.handlePopstateEvent - which is
+    // the user leaves instead - in showNewPage and BackForward.handlePopstateEvent - which is
     // the last point at which every pending timer provably belongs to the page being left.
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
@@ -1820,12 +451,12 @@ export default class Hologram {
     PageUser.noteMount(epoch, changesBefore);
 
     if (!isPageModuleRegistered) {
-      PageCode.registerPageModule($.#pageModule);
+      PageCode.registerPageModule(MountedPage.module());
     }
 
     Hologram.#maybeInitAssetPathRegistry();
 
-    Hologram.prefetchedPages.clear();
+    PagePrefetch.clear();
     App.subscriptionReceiptRegistry.releaseClaims();
 
     // What arrived during the transition waits behind the mount's own actions, so that a page
@@ -1833,10 +464,10 @@ export default class Hologram {
     // into the shim's buffer, which is enqueued below, after the server inits' actions.
     const waitingEntries = ActionQueue.drain();
 
-    Hologram.queueActionsFromServerInits();
+    ActionScheduler.queueServerInits();
 
     if (mountData) {
-      Hologram.queueSelfEchoes(mountData.selfEchoes);
+      ActionScheduler.queueSelfEchoes(mountData.selfEchoes);
 
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
@@ -1850,14 +481,17 @@ export default class Hologram {
         mountData.subReceiptDrops,
       );
 
-      // The request of a prefetched page left the tab's subscriptions as they were. Before any
-      // action of the page runs, so that the commands they send wait for it.
+      // The request of a prefetched page left the tab's subscriptions as they were. A page whose
+      // request's switch can be refused is marked the same: one a click came back to while it was
+      // pending (see PagePrefetch.load), or one that answered for a newer fetch of the same link
+      // (see PagePrefetch.prefetch). Before any action of the page runs, so that the commands they
+      // send wait for it.
       if (mountData.isPrefetched) {
         Client.bindSubscriptions(epoch);
       }
     }
 
-    Hologram.#enqueuePendingJsInteropActions();
+    ActionScheduler.queuePendingJsInterop();
 
     ActionQueue.append(waitingEntries);
 
@@ -1875,7 +509,7 @@ export default class Hologram {
       PageEpochs.show(epoch);
 
       // A restored page replaces the markup of the page left only here. Before the render, as in
-      // #showNewPage.
+      // showNewPage.
       ServerErrorOverlay.hide();
 
       // The registry arrives with every struct's props empty - this render is what writes them, so
@@ -1883,7 +517,7 @@ export default class Hologram {
       // nothing above may run a handler before this call, and why the queue is held until it is
       // done.
       try {
-        $.render();
+        PageRender.render();
       } finally {
         // A template expression is app code and can raise, so the flag is cleared on the way out
         // either way. Leaving it set would hold every action from here on.
@@ -1904,72 +538,13 @@ export default class Hologram {
 
       MountData.restoreScroll();
 
-      GlobalRegistry.set("mountedPage", Interpreter.inspect($.#pageModule));
+      GlobalRegistry.set(
+        "mountedPage",
+        Interpreter.inspect(MountedPage.module()),
+      );
 
-      Hologram.#runActions();
+      ActionRunner.run();
     });
-  }
-
-  // Tested implicitely in feature tests
-  static async #navigateToPage(toParam) {
-    const pagePath = $.#buildPagePath(toParam);
-
-    // The navigation begins here rather than when the page arrives: the fetch is a round trip,
-    // and going back or forward meanwhile, or asking for another page, takes over from it.
-    const navigation = $.beginNavigation();
-    const isTakenOver = () => $.navigationCount !== navigation;
-
-    if ($.isStopped()) {
-      return $.loadAfresh(navigation, pagePath);
-    }
-
-    return Client.fetchPage(
-      toParam,
-      (payload) =>
-        isTakenOver()
-          ? $.releaseClaimOf(payload)
-          : Hologram.loadNewPage(pagePath, payload),
-      () => {
-        if (isTakenOver()) {
-          return;
-        }
-
-        $.loadAfresh(navigation, pagePath);
-      },
-      {isTakenOver},
-    );
-  }
-
-  // Whether a navigation loads the next page afresh: the server stopped serving this tab after a
-  // deploy, or serves it across models, its next page being the new build's (see
-  // DataLayer.stopped).
-  static isStopped() {
-    return Hologram.dataLayer?.stopped() === true;
-  }
-
-  // How the tab leaves this document for a page it can't show in-app: a response a page's
-  // middleware wrote itself, a target outside the app, a page whose held code a live reload has
-  // replaced, a page from a server of another build, or any page once the server stopped serving
-  // this tab after a deploy or serves it across models, the next page being another build's code.
-  // Only a stopped tab shows the reload notice. Nothing the person was doing is lost, once what they
-  // wrote is in the store, which is waited for first, up to a deadline (see DataLayer.saved). A
-  // navigation begun meanwhile takes over.
-  //
-  // A page meant for the history entry the browser is on goes into that entry rather than a new
-  // one, so the browser lands where the server sent it rather than asking for a redirect again.
-  // Given no path, the entry is reloaded as it stands.
-  static async loadAfresh(navigation, pagePath, isInEntry = false) {
-    await Hologram.dataLayer?.saved();
-
-    if ($.navigationCount !== navigation) {
-      return;
-    }
-
-    if (pagePath === null) {
-      BrowserLocation.reload();
-    } else {
-      BrowserLocation.handOver(pagePath, isInEntry);
-    }
   }
 
   // Mounts the page once the scripts it requires are loaded (see MountGate): at once when they
@@ -1979,18 +554,18 @@ export default class Hologram {
   // the scripts loaded takes over from it, so a page asked for again for the user signed in since
   // doesn't replace the page that navigation asked for.
   static mountWhenReady(isPageModuleRegistered) {
-    const navigation = $.navigationCount;
+    const navigation = Navigation.count;
 
     MountGate.mountWhenReady(() => {
       if ($.#isMountOfPreviousUser()) {
         BackForward.loadHistoryEntryPage(
           BackForward.historyId,
           {
-            pageModule: MountData.held?.pageModule ?? $.#pageModule,
-            pageParams: MountData.held?.pageParams ?? $.#pageParams,
+            pageModule: MountData.held?.pageModule ?? MountedPage.module(),
+            pageParams: MountData.held?.pageParams ?? MountedPage.params(),
             requestedPage: MountData.held
               ? MountData.held.requestedPage
-              : $.#requestedPage,
+              : MountedPage.requestedPage(),
           },
           PageEpochs.latest(),
           navigation,
@@ -2046,96 +621,6 @@ export default class Hologram {
     }
   }
 
-  // Goes where a page's middleware or init/3 said to go instead, by asking for the page it named.
-  //
-  // A target outside the app carries no page to ask for, so the browser takes it. The hop limit is
-  // there because a redirect can point at a page that redirects again: a cycle would otherwise
-  // fetch forever, silently.
-  //
-  // The hop is a round trip, and a navigation begun meanwhile takes over from it, as it would from
-  // the page's frame (see loadNewPage).
-  static #followRedirect(payload, hopCount, historyEntryId, navigation) {
-    if (!payload.pageModule) {
-      return $.loadAfresh(navigation, payload.to, historyEntryId !== null);
-    }
-
-    const toParam = Type.tuple([
-      Deserializer.deserialize(payload.pageModule),
-      Deserializer.deserialize(payload.pageParams),
-    ]);
-
-    return $.#fetchNextPage(
-      toParam,
-      payload.to,
-      hopCount,
-      historyEntryId,
-      navigation,
-    );
-  }
-
-  // Asks again for a page that was described for an identity that has since changed, once it's
-  // known who is signed in, so that the page shown is the one the server renders for them, with
-  // its middleware run for them. The same request that got the payload, so a redirect leads where
-  // it leads now.
-  static async #fetchForCurrentIdentity(
-    payload,
-    pagePath,
-    hopCount,
-    historyEntryId,
-    navigation,
-  ) {
-    await Client.settleIdentity();
-
-    if ($.navigationCount !== navigation) {
-      return null;
-    }
-
-    return $.#fetchNextPage(
-      payload.fetchedPage,
-      pagePath,
-      hopCount,
-      historyEntryId,
-      navigation,
-    );
-  }
-
-  static #fetchNextPage(
-    toParam,
-    pagePath,
-    hopCount,
-    historyEntryId,
-    navigation,
-  ) {
-    if (hopCount >= $.#MAX_REDIRECT_HOPS) {
-      throw new HologramRuntimeError(
-        `Too many redirects (over ${$.#MAX_REDIRECT_HOPS}), last one to: ${pagePath}`,
-      );
-    }
-
-    const isTakenOver = () => $.navigationCount !== navigation;
-
-    return Client.fetchPage(
-      toParam,
-      (nextPayload) =>
-        isTakenOver()
-          ? $.releaseClaimOf(nextPayload)
-          : Hologram.loadNewPage(
-              pagePath,
-              nextPayload,
-              hopCount + 1,
-              historyEntryId,
-            ),
-      () => {
-        if (isTakenOver()) {
-          return;
-        }
-
-        $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-      },
-      {isTakenOver},
-    );
-  }
-
   // Puts the page the server described on screen, before any of that page's own code has arrived.
   //
   // The payload carries the render the server performed, so patching it into the document shows
@@ -2152,12 +637,12 @@ export default class Hologram {
   // A page this client has already run needs no bundle at all, so it mounts as soon as the patch
   // is done. Otherwise the bundle is fetched, and running it announces the page is ready to
   // mount.
-  static #showNewPage(payload) {
+  static showNewPage(payload) {
     // What an earlier page buffered and never got to dispatch belongs to that page, and that
     // page is being left too. The buffer predates stamping - a document load fills it before the
     // runtime exists - so it is the one queue the epoch cannot speak for, and it is emptied by
     // hand.
-    $.pendingJsInteropActions = [];
+    ActionScheduler.dropPendingJsInterop();
 
     // This line is the last instant that is still only the page being left - nothing of the
     // destination is on screen, none of its listeners are attached, none of its scripts have run
@@ -2222,10 +707,7 @@ export default class Hologram {
     // gives the body back the scrolling that page had, and the patch may set the destination's.
     ServerErrorOverlay.hide();
 
-    Hologram.virtualDocument = Vdom.patchVirtualDocument(
-      Hologram.virtualDocument,
-      newVirtualDocument,
-    );
+    PageRender.patch(newVirtualDocument);
 
     Renderer.settleFocus(false);
     $.isPageShown = true;
@@ -2233,214 +715,6 @@ export default class Hologram {
     // A page whose code the tab holds mounts now. The mount of any other waits for its bundle to
     // announce itself.
     $.mountWhenReady(isPageModuleRegistered);
-  }
-
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
-  static #processActionResult(
-    resultComponentStruct,
-    batch,
-    componentModule,
-    name,
-    target,
-    startTime,
-    epoch,
-    actorKeyChanges,
-  ) {
-    // Checked against the module that ran the action, before anything in the result takes effect,
-    // so an action that fails it changes nothing: its rows are dropped with it, as for an action
-    // that raises.
-    try {
-      Renderer.validateDeclaredState(
-        Erlang_Maps["get/2"](Type.atom("state"), resultComponentStruct),
-        Interpreter.moduleProxy(componentModule),
-        `action ${Interpreter.inspect(name)}`,
-      );
-    } catch (error) {
-      Hologram.dataLayer?.discardBatch(batch);
-
-      throw error;
-    }
-
-    // Sealed BEFORE the render below, so the one frame that follows shows the action's state
-    // change and its data change together - which is the whole point of the batch boundary being
-    // the action.
-    Hologram.dataLayer?.closeBatch(batch);
-
-    let nextAction;
-    let nextPage;
-    let renderError;
-
-    try {
-      nextAction = Erlang_Maps["get/2"](
-        Type.atom("next_action"),
-        resultComponentStruct,
-      );
-
-      nextPage = Erlang_Maps["get/2"](
-        Type.atom("next_page"),
-        resultComponentStruct,
-      );
-
-      let nextCommand = Erlang_Maps["get/2"](
-        Type.atom("next_command"),
-        resultComponentStruct,
-      );
-
-      if (!Type.isNil(nextCommand)) {
-        if (
-          Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextCommand))
-        ) {
-          nextCommand = Erlang_Maps["put/3"](
-            Type.atom("target"),
-            target,
-            nextCommand,
-          );
-        }
-
-        // A next command belongs to the page its action belonged to, like a next action below, so
-        // its reply is dropped if that page has been left by the time it lands. An action that was
-        // awaiting while someone logged in or out sends none: the server would run it as the new
-        // user, with what the action had for the previous one.
-        if (PageUser.isCurrent(epoch, actorKeyChanges)) {
-          Client.sendCommand(nextCommand, epoch);
-        } else {
-          console.warn(
-            "Hologram: dropped a command an action sent after the logged-in user changed:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), nextCommand),
-            ),
-          );
-        }
-      }
-
-      let savedComponentStruct = Erlang_Maps["put/3"](
-        Type.atom("next_action"),
-        Type.nil(),
-        resultComponentStruct,
-      );
-
-      savedComponentStruct = Erlang_Maps["put/3"](
-        Type.atom("next_command"),
-        Type.nil(),
-        savedComponentStruct,
-      );
-
-      // Left in, it would navigate again on the component's next action, say after Back restores
-      // the page.
-      savedComponentStruct = Erlang_Maps["put/3"](
-        Type.atom("next_page"),
-        Type.nil(),
-        savedComponentStruct,
-      );
-
-      ComponentRegistry.putComponentStruct(target, savedComponentStruct);
-
-      globalThis.Hologram.isProfilingEnabled = false;
-
-      console.log(
-        "Hologram: action",
-        `:${name.value}`,
-        "executed in",
-        PerformanceTimer.diff(startTime),
-      );
-
-      try {
-        Hologram.render();
-      } catch (error) {
-        if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
-          throw error;
-        }
-
-        // The page can't render for the user the tab moved to, say after a logout, and this action
-        // may be the one that leaves it. So what it asks for next is done before the error is
-        // raised.
-        renderError = error;
-      }
-    } finally {
-      // After the render rather than before it: what the user sees does not wait on the network.
-      // And in a finally, so that a sealed batch is sent whatever raises after the seal.
-      Hologram.dataLayer?.flush();
-    }
-
-    if (!Type.isNil(nextAction)) {
-      if (Type.isNil(Erlang_Maps["get/2"](Type.atom("target"), nextAction))) {
-        nextAction = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          target,
-          nextAction,
-        );
-      }
-
-      const delay = Erlang_Maps["get/3"](
-        Type.atom("delay"),
-        nextAction,
-        Type.integer(0),
-      );
-
-      // A next action belongs to whatever page its parent belonged to, so it inherits the
-      // parent's stamp rather than reading the epoch afresh. That matters when the next action
-      // has a delay: its timer can fire after a navigation, and the inherited stamp is what makes
-      // it drop instead of landing on a page that never produced it. (A parent that settles after
-      // a navigation never gets this far - executeAction drops its whole result.) It inherits the
-      // parent's count of changes of the logged-in user too, so a parent that was awaiting while
-      // someone logged in or out doesn't hand an action to the new user.
-      //
-      // A next action with no delay runs before the browser paints, so that two components a
-      // chain changes are never painted disagreeing. The browser paints between tasks, and a
-      // timer would start a new one. The walk that ran a synchronous parent takes the action
-      // once the parent is done. An asynchronous parent resolves when no walk is running, and the
-      // microtask starts one - a microtask runs before the paint, and an error raised in it is an
-      // "error" event, the way a timer-driven action's is, not the rejection of the parent's
-      // promise (see the result.finally in #runActions). After a synchronous parent the
-      // microtask's walk finds nothing left to do. A chain with no delay doesn't yield until it
-      // ends, so an action that puts itself again with no delay is an infinite loop.
-      if (delay.value === 0n) {
-        ActionQueue.enqueue(nextAction, epoch, actorKeyChanges);
-        queueMicrotask(() => $.#runActions());
-      } else {
-        Hologram.scheduleAction(nextAction, epoch, actorKeyChanges);
-      }
-    }
-
-    if (!Type.isNil(nextPage)) {
-      $.#navigateToPage(nextPage);
-    }
-
-    if (renderError !== undefined) {
-      throw renderError;
-    }
-  }
-
-  // Renders the page for the user the tab moved to, so that an action about to run reads the new
-  // user's props (see DataLayer.isRenderedForPreviousUser).
-  //
-  // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
-  // render for the new user, say after a logout (see #processActionResult). A target it didn't
-  // finish with has the session user it takes from the context read again (see
-  // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
-  // stands down for a navigation, and only once the tab is shown when it's hidden.
-  static #renderForNewUser() {
-    try {
-      Hologram.render();
-    } catch {
-      // Left to the renders that follow.
-    }
-  }
-
-  // Renders the page the document was served with, from its boot data block, against a registry of
-  // the served state. The mounted registry is put back afterwards, whether the render finished or
-  // raised.
-  static #renderServedPage() {
-    const mountData = MountData.fromBootData(BootData.data);
-    const mountedEntries = ComponentRegistry.entries;
-
-    ComponentRegistry.populate(mountData.componentRegistry);
-
-    try {
-      return Renderer.renderPage(mountData.pageModule, mountData.pageParams);
-    } finally {
-      ComponentRegistry.populate(mountedEntries);
-    }
   }
 
   // The identity period is the one the restored state answers for, which the page keeps.
@@ -2453,6 +727,7 @@ export default class Hologram {
       requestedPage,
       scrollPosition,
       subscriptionReceipts,
+      switchNumber,
     } = pageSnapshot;
 
     // A restore swaps the registry while the previous page is still on screen - the mirror of a
@@ -2470,170 +745,24 @@ export default class Hologram {
     App.instanceId = instanceId;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);
 
-    Hologram.#pageModule = pageModule;
+    // The clock can have gone back since the document that saved the snapshot, whose stream can
+    // still be registered under the same instance id with that document's number. A snapshot taken
+    // before snapshots saved the number has none.
+    Client.switchNumber = Math.max(Client.switchNumber, switchNumber ?? 0);
+
+    MountedPage.set({
+      pageModule,
+      pageParams,
+      // A snapshot taken before snapshots saved the requested page has none.
+      requestedPage: requestedPage ?? null,
+    });
+
     Hologram.loadingPageModule = null;
     Hologram.isPageOnItsWay = false;
-    Hologram.#pageParams = pageParams;
-
-    // A snapshot taken before snapshots saved the requested page has none.
-    Hologram.#requestedPage = requestedPage ?? null;
 
     PageUser.takePeriod(identityPeriod);
 
     MountData.holdRestored(scrollPosition);
-  }
-
-  // Walks the queue and runs every entry that can run, in order, until the walk is over or the
-  // page has to wait. The page waits while the client is mid-transition (the entries belong to the
-  // page being moved to, which cannot answer until it mounts), while the page is mounting (its
-  // first render has not written the props yet), and while a render is on the stack (the DOM it
-  // walks is mid-update, and an action's own render would walk the same tree behind it). A
-  // component waits while an action of its own is awaiting, and so do its later entries: a later
-  // entry never overtakes an earlier one for the same component. Whoever ends a wait runs the
-  // queue again: the settled action, the mount, the finished render.
-  //
-  // An action stamped with a page that has been left, or whose navigation failed before it could
-  // mount, is dropped when the walk reaches it - nothing can answer for it any more. So is an action
-  // that was waiting while someone logged in or out: what it reads, the user it acts as and its
-  // render would be the new user's. The warning is the trace a button that appears to do nothing
-  // leaves behind.
-  //
-  // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
-  // element at once, so a run of several is the ordinary case, and they have nothing to do with one
-  // another. Every one is delivered and the first error is raised once the walk is over - the same
-  // bargain the debouncer makes with the callbacks it flushes.
-  // Deps: [:maps.get/2]
-  static #runActions() {
-    if ($.#isRunningActions) {
-      return;
-    }
-
-    $.#isRunningActions = true;
-
-    let firstError;
-
-    try {
-      // The components this walk may not run an action for: one whose action is awaiting, and one
-      // whose earlier entry was passed over, so that a later entry for it does not overtake it.
-      const blockedTargets = new Set($.#awaitingTargets.keys());
-      let index = 0;
-
-      while (index < ActionQueue.entries.length) {
-        const {action, epoch, actorKeyChanges, isPushed} =
-          ActionQueue.entries[index];
-
-        // Dropped whatever the page is doing: a stale entry has nothing to wait for.
-        if (PageEpochs.isLeft(epoch)) {
-          ActionQueue.removeAt(index);
-
-          console.warn(
-            "Hologram: dropped an action dispatched on a page that has been left:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), action),
-            ),
-          );
-
-          continue;
-        }
-
-        // And while an action holds the lock: it runs with no other action's code inside it until
-        // it stops at Task.await/1 or ends, which runs the queue again (see ActionLock).
-        if (
-          !PageEpochs.isSettled() ||
-          $.isMounting ||
-          $.isRendering ||
-          ActionLock.isHeld()
-        ) {
-          break;
-        }
-
-        // Only once no page waits for its mount: until the mount takes in its data, it can't be told
-        // whether the page's user is the one the tab took up while its code loaded (see
-        // PageUser.isCurrent). Dropped while its component is blocked, though: it has nothing to
-        // wait for then.
-        if (!PageUser.isCurrent(epoch, actorKeyChanges, isPushed)) {
-          ActionQueue.removeAt(index);
-
-          console.warn(
-            "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), action),
-            ),
-          );
-
-          continue;
-        }
-
-        // A cid is text by construction, and reading a bitstring's text fills in nothing on it -
-        // encoding it as a map key would cache its bytes on the action's own struct.
-        const targetKey = Bitstring.toText(
-          Erlang_Maps["get/2"](Type.atom("target"), action),
-        );
-
-        if (blockedTargets.has(targetKey)) {
-          index++;
-          continue;
-        }
-
-        ActionQueue.removeAt(index);
-
-        let result;
-
-        try {
-          result = Hologram.executeAction(action, epoch, actorKeyChanges);
-        } catch (error) {
-          firstError ??= error;
-          continue;
-        }
-
-        if (result instanceof Promise) {
-          $.#awaitingTargets.set(targetKey, epoch);
-          blockedTargets.add(targetKey);
-
-          // Resumed from a microtask rather than from the promise's own continuation, so that an
-          // action raising in the resumed run surfaces as an uncaught error, the way every
-          // timer-driven action does, and not as the rejection of a promise nobody holds. The
-          // promise's own rejection still reaches the "unhandledrejection" listener: finally()
-          // passes it through. A microtask and not a timer, so that what waited behind the action
-          // runs before the browser paints - a next action with no delay the action put on its own
-          // component among them, which the walk its result started passed over while the
-          // component was still awaiting.
-          result.finally(() => {
-            // The page may have been left since, which empties the map, and the destination may
-            // be awaiting an action of its own under the same cid - that entry is not this one's.
-            if ($.#awaitingTargets.get(targetKey) === epoch) {
-              $.#awaitingTargets.delete(targetKey);
-            }
-
-            queueMicrotask(() => Hologram.#runActions());
-          });
-        }
-      }
-    } finally {
-      $.#isRunningActions = false;
-    }
-
-    if (firstError !== undefined) {
-      throw firstError;
-    }
-  }
-
-  static #startClickHold(event) {
-    const listener = (windowEvent) => {
-      // A listener can click another element while the click is on its way.
-      if (windowEvent === event && !$.#canBrowserActAfterClick(event)) {
-        $.releaseClickHold();
-      }
-    };
-
-    window.addEventListener("click", listener);
-
-    return {
-      dispatches: [],
-      listener: listener,
-      slotsByElement: new Map(),
-      timer: setTimeout(() => $.releaseClickHold(), 0),
-    };
   }
 }
 

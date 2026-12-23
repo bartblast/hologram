@@ -395,7 +395,7 @@ defmodule Hologram.Migration.Generator do
     Enum.concat([
       [
         "rename_entity_type MyApp.Old, MyApp.New    - the table is renamed, its rows kept",
-        "delete_entity_type MyApp.Old               - the table and its rows are dropped"
+        "delete_entity_type MyApp.Old               - the table, its rows and its grants are dropped"
       ],
       old_value_entries(question),
       ["create_entity_type MyApp.New do ... end    - a new table"]

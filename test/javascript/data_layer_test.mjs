@@ -13,6 +13,7 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -2556,6 +2557,16 @@ describe("DataLayer", () => {
         });
       }
 
+      it("takes the components of a page whose seq is lower as rendered for the previous user when the tab moved before the mount", () => {
+        const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+        DataLayer.isRenderedForPreviousUser = true;
+
+        mount(rebuilt, 1);
+
+        sinon.assert.notCalled(applying);
+        sinon.assert.calledOnce(mark);
+      });
+
       for (const [name, cursor, seq] of [
         ["equal to the held place's", rebuilt, 2],
         ["higher than the held place's", rebuilt, 3],
@@ -4821,7 +4832,7 @@ describe("DataLayer", () => {
 
         let batchUserId;
 
-        sinon.stub(Hologram, "schedulePushedAction").callsFake(() => {
+        sinon.stub(ActionScheduler, "schedulePushed").callsFake(() => {
           Batches.open("page");
           batchUserId = Batches.current().actorKey;
           Batches.discard();

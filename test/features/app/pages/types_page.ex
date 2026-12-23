@@ -101,19 +101,11 @@ defmodule HologramFeatureTests.TypesPage do
 
   def action(:"Erlang function capture (client origin)", _params, component) do
     term = &:lists.reverse/1
-    result = "client = #{inspect(term.([1, 2, 3]))}"
+    result = term.([1, 2, 3])
 
     component
     |> put_state(:result, result)
-    |> put_command(:"Erlang function capture (client origin) echo", term: term)
-  end
-
-  def action(:"Erlang function capture (client origin) result", params, component) do
-    result =
-      component.state.result <>
-        ", server = #{inspect(params.server_result)}, echo = #{inspect(params.term.([1, 2, 3]))}"
-
-    put_state(component, :result, result)
+    |> put_command(:echo, term: term)
   end
 
   def action(:"Erlang function capture (server origin) result", params, component) do
@@ -160,18 +152,11 @@ defmodule HologramFeatureTests.TypesPage do
 
   def action(:"local function capture (client origin)", _params, component) do
     term = &my_fun/2
-    result = "client = #{term.(2, 3)}"
+    result = term.(2, 3)
 
     component
     |> put_state(:result, result)
-    |> put_command(:"local function capture (client origin) echo", term: term)
-  end
-
-  def action(:"local function capture (client origin) result", params, component) do
-    result =
-      component.state.result <> ", server = #{params.server_result}, echo = #{params.term.(2, 3)}"
-
-    put_state(component, :result, result)
+    |> put_command(:echo, term: term)
   end
 
   def action(:"local function capture (server origin) result", params, component) do
@@ -196,18 +181,11 @@ defmodule HologramFeatureTests.TypesPage do
 
   def action(:"remote function capture (client origin)", _params, component) do
     term = &HologramFeatureTests.TypesPage.my_fun/2
-    result = "client = #{term.(2, 3)}"
+    result = term.(2, 3)
 
     component
     |> put_state(:result, result)
-    |> put_command(:"remote function capture (client origin) echo", term: term)
-  end
-
-  def action(:"remote function capture (client origin) result", params, component) do
-    result =
-      component.state.result <> ", server = #{params.server_result}, echo = #{params.term.(2, 3)}"
-
-    put_state(component, :result, result)
+    |> put_command(:echo, term: term)
   end
 
   def action(:"remote function capture (server origin) result", params, component) do
@@ -238,13 +216,6 @@ defmodule HologramFeatureTests.TypesPage do
     put_action(server, :result, term: term)
   end
 
-  def command(:"Erlang function capture (client origin) echo", params, server) do
-    put_action(server, :"Erlang function capture (client origin) result",
-      server_result: params.term.([1, 2, 3]),
-      term: params.term
-    )
-  end
-
   def command(:"Erlang function capture (server origin)", _params, server) do
     term = &:lists.reverse/1
     put_action(server, :"Erlang function capture (server origin) result", term: term)
@@ -262,13 +233,6 @@ defmodule HologramFeatureTests.TypesPage do
     put_action(server, :result, term: term)
   end
 
-  def command(:"local function capture (client origin) echo", params, server) do
-    put_action(server, :"local function capture (client origin) result",
-      server_result: params.term.(2, 3),
-      term: params.term
-    )
-  end
-
   def command(:"local function capture (server origin)", _params, server) do
     term = &my_fun/2
     put_action(server, :"local function capture (server origin) result", term: term)
@@ -282,13 +246,6 @@ defmodule HologramFeatureTests.TypesPage do
   def command(:"reference (server origin)", _params, server) do
     term = ref("0.2.3.4")
     put_action(server, :result, term: term)
-  end
-
-  def command(:"remote function capture (client origin) echo", params, server) do
-    put_action(server, :"remote function capture (client origin) result",
-      server_result: params.term.(2, 3),
-      term: params.term
-    )
   end
 
   def command(:"remote function capture (server origin)", _params, server) do

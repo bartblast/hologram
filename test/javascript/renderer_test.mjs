@@ -115,15 +115,17 @@ import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
+import ClickHold from "../../assets/js/click_hold.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import FocusEvent from "../../assets/js/events/focus_event.mjs";
-import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
@@ -131,6 +133,7 @@ import Once from "../../assets/js/once.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Type from "../../assets/js/type.mjs";
+import UiEvents from "../../assets/js/ui_events.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
 import {
@@ -994,7 +997,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -1011,7 +1014,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("$ref binds no listener", () => {
@@ -1087,7 +1090,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["click", "focus"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -1121,7 +1124,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("multiple handlers for the same event name", () => {
@@ -1163,7 +1166,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["keydown"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -1192,7 +1195,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         describe("event name mapping", () => {
@@ -1260,7 +1263,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             vdom.data.on.input("dummyEvent");
@@ -1275,7 +1278,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("keeps $change event for checkbox element", () => {
@@ -1313,7 +1316,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             vdom.data.on.change("dummyEvent");
@@ -1328,7 +1331,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           // The browser reads a type value in any case.
@@ -1396,7 +1399,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             vdom.data.on.input("dummyEvent");
@@ -1411,7 +1414,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("maps $change event to $input event for input element without type attribute", () => {
@@ -1443,7 +1446,7 @@ describe("Renderer", () => {
             assert.deepStrictEqual(Object.keys(vdom.data.on), ["input"]);
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake((..._args) => null);
 
             vdom.data.on.input("dummyEvent");
@@ -1458,7 +1461,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1493,15 +1496,13 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[4]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("passes allowDefault false when the modifier is absent", () => {
@@ -1513,15 +1514,13 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[4]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes with a key filter", () => {
@@ -1560,20 +1559,18 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
-            // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // The key filter gates - a non-matching key never reaches UiEvents.handle.
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
-            // A matching key reaches handleUiEvent synchronously with allowDefault set.
+            // A matching key reaches UiEvents.handle synchronously with allowDefault set.
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[4]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1618,7 +1615,7 @@ describe("Renderer", () => {
 
             // Each event returns its own dispatch so the trailing edge can be identified.
             const dispatches = [];
-            const stub = sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -1631,7 +1628,7 @@ describe("Renderer", () => {
             vdom.data.on.click(firstEvent);
             vdom.data.on.click(lastEvent);
 
-            // handleUiEvent runs synchronously on every event (so preventDefault is never
+            // UiEvents.handle runs synchronously on every event (so preventDefault is never
             // deferred), but no dispatch has fired yet - only the timer is pending.
             sinon.assert.calledTwice(stub);
             assert.strictEqual(stub.getCall(0).args[0], firstEvent);
@@ -1645,7 +1642,7 @@ describe("Renderer", () => {
             sinon.assert.notCalled(dispatches[0]);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes a key filter with a debounce window", () => {
@@ -1683,14 +1680,14 @@ describe("Renderer", () => {
             );
 
             let dispatch;
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               dispatch = sinon.spy();
               return dispatch;
             });
 
             // A non-matching key is gated out before anything is scheduled.
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
-            sinon.assert.notCalled(Hologram.handleUiEvent);
+            sinon.assert.notCalled(UiEvents.handle);
 
             // A matching key schedules a debounced dispatch.
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
@@ -1699,7 +1696,7 @@ describe("Renderer", () => {
             clock.tick(200);
             sinon.assert.calledOnce(dispatch);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("keeps a stable slot across re-renders when action params change", () => {
@@ -1730,7 +1727,7 @@ describe("Renderer", () => {
               ]);
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -1768,7 +1765,7 @@ describe("Renderer", () => {
             sinon.assert.notCalled(dispatches[0]);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1807,7 +1804,7 @@ describe("Renderer", () => {
             );
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake(
                 (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
@@ -1829,7 +1826,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("grouped bindings each fire only on their own key", () => {
@@ -1881,7 +1878,7 @@ describe("Renderer", () => {
             );
 
             const stub = sinon
-              .stub(Hologram, "handleUiEvent")
+              .stub(UiEvents, "handle")
               .callsFake(
                 (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
               );
@@ -1920,7 +1917,7 @@ describe("Renderer", () => {
               defaultTarget,
             );
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -1964,7 +1961,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            const stub = sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -1975,13 +1972,13 @@ describe("Renderer", () => {
             vdom.data.on.click({currentTarget: element});
             vdom.data.on.click({currentTarget: element});
 
-            // handleUiEvent runs on both events, so a spent binding still applies preventDefault /
+            // UiEvents.handle runs on both events, so a spent binding still applies preventDefault /
             // stop_propagation - only the re-dispatch is suppressed.
             sinon.assert.calledTwice(stub);
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.notCalled(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("stays armed when the first event's dispatch is ignored", () => {
@@ -1994,7 +1991,7 @@ describe("Renderer", () => {
             );
 
             const dispatch = sinon.spy();
-            const stub = sinon.stub(Hologram, "handleUiEvent");
+            const stub = sinon.stub(UiEvents, "handle");
             stub.onCall(0).returns(null);
             stub.onCall(1).returns(dispatch);
 
@@ -2007,7 +2004,7 @@ describe("Renderer", () => {
 
             sinon.assert.calledOnce(dispatch);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("fires once on the trailing edge when composed with debounce", () => {
@@ -2025,7 +2022,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2047,7 +2044,7 @@ describe("Renderer", () => {
             assert.strictEqual(dispatches.length, 3);
             sinon.assert.notCalled(dispatches[2]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("fires once on the leading edge when composed with throttle", () => {
@@ -2065,7 +2062,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2086,7 +2083,7 @@ describe("Renderer", () => {
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.notCalled(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2121,15 +2118,13 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[6]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("passes forcePreventDefault false when the modifier is absent", () => {
@@ -2141,15 +2136,13 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[6]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes with a key filter", () => {
@@ -2188,20 +2181,18 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
-            // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // The key filter gates - a non-matching key never reaches UiEvents.handle.
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
-            // A matching key reaches handleUiEvent synchronously with forcePreventDefault set.
+            // A matching key reaches UiEvents.handle synchronously with forcePreventDefault set.
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[6]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2236,15 +2227,13 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             vdom.data.on.click("dummyEvent");
 
             assert.isTrue(stub.getCall(0).args[5]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("passes stopPropagation false when the modifier is absent", () => {
@@ -2256,15 +2245,13 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
             vdom.data.on.click("dummyEvent");
 
             assert.isFalse(stub.getCall(0).args[5]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes with a key filter and allow_default", () => {
@@ -2304,21 +2291,19 @@ describe("Renderer", () => {
               parentTagName,
             );
 
-            const stub = sinon
-              .stub(Hologram, "handleUiEvent")
-              .callsFake(() => null);
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => null);
 
-            // The key filter gates - a non-matching key never reaches handleUiEvent.
+            // The key filter gates - a non-matching key never reaches UiEvents.handle.
             vdom.data.on.keydown({key: "Escape", currentTarget: {}});
             sinon.assert.notCalled(stub);
 
-            // A matching key reaches handleUiEvent synchronously with both flags set.
+            // A matching key reaches UiEvents.handle synchronously with both flags set.
             vdom.data.on.keydown({key: "Enter", currentTarget: {}});
             sinon.assert.calledOnce(stub);
             assert.isTrue(stub.getCall(0).args[4]);
             assert.isTrue(stub.getCall(0).args[5]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
 
@@ -2362,7 +2347,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            const stub = sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            const stub = sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2375,7 +2360,7 @@ describe("Renderer", () => {
             vdom.data.on.click(firstEvent);
             vdom.data.on.click(lastEvent);
 
-            // handleUiEvent runs synchronously on every event. The first dispatches immediately
+            // UiEvents.handle runs synchronously on every event. The first dispatches immediately
             // (leading edge); the second is held.
             sinon.assert.calledTwice(stub);
             sinon.assert.calledOnce(dispatches[0]);
@@ -2387,7 +2372,7 @@ describe("Renderer", () => {
             sinon.assert.calledOnce(dispatches[0]);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
 
           it("composes a key filter with a throttle window", () => {
@@ -2425,7 +2410,7 @@ describe("Renderer", () => {
             );
 
             const dispatches = [];
-            sinon.stub(Hologram, "handleUiEvent").callsFake(() => {
+            sinon.stub(UiEvents, "handle").callsFake(() => {
               const dispatch = sinon.spy();
               dispatches.push(dispatch);
               return dispatch;
@@ -2435,7 +2420,7 @@ describe("Renderer", () => {
 
             // A non-matching key is gated out before anything is scheduled.
             vdom.data.on.keydown({key: "Escape", currentTarget: element});
-            sinon.assert.notCalled(Hologram.handleUiEvent);
+            sinon.assert.notCalled(UiEvents.handle);
 
             // Matching keys are throttled: the first dispatches on the leading edge, a second is
             // held and dispatches on the trailing edge.
@@ -2447,7 +2432,7 @@ describe("Renderer", () => {
             clock.tick(100);
             sinon.assert.calledOnce(dispatches[1]);
 
-            Hologram.handleUiEvent.restore();
+            UiEvents.handle.restore();
           });
         });
       });
@@ -2482,7 +2467,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2499,7 +2484,7 @@ describe("Renderer", () => {
             cid,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("parent stateful component", () => {
@@ -2521,7 +2506,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2538,7 +2523,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("page", () => {
@@ -2557,7 +2542,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2574,7 +2559,7 @@ describe("Renderer", () => {
             Type.bitstring("page"),
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("layout", () => {
@@ -2593,7 +2578,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2626,7 +2611,7 @@ describe("Renderer", () => {
             Interpreter.isStrictlyEqual(call.args[3], Type.bitstring("layout")),
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         it("slot of a stateful component nested in another stateful component", () => {
@@ -2671,7 +2656,7 @@ describe("Renderer", () => {
           );
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake(
               (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
             );
@@ -2707,7 +2692,7 @@ describe("Renderer", () => {
             ),
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
       });
 
@@ -5064,7 +5049,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake((..._args) => null);
 
           vdom.data.on.change("dummyEvent");
@@ -5079,7 +5064,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
       });
 
@@ -5329,7 +5314,7 @@ describe("Renderer", () => {
           assert.deepStrictEqual(Object.keys(vdom.data.on), ["change"]);
 
           const stub = sinon
-            .stub(Hologram, "handleUiEvent")
+            .stub(UiEvents, "handle")
             .callsFake((..._args) => null);
 
           vdom.data.on.change("dummyEvent");
@@ -5344,7 +5329,7 @@ describe("Renderer", () => {
             defaultTarget,
           );
 
-          Hologram.handleUiEvent.restore();
+          UiEvents.handle.restore();
         });
 
         describe("select value handling across patches", () => {
@@ -8701,7 +8686,7 @@ describe("Renderer", () => {
       assert.deepStrictEqual(Object.keys(result.data.on), ["click"]);
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -8716,7 +8701,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("with spread", () => {
@@ -8956,6 +8941,186 @@ describe("Renderer", () => {
         result,
         vnode("script json", {attrs: {}, on: {}}, ["abc"]),
       );
+    });
+  });
+
+  describe("dynamic tag node, line break right after the start tag", () => {
+    const dynamicTag = (tagName, children) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring(tagName)]),
+        Type.list(),
+        Type.list(children),
+      ]);
+
+    const expression = (value) =>
+      Type.tuple([
+        Type.atom("expression"),
+        Type.tuple([Type.bitstring(value)]),
+      ]);
+
+    const text = (value) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(value)]);
+
+    const render = (node, ancestors = []) =>
+      Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+        null,
+        null,
+        null,
+        ancestors,
+      );
+
+    const childTexts = (vnode) => vnode.children.map((child) => child.text);
+
+    const renderedTexts = (tagName, children) =>
+      childTexts(render(dynamicTag(tagName, children)));
+
+    it("dropped from the text", () => {
+      // <{"pre"}>\nx</{"pre"}>
+      for (const tagName of ["listing", "pre", "textarea"]) {
+        for (const lineBreak of ["\n", "\r\n", "\r"]) {
+          assert.deepStrictEqual(
+            render(dynamicTag(tagName, [text(`${lineBreak}x`)])),
+            vnode(tagName, {attrs: {}, on: {}}, ["x"]),
+          );
+        }
+      }
+    });
+
+    it("only the first one is dropped", () => {
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n\nx\n")]), [
+        "\nx\n",
+      ]);
+
+      assert.deepStrictEqual(renderedTexts("pre", [text("\r\n\r\nx")]), [
+        "\r\nx",
+      ]);
+
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n"), text("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("text that is only a line break leaves no node", () => {
+      // <{"pre"}>\n</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n")]), []);
+
+      // <{"pre"}>\n{"\nx"}</{"pre"}>
+      assert.deepStrictEqual(
+        renderedTexts("pre", [text("\n"), expression("\nx")]),
+        ["\nx"],
+      );
+    });
+
+    it("no children", () => {
+      // <{"pre"}></{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", []), []);
+    });
+
+    it("kept in a value", () => {
+      // <{"pre"}>{"\nx"}</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [expression("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("kept after other content", () => {
+      // <{"pre"}> \nx</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text(" \nx")]), [" \nx"]);
+
+      // <{"pre"}>{%if false}{/if}\nx</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [Type.nil(), text("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("kept in an element other than pre, textarea and listing", () => {
+      // <{"div"}>\nx</{"div"}>
+      assert.deepStrictEqual(renderedTexts("div", [text("\nx")]), ["\nx"]);
+    });
+
+    it("kept in textarea in SVG", () => {
+      // <svg><{"textarea"}>\nx</{"textarea"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag("textarea", [text("\nx")])]),
+      ]);
+
+      assert.deepStrictEqual(childTexts(render(node).children[0]), ["\nx"]);
+    });
+
+    it("dropped when the elements it sits in aren't known", () => {
+      // <hologram-fill><{"pre"}>\nx</{"pre"}></hologram-fill>
+      const result = render(dynamicTag("pre", [text("\nx")]), null);
+
+      assert.deepStrictEqual(childTexts(result), ["x"]);
+    });
+
+    it("kept in a tree the server rendered", () => {
+      const node = Type.tuple([
+        Type.atom("tree_element"),
+        Type.bitstring("pre"),
+        Type.list(),
+        Type.list([text("\nx")]),
+      ]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+    });
+
+    // The name isn't known when the template compiles, so these three differ from a static tag.
+
+    it("an if block's text loses it in slot content, and keeps it elsewhere", () => {
+      // <{"pre"}>{%if true}\nx{/if}</{"pre"}>
+      const node = dynamicTag("pre", [Type.list([text("\nx")])]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+
+      // <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      const componentNode = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
+        Type.list(),
+        Type.list([node]),
+      ]);
+
+      assert.deepStrictEqual(render(componentNode), [
+        "abc",
+        vnode("pre", {attrs: {}, on: {}}, ["x"]),
+        "xyz",
+      ]);
+    });
+
+    it("text after an empty block loses it in slot content, and keeps it elsewhere", () => {
+      // <{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}>
+      const node = dynamicTag("pre", [Type.list(), text("\nx")]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+
+      // <Module8><{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}></Module8>
+      const componentNode = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
+        Type.list(),
+        Type.list([node]),
+      ]);
+
+      assert.deepStrictEqual(render(componentNode), [
+        "abc",
+        vnode("pre", {attrs: {}, on: {}}, ["x"]),
+        "xyz",
+      ]);
+    });
+
+    it("an encoded carriage return is dropped, since the compiled template holds it decoded", () => {
+      // <{"pre"}>&#13;x</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\rx")]), ["x"]);
     });
   });
 
@@ -9323,7 +9488,7 @@ describe("Renderer", () => {
       assert.equal(Renderer.listenerBindings[0].target, window);
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -9338,7 +9503,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("collects a binding per window event", () => {
@@ -9539,7 +9704,7 @@ describe("Renderer", () => {
       vdom.elm = {contains: (target) => target === insideTarget};
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -9560,7 +9725,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("nested bindings each gate on their own subtree", () => {
@@ -9591,7 +9756,7 @@ describe("Renderer", () => {
       innerVdom.elm = {contains: () => false};
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -9608,7 +9773,7 @@ describe("Renderer", () => {
         defaultTarget,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("with a once modifier fires once across repeated outside clicks, then re-arms on a re-created element", () => {
@@ -9638,10 +9803,8 @@ describe("Renderer", () => {
       vdom.elm = {contains: () => false};
 
       const dispatch = sinon.spy();
-      sinon.stub(Hologram, "handleUiEvent").returns(dispatch);
-      const holdForClickStub = sinon
-        .stub(Hologram, "holdForClick")
-        .returns(true);
+      sinon.stub(UiEvents, "handle").returns(dispatch);
+      const holdStub = sinon.stub(ClickHold, "hold").returns(true);
 
       const handler = Renderer.listenerBindings[0].handler;
 
@@ -9651,7 +9814,7 @@ describe("Renderer", () => {
 
       // Spent after the first outside click; later ones are no-ops, which hold nothing.
       sinon.assert.calledOnce(dispatch);
-      sinon.assert.calledOnce(holdForClickStub);
+      sinon.assert.calledOnce(holdStub);
 
       // A re-created element is a new node with no fired-state, so the binding re-arms.
       vdom.elm = {contains: () => false};
@@ -9661,12 +9824,7 @@ describe("Renderer", () => {
     });
 
     describe("hold on the dispatches of the click", () => {
-      let dispatch,
-        handleUiEventStub,
-        handler,
-        holdForClickStub,
-        insideTarget,
-        vdom;
+      let dispatch, handleStub, handler, holdStub, insideTarget, vdom;
 
       beforeEach(() => {
         vdom = Renderer.renderDom(
@@ -9682,11 +9840,9 @@ describe("Renderer", () => {
 
         dispatch = sinon.spy();
 
-        handleUiEventStub = sinon
-          .stub(Hologram, "handleUiEvent")
-          .returns(dispatch);
+        handleStub = sinon.stub(UiEvents, "handle").returns(dispatch);
 
-        holdForClickStub = sinon.stub(Hologram, "holdForClick").returns(true);
+        holdStub = sinon.stub(ClickHold, "hold").returns(true);
         handler = Renderer.listenerBindings[0].handler;
       });
 
@@ -9694,18 +9850,13 @@ describe("Renderer", () => {
         const event = {target: {}};
         handler(event);
 
-        sinon.assert.calledOnceWithExactly(
-          holdForClickStub,
-          event,
-          vdom.elm,
-          0,
-        );
+        sinon.assert.calledOnceWithExactly(holdStub, event, vdom.elm, 0);
         sinon.assert.calledOnce(dispatch);
-        sinon.assert.callOrder(holdForClickStub, dispatch);
+        sinon.assert.callOrder(holdStub, dispatch);
       });
 
       it("keeps a binding that dispatched in it from dispatching again", () => {
-        holdForClickStub.returns(false);
+        holdStub.returns(false);
         handler({target: {}});
 
         sinon.assert.notCalled(dispatch);
@@ -9714,14 +9865,14 @@ describe("Renderer", () => {
       it("isn't made by an inside click", () => {
         handler({target: insideTarget});
 
-        sinon.assert.notCalled(holdForClickStub);
+        sinon.assert.notCalled(holdStub);
       });
 
       it("isn't made by a disabled binding", () => {
-        handleUiEventStub.returns(null);
+        handleStub.returns(null);
         handler({target: {}});
 
-        sinon.assert.notCalled(holdForClickStub);
+        sinon.assert.notCalled(holdStub);
       });
     });
 
@@ -9761,7 +9912,7 @@ describe("Renderer", () => {
       beforeEach(() => {
         clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
         ActionQueue.entries = [];
-        executeActionStub = sinon.stub(Hologram, "executeAction");
+        executeActionStub = sinon.stub(ActionRunner, "execute");
 
         container = document.createElement("div");
         vdom = document.createElement("div");
@@ -9770,7 +9921,7 @@ describe("Renderer", () => {
       });
 
       afterEach(() => {
-        Hologram.releaseClickHold();
+        ClickHold.release();
         EventListenerRegistry.reconcile([]);
         container.remove();
         ActionQueue.entries = [];
@@ -9948,7 +10099,7 @@ describe("Renderer", () => {
       );
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -9968,7 +10119,7 @@ describe("Renderer", () => {
         false,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("resolves into a registry binding targeting the container", () => {
@@ -10118,7 +10269,7 @@ describe("Renderer", () => {
       );
 
       const stub = sinon
-        .stub(Hologram, "handleUiEvent")
+        .stub(UiEvents, "handle")
         .callsFake(
           (_event, _eventType, _dispatchSpecVdom, _defaultTarget) => null,
         );
@@ -10141,7 +10292,7 @@ describe("Renderer", () => {
         false,
       );
 
-      Hologram.handleUiEvent.restore();
+      UiEvents.handle.restore();
     });
 
     it("resolves deferred bindings into observer registry bindings after patch", () => {
@@ -16244,6 +16395,39 @@ describe("Renderer", () => {
       );
     });
 
+    it("prints a line feed before content starting with a line break in pre, textarea and listing elements", () => {
+      // <noscript><pre>{"\nx"}</pre></noscript>
+      for (const tagName of ["listing", "pre", "textarea"]) {
+        for (const text of ["\nx", "\r\nx", "\rx"]) {
+          const result = render(
+            noscript([
+              elementWith(tagName, [], [expressionNode(Type.bitstring(text))]),
+            ]),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            noscriptVnode([`<${tagName}>\n${text}</${tagName}>`]),
+          );
+        }
+      }
+    });
+
+    it("prints no line feed before content not starting with a line break in a pre element, or starting with one in another element", () => {
+      // <noscript><pre>{"x\n"}</pre><div>{"\nx"}</div></noscript>
+      const result = render(
+        noscript([
+          elementWith("pre", [], [expressionNode(Type.bitstring("x\n"))]),
+          elementWith("div", [], [expressionNode(Type.bitstring("\nx"))]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode(["<pre>x\n</pre><div>\nx</div>"]),
+      );
+    });
+
     it("prints a controlled value and a checked checkbox", () => {
       // <noscript><input value={"a&b"} /><input type="checkbox" checked={true} /><input value="" /></noscript>
       const result = render(
@@ -19632,7 +19816,7 @@ describe("Renderer", () => {
 
     // A delay in init/2 means "this long after the render", and an entry runs as soon as it can.
     it("schedules a delayed action instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
+      const scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
 
       try {
         const cid = Type.bitstring("my_component");

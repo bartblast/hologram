@@ -6,11 +6,11 @@ defmodule Hologram.Migration.History.Names do
   # something else.
 
   # A type, one of its members, an enum value of one of its attributes, or a global role.
-  @typep name ::
-           {:entity, module}
-           | {:attribute | :relationship | :role, module, atom}
-           | {:enum_value, module, atom, atom}
-           | {:global_role, module}
+  @type name ::
+          {:entity, module}
+          | {:attribute | :relationship | :role, module, atom}
+          | {:enum_value, module, atom, atom}
+          | {:global_role, module}
 
   @doc """
   Returns whether every name of the given model that what it names still has after the given ops is
@@ -21,6 +21,23 @@ defmodule Hologram.Migration.History.Names do
     model
     |> names()
     |> Enum.all?(&(follow(&1, ops) in [&1, nil]))
+  end
+
+  @doc """
+  Returns what the given ops leave the given name as, nil when one of them deletes what it stands for.
+  """
+  @spec follow(name, list(%{atom => any})) :: name | nil
+  def follow(name, ops) do
+    walk(name, ops, &next/2)
+  end
+
+  @doc """
+  Returns what the given type, attribute or relationship was called before the given ops, nil when one
+  of them added it.
+  """
+  @spec trace_back(name, list(%{atom => any})) :: name | nil
+  def trace_back(name, ops) do
+    walk(name, Enum.reverse(ops), &previous/2)
   end
 
   defp names(model) do
@@ -46,10 +63,9 @@ defmodule Hologram.Migration.History.Names do
     Enum.concat([[{:entity, entity_type}], attributes, enum_values, relationships, roles])
   end
 
-  @spec follow(name, list(%{atom => any})) :: name | nil
-  defp follow(name, ops) do
+  defp walk(name, ops, fun) do
     Enum.reduce_while(ops, name, fn op, acc ->
-      case next(op, acc) do
+      case fun.(op, acc) do
         nil -> {:halt, nil}
         name -> {:cont, name}
       end
@@ -123,4 +139,38 @@ defmodule Hologram.Migration.History.Names do
   defp next(%{op: :delete_role, role: role}, {:global_role, role}), do: nil
 
   defp next(_op, name), do: name
+
+  # What the op found the name as, nil when it adds what the name stands for.
+  defp previous(%{op: :rename_entity_type, from: from, to: to}, name) when elem(name, 1) == to,
+    do: put_elem(name, 1, from)
+
+  defp previous(%{op: :create_entity_type, entity_type: entity_type}, name)
+       when elem(name, 1) == entity_type,
+       do: nil
+
+  defp previous(
+         %{op: :rename_attribute, entity_type: entity_type, from: from, to: to},
+         {:attribute, entity_type, to}
+       ),
+       do: {:attribute, entity_type, from}
+
+  defp previous(
+         %{op: :add_attribute, entity_type: entity_type, name: attribute},
+         {:attribute, entity_type, attribute}
+       ),
+       do: nil
+
+  defp previous(
+         %{op: :rename_relationship, entity_type: entity_type, from: from, to: to},
+         {:relationship, entity_type, to}
+       ),
+       do: {:relationship, entity_type, from}
+
+  defp previous(
+         %{op: :add_relationship, entity_type: entity_type, name: relationship},
+         {:relationship, entity_type, relationship}
+       ),
+       do: nil
+
+  defp previous(_op, name), do: name
 end

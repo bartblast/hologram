@@ -51,6 +51,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module110
   alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module112
+  alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -498,9 +499,17 @@ defmodule Hologram.ControllerTest do
   end
 
   # Replaces the bindings of the given instance the way its connection does, for each replacement this
-  # process was asked for, and returns the subscription keys of each, in order.
+  # process was asked for, and returns the subscription keys of each, in order. Skips the copy of a
+  # numbered replacement, as the connection does.
   defp apply_subscription_replacements(instance_id) do
     receive do
+      {:replace_subscriptions, sub_keys, user_id, switch_number} ->
+        SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id, switch_number)
+        [sub_keys | apply_subscription_replacements(instance_id)]
+
+      {:replace_subscriptions, %MapSet{}, _user_id} ->
+        apply_subscription_replacements(instance_id)
+
       {:replace_subscriptions, sub_keys, user_id} ->
         SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id)
         [sub_keys | apply_subscription_replacements(instance_id)]
@@ -569,6 +578,44 @@ defmodule Hologram.ControllerTest do
     |> handle_command_request()
   end
 
+  # A command that the middleware of Module113 ends with the given response.
+  defp execute_ended_command_request(
+         response,
+         instance_id \\ "test-instance-id",
+         sub_receipts \\ []
+       ) do
+    execute_command_request(%{
+      instance_id: instance_id,
+      module: Module113,
+      name: :my_command,
+      params: %{response: response},
+      sub_receipts: sub_receipts,
+      target: "my_target_1"
+    })
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and broadcasts there. The test process gets the broadcast.
+  defp execute_ended_command_request_broadcasting(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:room_b))
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and unsubscribes it from :room_a, which the connection holds.
+  defp execute_ended_command_request_changing_subscriptions(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
   # A command whose token is for another session than the one it comes with, sent with the given
   # seal header, or none for nil.
   defp execute_refused_command_request(session, seal, name \\ :my_command_a) do
@@ -586,6 +633,41 @@ defmodule Hologram.ControllerTest do
     |> Plug.Conn.put_req_header("x-csrf-token", another_masked_token)
     |> Map.update!(:req_headers, &(seal_headers ++ &1))
     |> handle_command_request()
+  end
+
+  # The sender gets its copy of the broadcast on :room_b in the reply alone.
+  defp assert_broadcast_echoed(conn) do
+    response = Jason.decode!(conn.resp_body)
+
+    assert response["selfEchoChannels"] == serialized_term([:room_b])
+
+    assert response["selfEchoes"] ==
+             serialized_term([
+               %Component.Action{
+                 name: :my_broadcast_action,
+                 params: %{text: "hi"},
+                 target: "my_target_1"
+               }
+             ])
+
+    assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
+                    [{:instance, "my-instance-id"}]}
+  end
+
+  defp assert_subscription_changes_applied(conn) do
+    assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+             {:room_b, "my_target_1"} => nil
+           }
+
+    response = Jason.decode!(conn.resp_body)
+
+    assert [
+             4,
+             %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_b", "smy_target_1", _token]}]}
+           ] = response["subReceiptAdds"]
+
+    assert response["subReceiptDrops"] == serialized_term([{:room_a, "my_target_1"}])
+    assert response["subReceiptDropsRefused"] == false
   end
 
   defp execute_successful_command_request do
@@ -674,7 +756,8 @@ defmodule Hologram.ControllerTest do
   end
 
   # The extra entries are the tab's data model digest and protocol version, which a tab with no data
-  # layer doesn't send, and the prefetch flag, which only a prefetch sends.
+  # layer doesn't send, the prefetch flag, which only a prefetch sends, and the number of the
+  # subscription switch, given as the serialized term.
   defp page_request_body(instance_id, client_claimed_sub_keys, extra_entries \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
@@ -686,6 +769,7 @@ defmodule Hologram.ControllerTest do
         {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
         {:prefetch?, prefetch?} -> ["b0#{binary_to_hex("prefetch?")}", "a#{prefetch?}"]
         {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
+        {:switch_number, serialized_number} -> switch_number_entry(serialized_number)
       end)
 
     [
@@ -733,10 +817,10 @@ defmodule Hologram.ControllerTest do
     |> handle_sse_handshake_request()
   end
 
-  defp post_subscriptions(instance_id, session_data, receipts) do
+  defp post_subscriptions(instance_id, session_data, receipts, extra_entries \\ []) do
     parsed_json =
       instance_id
-      |> handshake_request_body(receipts)
+      |> handshake_request_body(receipts, extra_entries)
       |> Jason.encode!()
       |> Jason.decode!()
 
@@ -846,11 +930,15 @@ defmodule Hologram.ControllerTest do
   defp serialize_params(params) do
     serialized_params =
       Enum.map(params, fn {key, value} ->
-        ["a#{key}", "i#{value}"]
+        ["a#{key}", serialize_param_value(value)]
       end)
 
     %{"t" => "m", "d" => serialized_params}
   end
+
+  defp serialize_param_value(value) when is_atom(value), do: "a#{value}"
+
+  defp serialize_param_value(value), do: "i#{value}"
 
   # Serialize payload in the format expected by Deserializer.deserialize/1
   # Version 2 format: [version, serialized_data]
@@ -872,6 +960,67 @@ defmodule Hologram.ControllerTest do
     ]
 
     Jason.encode!([2, %{"t" => "m", "d" => serialized_map_data}])
+  end
+
+  # Whether the given function, given the parsed JSON body of a request, answers it with a 400 and
+  # logs why the body can't be decoded.
+  defp assert_undecodable_body_refused(valid_entries, fun) do
+    capture = "cString\x7Flength\x7F1"
+    unknown_atom = "amy_unknown_atom_of_controller_test_#{System.unique_integer([:positive])}"
+
+    build_body = fn value ->
+      [4, %{"t" => "m", "d" => [["aextra", value] | valid_entries]}]
+    end
+
+    bodies = [
+      {build_body.(capture), "a function can't be sent to the server"},
+      {build_body.(unknown_atom), "not an already existing atom"},
+      {nil, "no function clause matching"}
+    ]
+
+    Enum.each(bodies, fn {body, expected_reason} ->
+      {conn, log} = with_log(fn -> fun.(body) end)
+
+      assert conn.halted == true
+      assert conn.status == 400
+      assert conn.resp_body == "Bad Request"
+
+      assert log =~ "[error]"
+      assert log =~ "request body can't be decoded"
+      assert log =~ expected_reason
+    end)
+  end
+
+  # Entries of a payload whose list under the given key isn't a proper list of valid items, or whose
+  # instance ID isn't a string.
+  defp malformed_payload_entries(list_key, valid_item) do
+    range = %{
+      "t" => "m",
+      "d" => [
+        ["a__struct__", "aElixir.Range"],
+        ["afirst", "i1"],
+        ["alast", "i3"],
+        ["astep", "i1"]
+      ]
+    }
+
+    malformed_lists = [
+      "anil",
+      range,
+      %{"t" => "m", "d" => []},
+      %{"t" => "il", "d" => [valid_item, valid_item]},
+      %{"t" => "l", "d" => ["i1"]}
+    ]
+
+    valid_instance_id = "b0#{binary_to_hex("test-instance-id")}"
+    valid_list = %{"t" => "l", "d" => [valid_item]}
+
+    Enum.map(malformed_lists, &[["ainstance_id", valid_instance_id], ["a#{list_key}", &1]]) ++
+      [
+        [["ainstance_id", "i1"], ["a#{list_key}", valid_list]],
+        [["a#{list_key}", valid_list]],
+        [["ainstance_id", valid_instance_id]]
+      ]
   end
 
   # A term the way it reads in a decoded response: serialized, then read back as plain JSON.
@@ -915,6 +1064,13 @@ defmodule Hologram.ControllerTest do
     stub_page_module_resolver([], %{404 => ErrorPage1, 500 => ErrorPage7})
   end
 
+  # The subscription replacements this process was asked for, in order, left in its mailbox.
+  defp subscription_replacements do
+    {:messages, messages} = Process.info(self(), :messages)
+
+    Enum.filter(messages, &(is_tuple(&1) and elem(&1, 0) == :replace_subscriptions))
+  end
+
   defp subsequent_page_request_conn(path, session_data \\ %{}, build \\ []) do
     :post
     |> Plug.Test.conn(path, "")
@@ -940,6 +1096,11 @@ defmodule Hologram.ControllerTest do
     on_exit(fn -> :persistent_term.erase(persistent_term_key) end)
 
     :ok
+  end
+
+  # The payload entry of the subscription switch's number, given as the serialized term.
+  defp switch_number_entry(serialized_number) do
+    ["b0#{binary_to_hex("switch_number")}", serialized_number]
   end
 
   setup do
@@ -2937,6 +3098,213 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
     end
 
+    test "describes the page that middleware redirected the command to in an ordinary reply" do
+      stub_page_module_resolver([Module1])
+
+      conn = execute_ended_command_request(:redirect_to_page)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "location") == []
+
+      assert Jason.decode!(conn.resp_body) == %{
+               "action" => serialized_term(nil),
+               "chunks" => [],
+               "redirect" => %{
+                 "pageModule" => serialized_term(Module1),
+                 "pageParams" => serialized_term(%{aaa: 111, bbb: 222}),
+                 "to" => "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222",
+                 "type" => "redirect"
+               },
+               "selfEchoChannels" => serialized_term([]),
+               "selfEchoes" => serialized_term([]),
+               "status" => 1,
+               "subReceiptAdds" => serialized_term([]),
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
+             }
+    end
+
+    test "names no page for a command's redirect to a path no page owns" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_unowned_path)
+
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body)["redirect"] == %{
+               "to" => "/no-such-page",
+               "type" => "redirect"
+             }
+    end
+
+    test "names no page for a command's redirect to another site, whose path a page here owns" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_other_site)
+
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body)["redirect"] == %{
+               "to" => "https://example.com" <> Module4.__route__(),
+               "type" => "redirect"
+             }
+    end
+
+    test "sends a command's redirect with the status 200 whatever redirect status middleware set" do
+      conn = execute_ended_command_request(:redirect_with_status)
+
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+    end
+
+    test "keeps what middleware set along with a command's redirect, except the headers of its body" do
+      conn = execute_ended_command_request(:redirect_with_decorations)
+
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Map.has_key?(conn.resp_cookies, "my_cookie_name")
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+
+      assert Plug.Conn.get_resp_header(conn, "content-encoding") == []
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+    end
+
+    test "answers a command that middleware ended with a 204 with an ordinary reply" do
+      conn = execute_ended_command_request(:no_content)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body) == %{
+               "action" => serialized_term(nil),
+               "chunks" => [],
+               "selfEchoChannels" => serialized_term([]),
+               "selfEchoes" => serialized_term([]),
+               "status" => 1,
+               "subReceiptAdds" => serialized_term([]),
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
+             }
+    end
+
+    test "answers a command that middleware ended with a 200 and a body with an ordinary reply" do
+      conn = execute_ended_command_request(:ok_with_body)
+
+      assert conn.status == 200
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] == serialized_term(nil)
+      refute Map.has_key?(response, "redirect")
+    end
+
+    test "sends a 3xx with no location that middleware ended the command with as it stands" do
+      conn = execute_ended_command_request(:not_modified)
+
+      assert conn.halted == true
+      assert conn.status == 304
+      assert conn.resp_body == ""
+    end
+
+    test "sends an error status and the body that middleware ended the command with as they stand" do
+      conn = execute_ended_command_request(:forbidden_with_body)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "answered by middleware"
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/plain"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+    end
+
+    test "applies the subscription changes of middleware that redirects the command" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:redirect_with_subscription_changes)
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 204" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :no_content_with_subscription_changes
+        )
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with an error status" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:forbidden_with_subscription_changes)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 3xx and no location" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:moved_with_subscription_changes)
+
+      assert conn.status == 301
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+
+      response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "redirect")
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "drops the subscription changes of middleware that ends the command with a 304" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :not_modified_with_subscription_changes
+        )
+
+      assert conn.status == 304
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
+    test "changes no subscription when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request_changing_subscriptions(:redirect_with_uncastable_param)
+      end
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
     test "command handler works correctly when no session changes are made" do
       payload = %{
         module: Module6,
@@ -3053,6 +3421,78 @@ defmodule Hologram.ControllerTest do
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
                       %{text: "hi"}, []}
+    end
+
+    test "fires broadcasts queued by middleware that redirects the command, with no self-echoes" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      # The tab holds the broadcast's channel, so an ordinary command would echo it.
+      receipt = Receipt.issue({:instance, instance_id}, "my_target_1", instance_id, nil)
+
+      conn = execute_ended_command_request(:redirect_with_broadcast, instance_id, [receipt])
+
+      assert Jason.decode!(conn.resp_body)["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
+    end
+
+    test "fires a broadcast on a channel subscribed by the middleware that redirects the command, with no self-echoes" do
+      conn = execute_ended_command_request_broadcasting(:redirect_with_subscription_and_broadcast)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["selfEchoChannels"] == serialized_term([])
+      assert response["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"}, []}
+    end
+
+    test "echoes a broadcast of middleware that ends the command with a 204, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:no_content_with_subscription_and_broadcast)
+
+      assert conn.status == 200
+      assert_broadcast_echoed(conn)
+    end
+
+    test "echoes a broadcast of middleware that ends the command with an error status, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:forbidden_with_subscription_and_broadcast)
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert_broadcast_echoed(conn)
+    end
+
+    test "publishes nothing when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      session_topic = Realtime.session_announce_topic(@hologram_session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, session_topic)
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request(:redirect_with_uncastable_param, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
+    end
+
+    test "publishes nothing when the target of a command's redirect isn't valid UTF-8" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      session_topic = Realtime.session_announce_topic(@hologram_session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, session_topic)
+
+      assert_raise Jason.EncodeError, fn ->
+        execute_ended_command_request(:redirect_to_invalid_text, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "names the chunks the struct types in the next action need" do
@@ -3899,7 +4339,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a redirect" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   "Hologram.Test.Fixtures.Controller.Module58 redirected in command/3, but a command can't redirect. To open another page, put an action that calls put_page. To open a URL, put an action that sends the browser there. For a check that covers all of the module's commands, redirect in middleware.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,
@@ -3939,6 +4379,108 @@ defmodule Hologram.ControllerTest do
                    end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+
+    test "returns 400 when the payload is malformed" do
+      "sub_receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        command_entries = [
+          ["amodule", "a#{Module6}"],
+          ["aname", "amy_command_a"],
+          ["aparams", %{"t" => "m", "d" => []}],
+          ["atarget", "b0#{binary_to_hex("my_target_1")}"]
+        ]
+
+        conn =
+          :post
+          |> conn_with_parsed_json("/hologram/command", [
+            4,
+            %{"t" => "m", "d" => entries ++ command_entries}
+          ])
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 when a command field is missing or has a wrong type" do
+      range = %{
+        "t" => "m",
+        "d" => [
+          ["a__struct__", "aElixir.Range"],
+          ["afirst", "i1"],
+          ["alast", "i3"],
+          ["astep", "i1"]
+        ]
+      }
+
+      valid_fields = %{
+        "amodule" => "a#{Module6}",
+        "aname" => "amy_command_a",
+        "aparams" => %{"t" => "m", "d" => []},
+        "atarget" => "b0#{binary_to_hex("my_target_1")}"
+      }
+
+      wrong_values = [
+        {"amodule", "i1"},
+        {"amodule", "amy_command_a"},
+        {"amodule", "aElixir.String"},
+        {"aname", "i1"},
+        {"aname", "b0#{binary_to_hex("my_command_a")}"},
+        {"aparams", "i1"},
+        {"aparams", %{"t" => "l", "d" => []}},
+        {"aparams", range},
+        {"atarget", "i1"},
+        {"atarget", "anil"}
+      ]
+
+      missing =
+        valid_fields
+        |> Map.keys()
+        |> Enum.map(&Map.delete(valid_fields, &1))
+
+      wrong = Enum.map(wrong_values, fn {key, value} -> Map.put(valid_fields, key, value) end)
+
+      common_entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["asub_receipts", %{"t" => "l", "d" => []}]
+      ]
+
+      Enum.each(missing ++ wrong, fn fields ->
+        entries = common_entries ++ Enum.map(fields, &Tuple.to_list/1)
+
+        conn =
+          :post
+          |> conn_with_parsed_json("/hologram/command", [4, %{"t" => "m", "d" => entries}])
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["amodule", "a#{Module6}"],
+        ["aname", "amy_command_a"],
+        ["aparams", %{"t" => "m", "d" => []}],
+        ["asub_receipts", %{"t" => "l", "d" => []}],
+        ["atarget", "b0#{binary_to_hex("my_target_1")}"]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/command", body)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+      end)
     end
   end
 
@@ -6643,7 +7185,7 @@ defmodule Hologram.ControllerTest do
 
       # Page 2 (Module20) reuses that same layout, so the layout's binding is declared
       # again rather than dropped. Asking for it on both sides is what lets the holder
-      # skip the zero-crossing - see replace_bindings/3 for that half.
+      # skip the zero-crossing - see replace_bindings/4 for that half.
       render_page_with_instance(Module20, "test-instance-id")
 
       assert_receive {:replace_subscriptions, second_keys, nil}
@@ -7665,6 +8207,40 @@ defmodule Hologram.ControllerTest do
       assert [4, %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_a", "spage", _token]}]}] =
                refreshed_receipts
     end
+
+    test "returns 400 when the payload is malformed" do
+      "receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/sse/handshake",
+            [4, %{"t" => "m", "d" => entries}],
+            %{hologram_session_id: "test-session-id"}
+          )
+          |> handle_sse_handshake_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["areceipts", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/sse/handshake", body, %{
+          hologram_session_id: "test-session-id"
+        })
+        |> handle_sse_handshake_request()
+      end)
+    end
   end
 
   describe "handle_subsequent_page_request/2" do
@@ -8126,6 +8702,68 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+
+    test "returns 400 when the payload is malformed" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      "client_claimed_sub_keys"
+      |> malformed_payload_entries(%{"t" => "t", "d" => ["aroom", "b0#{binary_to_hex("page")}"]})
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            [4, %{"t" => "m", "d" => entries}],
+            %{}
+          )
+          |> handle_subsequent_page_request(Module4)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          body,
+          %{}
+        )
+        |> handle_subsequent_page_request(Module4)
+      end)
+    end
+
+    test "takes a claimed subscription key whose cid isn't a string" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      sub_keys = %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom", "i1"]}]}
+
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["aclient_claimed_sub_keys", sub_keys]
+      ]
+
+      conn =
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          [4, %{"t" => "m", "d" => entries}],
+          %{}
+        )
+        |> handle_subsequent_page_request(Module4)
+
+      assert conn.status == 200
     end
   end
 
@@ -8785,6 +9423,24 @@ defmodule Hologram.ControllerTest do
       refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
+    test "asks for a numbered replacement for the error page when the request has a number" do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("test-instance-id")
+      )
+
+      assert_raise WrapperError, fn ->
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module81"
+        |> subsequent_page_request_conn(%{}, switch_number: "i20")
+        |> handle_subsequent_page_request(Module81)
+      end
+
+      assert subscription_replacements() == [
+               {:replace_subscriptions, [], nil, 20},
+               {:replace_subscriptions, MapSet.new(), nil}
+             ]
+    end
+
     test "fires no broadcast or identity change of a run whose payload can't be built" do
       session_id = "test-session-#{:erlang.unique_integer([:positive])}"
 
@@ -9036,6 +9692,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage5, "digest-#{ErrorPage5}")
       ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage5}, [])
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module14, :dummy_module_14_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module20, :dummy_module_20_digest)
 
       stub_page_module_resolver([Module14], %{403 => ErrorPage5})
 
@@ -9057,6 +9714,12 @@ defmodule Hologram.ControllerTest do
         %{}
       )
       |> handle_subsequent_page_request(Module14)
+    end
+
+    defp request_module_20(extra_entries) do
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module20"
+      |> subsequent_page_request_conn(%{}, extra_entries)
+      |> handle_subsequent_page_request(Module20)
     end
 
     defp request_module_67(extra_entries) do
@@ -9167,6 +9830,68 @@ defmodule Hologram.ControllerTest do
       assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7}
     end
 
+    test "asks for a numbered replacement, then its copy, when the request has a number" do
+      request_module_20(switch_number: "i20")
+
+      assert [
+               {:replace_subscriptions, sub_keys, nil, 20},
+               {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil}
+             ] = subscription_replacements()
+
+      assert Enum.sort(sub_keys) == [{:room_layout, "layout"}, {:room_page2, "page"}]
+      assert copied_sub_keys == MapSet.new(sub_keys)
+    end
+
+    test "asks for a numbered replacement for an error page when the request has a number" do
+      request_module_67(switch_number: "i20")
+
+      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20}
+    end
+
+    test "asks for a replacement with no number when the request has none" do
+      request_module_20([])
+
+      assert_received {:replace_subscriptions, sub_keys, nil}
+      assert is_list(sub_keys)
+
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id}
+    end
+
+    test "takes a number that isn't an integer for none" do
+      Enum.each(["f20.5", "b0#{binary_to_hex("20")}", "anil"], fn serialized_number ->
+        request_module_20(switch_number: serialized_number)
+
+        assert_received {:replace_subscriptions, sub_keys, nil}
+        assert is_list(sub_keys)
+
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end)
+    end
+
+    test "asks for no replacement for a prefetched page with a number" do
+      request_module_14([], prefetch?: true, switch_number: "i20")
+
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id}
+    end
+
+    test "leaves the bindings of the page requested last when its request is handled first" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      request_module_20(switch_number: "i20")
+      request_module_14([], switch_number: "i10")
+
+      assert [_newer_sub_keys, _older_sub_keys] =
+               apply_subscription_replacements("test-instance-id")
+
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{
+               {:room_layout, "layout"} => nil,
+               {:room_page2, "page"} => nil
+             }
+    end
+
     test "keeps applying the changes of a command that started before the prefetch" do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
 
@@ -9240,6 +9965,53 @@ defmodule Hologram.ControllerTest do
 
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
       refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "asks for a numbered replacement, then its copy, when the request has a number", %{
+      session: session
+    } do
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
+
+      assert subscription_replacements() == [
+               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
+             ]
+    end
+
+    test "takes a number that isn't an integer for none", %{session: session} do
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+
+      Enum.each(["f20.5", "b0#{binary_to_hex("20")}", "anil"], fn serialized_number ->
+        post_subscriptions("test-instance-id", session, [receipt], [
+          switch_number_entry(serialized_number)
+        ])
+
+        assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end)
+    end
+
+    test "leaves the bindings it asked for when an older page request is handled after it", %{
+      session: session
+    } do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module14, :dummy_module_14_digest)
+      register_bound_connection("test-session-id", "test-user-id")
+
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
+
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module14"
+      |> subsequent_page_request_conn(session, switch_number: "i10")
+      |> handle_subsequent_page_request(Module14)
+
+      assert [[{:room_a, "page"}], _older_sub_keys] =
+               apply_subscription_replacements("test-instance-id")
+
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => "test-user-id"
+             }
     end
 
     test "tags the binding of an anonymous receipt with the current user", %{session: session} do
@@ -9316,6 +10088,40 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 204
 
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+    end
+
+    test "returns 400 when the payload is malformed" do
+      "receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/subscriptions",
+            [4, %{"t" => "m", "d" => entries}],
+            %{hologram_session_id: "test-session-id"}
+          )
+          |> handle_subscriptions_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["areceipts", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/subscriptions", body, %{
+          hologram_session_id: "test-session-id"
+        })
+        |> handle_subscriptions_request()
+      end)
     end
   end
 

@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -14,8 +15,11 @@ import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
+import MountedPage from "./mounted_page.mjs";
+import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
 import ScriptRegistry from "./script_registry.mjs";
@@ -192,7 +196,7 @@ export default class BackForward {
     // The browser has gone back or forward, which takes over from a page still on its way, waiting
     // for its frame or a redirect's hop. Counted before the early returns below too: a Back between
     // #fragments of the page on screen is still what the visitor did last.
-    const navigation = Hologram.beginNavigation();
+    const navigation = Navigation.begin();
 
     // The id of the entry the browser went to. An entry a document left untagged (see
     // untaggedEntries) is tagged with the id its page was given, as one more of the
@@ -267,12 +271,12 @@ export default class BackForward {
     }
 
     // The entry's page is loaded afresh, as any page is in a tab the server stopped (see
-    // Hologram.loadAfresh). The browser shows the entry's URL already.
-    if (Hologram.isStopped()) {
-      return Hologram.loadAfresh(navigation, null);
+    // Navigation.loadAfresh). The browser shows the entry's URL already.
+    if (Navigation.isStopped()) {
+      return Navigation.loadAfresh(navigation, null);
     }
 
-    // The same boundary as Hologram.#showNewPage, on the history's side of it. It cannot wait for
+    // The same boundary as Hologram.showNewPage, on the history's side of it. It cannot wait for
     // the restore below, which a popstate carrying no snapshot skips.
     Hologram.disarmLeftPage();
 
@@ -283,7 +287,7 @@ export default class BackForward {
     const popstate = ++$.#popstateCount;
 
     const isOvertaken = () =>
-      popstate !== $.#popstateCount || navigation !== Hologram.navigationCount;
+      popstate !== $.#popstateCount || Navigation.isTakenOver(navigation);
 
     try {
       await $.savePageSnapshot();
@@ -321,8 +325,8 @@ export default class BackForward {
 
     // The server can have stopped serving the tab while the snapshot was read (see the check
     // above).
-    if (Hologram.isStopped()) {
-      return Hologram.loadAfresh(navigation, null);
+    if (Navigation.isStopped()) {
+      return Navigation.loadAfresh(navigation, null);
     }
 
     // The epoch of the navigation this popstate opened. What follows waits, for the snapshot's
@@ -370,8 +374,8 @@ export default class BackForward {
       }
 
       // The server can have stopped serving the tab (see the check before the snapshot was read).
-      if (Hologram.isStopped()) {
-        return Hologram.loadAfresh(navigation, null);
+      if (Navigation.isStopped()) {
+        return Navigation.loadAfresh(navigation, null);
       }
 
       // App code can have changed the entry's URL, and a command's reply that was in flight can
@@ -419,7 +423,7 @@ export default class BackForward {
 
           // What the document's scripts dispatched before its first mount was for its own page.
           // Emptied in the shim's array too, which the init may have yet to take over.
-          Hologram.pendingJsInteropActions = [];
+          ActionScheduler.dropPendingJsInterop();
           globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
           $.#restore(pageSnapshot);
@@ -453,8 +457,8 @@ export default class BackForward {
 
           // The server can have stopped serving the tab while it was asked (see the check before
           // the snapshot was read).
-          if (Hologram.isStopped()) {
-            return Hologram.loadAfresh(navigation, null);
+          if (Navigation.isStopped()) {
+            return Navigation.loadAfresh(navigation, null);
           }
 
           // The snapshot can have been taken with another bundle of the page than the one the
@@ -490,7 +494,7 @@ export default class BackForward {
           if (!isSuperseded()) {
             // The mount that would have closed this transition is never going to run.
             PageEpochs.markDead(epoch);
-            Hologram.loadAfresh(navigation, null);
+            Navigation.loadAfresh(navigation, null);
           }
 
           // Last, so that a throw from this callback itself still surfaces: with the socket down,
@@ -650,7 +654,7 @@ export default class BackForward {
     navigation,
   ) {
     const isSuperseded = () =>
-      PageEpochs.latest() !== epoch || Hologram.navigationCount !== navigation;
+      PageEpochs.latest() !== epoch || Navigation.isTakenOver(navigation);
 
     // A mount still waiting belongs to a navigation this one supersedes.
     MountGate.cancel();
@@ -658,7 +662,7 @@ export default class BackForward {
 
     // A document that hasn't rendered has no tree to patch a fetched page onto, and its memory can
     // already hold rows of the user the snapshot was for. The server renders the entry afresh.
-    if (Hologram.virtualDocument === null) {
+    if (PageRender.virtualDocument === null) {
       BrowserLocation.reload();
       return;
     }
@@ -678,8 +682,8 @@ export default class BackForward {
         (payload) =>
           // The page on its way is a later navigation's by now.
           isSuperseded()
-            ? Hologram.releaseClaimOf(payload)
-            : Hologram.loadNewPage(pagePath, payload, 0, historyEntryId),
+            ? Navigation.releaseClaimOf(payload)
+            : Navigation.loadNewPage(pagePath, payload, 0, historyEntryId),
         // Reloaded rather than replaced with the path: the address bar shows the entry's URL
         // already, and a replace to it is a jump within the document when it has a fragment.
         () => {
@@ -687,7 +691,7 @@ export default class BackForward {
             return;
           }
 
-          Hologram.loadAfresh(navigation, null);
+          Navigation.loadAfresh(navigation, null);
         },
         {isTakenOver: isSuperseded},
       );
@@ -823,7 +827,7 @@ export default class BackForward {
   // page's, and the page is saved under its own (see pageUrl).
   static async savePageSnapshot(forceSync = false) {
     const {pageModule, pageParams, requestedPage, scrollPosition} =
-      Hologram.pageState();
+      MountedPage.state();
 
     // The document has neither mounted a page nor restored one yet, while it starts and while the
     // entry's snapshot waits to be restored. There is no state to save, and a save would put one
@@ -883,6 +887,9 @@ export default class BackForward {
       subscriptionReceipts: Array.from(
         App.subscriptionReceiptRegistry.entries.entries(),
       ),
+      // A document that restores the page numbers its requests on from here (see
+      // Client.switchNumber).
+      switchNumber: Client.switchNumber,
       url: $.pageUrl,
     };
 
@@ -1139,7 +1146,7 @@ export default class BackForward {
       MountGate.cancel();
       MountGate.require([]);
 
-      return Hologram.loadAfresh(navigation, null);
+      return Navigation.loadAfresh(navigation, null);
     }
 
     return $.loadHistoryEntryPage(
