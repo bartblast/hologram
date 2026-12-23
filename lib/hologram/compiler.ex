@@ -852,7 +852,8 @@ defmodule Hologram.Compiler do
   Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
   struct. The type's attribute list and the copies of it in module attributes hold neither the default nor
-  the attribute's validation options. See `hide_server_only_defaults/2`.
+  the attribute's validation options. A policy rule, or a copy of one, doesn't hold the values it
+  compares attributes with. See `hide_server_only_defaults/2`.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
@@ -5517,6 +5518,14 @@ defmodule Hologram.Compiler do
 
   defp policy_digest(entity_types), do: Policy.digest(entity_types)
 
+  defp policy_fields?(%IR.AtomType{value: nil}), do: true
+
+  defp policy_fields?(%IR.TupleType{data: [%IR.AtomType{value: option}, %IR.ListType{}]})
+       when option in [:except, :only],
+       do: true
+
+  defp policy_fields?(_fields), do: false
+
   # Whether the given items of a literal 6-tuple have the shape of a policy rule, as __policies__/0 lists
   # it.
   defp policy_items?([
@@ -5531,14 +5540,6 @@ defmodule Hologram.Compiler do
   end
 
   defp policy_items?(_items), do: false
-
-  defp policy_fields?(%IR.AtomType{value: nil}), do: true
-
-  defp policy_fields?(%IR.TupleType{data: [%IR.AtomType{value: option}, %IR.ListType{}]})
-       when option in [:except, :only],
-       do: true
-
-  defp policy_fields?(_fields), do: false
 
   # Whether the given IR is an operation an allow line can grant, bare or with the roles it is about.
   defp policy_operation?(%IR.AtomType{value: name}) do
