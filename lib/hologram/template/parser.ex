@@ -27,6 +27,17 @@ defmodule Hologram.Template.Parser do
   # The tokens that open a tag, a public comment or a doctype.
   @tag_opening_symbols ~w(< <! <!-- </)
 
+  @block_symbols ["{%raw}", "{/raw}", "{%else}", "{%for", "{/for}", "{%if", "{/if}"]
+
+  @block_between_attributes_details StringUtils.normalize_newlines("""
+                                    Reason:
+                                    Block between attributes or properties detected.
+
+                                    Hint:
+                                    Use an expression as the value instead, e.g. disabled={@locked}.
+                                    An attribute is not rendered when its value is nil or false.
+                                    """)
+
   @block_inside_attribute_value_details StringUtils.normalize_newlines("""
                                         Reason:
                                         Block inside attribute or property value detected.
@@ -276,7 +287,7 @@ defmodule Hologram.Template.Parser do
   end
 
   def parse_tokens(context, :attribute_assignment, [{:symbol, symbol} = token | rest])
-      when symbol in ["{%raw}", "{/raw}", "{%else}", "{%for", "{/for}", "{%if", "{/if}"] do
+      when symbol in @block_symbols do
     raise_error(
       @block_inside_attribute_value_details,
       context,
@@ -325,6 +336,11 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(context, :attribute_name, [{:string, _str} = token | rest]) do
     parse_attribute_name(context, token, rest)
+  end
+
+  def parse_tokens(context, :attribute_name, [{:symbol, symbol} = token | rest])
+      when symbol in @block_symbols do
+    raise_error(@block_between_attributes_details, context, :attribute_name, token, rest)
   end
 
   # --- DOCTYPE ---
@@ -768,6 +784,11 @@ defmodule Hologram.Template.Parser do
   def parse_tokens(context, :start_tag, [{:symbol, symbol} = token | rest])
       when symbol in @tag_opening_symbols do
     raise_error(@unclosed_start_tag_before_tag_details, context, :start_tag, token, rest)
+  end
+
+  def parse_tokens(context, :start_tag, [{:symbol, symbol} = token | rest])
+      when symbol in @block_symbols do
+    raise_error(@block_between_attributes_details, context, :start_tag, token, rest)
   end
 
   def parse_tokens(context, :start_tag, [{:symbol, "/>"} = token | rest]) do

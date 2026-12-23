@@ -2615,7 +2615,7 @@ defmodule Hologram.Template.ParserTest do
       test_syntax_error_msg("{%raw}<Aa.Bb cid={@abc}></Aa.Bb>{/raw}", expected_msg)
     end
 
-    blocks_in_unquoted_value = [
+    block_tags = [
       {"if block start", "{%if @b}"},
       {"if block end", "{/if}"},
       {"else subblock", "{%else}"},
@@ -2625,7 +2625,41 @@ defmodule Hologram.Template.ParserTest do
       {"raw block end", "{/raw}"}
     ]
 
-    Enum.each(blocks_in_unquoted_value, fn {name, markup} ->
+    Enum.each(block_tags, fn {name, markup} ->
+      test "#{name} between attributes" do
+        expected_msg =
+          normalize_newlines("""
+          Reason:
+          Block between attributes or properties detected.
+
+          Hint:
+          Use an expression as the value instead, e.g. disabled={@locked}.
+          An attribute is not rendered when its value is nil or false.
+
+          <div #{unquote(markup)}>
+               ^
+          """)
+
+        test_syntax_error_msg("<div #{unquote(markup)}>", expected_msg)
+      end
+
+      test "#{name} right after attribute name" do
+        expected_msg =
+          normalize_newlines("""
+          Reason:
+          Block between attributes or properties detected.
+
+          Hint:
+          Use an expression as the value instead, e.g. disabled={@locked}.
+          An attribute is not rendered when its value is nil or false.
+
+          <div id#{unquote(markup)}>
+                 ^
+          """)
+
+        test_syntax_error_msg("<div id#{unquote(markup)}>", expected_msg)
+      end
+
       test "#{name} as unquoted attribute value" do
         expected_msg =
           normalize_newlines("""
