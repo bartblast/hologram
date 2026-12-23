@@ -2533,6 +2533,16 @@ describe("DataLayer", () => {
         });
       }
 
+      it("takes the components of a page whose seq is lower as rendered for the previous user when the tab moved before the mount", () => {
+        const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+        DataLayer.isRenderedForPreviousUser = true;
+
+        mount(rebuilt, 1);
+
+        sinon.assert.notCalled(applying);
+        sinon.assert.calledOnce(mark);
+      });
+
       for (const [name, cursor, seq] of [
         ["equal to the held place's", rebuilt, 2],
         ["higher than the held place's", rebuilt, 3],
