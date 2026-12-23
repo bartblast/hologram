@@ -3,12 +3,14 @@
 -compile(export_all).
 
 all() ->
-    [passes, fails_match, misses_function, returns_failure, returns_skip, saves_skip,
+    [passes, logs, fails_match, misses_function, returns_failure, returns_skip, saves_skip,
      throws_skip, loops, never_settles, passes_after_hangs, not_run, {group, again}].
 
 groups() -> [{again, [], [passes, not_run]}].
 
 passes(_Config) -> any_value.
+
+logs(_Config) -> ok = ct:log("text", []).
 
 fails_match(_Config) -> expected = passes([]).
 
