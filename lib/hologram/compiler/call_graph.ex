@@ -103,6 +103,13 @@ defmodule Hologram.Compiler.CallGraph do
           server_referenced_components: [module]
         }
 
+  # The option rules that are off for every page and for every chunk (see
+  # list_chunk_mfas_with_off_rules/5).
+  @type off_rules :: %{
+          chunks: MapSet.t(FixedOptions.rule()),
+          pages: MapSet.t(FixedOptions.rule())
+        }
+
   @type vertex :: module | mfa | dynamic_call | gated_call | indirect_call
 
   # A literal empty `MapSet.new()` in the initial state reads as concrete and won't unify
@@ -1064,7 +1071,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> add_vertex(fun_def_vertex)
     |> add_tracked_call_edges(fun_def_vertex, clause, protocol?)
     |> maybe_add_callback_call_edge(fun_def_vertex, clause, protocol?)
-    |> add_option_edges(fun_def_vertex, clause)
+    |> add_option_edges(fun_def_vertex, clause, protocol?)
     |> build(clause, fun_def_vertex)
   end
 
@@ -1320,6 +1327,12 @@ defmodule Hologram.Compiler.CallGraph do
   function calls.
 
   Erlang modules are asked for as in build_reach/3.
+
+  A rule's gated calls (see `gated_call_vertex/3`) can count as plain ones in the pages when a chunk
+  calls a guarded function by its name, and in the chunks when a page or the runtime does (see
+  list_chunk_mfas_with_off_rules/5). So the walk also builds what the gated calls build_reach/3 didn't
+  follow lead to, once a chunk reaches their rule, and follows every gated call of the rules it
+  reached by name.
 
   What the walk reached is not kept: build_reach/3's reach is left as it is.
   """
@@ -1709,24 +1722,37 @@ defmodule Hologram.Compiler.CallGraph do
   exception's `exception/1`, which only code that names the type needs.
 
   The walk stops at a function that runs only on the server, which is not listed either.
+
+  The gated calls of the given rules (see `gated_call_vertex/3`) count as plain ones. A type whose code
+  calls a guarded function by its name also gets what the runtime's gated calls lead to, since that
+  function can be one of the runtime's.
   """
-  @spec list_chunk_mfas_by_type(t, %{module => [vertex]}, MapSet.t(module), [mfa]) :: %{
-          module => [mfa]
-        }
+  @spec list_chunk_mfas_by_type(
+          t,
+          %{module => [vertex]},
+          MapSet.t(module),
+          [mfa],
+          MapSet.t(FixedOptions.rule())
+        ) :: %{module => [mfa]}
   def list_chunk_mfas_by_type(
         %{module_info_plt: module_info_plt} = call_graph,
         entries_by_type,
         client_protocols,
-        runtime_mfas
+        runtime_mfas,
+        off_rules \\ MapSet.new()
       ) do
+    runtime_mfa_set = MapSet.new(runtime_mfas)
+
     walk = %{
       client_protocols: client_protocols,
       module_info_plt: module_info_plt,
-      runtime_mfa_set: MapSet.new(runtime_mfas)
+      runtime_mfa_set: runtime_mfa_set
     }
 
-    # The tasks get the reader, which captures only the shared graph's key (see with_shared_graph/2).
-    with_shared_graph(call_graph, fn read_graph ->
+    open_gated_calls = &open_gated_calls(&1, off_rules, runtime_mfa_set)
+
+    # The tasks get the reader, which captures only the shared graph's key (see with_shared_graph/3).
+    with_shared_graph(call_graph, open_gated_calls, fn read_graph ->
       entries_by_type
       |> Map.to_list()
       |> TaskUtils.map_concurrently(fn {type, entries} ->
@@ -1735,6 +1761,54 @@ defmodule Hologram.Compiler.CallGraph do
       |> Enum.reject(fn {_type, mfas} -> mfas == [] end)
       |> Map.new()
     end)
+  end
+
+  @doc """
+  Returns the MFAs of each chunked type (see `list_chunk_mfas_by_type/5`) with the option rules (see
+  `Hologram.Compiler.FixedOptions`) that are off for the pages and for the chunks.
+
+  Code in one bundle can call, by a name alone, a guarded function that only another bundle on the page
+  holds (see `option_by_name_vertex/1`). That other bundle has no call that shows the function needs
+  the rule's gated code, so the rule is off there and its gated calls count as plain ones:
+
+    * for every page, when the runtime or a chunk makes such a call,
+    * for every chunk, when the runtime, a chunk or a page makes one.
+
+  The runtime needs nothing: its own calls by name open its gated calls, and when it lacks what a gated
+  call leads to, the bundle that makes the call by name gets it.
+
+  With a rule off a bundle gets more code, which can make such a call too, so it's repeated until no
+  other rule goes off.
+
+  Reads the graph the runtime's MFAs were listed on, which still has them. Pages listed on the graph
+  without them need `turn_off_option_rules/2`.
+  """
+  @spec list_chunk_mfas_with_off_rules(
+          t,
+          [module],
+          %{module => [vertex]},
+          MapSet.t(module),
+          [mfa]
+        ) :: {%{module => [mfa]}, off_rules}
+  def list_chunk_mfas_with_off_rules(
+        %{pid: pid} = call_graph,
+        pages,
+        entries_by_type,
+        client_protocols,
+        runtime_mfas
+      ) do
+    context = %{
+      by_name_callers: read_graph(pid, &by_name_callers/1),
+      call_graph: call_graph,
+      client_protocols: client_protocols,
+      entries_by_type: entries_by_type,
+      pages: pages,
+      runtime_mfas: runtime_mfas
+    }
+
+    runtime_mfas
+    |> rules_called_by_name(context.by_name_callers)
+    |> list_chunk_mfas_with_page_off_rules(context)
   end
 
   @doc """
@@ -2819,6 +2893,30 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Makes the gated calls (see `gated_call_vertex/3`) of the given option rules count as plain ones in the
+  graph the pages are listed on, the one without the runtime's MFAs (see `remove_runtime_mfas!/2`).
+
+  A page can hold a guarded function that calls into the runtime, which makes the gated call but lacks
+  the function it calls. The guarded function gets an edge to that function then.
+  """
+  @spec turn_off_option_rules(t, Enumerable.t(FixedOptions.rule())) :: t
+  def turn_off_option_rules(%{pid: pid} = call_graph, rules) do
+    update_graph(pid, fn graph ->
+      runtime_call_edges =
+        for rule <- rules,
+            {_option_vertex, to} <- Digraph.outgoing_edges(graph, option_vertex(rule)),
+            from <- FixedOptions.guarded_functions(rule),
+            Digraph.has_vertex?(graph, from) do
+          {from, to}
+        end
+
+      Digraph.add_edges(graph, plain_gated_call_edges(graph, rules) ++ runtime_call_edges)
+    end)
+
+    call_graph
+  end
+
+  @doc """
   Lists MFAs that are reachable from the given call graph vertices.
   The traversal follows every edge, including consolidated protocol dispatch edges,
   so all loaded implementations of a reached protocol are included, regardless of
@@ -2875,12 +2973,21 @@ defmodule Hologram.Compiler.CallGraph do
   copies it into every task it starts, and the reader captures only the key.
   """
   @spec with_shared_graph(t, ((-> Digraph.t()) -> result)) :: result when result: term
-  def with_shared_graph(%{pid: pid}, fun) do
+  def with_shared_graph(call_graph, fun),
+    do: with_shared_graph(call_graph, &Function.identity/1, fun)
+
+  @doc """
+  Same as `with_shared_graph/2`, for the graph the given function makes of the call graph's one, which
+  stays as it is.
+  """
+  @spec with_shared_graph(t, (Digraph.t() -> Digraph.t()), ((-> Digraph.t()) -> result)) :: result
+        when result: term
+  def with_shared_graph(%{pid: pid}, change_graph, fun) do
     key = {__MODULE__, make_ref()}
 
     # The put runs in the Agent, so the graph goes from the Agent's heap straight into the
     # shared area, and the caller never holds a copy.
-    read_graph(pid, &:persistent_term.put(key, &1))
+    read_graph(pid, &:persistent_term.put(key, change_graph.(&1)))
 
     try do
       fun.(fn -> :persistent_term.get(key) end)
@@ -2910,12 +3017,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   # An edge from the function to the option vertex or the by-name vertex of each rule whose code its
   # clause can need.
-  defp add_option_edges(call_graph, fun_def_vertex, clause) do
+  defp add_option_edges(call_graph, fun_def_vertex, clause, protocol?) do
     names = FixedOptions.ir_names(clause)
+    sign_fun = &FixedOptions.ir_signs(&1, fun_def_vertex, names, protocol?)
 
     edges =
       clause
-      |> option_signs(fun_def_vertex, names)
+      |> option_signs(sign_fun)
       |> Enum.uniq()
       |> Enum.map(&{fun_def_vertex, option_sign_vertex(&1)})
 
@@ -2931,6 +3039,18 @@ defmodule Hologram.Compiler.CallGraph do
       end
 
     add_edges(call_graph, edges)
+  end
+
+  # The functions with an edge to each rule's by-name vertex, by rule.
+  defp by_name_callers(graph) do
+    Map.new(FixedOptions.rules(), fn rule ->
+      callers =
+        graph
+        |> Digraph.incoming_edges(option_by_name_vertex(rule))
+        |> MapSet.new(fn {caller, _by_name_vertex} -> caller end)
+
+      {rule, callers}
+    end)
   end
 
   # Puts a dump's state into the agent and its Erlang infos into the Erlang info PLT, if any.
@@ -3530,6 +3650,39 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # Does for all pages together what expand_reachable_state_with_server_referenced_components/5 does for
+  # one: goes on with the client code of the components the server callbacks of the given templatables
+  # name, until there are no new ones. The server code is walked once, whichever callback reaches it.
+  defp expand_state_of_all_pages(_graph, state, [], _server_vertices, _module_info_plt), do: state
+
+  defp expand_state_of_all_pages(graph, state, templatables, server_vertices, module_info_plt) do
+    new_server_vertices =
+      Digraph.reachable(graph, Enum.flat_map(templatables, &server_entries/1),
+        opaque_vertex?: &protocol_function_mfa?(&1, module_info_plt),
+        visited_vertices: MapSet.new(server_vertices)
+      )
+
+    new_components =
+      new_server_vertices
+      |> extract_component_module_vertices(module_info_plt)
+      |> Enum.reject(&MapSet.member?(state.reached_vertices, &1))
+
+    new_state = expand_reachable_state(graph, state, new_components, module_info_plt)
+
+    new_templatables =
+      new_state.reached_vertices
+      |> MapSet.difference(state.reached_vertices)
+      |> extract_reached_components(module_info_plt)
+
+    expand_state_of_all_pages(
+      graph,
+      new_state,
+      Enum.uniq(new_components ++ new_templatables),
+      new_server_vertices ++ server_vertices,
+      module_info_plt
+    )
+  end
+
   # Resumes the fixpoint from the given state with additional dispatch types,
   # reaching exactly the vertices a from-scratch run with those types would reach.
   defp expand_reachable_state_with_types(graph, state, extra_types, module_info_plt) do
@@ -3555,6 +3708,13 @@ defmodule Hologram.Compiler.CallGraph do
         impl_entry_vertices != [] do
       {impl, impl_entry_vertices}
     end
+  end
+
+  # The components some function of which is among the given vertices.
+  defp extract_reached_components(vertices, module_info_plt) do
+    vertices
+    |> Enum.filter(&is_tuple/1)
+    |> extract_uniq_components(module_info_plt)
   end
 
   defp extract_uniq_components(vertices, module_info_plt) do
@@ -3973,6 +4133,76 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.sort()
   end
 
+  # One round of list_chunk_mfas_with_off_rules/5: the chunks listed with the given rules off for the
+  # pages, and another round when their code turns off one more.
+  defp list_chunk_mfas_with_page_off_rules(page_off_rules, context) do
+    chunk_off_rules =
+      context.call_graph
+      |> list_mfas_of_all_pages(context.pages, page_off_rules, context.runtime_mfas)
+      |> rules_called_by_name(context.by_name_callers)
+      |> MapSet.union(page_off_rules)
+
+    mfas_by_type =
+      list_chunk_mfas_by_type(
+        context.call_graph,
+        context.entries_by_type,
+        context.client_protocols,
+        context.runtime_mfas,
+        chunk_off_rules
+      )
+
+    new_page_off_rules =
+      mfas_by_type
+      |> Map.values()
+      |> Enum.concat()
+      |> rules_called_by_name(context.by_name_callers)
+      |> MapSet.union(page_off_rules)
+
+    if new_page_off_rules == page_off_rules do
+      {mfas_by_type, %{chunks: chunk_off_rules, pages: page_off_rules}}
+    else
+      list_chunk_mfas_with_page_off_rules(new_page_off_rules, context)
+    end
+  end
+
+  # The MFAs of all the given pages together, with the given option rules off, walked once and not page
+  # by page: only the rules one of them calls by name are read from it. The runtime's MFAs the pages
+  # reach are among them.
+  defp list_mfas_of_all_pages(
+         %{pid: pid, module_info_plt: module_info_plt},
+         pages,
+         off_rules,
+         runtime_mfas
+       ) do
+    runtime_mfa_set = MapSet.new(runtime_mfas)
+    entry_mfas = Enum.flat_map(pages, &list_page_entry_mfas(&1, module_info_plt))
+
+    read_graph(pid, fn graph ->
+      opened_graph = open_gated_calls(graph, off_rules, runtime_mfa_set)
+
+      initial_state =
+        start_reachable_state(opened_graph, entry_mfas, MapSet.new(), module_info_plt,
+          enter_struct_impls?: false
+        )
+
+      templatables =
+        pages ++ extract_reached_components(initial_state.reached_vertices, module_info_plt)
+
+      final_state =
+        expand_state_of_all_pages(
+          opened_graph,
+          initial_state,
+          templatables,
+          [],
+          module_info_plt
+        )
+
+      opened_graph
+      |> finalize_reachable_mfas(final_state, module_info_plt)
+      |> reject_hex_mfas()
+    end)
+  end
+
   defp list_modules_reaching_in_graph(graph, target_modules, module_info_plt) do
     # One pass over the vertices rather than a scan per module: the graph holds a vertex per
     # function of the app.
@@ -4123,48 +4353,64 @@ defmodule Hologram.Compiler.CallGraph do
     flag?(module_info_plt, module, flag)
   end
 
+  # The graph with the runtime's MFAs in it, with the gated calls of the given rules as plain ones. The
+  # by-name vertex of each rule, off or not, gets an edge to what the runtime's gated calls lead to and
+  # the runtime lacks: a chunk that calls a guarded function by its name can call the runtime's one, to
+  # which it has no edge.
+  defp open_gated_calls(graph, off_rules, runtime_mfa_set) do
+    runtime_call_edges =
+      for rule <- FixedOptions.rules(),
+          {from, to} <- plain_gated_call_edges(graph, [rule]),
+          MapSet.member?(runtime_mfa_set, from),
+          not MapSet.member?(runtime_mfa_set, to) do
+        {option_by_name_vertex(rule), to}
+      end
+
+    Digraph.add_edges(graph, plain_gated_call_edges(graph, off_rules) ++ runtime_call_edges)
+  end
+
   defp option_sign_vertex({:option, rule}), do: option_vertex(rule)
 
   defp option_sign_vertex({:option_by_name, rule}), do: option_by_name_vertex(rule)
 
-  # The signs of the calls the IR holds and of the atoms it names as values, at any depth (see
-  # FixedOptions.ir_signs/3). The module and the function a call has written out are no values.
-  defp option_signs(%call_struct{} = call, from_vertex, names)
+  # The signs of the calls the IR holds and of the atoms it names as values, at any depth. The given
+  # function returns the signs of one piece of it (see FixedOptions.ir_signs/4). The module and the
+  # function a call has written out are no values.
+  defp option_signs(%call_struct{} = call, sign_fun)
        when call_struct in [IR.LocalFunctionCall, IR.RemoteFunctionCall] do
     value_signs =
       call
       |> call_values()
-      |> option_signs(from_vertex, names)
+      |> option_signs(sign_fun)
 
-    FixedOptions.ir_signs(call, from_vertex, names) ++ value_signs
+    sign_fun.(call) ++ value_signs
   end
 
-  defp option_signs(%IR.AtomType{} = atom, from_vertex, names),
-    do: FixedOptions.ir_signs(atom, from_vertex, names)
+  defp option_signs(%IR.AtomType{} = atom, sign_fun), do: sign_fun.(atom)
 
-  defp option_signs(%_struct{} = ir, from_vertex, names) do
+  defp option_signs(%_struct{} = ir, sign_fun) do
     ir
     |> Map.from_struct()
     |> Map.values()
-    |> option_signs(from_vertex, names)
+    |> option_signs(sign_fun)
   end
 
-  defp option_signs(list, from_vertex, names) when is_list(list),
-    do: Enum.flat_map(list, &option_signs(&1, from_vertex, names))
+  defp option_signs(list, sign_fun) when is_list(list),
+    do: Enum.flat_map(list, &option_signs(&1, sign_fun))
 
-  defp option_signs(map, from_vertex, names) when is_map(map) do
+  defp option_signs(map, sign_fun) when is_map(map) do
     map
     |> Map.to_list()
-    |> option_signs(from_vertex, names)
+    |> option_signs(sign_fun)
   end
 
-  defp option_signs(tuple, from_vertex, names) when is_tuple(tuple) do
+  defp option_signs(tuple, sign_fun) when is_tuple(tuple) do
     tuple
     |> Tuple.to_list()
-    |> option_signs(from_vertex, names)
+    |> option_signs(sign_fun)
   end
 
-  defp option_signs(_ir, _from_vertex, _names), do: []
+  defp option_signs(_ir, _sign_fun), do: []
 
   # The walk of a page's client code: from its entry MFAs, then through the client code of the
   # components its templatables' server callbacks reference. Returns the state and the
@@ -4178,8 +4424,9 @@ defmodule Hologram.Compiler.CallGraph do
         enter_struct_impls?: false
       )
 
-    initial_mfas = Enum.filter(initial_state.reached_vertices, &is_tuple/1)
-    initial_templatables = [page_module | extract_uniq_components(initial_mfas, module_info_plt)]
+    initial_templatables = [
+      page_module | extract_reached_components(initial_state.reached_vertices, module_info_plt)
+    ]
 
     expand_reachable_state_with_server_referenced_components(
       graph,
@@ -4196,6 +4443,18 @@ defmodule Hologram.Compiler.CallGraph do
       list_page_entry_mfas(module, module_info_plt) ++ server_entries(module)
     else
       []
+    end
+  end
+
+  # An edge from the caller to the called function for each gated call of the given rules the graph has.
+  # The check of the edge also leaves out a call of a function the runtime has, once the runtime's MFAs
+  # are removed.
+  defp plain_gated_call_edges(graph, rules) do
+    for {from, to} <- FixedOptions.gated_calls(),
+        rule = FixedOptions.gated_call_rule(from, to),
+        rule in rules,
+        Digraph.has_edge?(graph, gated_call_vertex(rule, from, to), to) do
+      {from, to}
     end
   end
 
@@ -4477,6 +4736,15 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The rules a guarded function of which one of the given functions calls by its name (see
+  # by_name_callers/1).
+  defp rules_called_by_name(mfas, by_name_callers) do
+    for {rule, callers} <- by_name_callers,
+        Enum.any?(mfas, &MapSet.member?(callers, &1)),
+        into: MapSet.new(),
+        do: rule
+  end
+
   defp runtime_analysis_in_graph(graph, module_info_plt) do
     # The runtime lists against a PLT of its own, filled on demand and stopped once the MFAs are
     # listed: its analyses are taken on the graph that still holds the runtime's functions, so they
@@ -4678,18 +4946,25 @@ defmodule Hologram.Compiler.CallGraph do
   # One round of build_chunk_reach/4, run inside the agent: walks from the given entries with every
   # type they belong to reachable, on a reach of its own, stopping at the functions of the given
   # client protocols only, and returns the modules the reached vertices need built (see
-  # frontier/5).
+  # frontier/5). It takes the gated calls build_reach/3 left and the rules it reached by name from the
+  # kept reach, since a chunk can open the first ones and those rules open the chunks' own.
   defp walk_chunk_reach(
-         %{graph: graph, modules: graph_modules},
+         %{graph: graph, modules: graph_modules, reach: kept_reach},
          entries_by_type,
          client_protocols,
          module_info_plt,
          erlang_info_plt
        ) do
+    by_name_vertices =
+      FixedOptions.rules()
+      |> Enum.map(&option_by_name_vertex/1)
+      |> Enum.filter(&MapSet.member?(kept_reach.reached_vertices, &1))
+
     entries =
       entries_by_type
       |> Map.values()
       |> Enum.concat()
+      |> Enum.concat(by_name_vertices)
 
     types = MapSet.new(@built_in_protocol_types ++ Map.keys(entries_by_type))
 
@@ -4697,6 +4972,7 @@ defmodule Hologram.Compiler.CallGraph do
       empty_reach()
       |> Map.put(:opaque_protocols, client_protocols)
       |> Map.put(:opaque_vertices, MapSet.new(@server_only_mfas))
+      |> Map.put(:pending_gated_calls, kept_reach.pending_gated_calls)
       |> Map.put(:types, types)
 
     {new_reach, missing_entries} = expand_reach(graph, reach, entries, module_info_plt)

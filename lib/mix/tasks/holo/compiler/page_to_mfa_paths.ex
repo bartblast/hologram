@@ -30,11 +30,8 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
     page_module = String.to_existing_atom("Elixir." <> page_module_arg)
     {dest_mfa, _binding} = Code.eval_string(dest_mfa_arg)
 
-    call_graph =
-      Compiler.build_ir_plt()
-      |> Compiler.build_bundle_call_graph!([page_module])
-      |> CallGraph.remove_manually_ported_mfas()
-      |> remove_runtime_mfas()
+    ir_plt = Compiler.build_ir_plt()
+    {call_graph, _runtime_dynamic_calls} = Compiler.build_bundle_pages_graph!(ir_plt)
 
     graph = CallGraph.get_graph(call_graph)
     module_info_plt = CallGraph.module_info_plt(call_graph)
@@ -55,10 +52,5 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
       # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
       IO.puts("\n#{inspect(entry_mfa)} -> #{inspect(dest_mfa)}\n#{inspect(shortest_path)}\n")
     end
-  end
-
-  defp remove_runtime_mfas(call_graph) do
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
-    CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
   end
 end

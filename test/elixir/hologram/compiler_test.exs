@@ -1631,6 +1631,20 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  test "build_bundle_pages_graph!/1", %{ir_plt: ir_plt} do
+    {call_graph, runtime_dynamic_calls} = build_bundle_pages_graph!(ir_plt)
+
+    page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+    assert CallGraph.has_vertex?(call_graph, {page, :template, 0})
+
+    # A manually ported function and one of the runtime's.
+    refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
+    refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
+
+    assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} =
+             runtime_dynamic_calls
+  end
+
   test "build_call_graph/0" do
     assert %CallGraph{} = call_graph = build_call_graph()
 
@@ -6001,6 +6015,32 @@ defmodule Hologram.CompilerTest do
     assert :queue in result.built_modules
     assert PLT.member?(call_graph.erlang_info_plt, module)
     assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
+  end
+
+  # Both structs hold a device their chunks write to with file:write/2.
+  test "build_chunk_reach!/4, the chunks of the file and IO streams turn no option rule off", %{
+    ir_plt: ir_plt
+  } do
+    pages = Reflection.list_pages()
+    call_graph = build_bundle_call_graph!(ir_plt, pages)
+
+    %{client_protocols: client_protocols, entries_by_type: entries_by_type} =
+      build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
+
+    CallGraph.remove_manually_ported_mfas(call_graph)
+
+    {mfas_by_type, off_rules} =
+      CallGraph.list_chunk_mfas_with_off_rules(
+        call_graph,
+        [],
+        Map.take(entries_by_type, [File.Stream, IO.Stream]),
+        client_protocols,
+        []
+      )
+
+    assert {:file, :write, 2} in mfas_by_type[File.Stream]
+    assert {:file, :write, 2} in mfas_by_type[IO.Stream]
+    assert off_rules == %{chunks: MapSet.new(), pages: MapSet.new()}
   end
 
   describe "build_chunk_registry_plt/4" do

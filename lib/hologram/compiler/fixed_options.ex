@@ -26,6 +26,9 @@ defmodule Hologram.Compiler.FixedOptions do
   # called function, when the definition that calls it holds the name of a guarded function as an
   # atom. A call is not seen when the definition holds no such atom, even if it makes the name from
   # a string, and no code names the module.
+  #
+  # Two kinds of calls by name don't count, since they never call a guarded function: the dispatch of
+  # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
 
   import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
 
@@ -170,14 +173,20 @@ defmodule Hologram.Compiler.FixedOptions do
   # arity.
   @capturing_mfas [{:erlang, :make_fun, 3}, {Function, :capture, 3}]
 
+  # Library functions whose only call by name can't be one of a guarded function. file:write/2 calls
+  # the module of a #file_descriptor{} record, which is a module with file operations, like
+  # raw_file_io.
+  @safe_by_name_callers [{:file, :write, 2}]
+
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
   @type rule :: :greek_casing | :pretty_print | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
-  # a list with a known number of elements, or anything else.
-  @type value :: {:fixed, term} | {:list, [value]} | :unknown
+  # a list with a known number of elements, the module a protocol's impl_for!/1 returned, or anything
+  # else.
+  @type value :: {:fixed, term} | {:list, [value]} | :implementation | :unknown
 
   # A sign that a function can need the gated code of a rule: it calls a guarded function, or it
   # calls one by a name alone or names one of the rule's modules, and then the guarded function may
@@ -186,10 +195,12 @@ defmodule Hologram.Compiler.FixedOptions do
 
   @doc """
   Returns the signs of a call the given function makes, with what's known of the called module, the
-  called function's name and the args, `:unknown` when not even their number is known.
+  called function's name and the args, `:unknown` when not even their number is known. The module is
+  `:implementation` when it's the one a protocol's `impl_for!/1` returned.
 
   A call with a known module is checked against the guarded functions of that module, and one with
-  only the name known against all the guarded functions with that name.
+  only the name known against all the guarded functions with that name. A protocol's function that
+  calls the implementation's function of the same name and arity calls no guarded function.
   """
   @spec call_signs(mfa, value, value, [value] | :unknown) :: [sign]
   def call_signs(from, {:fixed, module}, {:fixed, function}, args) do
@@ -199,6 +210,13 @@ defmodule Hologram.Compiler.FixedOptions do
         uniq: true,
         do: {:option, rule}
   end
+
+  def call_signs(from, _module, {:fixed, _function}, _args) when from in @safe_by_name_callers,
+    do: []
+
+  def call_signs({_module, function, arity}, :implementation, {:fixed, function}, args)
+      when length(args) == arity,
+      do: []
 
   def call_signs(_from, _module, {:fixed, function}, args) do
     for mfa <- Map.get(@guarded_names, function, []),
@@ -223,6 +241,12 @@ defmodule Hologram.Compiler.FixedOptions do
   def gated_calls, do: Map.keys(@gated_calls)
 
   @doc """
+  Returns the guarded functions of the given rule.
+  """
+  @spec guarded_functions(rule) :: [mfa]
+  def guarded_functions(rule), do: Map.keys(@rules[rule].guarded)
+
+  @doc """
   Returns the names of guarded functions the given IR holds as atoms, at any depth.
   """
   @spec ir_names(term) :: MapSet.t(atom)
@@ -239,14 +263,21 @@ defmodule Hologram.Compiler.FixedOptions do
   `names` are the names of guarded functions the whole definition of the function holds (see
   `ir_names/1`). A call of a function whose name isn't known is checked with each of them, since the
   name can come from a variable, a match or an arg of an anonymous function.
+
+  `protocol?` tells whether the function's module is a protocol, whose `impl_for!/1` returns the
+  implementation to call.
   """
-  @spec ir_signs(IR.t(), mfa, Enumerable.t(atom)) :: [sign]
-  def ir_signs(%IR.AtomType{value: value}, from, _names), do: module_signs(from, value)
+  @spec ir_signs(IR.t(), mfa, Enumerable.t(atom), boolean) :: [sign]
+  def ir_signs(ir, from, names, protocol? \\ false)
+
+  def ir_signs(%IR.AtomType{value: value}, from, _names, _protocol?),
+    do: module_signs(from, value)
 
   def ir_signs(
         %IR.LocalFunctionCall{function: function, args: args},
         {module, _function, _arity} = from,
-        _names
+        _names,
+        _protocol?
       ) do
     call_signs(from, {:fixed, module}, {:fixed, function}, Enum.map(args, &ir_value/1))
   end
@@ -254,7 +285,8 @@ defmodule Hologram.Compiler.FixedOptions do
   def ir_signs(
         %IR.RemoteFunctionCall{module: module, function: function, args: args},
         from,
-        names
+        names,
+        protocol?
       ) do
     arg_values = Enum.map(args, &ir_value/1)
 
@@ -263,11 +295,12 @@ defmodule Hologram.Compiler.FixedOptions do
            split_named({module_atom, function, length(args)}, arg_values) do
       named_call_signs(from, named_call, names)
     else
-      _no_named_function -> call_signs(from, ir_value(module), {:fixed, function}, arg_values)
+      _no_named_function ->
+        call_signs(from, ir_module_value(module, protocol?), {:fixed, function}, arg_values)
     end
   end
 
-  def ir_signs(_ir, _from, _names), do: []
+  def ir_signs(_ir, _from, _names, _protocol?), do: []
 
   @doc """
   Returns the signs of an atom the given function names as a value.
@@ -389,6 +422,11 @@ defmodule Hologram.Compiler.FixedOptions do
       true -> rule
     end
   end
+
+  defp ir_module_value(%IR.LocalFunctionCall{function: :impl_for!, args: [_term]}, true),
+    do: :implementation
+
+  defp ir_module_value(module, _protocol?), do: ir_value(module)
 
   defp ir_value(%IR.AtomType{value: value}), do: {:fixed, value}
 

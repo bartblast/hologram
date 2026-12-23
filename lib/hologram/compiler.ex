@@ -481,6 +481,43 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Builds the call graph the mix tasks that list a page's bundle contents read, the one the compile task
+  lists the pages on: the graph of `build_bundle_call_graph!/2` without the manually ported MFAs and the
+  runtime's, with the option rules that are off for the pages (see
+  `CallGraph.list_chunk_mfas_with_off_rules/5`). Returns it with what the runtime's dynamic calls open
+  (see `CallGraph.runtime_dynamic_calls/3`).
+
+  It takes all pages of the project, since the code of any of them can turn a rule off.
+  """
+  @spec build_bundle_pages_graph!(PLT.t()) :: {CallGraph.t(), CallGraph.runtime_dynamic_calls()}
+  def build_bundle_pages_graph!(ir_plt) do
+    pages = Reflection.list_pages()
+    call_graph = build_bundle_call_graph!(ir_plt, pages)
+    chunk_reach = build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
+
+    CallGraph.remove_manually_ported_mfas(call_graph)
+    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+
+    # Both are taken while the graph still holds the runtime's MFAs.
+    runtime_dynamic_calls = CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+
+    {_mfas_by_type, off_rules} =
+      CallGraph.list_chunk_mfas_with_off_rules(
+        call_graph,
+        pages,
+        chunk_reach.entries_by_type,
+        chunk_reach.client_protocols,
+        runtime_mfas
+      )
+
+    call_graph
+    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.turn_off_option_rules(off_rules.pages)
+
+    {call_graph, runtime_dynamic_calls}
+  end
+
+  @doc """
   Returns every place the build spells an entity operation at, sorted by the calling function:
   each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
   its callers, with the line of the call and the operation it names - a literal atom, a literal
@@ -2353,7 +2390,7 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Groups the MFAs of the given types' chunks (see `CallGraph.list_chunk_mfas_by_type/4`) by their
+  Groups the MFAs of the given types' chunks (see `CallGraph.list_chunk_mfas_by_type/5`) by their
   signature: the set of types whose MFAs hold them. Each group is the MFAs of one chunk, sorted, so
   that an MFA several types need is in one chunk those types share, and in no other.
 
@@ -3329,10 +3366,13 @@ defmodule Hologram.Compiler do
       rebuilt. Defaults to none, which only a page that recorded no input matches.
     * `:static_dir` - the dir this compile writes its bundles to; a kept bundle must live there.
     * `:relist_all?` - when the runtime bundle's MFA set, what its dynamic calls open or its
-      indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed. A kept page's MFAs can then
+      indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed, or the option
+      rules that are off for the pages (see
+      `Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5`). A kept page's MFAs can then
       have moved although nothing it reaches was edited: a function that joined the runtime's set
       leaves the page's bundle, and one that left it enters, and a reflection function the runtime
-      opens or closes enters or leaves it. The otherwise kept pages are listed again and those whose
+      opens or closes enters or leaves it, and so does the code a rule that goes off or on again
+      gates. The otherwise kept pages are listed again and those whose
       list differs from the one their bundle was built from are rebuilt, and listed again with their
       batch: few pages move, and a page's list is taken when the page is built.
     * `:rebuild_all?` - when the JS import modules the runtime registers changed. Page bundles leave

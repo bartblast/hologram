@@ -14,6 +14,9 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   # move of a name a register was just matched with. So a call whose function name isn't known is
   # checked with every atom the function's code holds, and the code of the functions erlc made out of
   # it, like its funs, which get values from each other.
+  #
+  # The one call whose result it follows is a protocol's impl_for!/1, which returns the implementation
+  # that the protocol's functions then call by name.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.NamedTargets
@@ -34,9 +37,13 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   """
   @spec list([BeamFile.function_info()], module) :: %{{atom, arity} => [FixedOptions.sign()]}
   def list(functions, module) do
+    # The protocol whose functions these are, or nil.
+    protocol =
+      if Enum.any?(functions, &match?(%{name: :__protocol__, arity: 1}, &1)), do: module
+
     functions
     |> Enum.group_by(&FixedOptions.source_function(&1.name, &1.arity))
-    |> Enum.flat_map(fn {_source, group} -> group_signs(group, module) end)
+    |> Enum.flat_map(fn {_source, group} -> group_signs(group, module, protocol) end)
     |> Map.new()
   end
 
@@ -102,7 +109,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   end
 
   # atoms are the ones an unknown function name can be, own_atoms and funs the function's terms.
-  defp function_signs(function, {own_atoms, funs}, atoms, module) do
+  defp function_signs(function, {own_atoms, funs}, atoms, module, protocol) do
     from = {module, function.name, function.arity}
 
     module_signs = Enum.flat_map(own_atoms, &FixedOptions.module_signs(from, &1))
@@ -110,14 +117,14 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
     {call_signs, _known} =
       Enum.flat_map_reduce(function.body, %{}, fn instruction, known ->
-        {signs(instruction, known, atoms, from), track(instruction, known)}
+        {signs(instruction, known, atoms, from), track(instruction, known, protocol)}
       end)
 
     Enum.uniq(module_signs ++ fun_signs ++ call_signs)
   end
 
   # The signs of the functions whose code is written in one function.
-  defp group_signs(group, module) do
+  defp group_signs(group, module, protocol) do
     functions_with_terms = Enum.map(group, &{&1, terms(&1)})
 
     atoms =
@@ -128,14 +135,14 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
       end
 
     for {function, terms} <- functions_with_terms,
-        signs = function_signs(function, terms, atoms, module),
+        signs = function_signs(function, terms, atoms, module, protocol),
         signs != [],
         do: {{function.name, function.arity}, signs}
   end
 
-  defp put(known, dst, {:fixed, term}), do: Map.put(known, dst, term)
-
   defp put(known, dst, :unknown), do: Map.delete(known, dst)
+
+  defp put(known, dst, value), do: Map.put(known, dst, value)
 
   defp register({:tr, register, _type}), do: register
 
@@ -177,7 +184,13 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   # The atoms and the external funs the code of a function holds.
   defp terms(function), do: Enum.reduce(function.body, {MapSet.new(), []}, &collect_terms/2)
 
-  # What the registers are known to hold after an instruction.
+  # What the registers are known to hold after an instruction of a function of the given protocol, or
+  # of a module that isn't one.
+  defp track({:call, 1, {protocol, :impl_for!, 1}}, _known, protocol),
+    do: %{{:x, 0} => :implementation}
+
+  defp track(instruction, known, _protocol), do: track(instruction, known)
+
   defp track({:move, src, dst}, known), do: put(known, dst, value(src, known))
 
   # erlc leaves out the move of a value the register was just matched with. The code after the test
@@ -233,7 +246,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
   defp value(register, known) do
     case known do
-      %{^register => term} -> {:fixed, term}
+      %{^register => value} -> value
       _unknown -> :unknown
     end
   end

@@ -248,6 +248,68 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     end
   end
 
+  describe "call_signs/4, calls by name that can't be of a guarded function" do
+    test "in file:write/2" do
+      args = [:unknown, :unknown]
+
+      assert call_signs({:file, :write, 2}, :unknown, {:fixed, :write}, args) == []
+
+      assert call_signs({:file, :write, 3}, :unknown, {:fixed, :write}, args) ==
+               [option_by_name: :pretty_print]
+
+      # A call with the module written out still counts.
+      assert fixed_call_signs({:io_lib, :write, 2}, args, {:file, :write, 2}) ==
+               [option: :pretty_print]
+    end
+
+    # The rule leaves out every call by name of the function, so a new OTP version must not add one.
+    test "file:write/2 calls only the module of a file descriptor by name" do
+      {:file, binary, _path} = :code.get_object_code(:file)
+
+      assert %{body: body} =
+               binary
+               |> BeamFile.read()
+               |> Map.fetch!(:functions)
+               |> Enum.find(&match?(%{name: :write, arity: 2}, &1))
+
+      # The module is the 2nd element of the record.
+      assert [
+               {:test, :is_tagged_tuple, _fail, [{:x, 0}, 3, {:atom, :file_descriptor}]},
+               {:allocate, _stack_need, _live},
+               {:get_tuple_element, {:x, 0}, 1, {:x, 2}},
+               {:move, {:atom, :write}, {:x, 3}},
+               {:line, _location},
+               {:apply_last, 2, _deallocate} | other_instructions
+             ] = Enum.drop_while(body, &(not match?({:test, :is_tagged_tuple, _fail, _args}, &1)))
+
+      instructions_before = Enum.take_while(body, &(not match?({:apply_last, _arity, _n}, &1)))
+
+      by_name_call? = fn instruction ->
+        match?({:apply, _arity}, instruction) or
+          match?({:apply_last, _arity, _deallocate}, instruction) or
+          match?({_call, _arity, {:extfunc, :erlang, _function, _ext_arity}}, instruction) or
+          match?({_call, _arity, {:extfunc, :erlang, _function, _ext_arity}, _n}, instruction)
+      end
+
+      refute Enum.any?(instructions_before ++ other_instructions, by_name_call?)
+    end
+
+    test "in the dispatch of a protocol" do
+      from = {MyProtocol, :format, 2}
+      args = [:unknown, :unknown]
+      by_name = [option_by_name: :pretty_print]
+
+      assert call_signs(from, :implementation, {:fixed, :format}, args) == []
+
+      # Another name, another arity and another function of the protocol.
+      assert call_signs(from, :implementation, {:fixed, :fwrite}, args) == by_name
+      assert call_signs(from, :implementation, {:fixed, :format}, [:unknown]) == by_name
+      assert call_signs(from, :implementation, {:fixed, :format}, :unknown) == by_name
+      assert call_signs(@caller, :implementation, {:fixed, :format}, args) == by_name
+      assert call_signs(from, :unknown, {:fixed, :format}, args) == by_name
+    end
+  end
+
   describe "call_signs/4, calls by name" do
     test "are checked with every guarded function of the name and arity" do
       name = {:fixed, :format}
@@ -308,6 +370,11 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     end
   end
 
+  test "guarded_functions/1" do
+    assert guarded_functions(:greek_casing) == [{String, :capitalize, 2}]
+    assert {:io_lib, :format, 2} in guarded_functions(:pretty_print)
+  end
+
   describe "ir_names/1" do
     test "names of guarded functions at any depth" do
       code = """
@@ -327,7 +394,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     end
   end
 
-  describe "ir_signs/3" do
+  describe "ir_signs/4" do
     test "remote call" do
       assert code_signs(~s|:io.format("~s", [x])|) == []
       assert code_signs(~s|:io.format("~p", [x])|) == [option: :pretty_print]
@@ -398,6 +465,42 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert code_signs(~s|mod.format(x, y)|) == [option_by_name: :pretty_print]
       assert code_signs(~s|mod.format(x, y, z, v)|) == []
       assert code_signs(~s|mod.my_fun(x)|) == []
+    end
+
+    test "call of a protocol's function on the implementation" do
+      by_name = [option_by_name: :pretty_print]
+
+      signs = fn code, protocol? ->
+        code
+        |> IR.for_code(%Context{module: MyModule})
+        |> ir_signs({MyModule, :format, 2}, [], protocol?)
+      end
+
+      assert signs.("impl_for!(x).format(x, y)", true) == []
+      assert signs.("impl_for!(x).format(x, y)", false) == by_name
+      assert signs.("impl_for!(x).fwrite(x, y)", true) == by_name
+      assert signs.("impl_for(x).format(x, y)", true) == by_name
+      assert signs.("mod.format(x, y)", true) == by_name
+    end
+
+    # Elixir's defprotocol makes this code, so a change of it there must fail here.
+    test "call of a protocol's function on the implementation, compiled by Elixir" do
+      [{module, binary}] =
+        Code.compile_string("""
+        defprotocol Hologram.Compiler.FixedOptionsTest.Protocol do
+          def format(value, other)
+        end
+        """)
+
+      %IR.ModuleDefinition{body: %IR.Block{expressions: definitions}} =
+        IR.for_module(module, binary)
+
+      assert [%IR.FunctionDefinition{clause: %{body: %IR.Block{expressions: [call]}}}] =
+               Enum.filter(definitions, &match?(%{name: :format, arity: 2}, &1))
+
+      assert %IR.RemoteFunctionCall{function: :format} = call
+      assert ir_signs(call, {module, :format, 2}, [], true) == []
+      assert ir_signs(call, {module, :format, 2}, [], false) == [option_by_name: :pretty_print]
     end
 
     test "apply/3 with a module that isn't written out" do

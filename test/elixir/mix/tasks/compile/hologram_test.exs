@@ -2187,6 +2187,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
+  # Puts the given code in the implementation that goes into Struct1's chunk.
+  defp edit_struct_impl(text_code) do
+    edit_incremental_source(String.Chars.Hologram.Test.IncrementalBuild.Struct1, """
+    defimpl String.Chars, for: Hologram.Test.IncrementalBuild.Struct1 do
+      def to_string(_struct), do: #{text_code}
+    end
+    """)
+  end
+
   # Adds a protocol, its implementation for a struct no page names, which doesn't wait for a task,
   # and a page whose action runs the given code, to the fake app.
   defp write_waiting_sources(page_text_code) do
@@ -9515,6 +9524,62 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       differences = list_differences(:running_vm, built_bundles, record, build_from_scratch(opts))
       assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
+    end
+
+    # LightPage and Struct1's chunk call String.capitalize/1, which doesn't need the :greek code. Any
+    # other code that calls capitalize/2 by its name alone may call the String of their bundles.
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a call by name turns an option rule off or on again",
+         %{opts: opts} do
+      on_exit(fn ->
+        Enum.each([IncrementalBuild.LightPage, IncrementalBuild.OtherPage], &unload/1)
+      end)
+
+      edit_page = fn name, text_code ->
+        IncrementalBuild
+        |> Module.safe_concat(name)
+        |> edit_incremental_source(waiting_page_source(name, "page", text_code))
+      end
+
+      call_by_name = "Process.get(:my_module).capitalize(<<97>>, Process.get(:my_mode))"
+
+      light_page = {:page, IncrementalBuild.LightPage}
+      chunk = {:chunk, [IncrementalBuild.Struct1]}
+      greek_mfa = {String.Unicode, :downcase_greek, 3}
+
+      list_greek_bundles = fn record ->
+        Enum.filter([light_page, chunk], &(greek_mfa in record.mfas_by_bundle[&1]))
+      end
+
+      edit_page.("LightPage", "String.capitalize(params.value)")
+      edit_page.("OtherPage", "params.value")
+      edit_struct_impl("String.capitalize(<<97>>)")
+
+      initial_record = build_from_scratch(opts)
+      assert list_greek_bundles.(initial_record) == []
+
+      # Each edit that adds a call by name, the edit that removes it, and the bundles that get the
+      # code meanwhile.
+      steps = [
+        {fn -> edit_struct_impl(call_by_name <> " <> String.capitalize(<<97>>)") end,
+         fn -> edit_struct_impl("String.capitalize(<<97>>)") end, [light_page, chunk]},
+        {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
+         fn -> edit_page.("OtherPage", "params.value") end, [chunk]}
+      ]
+
+      for {add_call, remove_call, greek_bundles} <- steps do
+        add_call.()
+        added_record = build_incrementally(opts)
+        added_scratch_record = build_from_scratch(opts)
+
+        # A build from scratch lists every page, and an incremental one only the pages it built.
+        assert list_greek_bundles.(added_scratch_record) == greek_bundles
+        assert list_changed_bundles(added_record, added_scratch_record) == []
+
+        remove_call.()
+        removed_record = build_incrementally(opts)
+        assert list_changed_bundles(removed_record, initial_record) == []
+      end
     end
 
     @tag timeout: 600_000

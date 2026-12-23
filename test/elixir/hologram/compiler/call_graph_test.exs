@@ -73,6 +73,19 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   alias String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12, as: StringCharsModule12
 
+  # A callee of reach_modules_with_capitalize/2's modules that stands for a call of
+  # String.capitalize/2 by its name alone (see reach_callee_ir/1).
+  @capitalize_by_name {:by_name, :capitalize, 2}
+
+  # The functions of String in reach_modules_with_capitalize/2.
+  @capitalize_mfas [
+    {String, :capitalize, 1},
+    {String, :capitalize, 2},
+    {String, :downcase_after_capitalize, 3}
+  ]
+
+  @downcase_greek {String.Unicode, :downcase_greek, 3}
+
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
   # The client runtime files that define the manually ported functions: the runtime's own, and the
@@ -311,11 +324,29 @@ defmodule Hologram.Compiler.CallGraphTest do
     Enum.each(built_modules, &build(call_graph, reach_ir(modules, &1)))
   end
 
+  # A call by the name alone, like mod.capitalize(0, 0).
+  defp reach_callee_ir({:by_name, function, arity}) do
+    %IR.RemoteFunctionCall{
+      module: %IR.Variable{name: :mod, version: 0},
+      function: function,
+      args: List.duplicate(%IR.IntegerType{value: 0}, arity)
+    }
+  end
+
   defp reach_callee_ir({module, function, arity}) do
     %IR.RemoteFunctionCall{
       module: %IR.AtomType{value: module},
       function: function,
       args: List.duplicate(%IR.IntegerType{value: 0}, arity)
+    }
+  end
+
+  # A call of String.capitalize/2 with a mode that doesn't need the :greek code.
+  defp reach_callee_ir({:light_capitalize, 2}) do
+    %IR.RemoteFunctionCall{
+      module: %IR.AtomType{value: String},
+      function: :capitalize,
+      args: [%IR.IntegerType{value: 0}, %IR.AtomType{value: :default}]
     }
   end
 
@@ -2721,6 +2752,53 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert String.Unicode in modules(call_graph)
     end
 
+    # The page calls no function of String itself, so its walk leaves no gated call. The rule its
+    # call by name turns off for the chunks opens the one of the chunk's own code.
+    test "builds the module of a gated function when only a page calls a guarded one by its name" do
+      modules =
+        [@capitalize_by_name]
+        |> reach_modules_with_capitalize()
+        |> Map.put(
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [{String, :capitalize, 1}])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute String.Unicode in modules(call_graph)
+      add_edge(call_graph, option_by_name_vertex(:greek_casing), option_vertex(:greek_casing))
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert String.Unicode in result.built_modules
+    end
+
+    test "builds the module of a page's gated function when only a chunk calls a guarded one by its name" do
+      modules =
+        [{String, :capitalize, 1}]
+        |> reach_modules_with_capitalize()
+        |> Map.put(ReachTest.Proto.TypeB, reach_impl(ReachTest.TypeB, [@capitalize_by_name]))
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute String.Unicode in modules(call_graph)
+      add_edge(call_graph, option_by_name_vertex(:greek_casing), option_vertex(:greek_casing))
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert String.Unicode in result.built_modules
+    end
+
     test "builds an exception type no code names and what only its message function calls" do
       modules = reach_modules_with_exception()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -5076,7 +5154,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "list_chunk_mfas_by_type/4" do
+  describe "list_chunk_mfas_by_type/5" do
     setup do
       modules = reach_modules()
       call_graph = reach_full(modules)
@@ -5162,6 +5240,57 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {String, :downcase_after_capitalize, 3} in result[ReachTest.TypeB]
       assert {String.Unicode, :downcase_greek, 3} in result[ReachTest.TypeB]
+    end
+
+    test "includes the gated code of a rule that is off", %{client_protocols: client_protocols} do
+      modules =
+        []
+        |> reach_modules_with_capitalize()
+        |> Map.put(
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [{String, :capitalize, 1}])
+        )
+
+      call_graph = reach_full(modules)
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+      graph = get_graph(call_graph)
+
+      list_mfas = fn off_rules ->
+        call_graph
+        |> list_chunk_mfas_by_type(entries_by_type, client_protocols, [], MapSet.new(off_rules))
+        |> Map.fetch!(ReachTest.TypeB)
+      end
+
+      refute @downcase_greek in list_mfas.([])
+      refute @downcase_greek in list_mfas.([:pretty_print])
+      assert @downcase_greek in list_mfas.([:greek_casing])
+
+      assert get_graph(call_graph) == graph
+    end
+
+    # The type's code has no edge to the runtime's function it can call.
+    test "includes the gated code the runtime lacks for a type that calls a guarded function by its name",
+         %{client_protocols: client_protocols} do
+      modules =
+        []
+        |> reach_modules_with_capitalize()
+        |> Map.merge(%{
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{String, :capitalize, 1}]),
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [@capitalize_by_name])
+        })
+
+      call_graph = reach_full(modules)
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+
+      list_mfas = fn runtime_mfas ->
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+      end
+
+      result = list_mfas.(@capitalize_mfas)
+      refute @downcase_greek in result[ReachTest.TypeA]
+      assert @downcase_greek in result[ReachTest.TypeB]
+
+      refute @downcase_greek in list_mfas.([@downcase_greek | @capitalize_mfas])[ReachTest.TypeB]
     end
 
     test "includes what an exception type's message function calls", %{
@@ -5404,6 +5533,140 @@ defmodule Hologram.Compiler.CallGraphTest do
                  {ReachTest.Unreached, :fun, 0}
                ]
              }
+    end
+  end
+
+  describe "list_chunk_mfas_with_off_rules/5" do
+    # Lists on the graph of reach_modules_with_capitalize/2 with the given callees of the page's
+    # template, of TypeB's implementation and of the :greek code, and the given modules put in. Returns
+    # the rules that are off, and whether TypeB's chunks and the page have the :greek code.
+    defp list_with_off_rules(callees, runtime_mfas \\ [], other_modules \\ %{}) do
+      call_graph =
+        callees
+        |> Keyword.get(:page, [])
+        |> reach_modules_with_capitalize(Keyword.get(callees, :greek, []))
+        |> Map.put(
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, Keyword.get(callees, :chunk, []))
+        )
+        |> Map.merge(other_modules)
+        |> reach_full()
+
+      {mfas_by_type, off_rules} =
+        list_chunk_mfas_with_off_rules(
+          call_graph,
+          [ReachTest.Page],
+          list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt),
+          MapSet.new([ReachTest.Proto]),
+          runtime_mfas
+        )
+
+      page_mfas =
+        call_graph
+        |> remove_runtime_mfas!(runtime_mfas)
+        |> turn_off_option_rules(off_rules.pages)
+        |> list_page_mfas_with_analysis(ReachTest.Page)
+
+      %{
+        chunk?: @downcase_greek in mfas_by_type[ReachTest.TypeB],
+        chunk_rules: Enum.to_list(off_rules.chunks),
+        page?: @downcase_greek in page_mfas,
+        page_rules: Enum.to_list(off_rules.pages)
+      }
+    end
+
+    @light_call {String, :capitalize, 1}
+
+    test "no rule is off when no code calls a guarded function by its name" do
+      assert list_with_off_rules(page: [@light_call], chunk: [@light_call]) == %{
+               chunk?: false,
+               chunk_rules: [],
+               page?: false,
+               page_rules: []
+             }
+    end
+
+    test "a call by name in the runtime turns the rule off for the pages and the chunks" do
+      modules = %{ReachTest.Late => {%{}, [{:fun, 0, [@capitalize_by_name]}]}}
+
+      assert list_with_off_rules(
+               [page: [@light_call], chunk: [@light_call]],
+               [{ReachTest.Late, :fun, 0}],
+               modules
+             ) == %{
+               chunk?: true,
+               chunk_rules: [:greek_casing],
+               page?: true,
+               page_rules: [:greek_casing]
+             }
+    end
+
+    test "a call by name in a chunk turns the rule off for the pages and the other chunks" do
+      modules = %{
+        ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@capitalize_by_name])
+      }
+
+      assert list_with_off_rules([page: [@light_call], chunk: [@light_call]], [], modules) == %{
+               chunk?: true,
+               chunk_rules: [:greek_casing],
+               page?: true,
+               page_rules: [:greek_casing]
+             }
+    end
+
+    test "a call by name in a page turns the rule off for the chunks only" do
+      result = list_with_off_rules(page: [@capitalize_by_name], chunk: [@light_call])
+
+      assert result.chunk?
+      assert result.chunk_rules == [:greek_casing]
+      assert result.page_rules == []
+    end
+
+    # The page's init/3 names the component.
+    test "a call by name in a component a server callback names counts as the page's" do
+      modules = %{ReachTest.NamedHelper => {%{}, [{:fun, 0, [@capitalize_by_name]}]}}
+      result = list_with_off_rules([chunk: [@light_call]], [], modules)
+
+      assert result.chunk?
+      assert result.chunk_rules == [:greek_casing]
+      assert result.page_rules == []
+    end
+
+    # The page's call turns the rule off for the chunks, and the code it brings into TypeB's makes a
+    # call by name too.
+    test "a call by name in the code a rule brings in counts" do
+      result =
+        list_with_off_rules(
+          page: [@capitalize_by_name],
+          chunk: [@light_call],
+          greek: [@capitalize_by_name]
+        )
+
+      assert result.chunk_rules == [:greek_casing]
+      assert result.page_rules == [:greek_casing]
+    end
+
+    test "a guarded function in the runtime and its gated code in no bundle" do
+      result = list_with_off_rules([chunk: [@capitalize_by_name]], @capitalize_mfas)
+
+      assert result.chunk?
+      assert result.page_rules == [:greek_casing]
+    end
+
+    # The page has the guarded function, and the runtime the one that makes the gated call.
+    test "a guarded function in a page and the gated call in the runtime" do
+      result =
+        list_with_off_rules(
+          [page: [{ReachTest.Late, :fun, 0}], chunk: [@capitalize_by_name]],
+          [{String, :downcase_after_capitalize, 3}],
+          %{
+            # The edge a light call of String.capitalize/2 gives.
+            ReachTest.Late => {%{}, [{:fun, 0, [{:light_capitalize, 2}]}]}
+          }
+        )
+
+      assert result.page_rules == [:greek_casing]
+      assert result.page?
     end
   end
 
@@ -9700,6 +9963,62 @@ defmodule Hologram.Compiler.CallGraphTest do
     refute Process.alive?(pid)
   end
 
+  describe "turn_off_option_rules/2" do
+    setup do
+      from = {String, :downcase_after_capitalize, 3}
+      gated_call = gated_call_vertex(:greek_casing, from, @downcase_greek)
+
+      call_graph =
+        start()
+        |> add_edge({String, :capitalize, 2}, from)
+        |> add_edge(from, gated_call)
+        |> add_edge(gated_call, @downcase_greek)
+
+      [call_graph: call_graph, from: from]
+    end
+
+    test "adds a plain edge for each gated call of the given rules", %{
+      call_graph: call_graph,
+      from: from
+    } do
+      edges = sorted_edges(call_graph)
+
+      assert turn_off_option_rules(call_graph, []) == call_graph
+      assert sorted_edges(call_graph) == edges
+
+      turn_off_option_rules(call_graph, [:pretty_print])
+      assert sorted_edges(call_graph) == edges
+
+      turn_off_option_rules(call_graph, MapSet.new([:greek_casing]))
+      assert sorted_edges(call_graph) == Enum.sort([{from, @downcase_greek} | edges])
+    end
+
+    test "gives a guarded function the edge of the gated call the runtime makes", %{
+      call_graph: call_graph,
+      from: from
+    } do
+      call_graph
+      |> remove_runtime_mfas!([from])
+      |> turn_off_option_rules([:greek_casing])
+
+      assert sorted_edges(call_graph) == [
+               {option_vertex(:greek_casing), @downcase_greek},
+               {{String, :capitalize, 2}, @downcase_greek}
+             ]
+    end
+
+    test "adds nothing when the runtime has the gated function", %{
+      call_graph: call_graph,
+      from: from
+    } do
+      call_graph
+      |> remove_runtime_mfas!([from, @downcase_greek])
+      |> turn_off_option_rules([:greek_casing])
+
+      assert sorted_edges(call_graph) == []
+    end
+  end
+
   describe "unbounded_reachable_mfas/2" do
     setup do
       # 1
@@ -9896,6 +10215,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "returns what the function returns", %{empty_call_graph: call_graph} do
       assert with_shared_graph(call_graph, fn _read_graph -> :result end) == :result
     end
+  end
+
+  test "with_shared_graph/3", %{empty_call_graph: call_graph} do
+    graph = get_graph(call_graph)
+    change_graph = &Digraph.add_edge(&1, :vertex_1, :vertex_2)
+
+    assert with_shared_graph(call_graph, change_graph, fn read_graph -> read_graph.() end) ==
+             change_graph.(graph)
+
+    assert get_graph(call_graph) == graph
   end
 
   # Consistency tests verifying that the Elixir IR patterns

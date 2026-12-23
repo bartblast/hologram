@@ -35,7 +35,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     page_module = String.to_existing_atom("Elixir." <> page_module_name)
     ir_plt = Compiler.build_ir_plt()
 
-    {call_graph, gate} = build_call_graph(ir_plt, page_module)
+    {call_graph, gate} = build_call_graph(ir_plt)
     graph = CallGraph.get_graph(call_graph)
     analyses = PLT.start()
 
@@ -74,13 +74,17 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   end
 
   # The pages graph, with the gate the compile task lists pages with (see
-  # Hologram.Compiler.DynamicCallGate): what the runtime's dynamic calls open is taken before the
-  # runtime's MFAs are removed, as the compile task does.
-  defp build_call_graph(ir_plt, page_module) do
-    ir_plt
-    |> Compiler.build_bundle_call_graph!([page_module])
-    |> CallGraph.remove_manually_ported_mfas()
-    |> remove_runtime_mfas(ir_plt)
+  # Hologram.Compiler.DynamicCallGate).
+  defp build_call_graph(ir_plt) do
+    {call_graph, runtime_dynamic_calls} = Compiler.build_bundle_pages_graph!(ir_plt)
+
+    gate = %{
+      beam_elixir_modules: call_graph.beam_elixir_modules,
+      ir_plt: ir_plt,
+      runtime: runtime_dynamic_calls
+    }
+
+    {call_graph, gate}
   end
 
   defp calculate_encoded_fun_sizes(mfas, aggregated_funs) do
@@ -119,19 +123,6 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     bytecode_modules = MapSet.new(Hologram.bytecode_elixir_modules())
 
     Enum.reject(mfas, fn {module, _fun, _arity} -> MapSet.member?(bytecode_modules, module) end)
-  end
-
-  defp remove_runtime_mfas(call_graph, ir_plt) do
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
-    runtime_dynamic_calls = CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
-
-    gate = %{
-      beam_elixir_modules: call_graph.beam_elixir_modules,
-      ir_plt: ir_plt,
-      runtime: runtime_dynamic_calls
-    }
-
-    {CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas), gate}
   end
 
   defp sort_by_size_and_mfa(encoded_fun_sizes) do

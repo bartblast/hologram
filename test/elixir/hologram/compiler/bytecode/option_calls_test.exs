@@ -232,6 +232,48 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
     end
   end
 
+  describe "list/2, protocols" do
+    # The code erlc makes of a protocol, with the given body of format/2.
+    defp protocol_signs(body, other_code \\ "'__protocol__'(module) -> ok.") do
+      erlang_signs("""
+      #{other_code}
+      'impl_for!'(X) -> element(1, X).
+      format(X, Y) -> #{body}.
+      """)
+    end
+
+    test "call of a protocol's function on the implementation" do
+      assert protocol_signs("('impl_for!'(X)):format(X, Y)") == []
+      assert protocol_signs("M = 'impl_for!'(X), M:format(X, Y)") == []
+    end
+
+    test "other calls by name in a protocol" do
+      by_name = [option_by_name: :pretty_print]
+
+      assert protocol_signs("('impl_for!'(X)):fwrite(X, Y)") == by_name
+      assert protocol_signs("X:format(X, Y)") == by_name
+      assert protocol_signs("('impl_for!'(X)):format(X)") == by_name
+      assert protocol_signs("Z = 'impl_for!'(X), hd(Z), Y:format(Z, X)") == by_name
+    end
+
+    test "the same call in a module that isn't a protocol" do
+      assert protocol_signs("('impl_for!'(X)):format(X, Y)", "") ==
+               [option_by_name: :pretty_print]
+    end
+
+    test "compiled by Elixir" do
+      [{_module, binary}] =
+        Code.compile_string("""
+        defprotocol Hologram.Compiler.Bytecode.OptionCallsTest.Protocol do
+          def format(value, other)
+          def write(value)
+        end
+        """)
+
+      assert beam_signs(binary) == %{}
+    end
+  end
+
   describe "list/2, values" do
     test "external fun in a literal" do
       assert erlang_signs(~S|f() -> fun io:format/2.|) == @heavy
@@ -329,6 +371,11 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
 
       assert Enum.reject(loading_signs, &match?({_name, []}, &1)) == []
       assert {:option, :unknown_feature} in signs[{:short, 1}]
+    end
+
+    test "file:write/2" do
+      # The sign comes from its call of io:request/2.
+      assert module_signs(:file)[{:write, 2}] == [option: :pretty_print]
     end
 
     test "String" do
