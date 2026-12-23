@@ -4762,7 +4762,7 @@ Hologram.Realtime.unsubscribe_all({:user, 7}, {:room, 42})
 
 These calls act on the instances that are connected right now.
 
-A subscription made with `subscribe` while a tab is moving to another page carries over to that page, also when the move goes through a redirect. One made before the tab starts moving goes away with the page it was made on, unless the next page declares it too.
+A subscription made with `subscribe` while a tab is moving to another page carries over to that page, also when the move goes through a redirect. One that had already reached the tab when it started moving goes away with the page it was on, unless the next page declares it too.
 
 The `"page"` cid means whichever page the tab shows, so a subscription that carries over sends its broadcasts to the next page. Give every page that can be the next one an action for them.
 
