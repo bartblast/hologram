@@ -1499,12 +1499,12 @@ const Erlang_Ets = {
         return objects;
       }
 
-      // TODO: drop the range once OTP fixes this bug. In an ordered set the BEAM only visits the keys
-      // between the lowest and the highest key of the heads. In OTP 29 analyze_pattern() picks the
-      // wrong ends when two keys have an equal integer and float, or nested tuples of different
-      // sizes, in the same place, so a select can miss objects that match. The client copies
-      // that on purpose, but not the misses that depend on how the BEAM shares terms in memory or on
-      // the shape of its tree.
+      // TODO: drop the range once OTP fixes this bug (see: https://github.com/erlang/otp/issues/12489).
+      // In an ordered set the BEAM only visits the keys between the lowest and the highest key of
+      // the heads. In OTP 29 analyze_pattern() picks the wrong ends when two keys have an equal
+      // integer and float, or nested tuples of different sizes, in the same place, so a select can
+      // miss objects that match. The client copies that on purpose, but not the misses that depend
+      // on how the BEAM shares terms in memory or on the shape of its tree.
       let least = keys[0];
       let most = keys[0];
 
