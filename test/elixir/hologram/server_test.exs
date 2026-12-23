@@ -1,6 +1,7 @@
 defmodule Hologram.ServerTest do
   use Hologram.Test.BasicCase, async: false
 
+  import ExUnit.CaptureLog
   import Hologram.Server
 
   alias Hologram.Component.Action
@@ -93,6 +94,18 @@ defmodule Hologram.ServerTest do
       result = delete_cookie(server, "any_key")
 
       assert result == server
+    end
+
+    test "marks a cookie that was left out of the server struct for deletion" do
+      server = %Server{
+        cookies: %{"theme" => "dark"},
+        __meta__: %Metadata{unreadable_cookies: ["bad"]}
+      }
+
+      result = delete_cookie(server, "bad")
+
+      assert result.cookies == %{"theme" => "dark"}
+      assert result.__meta__.cookie_ops == %{"bad" => :delete}
     end
 
     test "preserves existing metadata cookie_ops when deleting" do
@@ -407,6 +420,27 @@ defmodule Hologram.ServerTest do
       result = from(conn)
 
       refute Map.has_key?(result.cookies, "hologram_session")
+    end
+
+    test "keeps the names of the cookies that can't be read", %{conn: initial_conn} do
+      encoded_stream =
+        "mix.exs"
+        |> File.stream!()
+        |> Cookie.encode()
+
+      cookies = %{
+        "bad_base64" => "%H!",
+        "hologram_session" => "session_data_xyz789",
+        "stream" => encoded_stream,
+        "theme" => "dark"
+      }
+
+      conn = %{initial_conn | cookies: cookies, req_cookies: cookies}
+
+      {result, _log} = with_log(fn -> from(conn) end)
+
+      assert result.cookies == %{"theme" => "dark"}
+      assert Enum.sort(result.__meta__.unreadable_cookies) == ["bad_base64", "stream"]
     end
 
     test "populates session_id from the Hologram session entry", %{conn: initial_conn} do

@@ -4481,7 +4481,7 @@ When working with cookies, consider the following security best practices:
 - **Minimal data** - Store only necessary data in cookies to keep them lightweight and secure
 - **Set expiration** - Use `max_age` to limit cookie lifetime
 
-The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file, HTML marked with `trust_html/1` or a stream over something the server holds, like a `%File.Stream{}`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires or your app sets it again.
+The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file, HTML marked with `trust_html/1` or a stream over something the server holds, like a `%File.Stream{}`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires, or until your app sets it again or deletes it with `delete_cookie/2`.
 
 With the data layer, a query is refused too, and an entity read from a cookie never carries `trust()`, so the access rules judge any write of it.
 
