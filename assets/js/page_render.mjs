@@ -70,7 +70,7 @@ export default class PageRender {
       );
 
       // A page appears either with a navigation's interim patch, which settles focus itself (see
-      // Hologram.#showNewPage), or with the mount's first render, as after a history restore. The
+      // Hologram.showNewPage), or with the mount's first render, as after a history restore. The
       // boot render is a mount too, but its page appeared with the document.
       Renderer.isPageArrival =
         Hologram.isMounting && !Hologram.isPageShown && !isBootRender;
