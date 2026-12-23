@@ -2615,6 +2615,35 @@ defmodule Hologram.Template.ParserTest do
       test_syntax_error_msg("{%raw}<Aa.Bb cid={@abc}></Aa.Bb>{/raw}", expected_msg)
     end
 
+    blocks_in_unquoted_value = [
+      {"if block start", "{%if @b}"},
+      {"if block end", "{/if}"},
+      {"else subblock", "{%else}"},
+      {"for block start", "{%for b <- @c}"},
+      {"for block end", "{/for}"},
+      {"raw block start", "{%raw}"},
+      {"raw block end", "{/raw}"}
+    ]
+
+    Enum.each(blocks_in_unquoted_value, fn {name, markup} ->
+      test "#{name} as unquoted attribute value" do
+        expected_msg =
+          normalize_newlines("""
+          Reason:
+          Block inside attribute or property value detected.
+
+          Hint:
+          Use an expression instead, e.g. class={if @a do "b" end}.
+          To put a curly bracket in the value as text, escape it: '\\{'.
+
+          <div id=#{unquote(markup)}>
+                  ^
+          """)
+
+        test_syntax_error_msg("<div id=#{unquote(markup)}>", expected_msg)
+      end
+    end)
+
     test "if block start inside attribute value" do
       expected_msg =
         normalize_newlines("""

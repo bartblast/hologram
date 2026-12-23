@@ -275,6 +275,17 @@ defmodule Hologram.Template.Parser do
     |> parse_tokens(:expression, rest)
   end
 
+  def parse_tokens(context, :attribute_assignment, [{:symbol, symbol} = token | rest])
+      when symbol in ["{%raw}", "{/raw}", "{%else}", "{%for", "{/for}", "{%if", "{/if}"] do
+    raise_error(
+      @block_inside_attribute_value_details,
+      context,
+      :attribute_assignment,
+      token,
+      rest
+    )
+  end
+
   # --- ATTRIBUTE NAME ---
 
   def parse_tokens(context, :attribute_name, [{:whitespace, _value} = token | rest]) do
