@@ -68,6 +68,7 @@ export default class Deltas {
     const written = new Set();
     const dropped = new Map();
     const heldLogSeqs = Deltas.#heldLogSeqs(deltas);
+    const startsInverseOf = Deltas.#startsInverseOf(deltas, opts);
 
     for (const [op, byType] of Object.entries(deltas)) {
       for (const [type, items] of Object.entries(byType)) {
@@ -85,12 +86,18 @@ export default class Deltas {
         }
 
         for (const item of items) {
-          const heldLogSeq =
-            op === "put_entity"
-              ? heldLogSeqs.get(`${type} ${item.id}`)
-              : LocalDatabase.logSeq(type, item.id);
+          // Drops come ahead of dropped edges, and the seq of a row dropped went with it. The server
+          // tells no edge of such a row, so this only guards against one.
+          const isDropped =
+            op === "unsync_relationship" &&
+            LocalDatabase.baseRow(type, item.id) === null;
 
-          const id = Deltas.#applyOne(op, type, item, opts);
+          const heldLogSeq = isDropped
+            ? null
+            : (LocalDatabase.logSeq(type, item.id) ??
+              heldLogSeqs.get(`${type} ${item.id}`));
+
+          const id = Deltas.#applyOne(op, type, item, opts, startsInverseOf);
 
           if (id !== null) {
             if (op !== "unsync_entity") {
@@ -120,7 +127,7 @@ export default class Deltas {
 
   // Answers the id of the row it wrote, or null when it wrote none, as for an edge under a name this
   // bundle's model has no set by (see LocalDatabase.knowsSet).
-  static #applyOne(op, type, item, opts) {
+  static #applyOne(op, type, item, opts, startsInverseOf) {
     switch (op) {
       // An edge names its SOURCE row, which is the row whose relationships changed - the same row
       // a batch's edge write names.
@@ -129,7 +136,13 @@ export default class Deltas {
           return null;
         }
 
-        LocalDatabase.addFact(type, item.relationship, item.id, item.target_id);
+        LocalDatabase.addFact(
+          type,
+          item.relationship,
+          item.id,
+          item.target_id,
+          {startsInverseOf},
+        );
 
         return item.id;
 
@@ -155,10 +168,10 @@ export default class Deltas {
         return item;
 
       case "patch_entity":
-        return Deltas.#patchRow(type, item);
+        return Deltas.#patchRow(type, item, startsInverseOf);
 
       case "put_entity":
-        return Deltas.#putRow(type, item, opts);
+        return Deltas.#putRow(type, item, opts, startsInverseOf);
 
       default:
         throw new HologramRuntimeError(`unknown sync delta op: ${op}`);
@@ -249,22 +262,53 @@ export default class Deltas {
       );
   }
 
-  // The log seqs held with the rows the frame puts, keyed "<type> <id>", read before it's applied: a
-  // drop earlier in the frame can take a pair out of such a row, which forgets its seq.
+  // The log seqs held with the rows the frame puts or patches, or tells an edge of, keyed
+  // "<type> <id>", read before it's applied: something earlier in the frame can change a set of such a
+  // row, which forgets its seq. A drop takes a pair out of it, and a pair told under its other end
+  // moves the inverse set (see LocalDatabase.addFact). The frame's own seq covers both.
   static #heldLogSeqs(deltas) {
     const held = new Map();
 
-    for (const [type, rows] of Object.entries(deltas.put_entity ?? {})) {
-      for (const {id} of rows) {
-        const logSeq = LocalDatabase.logSeq(type, id);
+    for (const op of [
+      "patch_entity",
+      "put_entity",
+      "put_relationship",
+      "unsync_relationship",
+    ]) {
+      for (const [type, items] of Object.entries(deltas[op] ?? {})) {
+        for (const {id} of items) {
+          const logSeq = LocalDatabase.logSeq(type, id);
 
-        if (logSeq !== null) {
-          held.set(`${type} ${id}`, logSeq);
+          if (logSeq !== null) {
+            held.set(`${type} ${id}`, logSeq);
+          }
         }
       }
     }
 
     return held;
+  }
+
+  // The test of the rows whose inverse sets the frame's pairs may start (see LocalDatabase.addFact):
+  // the ones held, and the ones the frame puts, which can come after the pair. Null for a page's rows,
+  // which start none.
+  static #startsInverseOf(deltas, opts) {
+    if (opts.insertOnly) {
+      return null;
+    }
+
+    const putKeys = new Set();
+
+    if (LocalDatabase.hasLazyTypes()) {
+      for (const [type, rows] of Object.entries(deltas.put_entity ?? {})) {
+        for (const {id} of rows) {
+          putKeys.add(`${type} ${id}`);
+        }
+      }
+    }
+
+    return (type, id) =>
+      LocalDatabase.baseRow(type, id) !== null || putKeys.has(`${type} ${id}`);
   }
 
   static #hashedIds(type, salt) {
@@ -329,7 +373,7 @@ export default class Deltas {
   // should be, and nothing would ever fill them.
   //
   // An updated number above the final point waits beside the row, which keeps the one it held.
-  static #patchRow(type, changes) {
+  static #patchRow(type, changes, startsInverseOf) {
     Deltas.#observeRevisions(changes);
 
     const held = LocalDatabase.baseRow(type, changes.id);
@@ -353,7 +397,7 @@ export default class Deltas {
       changes["$revisions"] ?? {},
     );
 
-    Deltas.#fileRow(type, merged);
+    Deltas.#fileRow(type, merged, {movesInverses: true, startsInverseOf});
 
     return changes.id;
   }
@@ -362,7 +406,7 @@ export default class Deltas {
   // LocalDatabase.holdNumbers) - or, for one a page carried, kept beside it as shown (see
   // LocalDatabase.carryNumbers), since the render left out every number the server could not call
   // final. Those it left out come beside the row as hidden numbers, which wait like a stream row's.
-  static #putRow(type, row, opts) {
+  static #putRow(type, row, opts, startsInverseOf) {
     Deltas.#observeRevisions(row);
 
     if (opts.insertOnly) {
@@ -379,7 +423,10 @@ export default class Deltas {
       return row.id;
     }
 
-    Deltas.#fileRow(type, LocalDatabase.holdNumbers(type, row));
+    Deltas.#fileRow(type, LocalDatabase.holdNumbers(type, row), {
+      movesInverses: true,
+      startsInverseOf,
+    });
 
     // The stream has delivered it, so it is no longer a row the client only has because a page
     // carried it - and no longer one the completeness marker should take away.
@@ -390,8 +437,9 @@ export default class Deltas {
 
   // A to-many's ids and an inverse of a to-many's ids are facts - the second read off the related
   // rows' edges by the server, and kept current by the edges it reports for them. A set under a name
-  // this bundle's model doesn't have is left out of the row (see #isUnknownSet).
-  static #fileRow(type, row) {
+  // this bundle's model doesn't have is left out of the row (see #isUnknownSet). `factOpts` says what
+  // the row's sets do to the inverse sets reversing them (see LocalDatabase.replaceFacts).
+  static #fileRow(type, row, factOpts = {}) {
     const relationships = Model.relationships(type);
     const inverses = Model.inverses(type);
     const attributes = {};
@@ -415,7 +463,7 @@ export default class Deltas {
     // The whole target set of the relationship as it now stands, which is what a row states
     // about one: pairs it no longer names are pairs it no longer has.
     for (const [name, targetIds] of facts) {
-      LocalDatabase.replaceFacts(type, name, row.id, targetIds);
+      LocalDatabase.replaceFacts(type, name, row.id, targetIds, factOpts);
     }
   }
 

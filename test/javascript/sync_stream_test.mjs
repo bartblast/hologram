@@ -2111,6 +2111,53 @@ describe("SyncStream", () => {
         ]);
       });
 
+      describe("with an inverse set reversing a to-many of a lazy type", () => {
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[PROJECT].inverses = {
+            holders: {
+              forward: "projects",
+              reference: false,
+              sort: [],
+              toMany: true,
+              type: TASK,
+            },
+          };
+
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            projects: {toMany: true, type: PROJECT},
+          };
+
+          Model.reset();
+        });
+
+        it("starts the set of a held row from the links", () => {
+          query({
+            ids: {[TASK]: ["t1"]},
+            links: {[TASK]: {projects: {t1: ["p1", "p2"]}}},
+            scope: "held",
+          });
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t1"]),
+          );
+
+          assert.isFalse(LocalDatabase.hasFacts(PROJECT, "holders", "p2"));
+        });
+
+        it("takes a row out of the set when its pair stands no longer", () => {
+          LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1"]);
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1", "t9"]);
+
+          query({ids: {[PROJECT]: ["p1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t9"]),
+          );
+        });
+      });
+
       it("keeps the pairs that stand both ways among rows of two types", () => {
         globalThis.Hologram.sync.model[TASK].relationships = {
           projects: {toMany: true, type: PROJECT},

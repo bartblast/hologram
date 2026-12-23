@@ -298,7 +298,7 @@ export default class LazyQueries {
         // Before it's filed, since its log seq is of a copy the session checked rather than a page's
         // (see LocalDatabase.noteLogSeq).
         LocalDatabase.unmarkCarried(type, id);
-        $.#fileRecord(record);
+        $.#fileRecord(record, true);
       }
     }
   }
@@ -640,8 +640,9 @@ export default class LazyQueries {
     );
   }
 
-  // Files a row as another tab of the group holds it.
-  static #fileRecord({facts, id, logSeq, row, type, waiting}) {
+  // Files a row as another tab of the group holds it. `movesInverses` is for one the stream vouched for
+  // there (see LocalDatabase.replaceFacts).
+  static #fileRecord({facts, id, logSeq, row, type, waiting}, movesInverses) {
     // Its revisions are seen, as a frame's are (see Deltas): the next stamp this tab hands out has to
     // be above them.
     for (const revision of Object.values(row["$revisions"] ?? {})) {
@@ -651,7 +652,9 @@ export default class LazyQueries {
     LocalDatabase.putStored(type, row, waiting);
 
     for (const [relationship, targetIds] of Object.entries(facts)) {
-      LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+      LocalDatabase.replaceFacts(type, relationship, id, targetIds, {
+        movesInverses,
+      });
     }
 
     LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
@@ -1004,7 +1007,7 @@ export default class LazyQueries {
       if (LocalDatabase.baseRow(type, id) === null) {
         // Without its log seq, since that tab can hold another digest of the sync tokens than this
         // one. The session's answer about the row brings one, or else the next frame that puts it.
-        $.#fileRecord(Object.assign({}, record, {logSeq: null}));
+        $.#fileRecord(Object.assign({}, record, {logSeq: null}), false);
         LocalDatabase.markCarried(type, id);
 
         if (record.refilled || isBehind) {

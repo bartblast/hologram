@@ -276,7 +276,20 @@ export default class LocalDatabase {
 
   // Files nothing under a name the type has no set by (see knowsSet), and neither do deleteFact and
   // replaceFacts.
-  static addFact(type, relationship, sourceId, targetId) {
+  //
+  // A pair of a to-many is filed in the inverse sets reversing it too, and deleteFact takes it out of
+  // them. The server tells a pair under both ends, but it names an inverse as its own build does, and
+  // an inverse isn't in the model digest, so a tab of another build can know the set by another name.
+  // The to-many's name is in the digest, so both builds agree on it.
+  //
+  // `startsInverseOf` is for a pair the stream told (see #addToInverses).
+  static addFact(
+    type,
+    relationship,
+    sourceId,
+    targetId,
+    {startsInverseOf = null} = {},
+  ) {
     if (!LocalDatabase.knowsSet(type, relationship)) {
       return;
     }
@@ -284,6 +297,14 @@ export default class LocalDatabase {
     LocalDatabase.#filings += 1;
     LocalDatabase.#forgetLogSeq(type, sourceId);
     LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
+
+    LocalDatabase.#addToInverses(
+      type,
+      relationship,
+      sourceId,
+      targetId,
+      startsInverseOf,
+    );
   }
 
   // The three below answer what the SERVER last said, with no pending write folded in. Ingest
@@ -571,6 +592,8 @@ export default class LocalDatabase {
     ) {
       LocalDatabase.#forgetLogSeq(type, sourceId);
     }
+
+    LocalDatabase.#deleteFromInverses(type, relationship, sourceId, targetId);
   }
 
   // Drops the last ready answer kept for the given field slot (see #answers).
@@ -1534,7 +1557,21 @@ export default class LocalDatabase {
 
   // The whole current target set for one (source, relationship) - the snapshot statement a row's
   // id list carries, replacing whatever pairs were held before.
-  static replaceFacts(type, relationship, sourceId, targetIds) {
+  //
+  // Given `movesInverses: true`, the inverse sets reversing the relationship gain the source of every
+  // pair given and lose the source of each one it no longer has (see addFact). A pair held before is
+  // added too, since a page can have filed it, which leaves the inverse sets alone. Not for a row of a
+  // page, or one restored under it: its copy and the target row's aren't of one moment, so a pair only
+  // one of them has can be the older one's. A tab taking up the store's place can mix such copies too,
+  // but the stream then sends it all that came after that place.
+  // `startsInverseOf` is for a row the stream told (see #addToInverses).
+  static replaceFacts(
+    type,
+    relationship,
+    sourceId,
+    targetIds,
+    {movesInverses = false, startsInverseOf = null} = {},
+  ) {
     if (!LocalDatabase.knowsSet(type, relationship)) {
       return;
     }
@@ -1546,10 +1583,36 @@ export default class LocalDatabase {
 
     const targets = LocalDatabase.#targetIds(type, relationship, sourceId);
 
+    const inverses = movesInverses
+      ? Model.inversesReversing(type, relationship)
+      : [];
+
+    // A catch-up hands a row over without its pairs to rows of a lazy type, so a set that names one no
+    // longer doesn't say the pair is gone.
+    const lost =
+      inverses.length > 0 && !LocalDatabase.isLazyType(inverses[0].type)
+        ? new Set(targets)
+        : new Set();
+
     targets.clear();
 
     for (const targetId of targetIds) {
       targets.add(targetId);
+      lost.delete(targetId);
+
+      if (inverses.length > 0) {
+        LocalDatabase.#addToInverses(
+          type,
+          relationship,
+          sourceId,
+          targetId,
+          startsInverseOf,
+        );
+      }
+    }
+
+    for (const targetId of lost) {
+      LocalDatabase.#deleteFromInverses(type, relationship, sourceId, targetId);
     }
   }
 
@@ -2017,6 +2080,66 @@ export default class LocalDatabase {
     LocalDatabase.#tables = {};
     LocalDatabase.#typeFinalSeqs = {};
     LocalDatabase.#waiting = {};
+  }
+
+  // Adds the source of a pair of a to-many to the inverse sets reversing it under the target, where
+  // they are filed. A target whose set changed forgets its log seq, since nothing says the seq covers
+  // the pair, and one whose set has the source already keeps it.
+  //
+  // A set not filed is started only for a source of a lazy type, whose rows come with links rather
+  // than in the target's set, so nothing else would start it. `startsInverseOf` says whether the set
+  // of the target of the given type and id may be, and null starts none, as for a pair the stream
+  // didn't tell.
+  static #addToInverses(
+    type,
+    relationship,
+    sourceId,
+    targetId,
+    startsInverseOf,
+  ) {
+    for (const inverse of Model.inversesReversing(type, relationship)) {
+      const isFiled = LocalDatabase.hasFacts(
+        inverse.type,
+        inverse.name,
+        targetId,
+      );
+
+      const isStarted =
+        !isFiled &&
+        startsInverseOf !== null &&
+        LocalDatabase.isLazyType(type) &&
+        startsInverseOf(inverse.type, targetId);
+
+      if (!isFiled && !isStarted) {
+        continue;
+      }
+
+      const sources = LocalDatabase.#targetIds(
+        inverse.type,
+        inverse.name,
+        targetId,
+      );
+
+      if (!sources.has(sourceId)) {
+        LocalDatabase.#filings += 1;
+        LocalDatabase.#forgetLogSeq(inverse.type, targetId);
+        sources.add(sourceId);
+      }
+    }
+  }
+
+  // Takes the source of a pair of a to-many out of the inverse sets reversing it under the target (see
+  // #addToInverses).
+  static #deleteFromInverses(type, relationship, sourceId, targetId) {
+    for (const inverse of Model.inversesReversing(type, relationship)) {
+      const sources =
+        LocalDatabase.#facts[inverse.type]?.[inverse.name]?.[targetId];
+
+      if (sources?.delete(sourceId)) {
+        LocalDatabase.#removals += 1;
+        LocalDatabase.#forgetLogSeq(inverse.type, targetId);
+      }
+    }
   }
 
   // About how much text the given last ready answer takes in a page snapshot: its slot, its key, its

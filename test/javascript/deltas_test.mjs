@@ -1680,6 +1680,150 @@ describe("Deltas", () => {
     });
   });
 
+  // A server of another build names an inverse in its own way, so the pairs of a to-many are all that
+  // says what changed in it.
+  describe("apply() - the inverse sets reversing a to-many", () => {
+    const edge = (id, targetId) => ({
+      [PROJECT]: [{id, relationship: "tasks", target_id: targetId}],
+    });
+
+    const owners = (id) =>
+      Array.from(LocalDatabase.baseTargetIds(TASK, "owners", id));
+
+    it("gain the source of an edge put", () => {
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1", owners: ["p1"]}]}});
+      Deltas.apply({put_relationship: edge("p2", "t1")});
+
+      assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+    });
+
+    it("lose the source of an edge dropped", () => {
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1", owners: ["p1", "p2"]}]}});
+      Deltas.apply({unsync_relationship: edge("p2", "t1")});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    for (const op of ["put_entity", "patch_entity"]) {
+      it(`follow the pairs a ${op} adds and leaves out`, () => {
+        Deltas.apply({
+          put_entity: {
+            [PROJECT]: [{id: "p1", tasks: ["t1", "t2"]}],
+            [TASK]: [
+              {id: "t1", owners: ["p1"]},
+              {id: "t2", owners: ["p1"]},
+              {id: "t3", owners: ["p9"]},
+            ],
+          },
+        });
+
+        Deltas.apply({[op]: {[PROJECT]: [{id: "p1", tasks: ["t2", "t3"]}]}});
+
+        assert.deepStrictEqual(owners("t1"), []);
+        assert.deepStrictEqual(owners("t2"), ["p1"]);
+        assert.deepStrictEqual(owners("t3"), ["p9", "p1"]);
+      });
+    }
+
+    it("lose the source of an edge dropped when the target is of a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1", owners: ["p1"]}]}});
+      Deltas.apply({unsync_relationship: edge("p1", "t1")});
+
+      assert.deepStrictEqual(owners("t1"), []);
+    });
+
+    // The page's row left them alone, and the server tells no edge of a row it puts whole.
+    it("gain the source of a row put whose pair a page filed first", () => {
+      const deltas = {put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}};
+
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1", owners: []}]}});
+      Deltas.apply(deltas, {insertOnly: true});
+      Deltas.apply(deltas);
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    // A catch-up hands a row over without its pairs to rows of a lazy type.
+    it("keep the source a row put leaves out when the target is of a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [TASK];
+
+      Deltas.apply({
+        put_entity: {
+          [PROJECT]: [{id: "p1", tasks: ["t1"]}],
+          [TASK]: [
+            {id: "t1", owners: ["p1"]},
+            {id: "t2", owners: []},
+          ],
+        },
+      });
+
+      Deltas.apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t2"]}]}});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+      assert.deepStrictEqual(owners("t2"), ["p1"]);
+    });
+
+    for (const [title, deltas] of [
+      ["an edge", {put_relationship: edge("p1", "t1")}],
+      ["a row put", {put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}],
+    ]) {
+      it(`are started by ${title} of a lazy type`, () => {
+        globalThis.Hologram.sync.lazyTypes = [PROJECT];
+        LocalDatabase.putRow(TASK, {id: "t1"});
+
+        Deltas.apply(deltas);
+
+        assert.deepStrictEqual(owners("t1"), ["p1"]);
+      });
+
+      it(`aren't started by ${title} of a type that isn't lazy`, () => {
+        LocalDatabase.putRow(TASK, {id: "t1"});
+
+        Deltas.apply(deltas);
+
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "owners", "t1"));
+      });
+
+      it(`aren't started by ${title} whose target isn't held`, () => {
+        globalThis.Hologram.sync.lazyTypes = [PROJECT];
+
+        Deltas.apply(deltas);
+
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "owners", "t1"));
+      });
+    }
+
+    // Projects are put ahead of the tasks they name.
+    it("are started under a target put later in the frame", () => {
+      globalThis.Hologram.sync.lazyTypes = [PROJECT];
+
+      Deltas.apply({
+        put_entity: {
+          [PROJECT]: [{id: "p1", tasks: ["t1"]}],
+          [TASK]: [{id: "t1"}],
+        },
+      });
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("are left alone by a page's row", () => {
+      globalThis.Hologram.sync.lazyTypes = [PROJECT];
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.replaceFacts(TASK, "owners", "t2", ["p9"]);
+
+      Deltas.apply(
+        {put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1", "t2"]}]}},
+        {insertOnly: true},
+      );
+
+      assert.isFalse(LocalDatabase.hasFacts(TASK, "owners", "t1"));
+      assert.deepStrictEqual(owners("t2"), ["p9"]);
+    });
+  });
+
   describe("apply() - how far the log went when the rows were read", () => {
     const apply = (deltas, logSeq) => Deltas.apply(deltas, {logSeq});
     const logSeqs = (type, ...ids) =>
@@ -1809,6 +1953,76 @@ describe("Deltas", () => {
         assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 8);
       });
     }
+
+    describe("with a row whose inverse set a pair told under its other end reads", () => {
+      const forward = {
+        [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t1"}],
+      };
+
+      const both = {
+        ...forward,
+        [TASK]: [{id: "t1", relationship: "owners", target_id: "p1"}],
+      };
+
+      for (const [op, before] of [
+        ["put_relationship", []],
+        ["unsync_relationship", ["p1"]],
+      ]) {
+        it(`forgets the one held when a ${op} changes the set`, () => {
+          apply({put_entity: {[TASK]: [{id: "t1", owners: before}]}}, 5);
+          apply({[op]: forward}, 8);
+
+          assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+        });
+
+        it(`raises the one held when the frame has its ${op} too`, () => {
+          apply({put_entity: {[TASK]: [{id: "t1", owners: before}]}}, 5);
+          apply({[op]: both}, 8);
+
+          assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+        });
+      }
+
+      it("leaves the one held when the set has the pair already", () => {
+        apply({put_entity: {[TASK]: [{id: "t1", owners: ["p1"]}]}}, 5);
+        apply({put_relationship: forward}, 8);
+
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 5);
+      });
+
+      it("raises the one held when the frame patches the set too", () => {
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        apply({put_entity: {[TASK]: [{id: "t1", owners: []}]}}, 5);
+
+        apply(
+          {
+            patch_entity: {
+              [PROJECT]: [{id: "p1", tasks: ["t1"]}],
+              [TASK]: [{id: "t1", owners: ["p1"]}],
+            },
+          },
+          8,
+        );
+
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+      });
+    });
+
+    it("keeps none with a row dropped ahead of its edge", () => {
+      apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}, 5);
+
+      apply(
+        {
+          unsync_entity: {[PROJECT]: ["p1"]},
+          unsync_relationship: {
+            [PROJECT]: [{id: "p1", relationship: "tasks", target_id: "t1"}],
+          },
+        },
+        8,
+      );
+
+      assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+    });
 
     it("leaves none with the rows of a frame that names none", () => {
       const rows = [{id: "t1"}, {id: "t2"}];

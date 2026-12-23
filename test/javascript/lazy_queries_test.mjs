@@ -1674,6 +1674,75 @@ describe("LazyQueries", () => {
       assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
     });
 
+    describe("with an inverse set reversing a to-many of its rows", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow("MyApp.Tag", {id: "g1"});
+        LocalDatabase.putRow("MyApp.Tag", {id: "g2"});
+        LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t9"]);
+      });
+
+      const tasks = () =>
+        Array.from(LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"));
+
+      const record = (...tags) => ({
+        facts: {tags},
+        id: "t1",
+        row: {id: "t1"},
+        type: TASK,
+        waiting: null,
+      });
+
+      it("adds a row it files to the set, and starts none", () => {
+        LazyQueries.takeHeldRecords([record("g1", "g2")]);
+
+        assert.deepStrictEqual(tasks(), ["t9", "t1"]);
+        assert.isFalse(LocalDatabase.hasFacts("MyApp.Tag", "tasks", "g2"));
+      });
+
+      it("takes a row it files without the pair out of the set", () => {
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+        LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t1", "t9"]);
+
+        LazyQueries.takeHeldRecords([record()]);
+
+        assert.deepStrictEqual(tasks(), ["t9"]);
+      });
+
+      // Nothing vouched for the pair yet.
+      it("leaves the set alone for a row another tab's page carried", () => {
+        LazyQueries.takeTab("tab_2", [], [record("g1")]);
+
+        assert.isTrue(LocalDatabase.isCarried(TASK, "t1"));
+        assert.deepStrictEqual(tasks(), ["t9"]);
+      });
+    });
+
     it("takes how far the log went with each row it files", () => {
       const record = (id, extra = {}) => ({
         facts: {},

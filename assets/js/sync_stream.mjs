@@ -1025,13 +1025,18 @@ export default class SyncStream {
       });
     }
 
+    const startsInverseOf = (type, id) =>
+      LocalDatabase.baseRow(type, id) !== null;
+
     for (const [type, relationships] of Object.entries(links)) {
       for (const [relationship, targetIdsById] of Object.entries(
         relationships,
       )) {
         for (const [id, targetIds] of Object.entries(targetIdsById)) {
           for (const targetId of targetIds) {
-            LocalDatabase.addFact(type, relationship, id, targetId);
+            LocalDatabase.addFact(type, relationship, id, targetId, {
+              startsInverseOf,
+            });
           }
         }
       }

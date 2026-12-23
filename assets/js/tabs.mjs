@@ -1448,7 +1448,9 @@ export default class Tabs {
             LocalDatabase.unmarkCarried(type, id);
 
             for (const [relationship, targetIds] of Object.entries(facts)) {
-              LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+              LocalDatabase.replaceFacts(type, relationship, id, targetIds, {
+                movesInverses: true,
+              });
             }
 
             LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);

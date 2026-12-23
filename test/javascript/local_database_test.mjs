@@ -252,6 +252,101 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("the inverse sets reversing a to-many", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [POST]: {
+            attributes: {id: "id"},
+            relationships: {tags: {toMany: true, type: TAG}},
+            serverOnly: [],
+          },
+          [TAG]: {
+            attributes: {id: "id"},
+            inverses: {
+              posts: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: POST,
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+
+      LocalDatabase.putRow(TAG, {id: "g1"});
+      LocalDatabase.replaceFacts(TAG, "posts", "g1", ["p1"]);
+      LocalDatabase.noteLogSeq(TAG, "g1", 5);
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+      Model.reset();
+    });
+
+    const posts = (id) =>
+      Array.from(LocalDatabase.baseTargetIds(TAG, "posts", id));
+
+    it("gain the source of a pair filed", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+
+      assert.deepStrictEqual(posts("g1"), ["p1", "p2"]);
+      assert.isNull(LocalDatabase.logSeq(TAG, "g1"));
+    });
+
+    it("lose the source of a pair taken out", () => {
+      LocalDatabase.deleteFact(POST, "tags", "p1", "g1");
+
+      assert.deepStrictEqual(posts("g1"), []);
+      assert.isNull(LocalDatabase.logSeq(TAG, "g1"));
+    });
+
+    it("keep the log seq when nothing in them changes", () => {
+      LocalDatabase.addFact(POST, "tags", "p1", "g1");
+      LocalDatabase.deleteFact(POST, "tags", "p2", "g1");
+
+      assert.equal(LocalDatabase.logSeq(TAG, "g1"), 5);
+    });
+
+    it("aren't started by a pair the stream didn't tell", () => {
+      globalThis.Hologram.sync.lazyTypes = [POST];
+      LocalDatabase.putRow(TAG, {id: "g2"});
+
+      LocalDatabase.addFact(POST, "tags", "p1", "g2");
+
+      assert.isFalse(LocalDatabase.hasFacts(TAG, "posts", "g2"));
+    });
+
+    it("move with a set replaced only when asked to", () => {
+      LocalDatabase.replaceFacts(POST, "tags", "p2", ["g1"]);
+      assert.deepStrictEqual(posts("g1"), ["p1"]);
+
+      LocalDatabase.replaceFacts(POST, "tags", "p3", ["g1"], {
+        movesInverses: true,
+      });
+
+      assert.deepStrictEqual(posts("g1"), ["p1", "p3"]);
+    });
+
+    it("are left alone by a restored row", () => {
+      LocalDatabase.restore([
+        {facts: {tags: ["g1"]}, id: "p2", row: {id: "p2"}, type: POST},
+      ]);
+
+      assert.deepStrictEqual(posts("g1"), ["p1"]);
+      assert.equal(LocalDatabase.logSeq(TAG, "g1"), 5);
+    });
+  });
+
   describe("carryCounts()", () => {
     const NOTE = "MyApp.Note";
     const TASK = "MyApp.Task";
