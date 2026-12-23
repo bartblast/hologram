@@ -881,16 +881,23 @@ defmodule Hologram.Template.Parser do
     |> parse_tokens(:start_tag, rest)
   end
 
-  def parse_tokens(%{script_or_style?: true, delimiter_stack: []} = context, :text, [
-        {:symbol, "\""} = token | rest
-      ]) do
+  # The attributes of a script or style tag are read with the script or style mode already on, but
+  # quotes are tracked only in the tag's content. In an attribute value they are plain text.
+  def parse_tokens(
+        %{node_type: :text, script_or_style?: true, delimiter_stack: []} = context,
+        :text,
+        [
+          {:symbol, "\""} = token | rest
+        ]
+      ) do
     context
     |> push_delimiter_stack(:double_quote)
     |> parse_text(token, rest)
   end
 
   def parse_tokens(
-        %{script_or_style?: true, delimiter_stack: [:double_quote | _tail]} = context,
+        %{node_type: :text, script_or_style?: true, delimiter_stack: [:double_quote | _tail]} =
+          context,
         :text,
         [
           {:symbol, "\""} = token | rest
@@ -901,16 +908,21 @@ defmodule Hologram.Template.Parser do
     |> parse_text(token, rest)
   end
 
-  def parse_tokens(%{script_or_style?: true, delimiter_stack: []} = context, :text, [
-        {:symbol, "'"} = token | rest
-      ]) do
+  def parse_tokens(
+        %{node_type: :text, script_or_style?: true, delimiter_stack: []} = context,
+        :text,
+        [
+          {:symbol, "'"} = token | rest
+        ]
+      ) do
     context
     |> push_delimiter_stack(:single_quote)
     |> parse_text(token, rest)
   end
 
   def parse_tokens(
-        %{script_or_style?: true, delimiter_stack: [:single_quote | _tail]} = context,
+        %{node_type: :text, script_or_style?: true, delimiter_stack: [:single_quote | _tail]} =
+          context,
         :text,
         [
           {:symbol, "'"} = token | rest
@@ -921,16 +933,21 @@ defmodule Hologram.Template.Parser do
     |> parse_text(token, rest)
   end
 
-  def parse_tokens(%{script_or_style?: true, delimiter_stack: []} = context, :text, [
-        {:symbol, "`"} = token | rest
-      ]) do
+  def parse_tokens(
+        %{node_type: :text, script_or_style?: true, delimiter_stack: []} = context,
+        :text,
+        [
+          {:symbol, "`"} = token | rest
+        ]
+      ) do
     context
     |> push_delimiter_stack(:backtick)
     |> parse_text(token, rest)
   end
 
   def parse_tokens(
-        %{script_or_style?: true, delimiter_stack: [:backtick | _tail]} = context,
+        %{node_type: :text, script_or_style?: true, delimiter_stack: [:backtick | _tail]} =
+          context,
         :text,
         [
           {:symbol, "`"} = token | rest

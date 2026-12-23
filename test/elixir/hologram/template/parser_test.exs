@@ -2699,6 +2699,77 @@ defmodule Hologram.Template.ParserTest do
     end
   end
 
+  describe "quotes in attribute value of script or style tag" do
+    for tag_name <- ["script", "style"], {name, char} <- [{"single", "'"}, {"backtick", "`"}] do
+      test "lone #{name} quote, #{tag_name} tag" do
+        markup =
+          "<#{unquote(tag_name)} data-a=\"b#{unquote(char)}c\">d</#{unquote(tag_name)}><p></p>"
+
+        assert parse_markup(markup) == [
+                 start_tag: {unquote(tag_name), [{"data-a", [text: "b#{unquote(char)}c"]}]},
+                 text: "d",
+                 end_tag: unquote(tag_name),
+                 start_tag: {"p", []},
+                 end_tag: "p"
+               ]
+      end
+
+      for prefix <- ["", "#", "$"] do
+        test "'#{prefix}{@a}' between #{name} quotes, #{tag_name} tag" do
+          text_before = "b(#{unquote(char)}#{unquote(prefix)}"
+          text_after = "#{unquote(char)})"
+
+          markup =
+            "<#{unquote(tag_name)} data-a=\"#{text_before}{@a}#{text_after}\">d</#{unquote(tag_name)}>"
+
+          assert parse_markup(markup) == [
+                   start_tag:
+                     {unquote(tag_name),
+                      [
+                        {"data-a", [text: text_before, expression: "{@a}", text: text_after]}
+                      ]},
+                   text: "d",
+                   end_tag: unquote(tag_name)
+                 ]
+        end
+      end
+
+      test "#{name} quotes in the content are still tracked, #{tag_name} tag" do
+        content = "#{unquote(char)}</p>#{unquote(char)}"
+
+        markup =
+          "<#{unquote(tag_name)} data-a=\"b#{unquote(char)}c\">#{content}</#{unquote(tag_name)}>"
+
+        assert parse_markup(markup) == [
+                 start_tag: {unquote(tag_name), [{"data-a", [text: "b#{unquote(char)}c"]}]},
+                 text: content,
+                 end_tag: unquote(tag_name)
+               ]
+      end
+    end
+
+    test "quotes in the content are still tracked after an expression, a block and a raw block" do
+      markup =
+        "<script data-a=\"b'c\">{@d}'</p>'{%if @e}'</p>'{/if}'</p>'{@f}{%raw}'</p>'{/raw}'</p>'</script>"
+
+      assert parse_markup(markup) == [
+               start_tag: {"script", [{"data-a", [text: "b'c"]}]},
+               expression: "{@d}",
+               text: "'</p>'",
+               block_start: {"if", "{ @e}"},
+               text: "'</p>'",
+               block_end: "if",
+               text: "'</p>'",
+               expression: "{@f}",
+               block_start: "raw",
+               text: "'</p>'",
+               block_end: "raw",
+               text: "'</p>'",
+               end_tag: "script"
+             ]
+    end
+  end
+
   describe "javascript interpolation" do
     test "in double quotes" do
       assert parse_markup("<script>\"abc${123}xyz\"</script>") == [
