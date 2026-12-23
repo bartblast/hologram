@@ -11,7 +11,6 @@ describe("PortedFunctions", () => {
   // Global module proxies, so each is put back the way it was found: a proxy left behind here
   // would answer for its module in every file that runs after this one.
   const MODULES = [
-    "Elixir_Application",
     "Elixir_Cldr_Locale",
     "Elixir_Cldr_Validity_U",
     "Elixir_Code",
@@ -24,8 +23,8 @@ describe("PortedFunctions", () => {
     "Elixir_Protocol_UndefinedError",
     "Elixir_String",
     "Elixir_String_Tokenizer",
+    "Elixir_String_Unicode",
     "Elixir_Task",
-    "Elixir_URI",
   ];
 
   let originals;

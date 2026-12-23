@@ -16,6 +16,8 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
+  alias Hologram.Compiler.DynamicCallGate
+  alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
@@ -127,6 +129,10 @@ defmodule Hologram.Compiler do
   # The private functions the manually ported Elixir functions raise a FunctionClauseError for, as the
   # server does. Their clause heads are rendered too.
   @clause_error_private_functions [{String.Tokenizer, :continue}]
+
+  # The manually ported modules whose clause heads aren't rendered. The ones of String.Unicode take
+  # 0.8 KB on every page, and its callers only give it binaries, which its functions always take.
+  @modules_without_clause_heads [String.Unicode]
 
   # The key of a struct's type in the pairs of a map literal's IR.
   @struct_key_ir %IR.AtomType{value: :__struct__}
@@ -2460,6 +2466,19 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Returns the given struct types that have an implementation of any protocol, client protocol or
+  not: code an implementation calls can dispatch a protocol no page calls. The implementations are
+  read from the module info PLT. One whose type is not a literal there is not counted.
+  """
+  @spec list_types_with_impl(MapSet.t(module), PLT.t()) :: MapSet.t(module)
+  def list_types_with_impl(types, module_info_plt) do
+    module_info_plt
+    |> PLT.keys(%{protocol_implementation?: true})
+    |> MapSet.new(&PLT.get!(module_info_plt, &1)[:implementation_for])
+    |> MapSet.intersection(types)
+  end
+
+  @doc """
   Returns the path of the gzip copy of the bundle at the given path: the bundle's path with `.gz`
   appended.
   """
@@ -2517,6 +2536,20 @@ defmodule Hologram.Compiler do
       end
 
     hide_struct_literal_defaults(new_module_def, hidden_values_plt)
+  end
+
+  @doc """
+  Returns the digest of what the given gate's reading of a page's protocol implementations starts from
+  besides the page's own reach: the struct implementations the runtime can dispatch to, and the
+  struct types any page can hold. When it moves, the reflection functions of any page can move,
+  though no module the page reaches was edited (see the `:impl_reaching_modules` option of
+  `partition_pages_to_rebuild/3`).
+  """
+  @spec impl_inputs_digest(DynamicCallGate.t()) :: String.t()
+  def impl_inputs_digest(gate) do
+    {gate.runtime.struct_impls, Enum.sort(gate.held_types)}
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+    |> CryptographicUtils.digest(:sha256, :hex)
   end
 
   @doc """
@@ -2596,12 +2629,12 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the modules whose IR the entry files rendered from the given MFAs read: the modules of those MFAs and
-  of the manually ported MFAs (the runtime entry file renders their clause heads), each once. Only the modules
+  of the manually ported MFAs whose clause heads the runtime entry file renders, each once. Only the modules
   the module info PLT holds are listed, since the IR PLT is built for those alone (an Erlang module has no IR).
   """
   @spec list_ir_modules([mfa], PLT.t()) :: [module]
   def list_ir_modules(mfas, module_info_plt) do
-    [mfas, CallGraph.manually_ported_elixir_mfas()]
+    [mfas, manually_ported_mfas_with_clause_heads()]
     |> Stream.concat()
     |> Stream.map(fn {module, _function, _arity} -> module end)
     |> Stream.uniq()
@@ -2854,6 +2887,19 @@ defmodule Hologram.Compiler do
         shapes != [],
         into: %{},
         do: {module, shapes}
+  end
+
+  @doc """
+  Returns the reflection functions among the given MFAs (see
+  `Hologram.Compiler.DynamicCallSites.reflection_functions/0`), in the order given.
+  """
+  @spec list_reflection_mfas([mfa]) :: [mfa]
+  def list_reflection_mfas(mfas) do
+    reflection_functions = DynamicCallSites.reflection_functions()
+
+    Enum.filter(mfas, fn {_module, function, arity} ->
+      {function, arity} in reflection_functions
+    end)
   end
 
   @doc """
@@ -3311,8 +3357,18 @@ defmodule Hologram.Compiler do
   Options:
 
     * `:gate` - the dynamic call gate the pages are listed with (see
-      `Hologram.Compiler.DynamicCallGate`); read only with `:relist_all?`, where the kept pages are
-      listed again with it, as their kept MFA lists were. Defaults to none.
+      `Hologram.Compiler.DynamicCallGate`). The kept pages that are listed again, with `:relist_all?`
+      or for `:impl_reaching_modules`, are listed with it, as their kept MFA lists were. Defaults to
+      none, under which no page is checked for `:impl_reaching_modules`.
+    * `:impl_reaching_modules` - the modules whose edit can move which reflection functions a page's
+      bundle holds, though the page's own code doesn't reach it: the ones that reach the changed
+      ones, and the protocols of the new implementations. An otherwise kept page is listed again when
+      its own modules or the ones the gate read for it beyond them meet these (see
+      `CallGraph.list_page_impl_modules/5`), or when what the gate starts that reading from isn't
+      what its state recorded (see `impl_inputs_digest/1`). With `:relist_all?` every kept page is
+      checked. A page is rebuilt when its reflection functions differ from the ones its state
+      recorded. Otherwise it's kept, and its state in the result has the modules and the digest of
+      now, for the caller to keep. Defaults to none.
     * `:mfa_sets` - the MFA sets `:waiting_graph` was built with; read only with it.
     * `:pages_plt` - the PLT of page states kept by `Hologram.Compiler.Cache`.
     * `:page_mfas_plt` - the PLT of page MFA lists kept by `Hologram.Compiler.Cache`; read only with
@@ -3344,7 +3400,11 @@ defmodule Hologram.Compiler do
       than their state recorded are rebuilt (see `list_reached_copy_mfas/4`). Defaults to none, which
       checks nothing.
 
-  The call graph is read only with `:relist_all?`, so a caller that passes it false may pass nil.
+  The call graph is read only with `:relist_all?`, and with a gate when a kept page has to be listed
+  again for its reflection functions. A caller that passes `:relist_all?` false may pass nil: that
+  check is skipped then, and a page whose digest differs keeps the digest it has, so the next compile
+  that has a graph checks it. The compile task has no graph only when it kept all that the gate's
+  reading of the pages depends on, so no page's reflection functions can have moved then.
   """
   @spec partition_pages_to_rebuild([module], CallGraph.t() | nil, T.opts()) ::
           {[module], [{module, map}]}
@@ -3363,17 +3423,27 @@ defmodule Hologram.Compiler do
         )
       end
 
-    {moved_pages, still_kept_pages} =
+    {moved_pages, unmoved_pages, mfas_by_page} =
       if opts[:relist_all?] do
         relist_kept_pages(kept_pages, call_graph, opts[:page_mfas_plt], opts[:gate])
       else
-        {[], kept_pages}
+        {[], kept_pages, %{}}
       end
+
+    {reflection_changed_pages, still_kept_pages} =
+      partition_reflection_changed_pages(
+        unmoved_pages,
+        call_graph,
+        opts[:gate],
+        Keyword.get(opts, :impl_reaching_modules, MapSet.new()),
+        mfas_by_page
+      )
 
     {copy_changed_pages, unchanged_pages} =
       partition_copy_changed_pages(still_kept_pages, opts[:mfa_sets], opts[:waiting_graph])
 
-    {pages_to_rebuild ++ moved_pages ++ copy_changed_pages, unchanged_pages}
+    {pages_to_rebuild ++ moved_pages ++ reflection_changed_pages ++ copy_changed_pages,
+     unchanged_pages}
   end
 
   @doc """
@@ -3554,7 +3624,8 @@ defmodule Hologram.Compiler do
   ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
   no attempted clauses to report. The heads of the private functions that ports raise errors for are
   rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
-  when it's among the given ones, since without it those ports are never defined.
+  when it's among the given ones, since without it those ports are never defined. The heads of
+  `String.Unicode` are left out, because they are big and its callers never give it a wrong argument.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
@@ -3565,7 +3636,7 @@ defmodule Hologram.Compiler do
         subsystem.ported_modules
       end)
 
-    CallGraph.manually_ported_elixir_mfas()
+    manually_ported_mfas_with_clause_heads()
     |> Enum.reject(fn {module, _function, _arity} ->
       module in optional_modules and module not in shipped_modules
     end)
@@ -4472,6 +4543,45 @@ defmodule Hologram.Compiler do
   # named by the bundle name and its content hash alone (see bundle/4).
   defp chunk_entry_args(entries) do
     Enum.map(entries, fn {_entry_name, entry_file_path} -> "chunk=#{entry_file_path}" end)
+  end
+
+  # Lists the given kept pages with the gate, or takes their MFAs from the given ones, and returns by
+  # page the impl modules of now (see CallGraph.list_page_impl_modules/5), or :moved when the page's
+  # reflection functions aren't the ones its state recorded. With no page the graph isn't read.
+  defp check_reflection_mfas([], _call_graph, _gate, _mfas_by_page), do: %{}
+
+  defp check_reflection_mfas(kept_pages, call_graph, gate, mfas_by_page) do
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+    analyses = PLT.start()
+
+    # The tasks get what they read of the state and the lists, which each would copy.
+    recorded_pages =
+      Enum.map(kept_pages, fn {page_module, page_state} ->
+        {page_module, page_state.reflection_mfas, mfas_by_page[page_module]}
+      end)
+
+    try do
+      CallGraph.with_shared_graph(call_graph, fn read_graph ->
+        recorded_pages
+        |> TaskUtils.map_concurrently(fn {page_module, reflection_mfas, listed_mfas} ->
+          graph = read_graph.()
+
+          mfas =
+            listed_mfas ||
+              CallGraph.list_page_mfas(graph, page_module, analyses, module_info_plt, gate: gate)
+
+          if list_reflection_mfas(mfas) == reflection_mfas do
+            {page_module,
+             CallGraph.list_page_impl_modules(graph, page_module, analyses, module_info_plt, gate)}
+          else
+            {page_module, :moved}
+          end
+        end)
+        |> Map.new()
+      end)
+    after
+      PLT.stop(analyses)
+    end
   end
 
   # Whether the client's model holds a format of the given entity type's attributes (see
@@ -5633,6 +5743,12 @@ defmodule Hologram.Compiler do
     |> binary_part(0, 8)
   end
 
+  defp manually_ported_mfas_with_clause_heads do
+    Enum.reject(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
+      module in @modules_without_clause_heads
+    end)
+  end
+
   defp maybe_ensure_bundle_within_size_limit!("chunk", _entry_name, _bundle_path), do: :ok
 
   defp maybe_ensure_bundle_within_size_limit!(_bundle_name, entry_name, bundle_path) do
@@ -5667,7 +5783,7 @@ defmodule Hologram.Compiler do
   # implementation loaded. A clause for a built-in type stays only when its implementation ships
   # in the same bundle, so dispatch on a built-in type the bundle has no implementation for falls
   # through to the catch-all clause. A protocol compiled from its BEAM file is pruned by the same
-  # implementations, in render_compiled_erlang_module/3.
+  # implementations, in render_compiled_erlang_module/4.
   defp maybe_prune_protocol_dispatcher_function_defs(
          function_defs,
          module,
@@ -5912,6 +6028,57 @@ defmodule Hologram.Compiler do
       Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
 
     {changed_page_modules, unchanged_pages}
+  end
+
+  # The kept pages whose reflection functions aren't the ones their state recorded, and the rest with
+  # their states, which take the impl modules and the digest of now when the page was checked. A page
+  # listed already, in the given MFAs by page, isn't listed again. See the `:impl_reaching_modules`
+  # option of partition_pages_to_rebuild/3 for which pages are checked.
+  defp partition_reflection_changed_pages(kept_pages, call_graph, gate, _modules, _mfas_by_page)
+       when call_graph == nil or gate == nil do
+    {[], kept_pages}
+  end
+
+  defp partition_reflection_changed_pages(
+         kept_pages,
+         call_graph,
+         gate,
+         impl_reaching_modules,
+         mfas_by_page
+       ) do
+    digest = impl_inputs_digest(gate)
+
+    # What the gate reads for a page can grow with neither the digest nor an edit near the page
+    # telling so: a protocol the runtime stops calling joins the pages graph. The pages are relisted
+    # then, so every page listed already is checked.
+    checked_pages =
+      Enum.filter(kept_pages, fn {page_module, page_state} ->
+        is_map_key(mfas_by_page, page_module) or
+          page_state.impl_inputs_digest != digest or
+          not MapSet.disjoint?(page_state.modules, impl_reaching_modules) or
+          not MapSet.disjoint?(page_state.impl_modules, impl_reaching_modules)
+      end)
+
+    impl_modules_by_page =
+      check_reflection_mfas(checked_pages, call_graph, gate, mfas_by_page)
+
+    {changed_pages, unchanged_pages} =
+      Enum.split_with(kept_pages, fn {page_module, _page_state} ->
+        impl_modules_by_page[page_module] == :moved
+      end)
+
+    refreshed_pages =
+      Enum.map(unchanged_pages, fn {page_module, page_state} ->
+        case impl_modules_by_page do
+          %{^page_module => impl_modules} ->
+            {page_module, %{page_state | impl_inputs_digest: digest, impl_modules: impl_modules}}
+
+          _no_check ->
+            {page_module, page_state}
+        end
+      end)
+
+    {Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end), refreshed_pages}
   end
 
   # A compiled module is read. Any other beam is checked against its entry's mtime and size first:
@@ -6418,10 +6585,11 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The kept pages whose MFAs moved, and the ones whose MFAs are unchanged, with their states. A
-  # page's MFAs as its bundle was built from them are read from the page MFAs PLT. A page with no
-  # list there counts as moved: its state was loaded from the compile state dump, which does not hold
-  # the lists (see Hologram.Compiler.Cache.dump_compile_state/2).
+  # The kept pages whose MFAs moved, the ones whose MFAs are unchanged, with their states, and the
+  # MFAs of every kept page as listed now. A page's MFAs as its bundle was built from them are read
+  # from the page MFAs PLT. A page with no list there counts as moved: its state was loaded from the
+  # compile state dump, which does not hold the lists (see
+  # Hologram.Compiler.Cache.dump_compile_state/2).
   defp relist_kept_pages(kept_pages, call_graph, page_mfas_plt, gate) do
     mfas_by_kept_page =
       kept_pages
@@ -6436,7 +6604,7 @@ defmodule Hologram.Compiler do
 
     moved_pages = Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
 
-    {moved_pages, unchanged_pages}
+    {moved_pages, unchanged_pages, mfas_by_kept_page}
   end
 
   # TODO: Drop the umbrella? param and resolve the beam path with :code.which/1
@@ -7600,11 +7768,72 @@ defmodule Hologram.Compiler do
       end)
   end
 
+  # The registration statements of the clause heads of every function in the given definition of the
+  # module, sorted by function.
+  defp render_clause_heads(module, module_def) do
+    module_name = Reflection.module_name(module)
+
+    module_def
+    |> IR.aggregate_module_funs()
+    |> Enum.map(fn {{name, arity}, {visibility, clauses}} ->
+      Encoder.encode_elixir_function_clause_heads(
+        module_name,
+        name,
+        arity,
+        visibility,
+        clauses,
+        %Context{module: module}
+      )
+    end)
+  end
+
+  # The clause heads of the given functions of a module compiled from its BEAM file, one statement
+  # per function, from the module's IR. The compiled code has no clauses, so without the heads an
+  # error it raises has no attempted clauses to report. Only an Elixir module has IR. With client
+  # stacktraces off the errors report none, so nothing is rendered. A protocol's dispatcher heads name
+  # none of the given dropped implementations, like its compiled code.
+  #
+  # A function with a pattern the client can't match gets none (see unmatchable_segment?/1): trying to
+  # match it would fail, and the error report would lose the message and the arguments too.
+  # TODO: in #2484 (sizes) and #866 (computed sizes, UTF-16 and UTF-32), render these heads too, and give
+  # their functions edges to what the sizes call (see CallGraph.build_beam_module/4).
+  defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
+    with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
+         {:ok, module_def} <- PLT.get(ir_plt, module) do
+      functions = MapSet.new(functions)
+
+      function_defs =
+        Enum.filter(module_def.body.expressions, fn
+          %IR.FunctionDefinition{name: name, arity: arity} = function_def ->
+            MapSet.member?(functions, {name, arity}) and
+              keep_protocol_dispatcher_function_def?(function_def, dropped_impls)
+
+          _expression ->
+            false
+        end)
+
+      unmatchable_functions =
+        for %{name: name, arity: arity, clause: clause} <- function_defs,
+            unmatchable_segment?(clause.params),
+            into: MapSet.new(),
+            do: {name, arity}
+
+      function_defs =
+        Enum.reject(function_defs, &MapSet.member?(unmatchable_functions, {&1.name, &1.arity}))
+
+      render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
+    else
+      _no_heads -> []
+    end
+  end
+
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
   # from the module's BEAM file, with the module's native records, the ones in the given async set
   # compiled in waiting mode, the ones in the given pausable set in pausable mode and the ones in the
   # given copy set followed by their waiting copies. The whole copy set is given rather than a page's,
   # since a page's copy can call a local function the page holds only because another bundle owns it.
+  # An Elixir module's code is followed by the clause heads of the given functions (see
+  # render_compiled_clause_heads/4).
   # A build passes a PLT to keep the read BEAM files and the JS in, since many bundles hold the same
   # functions. A protocol's dispatcher names no implementation among the given dropped ones, which
   # differ from bundle to bundle, so they are a part of the keys. The external functions follow from
@@ -7613,12 +7842,15 @@ defmodule Hologram.Compiler do
   # lifetime. Returns the JS with the names it needs declared before it (see SharedNames.extract/1).
   defp render_compiled_erlang_module(
          {module, source, functions, external, dropped_impls},
+         ir_plt,
          mfa_sets,
          compiled_erlang_plt
        ) do
     dropped_key = Enum.sort(dropped_impls)
 
     fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions), dropped_key}, fn ->
+      clause_heads = render_compiled_clause_heads(module, functions, dropped_impls, ir_plt)
+
       compiled_erlang_plt
       |> fetch_or_put({:beam_file, module, dropped_key}, fn ->
         source.beam_path
@@ -7636,6 +7868,7 @@ defmodule Hologram.Compiler do
       )
       |> String.trim_trailing()
       |> SharedNames.extract()
+      |> then(fn {js, names} -> {Enum.join([js | clause_heads], "\n"), names} end)
     end)
   end
 
@@ -7645,7 +7878,7 @@ defmodule Hologram.Compiler do
   #
   # The given copy MFAs are the bundle's: the functions whose waiting copy it holds (see
   # list_page_copy_mfas/3). The modules rendered from their BEAM files are left out (see
-  # render_erlang_function_defs/5).
+  # render_erlang_function_defs/6).
   defp render_elixir_function_defs(
          mfas,
          reachable_modules,
@@ -7684,24 +7917,15 @@ defmodule Hologram.Compiler do
   # argument makes differ from the arity the port replaces - Task.await/1 is
   # ported, but its clause is await/2 - so every arity is registered.
   defp render_manually_ported_clause_heads(ir_plt, module, function) do
-    module_name = Reflection.module_name(module)
-
     case PLT.get(ir_plt, module) do
       {:ok, module_def} ->
-        module_def
-        |> IR.aggregate_module_funs()
-        |> Enum.filter(fn {{name, _arity}, _fun} -> name == function end)
-        |> Enum.sort()
-        |> Enum.map(fn {{name, arity}, {visibility, clauses}} ->
-          Encoder.encode_elixir_function_clause_heads(
-            module_name,
-            name,
-            arity,
-            visibility,
-            clauses,
-            %Context{module: module}
+        function_defs =
+          Enum.filter(
+            module_def.body.expressions,
+            &match?(%IR.FunctionDefinition{name: ^function}, &1)
           )
-        end)
+
+        render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
 
       :error ->
         []
@@ -7712,7 +7936,7 @@ defmodule Hologram.Compiler do
   # maybe_prune_protocol_dispatcher_function_defs/4, so their JavaScript depends on the entry
   # file being built and cannot be keyed by MFA alone. The same goes for a protocol compiled from
   # its BEAM file, whose JavaScript is keyed by the dropped implementations too (see
-  # render_compiled_erlang_module/3). Every other module's functions encode the same wherever they
+  # render_compiled_erlang_module/4). Every other module's functions encode the same wherever they
   # are reached from, so each is encoded once per compile in the common case, and never
   # differently. The module info PLT answers whether a module is a protocol and which protocol a
   # module implements, so no module is asked, or loaded, once per entry file.
@@ -7881,6 +8105,7 @@ defmodule Hologram.Compiler do
          erlang_mfas,
          compiled_modules,
          reachable_modules,
+         ir_plt,
          mfa_sets,
          opts
        ) do
@@ -7907,7 +8132,7 @@ defmodule Hologram.Compiler do
       compiled_modules
       |> Enum.map(&prepare_dispatch(&1, reachable_modules, opts[:module_info_plt]))
       |> TaskUtils.map_concurrently(
-        &render_compiled_erlang_module(&1, mfa_sets, compiled_erlang_plt)
+        &render_compiled_erlang_module(&1, ir_plt, mfa_sets, compiled_erlang_plt)
       )
       |> Enum.unzip()
 
@@ -7932,7 +8157,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       erlang_mfas
-      |> render_erlang_function_defs(compiled_modules, reachable_modules, mfa_sets, opts)
+      |> render_erlang_function_defs(compiled_modules, reachable_modules, ir_plt, mfa_sets, opts)
       |> render_block()
 
     elixir_function_defs =
@@ -8208,6 +8433,35 @@ defmodule Hologram.Compiler do
 
   defp template_ref_components({_kind, parts}),
     do: Enum.flat_map(parts, &template_ref_components/1)
+
+  # Whether a bitstring pattern anywhere in the given IR has a segment the client can't match yet: one
+  # with a size that isn't a literal, or a UTF-16 or UTF-32 one.
+  defp unmatchable_segment?(%IR.BitstringSegment{value: value, modifiers: modifiers}) do
+    size = modifiers[:size]
+
+    (size != nil and not is_struct(size, IR.IntegerType)) or
+      modifiers[:type] in [:utf16, :utf32] or
+      unmatchable_segment?(value)
+  end
+
+  defp unmatchable_segment?(%_struct{} = ir) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> unmatchable_segment?()
+  end
+
+  defp unmatchable_segment?(list) when is_list(list) do
+    Enum.any?(list, &unmatchable_segment?/1)
+  end
+
+  defp unmatchable_segment?(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> unmatchable_segment?()
+  end
+
+  defp unmatchable_segment?(_ir), do: false
 
   defp validate_atom_ref(name, occurrences, root_label) do
     # A loop in a branch that doesn't count still repeats the ref whenever that branch renders.

@@ -201,4 +201,8 @@ export function start({appVersions, config, pcre2Version}) {
 
   PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);
+
+  // The last step of ct:log and ct:pal. It isn't compiled for the page, and it sends the message to
+  // Common Test's logger process, which the client doesn't have. So the message is dropped.
+  moduleProxy("ct_logs")["cast/1"] = () => Type.atom("ok");
 }

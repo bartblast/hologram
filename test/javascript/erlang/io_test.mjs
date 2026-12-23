@@ -8,9 +8,7 @@ import {
 
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
-import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -229,8 +227,8 @@ describe("Erlang_Io", () => {
     });
   });
 
-  // A local function of :io, so it has no Elixir consistency test. standard_output_test.exs compares
-  // the functions that call it with the BEAM.
+  // A local function of :io, so it has no Elixir consistency test. Used only without pausable
+  // execution, so these tests run without a scheduler.
   describe("execute_request/3", () => {
     const execute_request = Erlang_Io["execute_request/3"];
 
@@ -258,7 +256,6 @@ describe("Erlang_Io", () => {
     }
 
     beforeEach(() => {
-      Scheduler.reset();
       StandardDevices.reset();
 
       writes = [];
@@ -266,95 +263,55 @@ describe("Erlang_Io", () => {
     });
 
     afterEach(() => {
-      Scheduler.reset();
       StandardDevices.reset();
-      ERTS.scheduler = null;
     });
 
-    for (const [name, scheduler] of [
-      ["without the scheduler", null],
-      ["with the scheduler", Scheduler],
-    ]) {
-      describe(name, () => {
-        beforeEach(() => {
-          ERTS.scheduler = scheduler;
-        });
+    it("has the devices handle the request and gives their reply", () => {
+      const ok = Type.atom("ok");
 
-        it("has the devices handle the request and gives their reply", () => {
-          const ok = Type.atom("ok");
-
-          assertBoxedStrictEqual(
-            execute(StandardDevices.userPid, putChars("a")),
-            ok,
-          );
-
-          assertBoxedStrictEqual(
-            execute(StandardDevices.standardErrorPid, putChars("b")),
-            ok,
-          );
-
-          assert.deepStrictEqual(writes, [
-            ["a", "user"],
-            ["b", "standard_error"],
-          ]);
-        });
-
-        it("gives an error reply of the device as it is", () => {
-          assertBoxedStrictEqual(
-            execute(StandardDevices.userPid, Type.atom("my_request")),
-            Type.tuple([Type.atom("error"), Type.atom("request")]),
-          );
-        });
-
-        it("refuses the process itself", () => {
-          assertBoxedStrictEqual(
-            execute(ERTS.INIT_PID, putChars("a")),
-            taggedError("calling_self"),
-          );
-        });
-
-        it("tells that a process that isn't alive has terminated", () => {
-          for (const pid of [
-            Scheduler.pidFor(99),
-            Type.pid("my_node@my_host", [1, 0, 0]),
-            Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1]),
-          ]) {
-            assertBoxedStrictEqual(
-              execute(pid, putChars("a")),
-              taggedError("terminated"),
-            );
-          }
-
-          assert.deepStrictEqual(writes, []);
-        });
-      });
-    }
-
-    it("refuses a spawned process itself", () => {
-      ERTS.scheduler = Scheduler;
-
-      let result = null;
-
-      const process = Scheduler.spawn(() => {
-        result = execute(process.pid, putChars("a"));
-        return Scheduler.state.stack.pop();
-      }, []);
-
-      Scheduler.run();
-
-      assertBoxedStrictEqual(result, taggedError("calling_self"));
-    });
-
-    it("throws for another live process", () => {
-      ERTS.scheduler = Scheduler;
-
-      const {pid} = Scheduler.spawn(() => Scheduler.pause(() => null), []);
-
-      assert.throw(
-        () => execute(pid, putChars("a")),
-        HologramInterpreterError,
-        "output to a process like #PID<0.3.0> is not supported yet, only to the standard output devices",
+      assertBoxedStrictEqual(
+        execute(StandardDevices.userPid, putChars("a")),
+        ok,
       );
+
+      assertBoxedStrictEqual(
+        execute(StandardDevices.standardErrorPid, putChars("b")),
+        ok,
+      );
+
+      assert.deepStrictEqual(writes, [
+        ["a", "user"],
+        ["b", "standard_error"],
+      ]);
+    });
+
+    it("gives an error reply of the device as it is", () => {
+      assertBoxedStrictEqual(
+        execute(StandardDevices.userPid, Type.atom("my_request")),
+        Type.tuple([Type.atom("error"), Type.atom("request")]),
+      );
+    });
+
+    it("refuses the process itself", () => {
+      assertBoxedStrictEqual(
+        execute(ERTS.INIT_PID, putChars("a")),
+        taggedError("calling_self"),
+      );
+    });
+
+    it("tells that a process that isn't alive has terminated", () => {
+      for (const pid of [
+        Type.pid(NodeTable.CLIENT_NODE, [99, 0, NodeTable.clientCreation]),
+        Type.pid("my_node@my_host", [1, 0, 0]),
+        Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1]),
+      ]) {
+        assertBoxedStrictEqual(
+          execute(pid, putChars("a")),
+          taggedError("terminated"),
+        );
+      }
+
+      assert.deepStrictEqual(writes, []);
     });
   });
 

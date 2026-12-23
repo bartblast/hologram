@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -131,6 +132,163 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
+  // The code of the process that stands in for one that couldn't be started on another node. OTP's own
+  // code logs through error_logger, which needs OTP's logger. The text is what Elixir's Logger prints.
+  // Start crasher/6
+  "crasher/6": (node, module, fun, args, options, reason) => {
+    const [nodeText, moduleText, funText, argsText, optionsText] = [
+      node,
+      module,
+      fun,
+      args,
+      options,
+    ].map((term) => Interpreter.inspect(term));
+
+    const optionsPart = Type.isEmptyList(options) ? "" : ` (${optionsText})`;
+
+    ERTS.standardDevices.warn(
+      `** Can not start ${moduleText}:${funText},${argsText}${optionsPart} on ${nodeText} **`,
+    );
+
+    return Erlang["exit/1"](reason);
+  },
+  // End crasher/6
+  // Deps: [:erlang.exit/1]
+
+  // The client has no connection to any node, so valid arguments answer as for a node that can't be
+  // reached. The answer is a message to the caller, sent before the function returns.
+  // Start dist_spawn_request/4
+  "dist_spawn_request/4": (node, mfa, options, type) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    const scheduler = Interpreter.scheduler();
+
+    const badarg = Type.atom("badarg");
+
+    const isAtomIn = (term, names) =>
+      Type.isAtom(term) && names.includes(Type.atomToString(term));
+
+    if (
+      !Type.isAtom(node) ||
+      isAtomIn(node, [ERTS.nodeTable.CLIENT_NODE]) ||
+      !Type.isTuple(mfa) ||
+      Type.tupleSize(mfa) !== 3
+    ) {
+      return badarg;
+    }
+
+    const [module, fun, args] = Type.tupleToArray(mfa);
+
+    if (
+      !Type.isAtom(module) ||
+      !Type.isAtom(fun) ||
+      !Type.isProperList(args) ||
+      !Type.isList(options)
+    ) {
+      return badarg;
+    }
+
+    // Any other type counts as spawn_opt.
+    const isRequest = isAtomIn(type, ["spawn_request"]);
+
+    let hasMonitor = false;
+    let reply = "yes";
+    let replyTag = Type.atom("spawn_reply");
+
+    // Returns false when the option is bad. The other node is the one to check the options that aren't
+    // known here, so they're not bad.
+    const applyOption = (option) => {
+      if (isAtomIn(option, ["monitor"])) {
+        hasMonitor = true;
+        return true;
+      }
+
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        return true;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+        case "link":
+          return (
+            Type.isProperList(value) &&
+            Type.listToArray(value).every((item) =>
+              isAtomIn(item, ["priority"]),
+            )
+          );
+
+        case "monitor":
+          hasMonitor = true;
+          return Erlang["_monitor_options/1"](value) !== null;
+
+        case "reply":
+          if (
+            !isRequest ||
+            !isAtomIn(value, ["yes", "no", "error_only", "success_only"])
+          ) {
+            return false;
+          }
+
+          reply = Type.atomToString(value);
+          return true;
+
+        case "reply_tag":
+          replyTag = value;
+          return isRequest;
+
+        default:
+          return true;
+      }
+    };
+
+    // The tail of an improper list is not an option, and it's noticed only when no option is bad.
+    const items = Type.listToArray(options);
+    const isImproper = Type.isImproperList(options);
+    const heads = isImproper ? items.slice(0, -1) : items;
+
+    // Reading stops at the first bad option, so the reply options behind it have no effect.
+    const isValid = heads.every(applyOption);
+
+    if (isValid ? isImproper : !isRequest) {
+      return badarg;
+    }
+
+    const ref = ERTS.uniqueReference();
+
+    if (reply === "yes" || reply === "error_only") {
+      scheduler.send(
+        scheduler.current().pid,
+        Type.tuple([
+          replyTag,
+          ref,
+          Type.atom("error"),
+          Type.atom(isValid ? "noconnection" : "badopt"),
+        ]),
+      );
+    }
+
+    return isRequest ? ref : Type.tuple([ref, Type.boolean(hasMonitor)]);
+  },
+  // End dist_spawn_request/4
+  // Deps: [:erlang._monitor_options/1]
+
+  // The JS engine collects garbage on its own, so there's nothing to do.
+  // Start garbage_collect/1
+  "garbage_collect/1": (mode) => {
+    if (
+      !Type.isAtom(mode) ||
+      !["major", "minor"].includes(Type.atomToString(mode))
+    ) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "garbage_collect", [
+        mode,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End garbage_collect/1
+  // Deps: []
+
   // The client never has distribution started, and a node without distribution has no creation to
   // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0
@@ -139,6 +297,59 @@ const Erlang_Erts_Internal = {
   },
   // End get_creation/0
   // Deps: []
+
+  // Sets the group leader of any process at once, so it never gives false, which tells the caller on
+  // the BEAM to wait until the process has set it itself.
+  //
+  // It doesn't call :io.put_chars/2 itself. IO.inspect/1,2 do, once the group leader isn't one of the
+  // browser's own devices, and only this function can set such a one. So the dependency is here, and
+  // the apps that never set a group leader don't ship OTP's :io module.
+  // Start group_leader/2
+  "group_leader/2": (groupLeader, pid) => {
+    const badarg = Type.atom("badarg");
+    const ok = Type.boolean(true);
+
+    if (!Type.isPid(groupLeader) || !Type.isPid(pid)) {
+      return badarg;
+    }
+
+    // The client has no distribution, so the signal goes nowhere.
+    if (pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      return ok;
+    }
+
+    // As on the BEAM, it raises itself for a PID of another page load.
+    if (!ERTS.nodeTable.isLocal(pid.node, pid.segments[2])) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "group_leader", [
+        groupLeader,
+        pid,
+      ]);
+    }
+
+    if (ERTS.scheduler !== null) {
+      const process = ERTS.scheduler.lookup(pid);
+
+      if (process === null) {
+        return badarg;
+      }
+
+      process.groupLeader = groupLeader;
+
+      return ok;
+    }
+
+    // Without the scheduler only the root process and the standard output devices live. Nothing reads
+    // the group leader of a device, so it isn't kept.
+    if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
+      ERTS.groupLeader = groupLeader;
+
+      return ok;
+    }
+
+    return ERTS.standardDevices.isDevice(pid) ? ok : badarg;
+  },
+  // End group_leader/2
+  // Deps: [:io.put_chars/2]
 
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {
@@ -683,6 +894,51 @@ const Erlang_Erts_Internal = {
   },
   // End process_flag/3
   // Deps: []
+
+  // The answer is a message to the caller. It's sent before the function returns, and before the new
+  // process runs, so it comes ahead of the process's EXIT and DOWN messages.
+  // Start spawn_request/4
+  "spawn_request/4": (module, fun, args, options) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      return Type.atom("badarg");
+    }
+
+    const spawnOptions = Erlang["_spawn_options/2"](options, true);
+
+    if (spawnOptions === null) {
+      return Type.atom("badopt");
+    }
+
+    const {isValid, reply, replyTag} = spawnOptions;
+    const ref = ERTS.uniqueReference();
+
+    const result = isValid
+      ? Erlang["_start_with_options/5"](module, fun, args, spawnOptions, ref)
+          .pid
+      : Type.atom("badopt");
+
+    if (
+      reply === "yes" ||
+      reply === (isValid ? "success_only" : "error_only")
+    ) {
+      scheduler.send(
+        scheduler.current().pid,
+        Type.tuple([
+          replyTag,
+          ref,
+          Type.atom(isValid ? "ok" : "error"),
+          result,
+        ]),
+      );
+    }
+
+    return ref;
+  },
+  // End spawn_request/4
+  // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
 
   // Start time_unit/0
   "time_unit/0": () => {

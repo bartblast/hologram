@@ -22,6 +22,8 @@ defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module48 do
 
   def run_3(string), do: :re.run(string, "abc", [:global])
 
+  def run_in_lambda(strings), do: Enum.map(strings, fn string -> :re.run(string, "abc") end)
+
   def run_regex(regex, string), do: Regex.match?(regex, string)
 
   def split_2(string), do: :re.split(string, "abc")

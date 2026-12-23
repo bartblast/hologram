@@ -38,6 +38,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45, as: CallGraphModule45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46, as: CallGraphModule46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47, as: CallGraphModule47
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module50, as: CallGraphModule50
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity1, as: ImplEntity1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity10, as: ImplEntity10
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity11, as: ImplEntity11
@@ -550,6 +551,39 @@ defmodule Hologram.CompilerTest do
     Application.put_env(:hologram, :bytecode_elixir_modules, modules)
   end
 
+  # A dynamic call gate that opens no reflection function of its own.
+  defp closed_gate do
+    %{
+      beam_elixir_modules: MapSet.new(),
+      held_types: MapSet.new(),
+      ir_plt: PLT.start(),
+      runtime: %{
+        exception_message_callers: [],
+        exposed: %{},
+        indirect_calls: [],
+        open: MapSet.new(),
+        page_callers: %{},
+        struct_impls: []
+      }
+    }
+  end
+
+  # Keeps the MFA list and the state of each page as a build with the given gate leaves them.
+  defp put_gated_pages(page_modules, call_graph, gate, pages_plt, page_mfas_plt) do
+    digest = impl_inputs_digest(gate)
+
+    page_modules
+    |> list_mfas_by_page(call_graph, gate: gate)
+    |> Enum.each(fn {page_module, mfas} ->
+      PLT.put(page_mfas_plt, page_module, mfas)
+
+      update_page_state(pages_plt, page_module, %{
+        impl_inputs_digest: digest,
+        reflection_mfas: list_reflection_mfas(mfas)
+      })
+    end)
+  end
+
   # Records an action that waits and the given reached copies in the kept state of each page, and
   # returns a waiting graph where each action reaches a helper of its page.
   defp put_waiting_pages(pages_plt, reached_copies_by_page) do
@@ -737,6 +771,11 @@ defmodule Hologram.CompilerTest do
   # The vertices the walk that grows the graph reached.
   defp reached_vertices(call_graph) do
     Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+  end
+
+  defp update_page_state(pages_plt, page_module, changes) do
+    page_state = PLT.get!(pages_plt, page_module)
+    PLT.put(pages_plt, page_module, Map.merge(page_state, changes))
   end
 
   # Like write_erlang_module/3, for the source of an Elixir module. Code compiled inside the test run
@@ -1550,10 +1589,13 @@ defmodule Hologram.CompilerTest do
     test "names the Elixir modules compiled from their BEAM files, sorted, each once", %{
       opts: opts
     } do
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == []
+      std_lib_modules = Reflection.list_std_lib_elixir_modules()
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == Enum.sort(std_lib_modules)
 
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Map, Enum, Map])
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == [Enum, Map]
+      Application.put_env(:hologram, :bytecode_elixir_modules, [Module2, Enum, Module1, Module2])
+
+      assert build_bundle_inputs(opts).bytecode_elixir_modules ==
+               Enum.sort([Module1, Module2 | std_lib_modules])
     end
 
     test "names the client stack traces setting", %{opts: opts} do
@@ -5044,7 +5086,7 @@ defmodule Hologram.CompilerTest do
 
       mfas = [
         # implemented in C
-        {:erlang, :process_info, 2},
+        {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
         {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
@@ -5086,11 +5128,11 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :process_info, 2}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :load_nif, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
       port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
-      stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :load_nif, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
       # One line per runtime class and module, after the ports.
@@ -5655,15 +5697,15 @@ defmodule Hologram.CompilerTest do
     test "leaves out a manually ported function and calls it through the module proxy", %{
       render: render
     } do
-      mfas = [{String, :capitalize, 2}, {String, :downcase, 2}]
-      result = render.(mfas, [String], [])
+      mfas = [{Exception, :format, 3}, {Exception, :format_stacktrace, 1}]
+      result = render.(mfas, [Exception], [])
 
-      assert "capitalize/2" in defined_erlang_functions(result, String)
-      assert result =~ ~s/Elixir_String["downcase\/2"](/
+      assert "format/3" in defined_erlang_functions(result, Exception)
+      assert result =~ ~s/Elixir_Exception["format_stacktrace\/1"](/
 
-      refute "downcase/2" in defined_erlang_functions(result, String)
+      refute "format_stacktrace/1" in defined_erlang_functions(result, Exception)
       refute result =~ "defineNotImplementedErlangFunction"
-      refute result =~ ~s/Interpreter.defineElixirFunction("String"/
+      refute result =~ ~s/Interpreter.defineElixirFunction("Exception"/
     end
 
     @tag :tmp_dir
@@ -5876,6 +5918,144 @@ defmodule Hologram.CompilerTest do
                {:ok, {:ran, :a}},
                {:missing, {Protocol.UndefinedError, :exception, 1}}
              ]
+    end
+  end
+
+  describe "build_page_js/5, clause heads of Elixir modules rendered from their BEAM files" do
+    setup %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # Renders a page script of the given functions, with the infos of the given Elixir modules and
+      # the client_stacktraces option set as given.
+      render = fn mfas, modules, stacktraces? ->
+        Application.put_env(:hologram, :client_stacktraces, stacktraces?)
+
+        build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets,
+          erlang_info_plt: erlang_info_plt(modules),
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        )
+      end
+
+      [render: render]
+    end
+
+    # The functions of the given Elixir module whose clause heads the script registers, each with its
+    # visibility.
+    defp clause_head_functions(js, module) do
+      ~r/Interpreter\.defineFunctionClauseHeads\("#{inspect(module)}", "([^"]+)", (\d+), "(\w+)",/
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(fn [function, arity, visibility] -> {"#{function}/#{arity}", visibility} end)
+    end
+
+    test "are registered for the public and private functions with client stacktraces on", %{
+      render: render
+    } do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_1/1", "my_fun_2/1"]
+
+      assert clause_head_functions(js, CallGraphModule50) == [
+               {"my_fun_1/1", "public"},
+               {"my_fun_2/1", "private"}
+             ]
+
+      assert js =~ ~s/Erlang["is_number\/1"]/
+    end
+
+    test "aren't registered with client stacktraces off", %{render: render} do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], false)
+
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_1/1", "my_fun_2/1"]
+      refute js =~ "defineFunctionClauseHeads"
+    end
+
+    test "are registered only for the functions the bundle holds", %{render: render} do
+      js = render.([{CallGraphModule50, :my_fun_3, 1}], [CallGraphModule50], true)
+
+      assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_3/1", "public"}]
+    end
+
+    # A segment size read from the pattern, then a UTF-16 segment.
+    test "aren't registered for a function with a pattern the client can't match", %{
+      render: render
+    } do
+      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_6, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1", "my_fun_6/1"]
+      assert clause_head_functions(js, CallGraphModule50) == []
+    end
+
+    test "aren't registered for a manually ported function", %{render: render} do
+      js = render.([{String, :capitalize, 2}, {String, :trim, 1}], [String], true)
+      functions = clause_head_functions(js, String)
+
+      assert {"capitalize/2", "public"} in functions
+      refute {"trim/1", "public"} in functions
+    end
+
+    test "name only the bundle's own implementations of a protocol", %{render: render} do
+      mfas = [
+        {FallbackProtocol, :impl_for, 1},
+        {FallbackProtocol, :struct_impl_for, 1},
+        {FallbackProtocol.Any, :run, 1}
+      ]
+
+      heads_js = fn mfas ->
+        mfas
+        |> render.([FallbackProtocol], true)
+        |> String.split("\n")
+        |> Enum.find(
+          &(&1 =~ ~s/defineFunctionClauseHeads("#{inspect(FallbackProtocol)}", "impl_for"/)
+        )
+      end
+
+      refute heads_js.(mfas) =~ "is_integer"
+      assert heads_js.([{FallbackProtocol.Integer, :run, 1} | mfas]) =~ "is_integer"
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss its attempted clauses", %{render: render, tmp_dir: tmp_dir} do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_clause_heads_caller).
+        -export([run/1]).
+        run(X) ->
+            try '#{CallGraphModule50}':my_fun_1(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      node = fn source, match? -> %{match?: match?, source: source} end
+
+      assert [{:ok, public_miss}, {:ok, private_miss}] =
+               run_js(caller, [run: [:a], run: [<<1>>]], tmp_dir,
+                 setup_js: page_defs_js(js),
+                 stacktraces: true
+               )
+
+      assert public_miss ==
+               {:def,
+                [
+                  {[node.("value", true)],
+                   [{:or, [node.("is_number(value)", false), node.("is_binary(value)", false)]}]}
+                ]}
+
+      assert private_miss ==
+               {:defp,
+                [
+                  {[node.("<<first, _rest::binary>> = value", true)], [node.("first > 9", false)]}
+                ]}
     end
   end
 
@@ -7042,6 +7222,32 @@ defmodule Hologram.CompilerTest do
       [build_reach: build_reach]
     end
 
+    # The compiled code tests the type in place, and nothing else on the page calls the function.
+    test "puts the functions the clause heads call on the page only with client stacktraces on",
+         %{
+           build_reach: build_reach,
+           module_info_plt: module_info_plt
+         } do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      for stacktraces? <- [true, false] do
+        Application.put_env(:hologram, :client_stacktraces, stacktraces?)
+
+        {call_graph, _ir_plt} =
+          build_reach.([CallGraphModule50], [{CallGraphModule50, :my_fun_1, 1}])
+
+        page_mfas =
+          call_graph
+          |> CallGraph.get_graph()
+          |> CallGraph.list_page_mfas(page, PLT.start(), module_info_plt)
+
+        assert {CallGraphModule50, :my_fun_2, 1} in page_mfas
+        assert {:erlang, :is_number, 1} in page_mfas == stacktraces?
+      end
+    end
+
     test "builds a module in the set from its BEAM file", %{build_reach: build_reach} do
       {call_graph, ir_plt} =
         build_reach.([CallGraphModule45], [{CallGraphModule45, :my_fun_1, 1}])
@@ -7552,7 +7758,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2/
+               ~s/Interpreter.defineNotImplementedErlangFunction("beam_lib", "chunks", 2/
              )
     end
 
@@ -7778,7 +7984,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_loaded", 1, "public", [{params: (context) => [Type.variablePattern("module_0")], guards: [(context) => Erlang["is_atom\/1"](context.vars.module_0)], blame: {params: ["module"], guards: [{source: "is_atom(module)", test: (context) => Erlang["is_atom\/1"](context.vars.module_0)}]}}]);/
+               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public", [{params: (context) => [Type.variablePattern("module_0")], guards: [(context) => Erlang["is_atom\/1"](context.vars.module_0)], blame: {params: ["module"], guards: [{source: "is_atom(module)", test: (context) => Erlang["is_atom\/1"](context.vars.module_0)}]}}]);/
              )
 
       # A default argument makes the ported arity differ from the raised one.
@@ -7792,6 +7998,8 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("String.Tokenizer", "continue", 6, "private"/
              )
+
+      refute String.contains?(js, ~s/Interpreter.defineFunctionClauseHeads("String.Unicode"/)
     end
 
     test "renders the clause heads of a subsystem's manually ported functions when it ships", %{
@@ -10915,6 +11123,32 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_types_with_impl/2" do
+    setup do
+      module_info_plt =
+        PLT.start(
+          items: [
+            {Module1, %{protocol_implementation?: false, implementation_for: nil}},
+            {Module2, %{protocol_implementation?: true, implementation_for: Date}},
+            {Module3, %{protocol_implementation?: true, implementation_for: nil}},
+            {Module4, %{protocol_implementation?: true, implementation_for: Time}}
+          ]
+        )
+
+      [module_info_plt: module_info_plt]
+    end
+
+    test "keeps the given types an implementation is for", %{module_info_plt: module_info_plt} do
+      types = MapSet.new([Date, DateTime])
+
+      assert list_types_with_impl(types, module_info_plt) == MapSet.new([Date])
+    end
+
+    test "no types", %{module_info_plt: module_info_plt} do
+      assert list_types_with_impl(MapSet.new(), module_info_plt) == MapSet.new()
+    end
+  end
+
   describe "merge_held_chunks/2" do
     test "merges every chunk holding a held type, under the union of their signatures" do
       mfas_by_signature = %{
@@ -12372,6 +12606,30 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "impl_inputs_digest/1" do
+    test "is the same for equal gates" do
+      gate_1 = %{closed_gate() | held_types: MapSet.new([Module1, Module2])}
+      gate_2 = %{closed_gate() | held_types: MapSet.new([Module2, Module1])}
+
+      assert impl_inputs_digest(gate_1) == impl_inputs_digest(gate_2)
+    end
+
+    test "differs when the held types do" do
+      gate = closed_gate()
+
+      refute impl_inputs_digest(gate) ==
+               impl_inputs_digest(%{gate | held_types: MapSet.new([Module1])})
+    end
+
+    test "differs when the runtime's struct implementations do" do
+      gate = closed_gate()
+      struct_impls = [{String.Chars.Date, [{String.Chars.Date, :to_string, 1}]}]
+
+      refute impl_inputs_digest(gate) ==
+               impl_inputs_digest(put_in(gate.runtime.struct_impls, struct_impls))
+    end
+  end
+
   describe "js_inputs_changed?/2" do
     test "recorded inputs that match the files now" do
       refute js_inputs_changed?(
@@ -12754,6 +13012,15 @@ defmodule Hologram.CompilerTest do
       assert list_ir_modules([], module_info_plt) == [Hologram.JS]
     end
 
+    test "lists String.Unicode, whose clause heads aren't rendered, only for its own MFAs", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, String.Unicode, %{})
+
+      assert list_ir_modules([], module_info_plt) == [Hologram.JS]
+      assert String.Unicode in list_ir_modules([{String.Unicode, :version, 0}], module_info_plt)
+    end
+
     test "leaves out modules the module info PLT doesn't hold", %{
       module_info_plt: module_info_plt
     } do
@@ -12895,8 +13162,16 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exception_message_callers: [],
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         }
       ]
 
@@ -13028,8 +13303,16 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exception_message_callers: [],
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         }
       ]
 
@@ -13287,6 +13570,23 @@ defmodule Hologram.CompilerTest do
 
       assert list_reached_copy_mfas([], modules, mfa_sets, waiting_graph) == MapSet.new()
     end
+  end
+
+  test "list_reflection_mfas/1" do
+    mfas = [
+      {Module1, :__changeset__, 0},
+      {Module1, :__changeset__, 1},
+      {Module1, :__schema__, 1},
+      {Module1, :__schema__, 2},
+      {Module1, :__struct__, 0},
+      {Module1, :fun_1, 0}
+    ]
+
+    assert list_reflection_mfas(mfas) == [
+             {Module1, :__changeset__, 0},
+             {Module1, :__schema__, 1},
+             {Module1, :__schema__, 2}
+           ]
   end
 
   test "list_pages/1" do
@@ -13736,8 +14036,11 @@ defmodule Hologram.CompilerTest do
             static_bundle_path: bundle_path,
             static_source_map_path: bundle_path <> ".map"
           },
+          impl_inputs_digest: "",
+          impl_modules: MapSet.new(),
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
+          reflection_mfas: list_reflection_mfas(mfas),
           waiting_mfas: []
         })
 
@@ -13872,16 +14175,15 @@ defmodule Hologram.CompilerTest do
       pages_plt: pages_plt,
       static_dir: static_dir
     } do
-      gate = %{
-        beam_elixir_modules: MapSet.new(),
-        ir_plt: PLT.start(),
-        runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
-      }
+      gate = closed_gate()
 
-      # The kept lists are the ones the pages are built from with this gate.
-      page_modules
-      |> list_mfas_by_page(call_graph_without_runtime_mfas, gate: gate)
-      |> Enum.each(fn {page_module, mfas} -> PLT.put(page_mfas_plt, page_module, mfas) end)
+      put_gated_pages(
+        page_modules,
+        call_graph_without_runtime_mfas,
+        gate,
+        pages_plt,
+        page_mfas_plt
+      )
 
       opts = [
         page_mfas_plt: page_mfas_plt,
@@ -13901,6 +14203,205 @@ defmodule Hologram.CompilerTest do
       # Listed without it, the pages whose reflection functions the gate leaves out look moved.
       assert {[_moved_page | _more], _kept} =
                partition_pages_to_rebuild(page_modules, call_graph_without_runtime_mfas, opts)
+    end
+
+    # Two pages have recorded reflection functions that differ from the ones listed now, and the edit
+    # reaches what the gate read for one of them.
+    test "rebuilds a page whose impl modules the edit reaches and whose reflection functions moved",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [reached_page, unreached_page | _rest] = context.page_modules
+      stale = %{reflection_mfas: [{MyImplHelper, :__changeset__, 0}]}
+      reached = Map.put(stale, :impl_modules, MapSet.new([MyImplHelper]))
+      update_page_state(context.pages_plt, reached_page, reached)
+      update_page_state(context.pages_plt, unreached_page, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [reached_page]
+      assert length(kept) == length(context.page_modules) - 1
+    end
+
+    # The page's own modules hold the protocols it dispatches, which a new implementation reaches.
+    test "rebuilds a page whose modules meet the impl reaching modules and whose reflection functions moved",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      stale = %{reflection_mfas: [{MyImplHelper, :__changeset__, 0}]}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, _kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([page_module]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+    end
+
+    test "keeps a page whose impl modules the edit reaches, with the ones of now, when its reflection functions didn't move",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      page_state = PLT.get!(context.pages_plt, page_module)
+      stale = %{impl_modules: MapSet.new([MyImplHelper])}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      impl_modules =
+        graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_impl_modules(
+          page_module,
+          PLT.start(),
+          CallGraph.module_info_plt(graph),
+          gate
+        )
+
+      assert rebuilt == []
+      assert {page_module, %{page_state | impl_modules: impl_modules}} in kept
+    end
+
+    test "checks the pages whose impl inputs digest differs", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [moved_page, unmoved_page | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, moved_page, %{
+        impl_inputs_digest: "old",
+        reflection_mfas: [{MyImplHelper, :__changeset__, 0}]
+      })
+
+      update_page_state(context.pages_plt, unmoved_page, %{impl_inputs_digest: "old"})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [moved_page]
+      assert Map.new(kept)[unmoved_page].impl_inputs_digest == impl_inputs_digest(gate)
+    end
+
+    # The graph given can't be read: it has no process.
+    test "reads no graph when the edit reaches no page's implementations", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, %{graph | pid: nil},
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      assert length(kept) == length(context.page_modules)
+    end
+
+    test "keeps a page whose impl inputs digest differs as it is with no graph", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      update_page_state(context.pages_plt, page_module, %{impl_inputs_digest: "old"})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, nil,
+          gate: gate,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      assert Map.new(kept)[page_module].impl_inputs_digest == "old"
+    end
+
+    # The page's kept MFA list is the one listed now, so only what its state recorded gives it away.
+    test "relisting checks the reflection functions of the pages it keeps", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, page_module, %{
+        impl_inputs_digest: "old",
+        reflection_mfas: [{MyImplHelper, :__changeset__, 0}]
+      })
+
+      {rebuilt, _kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          page_mfas_plt: context.page_mfas_plt,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          relist_all?: true,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+    end
+
+    # As when a protocol leaves the runtime: the digest and the edit tell nothing of it.
+    test "relisting refreshes the impl modules of the pages it keeps", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      stale = %{impl_modules: MapSet.new([MyImplHelper])}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          page_mfas_plt: context.page_mfas_plt,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          relist_all?: true,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      refute MyImplHelper in Map.new(kept)[page_module].impl_modules
     end
 
     test "relisting rebuilds a page with no MFA list", %{

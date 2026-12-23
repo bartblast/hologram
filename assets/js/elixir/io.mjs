@@ -5,6 +5,7 @@ import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
+// Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page.
 const Elixir_IO = {
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
   "inspect/1": (term) => {
@@ -16,9 +17,10 @@ const Elixir_IO = {
     return inspect(Type.atom("stdio"), term, opts);
   },
 
-  // The only one of the three that can be given a device of the app's own, so only the callers of
-  // this one ship :io.put_chars/2 (see @manually_ported_elixir_mfa_edges in
-  // Hologram.Compiler.CallGraph).
+  // The only one of the three that can be given a device of the app's own, so the callers of this one
+  // ship :io.put_chars/2 (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph). The
+  // other two need it only once the group leader isn't one of the browser's own devices, so
+  // :erts_internal.group_leader/2 ships it for them.
   // Deps: [String.Chars.to_string/1, :io.put_chars/2, :unicode.characters_to_binary/2]
   "inspect/3": (device, term, opts) => {
     return inspect(device, term, opts);
@@ -30,8 +32,12 @@ const Elixir_IO = {
   },
 
   // TODO: provide a more complete implementation.
-  // Simplified temporary implementation - just prints the message to the console.
-  // The second argument (stacktrace options) is ignored on the client side.
+  // Simplified temporary implementation - prints the message as a warning of the console. Once the name
+  // standard_error isn't the browser's own device's, the text goes to that name instead, as on the BEAM.
+  // The second argument (stacktrace options) is ignored on the client side, so that text is always the
+  // one the BEAM sends for an empty stacktrace.
+  // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
+  // that function.
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
   "warn/2": (message, _stacktraceOrOpts) => {
     const chardata = toChardata(message);
@@ -48,7 +54,27 @@ const Elixir_IO = {
       ]);
     }
 
-    ERTS.standardDevices.warn(Bitstring.toText(binary));
+    const text = Bitstring.toText(binary);
+    const device = Type.atom("standard_error");
+    const pid = ERTS.lookupName(device);
+
+    if (
+      pid !== null &&
+      Interpreter.isStrictlyEqual(pid, ERTS.standardDevices.standardErrorPid)
+    ) {
+      ERTS.standardDevices.warn(text);
+    } else {
+      // The same nesting as on the BEAM, since an error carries it. The empty list is the stacktrace.
+      putChars(
+        device,
+        Type.list([
+          Type.bitstring(`warning: ${text}`),
+          Type.list(),
+          Type.integer(10),
+          Type.integer(10),
+        ]),
+      );
+    }
 
     return Type.atom("ok");
   },
@@ -66,15 +92,18 @@ const Elixir_IO = {
 
 // The PID of the browser's own device that the device stands for, or null when it's another one.
 function browserDevicePid(device) {
-  const devices = ERTS.standardDevices;
+  let pid;
 
   if (Type.isPid(device)) {
-    return devices.isDevice(device) ? device : null;
+    pid = device;
+  } else if (Type.atomToString(device) === "standard_io") {
+    pid = ERTS.groupLeader;
+  } else {
+    // Another process can have a device's name, once the device lost it.
+    pid = ERTS.lookupName(device);
   }
 
-  return Type.atomToString(device) === "standard_io"
-    ? devices.groupLeader
-    : devices.lookup(device);
+  return pid !== null && ERTS.standardDevices.isDevice(pid) ? pid : null;
 }
 
 function inspect(device, term, opts) {
@@ -121,8 +150,8 @@ function putChars(device, chardata) {
   const pid = browserDevicePid(device);
 
   if (pid === null) {
-    // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3 that
-    // the compiler can't see.
+    // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3,
+    // :erlang.unregister/1 or :erts_internal.group_leader/2 that the compiler can't see.
     const ioModule =
       Interpreter.moduleProxy("io") ?? Interpreter.missingModule("io");
 

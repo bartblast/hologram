@@ -144,12 +144,12 @@ export default class CallStack {
     return previous;
   }
 
-  // Returns the current frames that aren't hidden, innermost first, matching Erlang stacktrace
-  // order. The array is a copy, so later pushes and pops leave it untouched. Frames are shared by
-  // reference rather than cloned, so a later change to a live frame's file or line shows in the
-  // copy, while a later change to whether it is hidden doesn't.
-  static snapshot() {
-    return $.#frames.filter((frame) => !frame.hidden).reverse();
+  // Returns the frames that aren't hidden, of the current stack or the given one, innermost first,
+  // matching Erlang stacktrace order. The array is a copy, so later pushes and pops leave it
+  // untouched. Frames are shared by reference rather than cloned, so a later change to a live
+  // frame's file or line shows in the copy, while a later change to whether it is hidden doesn't.
+  static snapshot(frames = $.#frames) {
+    return frames.filter((frame) => !frame.hidden).reverse();
   }
 
   // Reads the innermost entry of a boxed Erlang stacktrace, returning the identity that raised,

@@ -3,13 +3,18 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedTrue,
   defineRuntimeGlobals,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -355,11 +360,542 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("crasher/6", () => {
+    const crasher = Erlang_Erts_Internal["crasher/6"];
+
+    let consoleWarnStub;
+
+    beforeEach(() => {
+      consoleWarnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    const assertCrash = (args, options, expectedText) => {
+      const reason = Type.tuple([Type.atom("my_reason"), Type.integer(1)]);
+
+      let error;
+
+      try {
+        crasher(
+          Type.atom("my_node"),
+          Type.alias("Aaa.Bbb"),
+          Type.atom("my_fun"),
+          args,
+          options,
+          reason,
+        );
+      } catch (e) {
+        error = e;
+      }
+
+      assert.instanceOf(error, HologramBoxedError);
+      assert.deepStrictEqual(error.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, reason);
+
+      sinon.assert.calledOnceWithExactly(consoleWarnStub, expectedText);
+    };
+
+    it("without options", () => {
+      assertCrash(
+        Type.list([Type.integer(1), Type.bitstring("abc")]),
+        Type.list(),
+        '** Can not start Aaa.Bbb::my_fun,[1, "abc"] on :my_node **',
+      );
+    });
+
+    it("with options", () => {
+      assertCrash(
+        Type.list([Type.integer(1)]),
+        Type.list([
+          Type.atom("link"),
+          Type.tuple([Type.atom("priority"), Type.atom("low")]),
+        ]),
+        "** Can not start Aaa.Bbb::my_fun,[1] ([:link, {:priority, :low}]) on :my_node **",
+      );
+    });
+  });
+
+  describe("dist_spawn_request/4", () => {
+    const distSpawnRequest = Erlang_Erts_Internal["dist_spawn_request/4"];
+    const badarg = Type.atom("badarg");
+    const badopt = Type.atom("badopt");
+    const erlang = Type.atom("erlang");
+    const isAtom = Type.atom("is_atom");
+    const link = Type.atom("link");
+    const monitor = Type.atom("monitor");
+    const myTag = Type.atom("my_tag");
+    const noconnection = Type.atom("noconnection");
+    const node = Type.atom("a@b");
+    const spawnOpt = Type.atom("spawn_opt");
+    const spawnReply = Type.atom("spawn_reply");
+    const spawnRequest = Type.atom("spawn_request");
+    const unknown = Type.atom("unknown");
+
+    const args = Type.list([Type.atom("a")]);
+    const improperList = Type.improperList([Type.integer(1), Type.integer(2)]);
+    const mfa = Type.tuple([erlang, isAtom, args]);
+
+    const option = (key, value) => Type.tuple([Type.atom(key), value]);
+    const reply = (value) => option("reply", Type.atom(value));
+
+    const badLink = option("link", Type.list([unknown]));
+
+    const request = (type, ...options) =>
+      distSpawnRequest(node, mfa, Type.list(options), type);
+
+    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+
+    const errorReply = (tag, ref, reason) =>
+      Type.tuple([tag, ref, Type.atom("error"), reason]);
+
+    const assertRequestAnswer = (options, tag, reason) => {
+      const ref = distSpawnRequest(node, mfa, options, spawnRequest);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(takeMessages(), [errorReply(tag, ref, reason)]);
+    };
+
+    const assertSpawnOptAnswer = (type, options, hasMonitor) => {
+      const result = request(type, ...options);
+      const ref = Type.tupleGet(result, 0);
+
+      assert.isTrue(Type.isReference(ref));
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([ref, Type.boolean(hasMonitor)]),
+      );
+
+      assert.deepStrictEqual(takeMessages(), [
+        errorReply(spawnReply, ref, noconnection),
+      ]);
+    };
+
+    const assertBadarg = (...callArgs) => {
+      assert.deepStrictEqual(distSpawnRequest(...callArgs), badarg);
+      assert.deepStrictEqual(takeMessages(), []);
+    };
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends noconnection, and says whether there's a monitor option for spawn_opt", () => {
+      for (const [options, hasMonitor] of [
+        [[], false],
+        [[link], false],
+        [[option("link", Type.list())], false],
+        [[option("link", Type.list([Type.atom("priority")]))], false],
+        [[monitor], true],
+        [[monitor, link], true],
+        [[option("monitor", Type.list())], true],
+        [[option("monitor", Type.list([option("tag", myTag)]))], true],
+      ]) {
+        assertSpawnOptAnswer(spawnOpt, options, hasMonitor);
+        assertRequestAnswer(Type.list(options), spawnReply, noconnection);
+      }
+    });
+
+    it("makes no link, monitor or alias", () => {
+      const alias = option("alias", Type.atom("explicit_unalias"));
+      const options = [link, option("monitor", Type.list([alias]))];
+
+      for (const ref of [
+        Type.tupleGet(request(spawnOpt, ...options), 0),
+        request(spawnRequest, ...options),
+      ]) {
+        assert.isTrue(Type.isReference(ref));
+        assert.isNull(Scheduler.lookupAlias(ref));
+        assert.isNull(Scheduler.current().links);
+        assert.isNull(Scheduler.current().monitors);
+      }
+    });
+
+    it("doesn't notice unknown options and bad flag values", () => {
+      for (const badOption of [
+        unknown,
+        Type.integer(1),
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+        option("unknown", Type.integer(1)),
+        option("priority", unknown),
+        option("max_heap_size", Type.integer(1)),
+        Type.atom("reply"),
+        Type.tuple([Type.atom("reply"), Type.atom("no"), Type.integer(1)]),
+        Type.tuple([Type.atom("link"), unknown, Type.integer(1)]),
+        Type.tuple([Type.atom("monitor"), unknown, Type.integer(1)]),
+      ]) {
+        assertSpawnOptAnswer(spawnOpt, [badOption], false);
+        assertSpawnOptAnswer(spawnOpt, [badOption, monitor], true);
+
+        assertRequestAnswer(Type.list([badOption]), spawnReply, noconnection);
+      }
+    });
+
+    it("gives badarg for spawn_opt and sends badopt for spawn_request for a bad list inside link or monitor", () => {
+      const improperPriority = Type.improperList([
+        Type.atom("priority"),
+        unknown,
+      ]);
+
+      for (const badOption of [
+        badLink,
+        option("link", unknown),
+        option("link", improperPriority),
+        option("monitor", Type.list([unknown])),
+        option("monitor", unknown),
+        option("monitor", improperPriority),
+        option("monitor", Type.list([option("alias", unknown)])),
+      ]) {
+        for (const options of [
+          Type.list([badOption]),
+          Type.list([monitor, badOption]),
+          Type.list([badOption, monitor]),
+        ]) {
+          assertBadarg(node, mfa, options, spawnOpt);
+          assertRequestAnswer(options, spawnReply, badopt);
+        }
+      }
+    });
+
+    it("the reply option says whether spawn_request sends the error", () => {
+      for (const [value, isSent] of [
+        ["yes", true],
+        ["no", false],
+        ["error_only", true],
+        ["success_only", false],
+      ]) {
+        for (const [options, reason] of [
+          [[reply(value)], noconnection],
+          [[reply(value), badLink], badopt],
+        ]) {
+          const ref = request(spawnRequest, ...options);
+
+          assert.isTrue(Type.isReference(ref), value);
+
+          assert.deepStrictEqual(
+            takeMessages(),
+            isSent ? [errorReply(spawnReply, ref, reason)] : [],
+            value,
+          );
+        }
+      }
+    });
+
+    it("the reply_tag option replaces the first element of the spawn_request reply", () => {
+      for (const tag of [myTag, Type.tuple([Type.integer(1), args])]) {
+        const tagOption = option("reply_tag", tag);
+
+        assertRequestAnswer(Type.list([tagOption]), tag, noconnection);
+        assertRequestAnswer(Type.list([tagOption, badLink]), tag, badopt);
+      }
+    });
+
+    it("the last reply and reply_tag options win for spawn_request", () => {
+      assert.isTrue(
+        Type.isReference(request(spawnRequest, reply("yes"), reply("no"))),
+      );
+
+      assert.deepStrictEqual(takeMessages(), []);
+
+      assertRequestAnswer(
+        Type.list([reply("no"), reply("yes")]),
+        spawnReply,
+        noconnection,
+      );
+
+      assertRequestAnswer(
+        Type.list([
+          option("reply_tag", Type.atom("a")),
+          option("reply_tag", myTag),
+        ]),
+        myTag,
+        noconnection,
+      );
+    });
+
+    it("a bad reply value is a bad option for spawn_request", () => {
+      for (const badReply of [reply("a"), option("reply", Type.integer(1))]) {
+        assertRequestAnswer(Type.list([badReply]), spawnReply, badopt);
+
+        const ref = request(spawnRequest, reply("no"), badReply);
+
+        assert.isTrue(Type.isReference(ref));
+        assert.deepStrictEqual(takeMessages(), []);
+      }
+    });
+
+    it("spawn_request doesn't read the options behind a bad one", () => {
+      for (const badOption of [badLink, reply("a")]) {
+        assertRequestAnswer(
+          Type.list([badOption, reply("no"), option("reply_tag", myTag)]),
+          spawnReply,
+          badopt,
+        );
+
+        assertRequestAnswer(
+          Type.improperList([badOption, monitor]),
+          spawnReply,
+          badopt,
+        );
+      }
+    });
+
+    it("gives badarg for any reply and reply_tag option of spawn_opt", () => {
+      for (const badOption of [
+        reply("yes"),
+        reply("no"),
+        reply("a"),
+        option("reply_tag", myTag),
+      ]) {
+        assertBadarg(node, mfa, Type.list([badOption]), spawnOpt);
+      }
+    });
+
+    it("returns badarg for options that are not a proper list", () => {
+      for (const type of [spawnOpt, spawnRequest]) {
+        for (const options of [
+          link,
+          Type.improperList([link, monitor]),
+          Type.improperList([link, badLink]),
+          Type.improperList([unknown, monitor]),
+        ]) {
+          assertBadarg(node, mfa, options, type);
+        }
+      }
+
+      assertBadarg(
+        node,
+        mfa,
+        Type.improperList([reply("no"), monitor]),
+        spawnRequest,
+      );
+
+      assertBadarg(node, mfa, Type.improperList([badLink, monitor]), spawnOpt);
+    });
+
+    it("returns badarg for a bad node, module, function or args, also with a bad option", () => {
+      for (const [badNode, badMfa] of [
+        [Type.integer(1), mfa],
+        [Type.atom(ERTS.nodeTable.CLIENT_NODE), mfa],
+        [node, erlang],
+        [node, Type.tuple([erlang, isAtom])],
+        [node, Type.tuple([erlang, isAtom, args, args])],
+        [node, Type.tuple([Type.integer(1), isAtom, args])],
+        [node, Type.tuple([erlang, Type.integer(1), args])],
+        [node, Type.tuple([erlang, isAtom, Type.integer(1)])],
+        [node, Type.tuple([erlang, isAtom, improperList])],
+      ]) {
+        for (const type of [spawnOpt, spawnRequest]) {
+          for (const options of [Type.list(), Type.list([badLink])]) {
+            assertBadarg(badNode, badMfa, options, type);
+          }
+        }
+      }
+    });
+
+    it("any other type counts as spawn_opt", () => {
+      for (const type of [unknown, Type.integer(1)]) {
+        assertSpawnOptAnswer(type, [], false);
+        assertSpawnOptAnswer(type, [monitor], true);
+        assertBadarg(node, mfa, Type.list([badLink]), type);
+        assertBadarg(node, mfa, Type.list([reply("yes")]), type);
+      }
+    });
+
+    // Client-only
+    it("nonode@nohost is another node", () => {
+      const ref = distSpawnRequest(
+        Type.atom("nonode@nohost"),
+        mfa,
+        Type.list(),
+        spawnRequest,
+      );
+
+      assert.deepStrictEqual(takeMessages(), [
+        errorReply(spawnReply, ref, noconnection),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const callArgs of [
+        [node, mfa, Type.list(), spawnOpt],
+        [node, mfa, Type.list(), spawnRequest],
+        [Type.integer(1), mfa, Type.list(), spawnOpt],
+        [node, mfa, link, spawnRequest],
+      ]) {
+        assert.throw(
+          () => distSpawnRequest(...callArgs),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("garbage_collect/1", () => {
+    const garbageCollect = Erlang_Erts_Internal["garbage_collect/1"];
+
+    it("major", () => {
+      assertBoxedTrue(garbageCollect(Type.atom("major")));
+    });
+
+    it("minor", () => {
+      assertBoxedTrue(garbageCollect(Type.atom("minor")));
+    });
+
+    it("raises ArgumentError if the mode is not valid", () => {
+      for (const mode of [Type.atom("abc"), Type.integer(1)]) {
+        assertBoxedError(
+          () => garbageCollect(mode),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+  });
+
   describe("get_creation/0", () => {
     it("returns undefined", () => {
       const result = Erlang_Erts_Internal["get_creation/0"]();
 
       assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+  });
+
+  describe("group_leader/2", () => {
+    const groupLeader = Erlang_Erts_Internal["group_leader/2"];
+
+    const badarg = Type.atom("badarg");
+    const leader = Type.pid("a@host", [6, 0, 7]);
+    const otherCreationPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    // The number is higher than any the tests spawn.
+    const neverSpawnedPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      99999,
+      0,
+      ERTS.nodeTable.clientCreation,
+    ]);
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    for (const [name, scheduler] of [
+      ["with the scheduler", Scheduler],
+      ["without the scheduler", null],
+    ]) {
+      describe(name, () => {
+        beforeEach(() => {
+          StandardDevices.reset();
+          Scheduler.reset();
+          ERTS.scheduler = scheduler;
+        });
+
+        it("sets the group leader of the caller", () => {
+          assert.deepStrictEqual(
+            groupLeader(leader, ERTS.INIT_PID),
+            Type.boolean(true),
+          );
+
+          assert.strictEqual(ERTS.groupLeader, leader);
+        });
+
+        it("sets a group leader that has ended or is of another creation of the local node", () => {
+          for (const pid of [neverSpawnedPid, otherCreationPid]) {
+            assert.deepStrictEqual(
+              groupLeader(pid, ERTS.INIT_PID),
+              Type.boolean(true),
+            );
+
+            assert.strictEqual(ERTS.groupLeader, pid);
+          }
+        });
+
+        it("does nothing for a process of another node", () => {
+          assert.deepStrictEqual(
+            groupLeader(leader, remotePid),
+            Type.boolean(true),
+          );
+
+          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+        });
+
+        // Client-only
+        it("returns true for a standard output device", () => {
+          for (const pid of [
+            StandardDevices.userPid,
+            StandardDevices.standardErrorPid,
+          ]) {
+            assert.deepStrictEqual(
+              groupLeader(leader, pid),
+              Type.boolean(true),
+            );
+          }
+
+          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+        });
+
+        it("returns badarg for a process that has ended", () => {
+          assert.deepStrictEqual(groupLeader(leader, neverSpawnedPid), badarg);
+        });
+
+        it("returns badarg if the group leader is not a PID", () => {
+          for (const pid of [
+            ERTS.INIT_PID,
+            neverSpawnedPid,
+            otherCreationPid,
+            remotePid,
+          ]) {
+            assert.deepStrictEqual(groupLeader(nonPort, pid), badarg);
+          }
+
+          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+        });
+
+        it("returns badarg if the second argument is not a PID", () => {
+          for (const term of [nonPort, closedPort, unknownName]) {
+            assert.deepStrictEqual(groupLeader(leader, term), badarg);
+          }
+        });
+
+        it("raises ArgumentError for a PID of the local node from another creation", () => {
+          assertBoxedError(
+            () => groupLeader(leader, otherCreationPid),
+            "ArgumentError",
+            "argument error",
+          );
+        });
+      });
+    }
+
+    it("sets the group leader of another process", () => {
+      ERTS.scheduler = Scheduler;
+
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assert.deepStrictEqual(
+        groupLeader(leader, process.pid),
+        Type.boolean(true),
+      );
+
+      assert.strictEqual(process.groupLeader, leader);
+      assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
     });
   });
 
@@ -2516,6 +3052,404 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.deepStrictEqual(result, badtype);
+    });
+  });
+
+  describe("spawn_request/4", () => {
+    const spawnRequest = Erlang_Erts_Internal["spawn_request/4"];
+    const args = Type.list([Type.atom("a")]);
+    const badarg = Type.atom("badarg");
+    const badopt = Type.atom("badopt");
+    const boom = Type.atom("boom");
+    const erlang = Type.atom("erlang");
+    const isAtom = Type.atom("is_atom");
+    const link = Type.atom("link");
+    const monitor = Type.atom("monitor");
+    const myTag = Type.atom("my_tag");
+    const normal = Type.atom("normal");
+    const spawnReply = Type.atom("spawn_reply");
+    const unknown = Type.atom("unknown");
+
+    const option = (key, value) => Type.tuple([Type.atom(key), value]);
+    const reply = (value) => option("reply", Type.atom(value));
+
+    const request = (...options) =>
+      spawnRequest(erlang, isAtom, args, Type.list(options));
+
+    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+
+    const okReply = (tag, ref, pid) =>
+      Type.tuple([tag, ref, Type.atom("ok"), pid]);
+
+    const errorReply = (tag, ref) =>
+      Type.tuple([tag, ref, Type.atom("error"), badopt]);
+
+    const exit = (pid, reason) => Type.tuple([Type.atom("EXIT"), pid, reason]);
+
+    const down = (tag, ref, pid, reason) =>
+      Type.tuple([tag, ref, Type.atom("process"), pid, reason]);
+
+    // The PID in the only message, which has to be an ok reply to the request.
+    const takeRepliedPid = (ref) => {
+      const messages = takeMessages();
+      const pid = Type.tupleGet(messages[0], 3);
+
+      assert.deepStrictEqual(messages, [okReply(spawnReply, ref, pid)]);
+
+      return pid;
+    };
+
+    const assertNothingStarted = (startProcess) => {
+      const spawnIdle = () =>
+        Scheduler.spawn(() => Scheduler.pause(() => null), []);
+
+      const lastProcess = spawnIdle();
+      startProcess();
+      const nextProcess = spawnIdle();
+
+      assert.strictEqual(
+        nextProcess.pid.segments[0],
+        lastProcess.pid.segments[0] + 1,
+      );
+    };
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns a reference, and sends the caller the PID of the new process", () => {
+      const ref = request();
+
+      assert.isTrue(Type.isReference(ref));
+
+      const process = Scheduler.lookup(takeRepliedPid(ref));
+
+      assert.strictEqual(process.status, "runnable");
+      assert.isNull(process.links);
+      assert.isNull(process.monitoredBy);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, Type.boolean(true));
+      assert.deepStrictEqual(takeMessages(), []);
+    });
+
+    it("the reply option says which replies are sent", () => {
+      for (const [value, isSentOnSuccess, isSentOnError] of [
+        ["yes", true, true],
+        ["no", false, false],
+        ["error_only", false, true],
+        ["success_only", true, false],
+      ]) {
+        const ref = request(reply(value), monitor);
+        const messages = takeMessages();
+        Scheduler.run();
+
+        // The DOWN shows that the process was started also without a reply.
+        const [downMessage] = takeMessages();
+        const pid = Type.tupleGet(downMessage, 3);
+
+        assert.deepStrictEqual(
+          downMessage,
+          down(Type.atom("DOWN"), ref, pid, normal),
+          value,
+        );
+
+        assert.deepStrictEqual(
+          messages,
+          isSentOnSuccess ? [okReply(spawnReply, ref, pid)] : [],
+          value,
+        );
+
+        // It counts on either side of the bad option.
+        for (const options of [
+          [reply(value), unknown],
+          [unknown, reply(value)],
+        ]) {
+          const errorRef = request(...options);
+
+          assert.isTrue(Type.isReference(errorRef), value);
+
+          assert.deepStrictEqual(
+            takeMessages(),
+            isSentOnError ? [errorReply(spawnReply, errorRef)] : [],
+            value,
+          );
+        }
+      }
+    });
+
+    it("the reply_tag option replaces the first element of the reply", () => {
+      for (const tag of [myTag, Type.tuple([Type.integer(1), args])]) {
+        const ref = request(option("reply_tag", tag));
+        const messages = takeMessages();
+        const pid = Type.tupleGet(messages[0], 3);
+
+        assert.isTrue(Type.isPid(pid));
+        assert.deepStrictEqual(messages, [okReply(tag, ref, pid)]);
+
+        for (const options of [
+          [option("reply_tag", tag), unknown],
+          [unknown, option("reply_tag", tag)],
+        ]) {
+          const errorRef = request(...options);
+
+          assert.deepStrictEqual(takeMessages(), [errorReply(tag, errorRef)]);
+        }
+      }
+    });
+
+    it("the last reply and reply_tag options win", () => {
+      assert.isTrue(Type.isReference(request(reply("yes"), reply("no"))));
+      assert.deepStrictEqual(takeMessages(), []);
+
+      takeRepliedPid(request(reply("no"), reply("yes")));
+
+      const ref = request(
+        option("reply_tag", Type.atom("a")),
+        option("reply_tag", myTag),
+      );
+
+      const [message] = takeMessages();
+
+      assert.deepStrictEqual(
+        message,
+        okReply(myTag, ref, Type.tupleGet(message, 3)),
+      );
+    });
+
+    it("a bad reply value is a bad option, and leaves the reply setting as it was", () => {
+      for (const badReply of [reply("a"), option("reply", Type.integer(1))]) {
+        for (const [options, isSent] of [
+          [[badReply], true],
+          [[badReply, reply("no")], false],
+          [[reply("no"), badReply], false],
+          [[badReply, reply("error_only")], true],
+          [[reply("error_only"), badReply], true],
+          [[badReply, reply("success_only")], false],
+          [[reply("success_only"), badReply], false],
+        ]) {
+          const ref = request(...options);
+
+          assert.isTrue(Type.isReference(ref));
+
+          assert.deepStrictEqual(
+            takeMessages(),
+            isSent ? [errorReply(spawnReply, ref)] : [],
+          );
+        }
+      }
+    });
+
+    it("sends badopt for a bad option, and starts nothing", () => {
+      for (const options of [
+        [unknown],
+        [unknown, link, monitor],
+        [link, monitor, unknown],
+        [option("link", Type.list([unknown]))],
+        [option("monitor", Type.list([unknown]))],
+        [option("priority", unknown)],
+        [
+          option("min_heap_size", Type.integer(1000)),
+          option("max_heap_size", Type.integer(500)),
+        ],
+      ]) {
+        assertNothingStarted(() => {
+          const ref = request(...options);
+
+          assert.deepStrictEqual(takeMessages(), [errorReply(spawnReply, ref)]);
+        });
+
+        assert.isNull(Scheduler.current().links);
+        assert.isNull(Scheduler.current().monitors);
+      }
+    });
+
+    it("links the new process before it runs, and its EXIT comes after the reply", () => {
+      Scheduler.current().trapExit = true;
+
+      const ref = spawnRequest(
+        erlang,
+        Type.atom("exit"),
+        Type.list([boom]),
+        Type.list([link]),
+      );
+
+      const pid = Type.tupleGet(Scheduler.current().mailbox[0], 3);
+      Scheduler.run();
+
+      assert.deepStrictEqual(takeMessages(), [
+        okReply(spawnReply, ref, pid),
+        exit(pid, boom),
+      ]);
+    });
+
+    it("monitors the new process with the request's reference, and its DOWN comes after the reply", () => {
+      for (const [monitorOption, tag] of [
+        [monitor, Type.atom("DOWN")],
+        [option("monitor", Type.list([option("tag", myTag)])), myTag],
+      ]) {
+        const ref = request(monitorOption);
+        const pid = Type.tupleGet(Scheduler.current().mailbox[0], 3);
+
+        assert.isNull(Scheduler.lookupAlias(ref));
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(takeMessages(), [
+          okReply(spawnReply, ref, pid),
+          down(tag, ref, pid, normal),
+        ]);
+      }
+    });
+
+    it("with link and monitor gives the reply, the EXIT and the DOWN in this order", () => {
+      Scheduler.current().trapExit = true;
+
+      for (const options of [
+        [link, monitor],
+        [monitor, link],
+      ]) {
+        const ref = request(...options);
+        const pid = Type.tupleGet(Scheduler.current().mailbox[0], 3);
+        Scheduler.run();
+
+        assert.deepStrictEqual(takeMessages(), [
+          okReply(spawnReply, ref, pid),
+          exit(pid, normal),
+          down(Type.atom("DOWN"), ref, pid, normal),
+        ]);
+      }
+    });
+
+    it("makes an alias of the caller with the request's reference, which the reply doesn't take away", () => {
+      for (const [mode, isKept] of [
+        ["explicit_unalias", true],
+        ["demonitor", false],
+        ["reply_demonitor", false],
+      ]) {
+        const alias = option("alias", Type.atom(mode));
+        const ref = request(option("monitor", Type.list([alias])));
+
+        takeRepliedPid(ref);
+
+        assert.deepStrictEqual(
+          Scheduler.lookupAlias(ref),
+          {process: Scheduler.current(), mode, priority: false},
+          mode,
+        );
+
+        Scheduler.run();
+        takeMessages();
+
+        assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept, mode);
+      }
+    });
+
+    it("priority puts the EXIT and the DOWN ahead of the messages, and not the reply", () => {
+      const ordinary = Type.atom("ordinary");
+      const priority = Type.list([Type.atom("priority")]);
+
+      for (const [name, buildSignal] of [
+        ["link", (_ref, pid) => exit(pid, normal)],
+        ["monitor", (ref, pid) => down(Type.atom("DOWN"), ref, pid, normal)],
+      ]) {
+        Scheduler.reset();
+        const parent = Scheduler.current();
+        parent.trapExit = true;
+        Scheduler.send(parent.pid, ordinary);
+
+        const ref = request(option(name, priority));
+        const pid = Type.tupleGet(parent.mailbox[1], 3);
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          takeMessages(),
+          [buildSignal(ref, pid), ordinary, okReply(spawnReply, ref, pid)],
+          name,
+        );
+      }
+    });
+
+    it("the other options become flags of the new process", () => {
+      const ref = request(option("priority", Type.atom("high")));
+
+      assert.deepStrictEqual(
+        Scheduler.lookup(takeRepliedPid(ref)).flags,
+        new Map([["priority", Type.atom("high")]]),
+      );
+    });
+
+    it("returns badarg for a bad module, function or args, whatever the options are", () => {
+      const improperList = Type.improperList([
+        Type.integer(1),
+        Type.integer(2),
+      ]);
+
+      for (const [module, fun, funArgs] of [
+        [Type.integer(1), isAtom, args],
+        [erlang, Type.integer(1), args],
+        [erlang, isAtom, Type.integer(1)],
+        [erlang, isAtom, improperList],
+      ]) {
+        for (const options of [
+          Type.list(),
+          Type.list([link, monitor]),
+          Type.list([unknown]),
+          Type.integer(1),
+          improperList,
+        ]) {
+          assertNothingStarted(() => {
+            assert.deepStrictEqual(
+              spawnRequest(module, fun, funArgs, options),
+              badarg,
+            );
+          });
+
+          assert.deepStrictEqual(takeMessages(), []);
+        }
+      }
+    });
+
+    it("returns badopt for options that are not a proper list, also behind a bad option", () => {
+      for (const options of [
+        link,
+        Type.improperList([link, monitor]),
+        Type.improperList([unknown, monitor]),
+        Type.improperList([option("link", unknown), monitor]),
+      ]) {
+        assertNothingStarted(() => {
+          assert.deepStrictEqual(
+            spawnRequest(erlang, isAtom, args, options),
+            badopt,
+          );
+        });
+
+        assert.deepStrictEqual(takeMessages(), []);
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const callArgs of [
+        [erlang, isAtom, args, Type.list()],
+        [Type.integer(1), isAtom, args, Type.list()],
+        [erlang, isAtom, args, link],
+      ]) {
+        assert.throw(
+          () => spawnRequest(...callArgs),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 

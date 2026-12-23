@@ -13,6 +13,7 @@ import Batches from "../../assets/js/batches.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import Erlang_Binary from "../../assets/js/erlang/binary.mjs";
+import Erlang_Elixir_Erl_Pass from "../../assets/js/erlang/elixir_erl_pass.mjs";
 import Erlang_Lists from "../../assets/js/erlang/lists.mjs";
 import Erlang_Maps from "../../assets/js/erlang/maps.mjs";
 import Erlang_Sets from "../../assets/js/erlang/sets.mjs";
@@ -441,6 +442,12 @@ describe("ActionLock", () => {
           Type.list([Type.atom("global")]),
         ],
       },
+      Erlang_Elixir_Erl_Pass: {
+        "no_parens_remote@async/2": () => [
+          Type.alias("Aaa.Bbb"),
+          Type.atom("my_fun"),
+        ],
+      },
       Erlang_Lists: {
         "filter@async/2": () => [truthy(["x"]), list],
         "flatmap@async/2": () => [
@@ -469,6 +476,7 @@ describe("ActionLock", () => {
     const portModules = {
       Erlang,
       Erlang_Binary,
+      Erlang_Elixir_Erl_Pass,
       Erlang_Lists,
       Erlang_Maps,
       Erlang_Sets,

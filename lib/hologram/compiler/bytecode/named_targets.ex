@@ -16,12 +16,15 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   # is missed when that value comes from a list taken apart by a match, a case branch or a call
   # that always returns it.
   #
+  # Local calls aren't scanned. The timer module passes its own apply_after/4 a send/2 that doesn't
+  # exist and that it handles itself, so an edge to it would lead nowhere.
+  #
   # TODO: in #2299, when Elixir app modules compile from bytecode, take the targets a spelled-out
   # spawn or hibernate/3 in Elixir code names from the IR, since this scan can miss them.
   # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1 skips a written-out spawn because of the
   # edge its target gives the call graph, so a target missed here is seen by neither.
 
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.SpawnFunctions
@@ -39,13 +42,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
 
   @other_naming_extfuncs Enum.map(@other_naming_mfas, &Tuple.insert_at(&1, 0, :extfunc))
 
-  @naming_mfas Enum.sort(
-                 @other_naming_mfas ++
-                   for(
-                     {function, arity} <- SpawnFunctions.functions(),
-                     do: {:erlang, function, arity}
-                   )
-               )
+  @naming_mfas Enum.sort(@other_naming_mfas ++ SpawnFunctions.functions())
 
   # The instructions that write no register.
   @no_writes [
@@ -88,18 +85,18 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   @spec no_writes() :: [atom]
   def no_writes, do: @no_writes
 
-  defp scan({opcode, _arity, {:extfunc, :erlang, function, arity}}, known)
-       when opcode in [:call_ext, :call_ext_only] and is_spawn(function, arity),
-       do: {target(function, arity, known), %{}}
+  defp scan({opcode, _arity, {:extfunc, module, function, arity}}, known)
+       when opcode in [:call_ext, :call_ext_only] and is_spawn(module, function, arity),
+       do: {target({module, function, arity}, known), %{}}
 
-  defp scan({:call_ext_last, _arity, {:extfunc, :erlang, function, arity}, _dealloc}, known)
-       when is_spawn(function, arity),
-       do: {target(function, arity, known), %{}}
+  defp scan({:call_ext_last, _arity, {:extfunc, module, function, arity}, _dealloc}, known)
+       when is_spawn(module, function, arity),
+       do: {target({module, function, arity}, known), %{}}
 
   defp scan(instruction, known)
        when elem(instruction, 0) in @call_opcodes and
               elem(instruction, 2) in @other_naming_extfuncs,
-       do: {target(:spawn, 3, known), %{}}
+       do: {target({:erlang, :spawn, 3}, known), %{}}
 
   defp scan({:move, src, dst}, known), do: {[], put(known, dst, value(src, known))}
 
@@ -148,10 +145,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   defp put_matched(known, register, value), do: put(known, register, value)
 
   # The wrappers take the args of erlang:spawn/3, so they split like it.
-  defp target(spawn_function, spawn_arity, known) do
+  defp target({spawn_module, spawn_function, spawn_arity}, known) do
     args = for index <- 0..(spawn_arity - 1), do: known[{:x, index}]
 
-    case SpawnFunctions.split(spawn_function, args, &match?({:atom, _atom}, &1)) do
+    case SpawnFunctions.split(spawn_module, spawn_function, args, &match?({:atom, _atom}, &1)) do
       {{:atom, module}, {:atom, function}, {:list, arity}, _other_args} ->
         [{module, function, arity}]
 

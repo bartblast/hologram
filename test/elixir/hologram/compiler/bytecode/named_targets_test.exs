@@ -2,6 +2,8 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode.NamedTargets
 
+  alias Hologram.Compiler.Bytecode.BeamFile
+
   # The registers of spawn(m, w, [x0]), without the call.
   @setup [
     {:put_list, {:x, 0}, nil, {:x, 2}},
@@ -29,25 +31,28 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
     end
 
     test "each spawn function, with the module at the index it takes it" do
-      for {function, arity, index} <- [
-            {:spawn, 3, 0},
-            {:spawn_link, 3, 0},
-            {:spawn_monitor, 3, 0},
-            {:spawn_opt, 4, 0},
-            {:spawn_request, 3, 0},
-            {:spawn_request, 4, 0},
-            {:spawn, 4, 1},
-            {:spawn_link, 4, 1},
-            {:spawn_monitor, 4, 1},
-            {:spawn_opt, 5, 1},
-            {:spawn_request, 4, 1},
-            {:spawn_request, 5, 1}
+      for {module, function, arity, index} <- [
+            {:erlang, :spawn, 3, 0},
+            {:erlang, :spawn_link, 3, 0},
+            {:erlang, :spawn_monitor, 3, 0},
+            {:erlang, :spawn_opt, 4, 0},
+            {:erlang, :spawn_request, 3, 0},
+            {:erlang, :spawn_request, 4, 0},
+            {:erlang, :spawn, 4, 1},
+            {:erlang, :spawn_link, 4, 1},
+            {:erlang, :spawn_monitor, 4, 1},
+            {:erlang, :spawn_opt, 5, 1},
+            {:erlang, :spawn_request, 4, 1},
+            {:erlang, :spawn_request, 5, 1},
+            {:timer, :apply_after, 4, 1},
+            {:timer, :apply_interval, 4, 1},
+            {:timer, :apply_repeatedly, 4, 1}
           ] do
         instructions = [
           {:put_list, {:integer, 1}, nil, {:x, index + 2}},
           {:move, {:atom, :w}, {:x, index + 1}},
           {:move, {:atom, :m}, {:x, index}},
-          {:call_ext, arity, {:extfunc, :erlang, function, arity}}
+          {:call_ext, arity, {:extfunc, module, function, arity}}
         ]
 
         assert list(instructions) == [{:m, :w, 1}]
@@ -62,6 +67,35 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       ]
 
       assert list(instructions) == []
+    end
+
+    test "spawn_opt/4 of a function that takes the options too" do
+      # spawn_opt(erts_internal, crasher, [N, M, F, A, O, Err], O)
+      instructions = [
+        {:put_list, {:y, 0}, nil, {:x, 2}},
+        {:put_list, {:y, 1}, {:x, 2}, {:x, 2}},
+        {:put_list, {:y, 2}, {:x, 2}, {:x, 2}},
+        {:put_list, {:y, 3}, {:x, 2}, {:x, 2}},
+        {:put_list, {:y, 4}, {:x, 2}, {:x, 2}},
+        {:put_list, {:y, 5}, {:x, 2}, {:x, 2}},
+        {:move, {:y, 1}, {:x, 3}},
+        {:move, {:atom, :crasher}, {:x, 1}},
+        {:move, {:atom, :erts_internal}, {:x, 0}},
+        {:call_ext, 4, {:extfunc, :erlang, :spawn_opt, 4}}
+      ]
+
+      assert list(instructions) == [{:erts_internal, :crasher, 6}]
+    end
+
+    test "OTP's functions that spawn on another node" do
+      {:erlang, binary, _file} = :code.get_object_code(:erlang)
+      %BeamFile{functions: functions} = BeamFile.read(binary)
+
+      for {name, arity} <- [spawn_monitor: 4, spawn_opt: 5] do
+        function = Enum.find(functions, &(&1.name == name and &1.arity == arity))
+
+        assert {:erts_internal, :crasher, 6} in list(function.body)
+      end
     end
 
     test "call of another function" do
@@ -168,7 +202,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
              {:erlang, :spawn_request, 4},
              {:erlang, :spawn_request, 5},
              {:proc_lib, :hibernate, 3},
-             {:proc_lib, :spawn, 3}
+             {:proc_lib, :spawn, 3},
+             {:timer, :apply_after, 4},
+             {:timer, :apply_interval, 4},
+             {:timer, :apply_repeatedly, 4}
            ]
   end
 
