@@ -232,10 +232,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   # The callers of a function whose arguments decide what its parameters hold: the reached ones the
-  # graph has, and in a module built from its BEAM file, those its IR shows whose code runs.
+  # graph has, and in a module built from its BEAM file, those its IR shows whose code runs. The
+  # caller in a gated call (see CallGraph.gated_call_vertex/3) is the function that makes it.
   defp callers({module, _name, _arity} = function, context, state) do
     graph_callers =
-      for {caller, _function} <- Digraph.incoming_edges(context.graph, function),
+      for {vertex, _function} <- Digraph.incoming_edges(context.graph, function),
+          caller = CallGraph.calling_vertex(vertex),
           reached_caller?(caller, context) do
         caller
       end
@@ -402,7 +404,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   defp non_runtime_callers(graph, function, runtime) do
-    for {caller, _function} <- Digraph.incoming_edges(graph, function),
+    for {vertex, _function} <- Digraph.incoming_edges(graph, function),
+        caller = CallGraph.calling_vertex(vertex),
         not MapSet.member?(runtime, caller) do
       caller
     end
