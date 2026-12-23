@@ -177,11 +177,11 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
     }
   end
 
-  def tuple_functions_with_variable_tuple(tuple, args) do
+  def tuple_functions_with_variable_tuple(mfa, module_function, args) do
     {
-      Registry.dispatch(:registry, :key, tuple),
-      :rpc.pmap(tuple, args, []),
-      :rpc.parallel_eval([tuple])
+      Registry.dispatch(:registry, :key, mfa),
+      :rpc.pmap(module_function, args, []),
+      :rpc.parallel_eval([mfa])
     }
   end
 end
