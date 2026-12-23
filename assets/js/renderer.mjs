@@ -5438,8 +5438,8 @@ export default class Renderer {
       );
     }
 
-    // A template can only put text and expressions in a comment, so the children are strings, or
-    // false for a value that isn't valid UTF-8, which has no text.
+    // A template can only put text, expressions and blocks in a comment, so the children are
+    // strings, or false for a value that isn't valid UTF-8, which has no text.
     const commentText = childrenVdom
       .filter((child) => typeof child === "string")
       .join("");

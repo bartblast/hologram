@@ -110,6 +110,7 @@ defmodule Hologram.Template.Parser do
               attribute_value: [],
               attributes: [],
               block_name: nil,
+              block_parent_node_type: nil,
               delimiter_stack: [],
               line: 1,
               lines?: false,
@@ -134,23 +135,26 @@ defmodule Hologram.Template.Parser do
             | :javascript_interpolation
             | :single_quote
 
+    @type node_type ::
+            :attribute
+            | :block
+            | :dynamic_end_tag
+            | :dynamic_start_tag
+            | :public_comment
+            | :spread
+            | :tag
+            | :text
+
     @type t :: %__MODULE__{
             attribute_name: String.t() | nil,
             attribute_value: list(attribute_value_part),
             attributes: list({String.t(), list(attribute_value_part())} | {:spread, String.t()}),
             block_name: String.t() | nil,
+            block_parent_node_type: node_type | nil,
             delimiter_stack: list(delimiter),
             line: pos_integer,
             lines?: boolean,
-            node_type:
-              :attribute
-              | :block
-              | :dynamic_end_tag
-              | :dynamic_start_tag
-              | :public_comment
-              | :spread
-              | :tag
-              | :text,
+            node_type: node_type,
             prev_status: Parser.status() | nil,
             processed_tags: list(Parser.parsed_tag()),
             processed_tokens: list(Tokenizer.token()),
@@ -547,7 +551,7 @@ defmodule Hologram.Template.Parser do
     |> pop_delimiter_stack()
     |> reset_token_buffer()
     |> set_prev_status(:expression)
-    |> set_node_type(:text)
+    |> set_node_type(context.block_parent_node_type)
     |> parse_tokens(:text, rest)
   end
 
@@ -1379,6 +1383,7 @@ defmodule Hologram.Template.Parser do
     |> maybe_add_text_tag()
     |> add_processed_token(token)
     |> push_delimiter_stack(:expression)
+    |> set_block_parent_node_type()
     |> set_node_type(:block)
     |> set_block_name(block_name)
     |> reset_token_buffer()
@@ -1501,6 +1506,17 @@ defmodule Hologram.Template.Parser do
 
   defp set_block_name(context, name) do
     %{context | block_name: name}
+  end
+
+  # A block's start is read as a node of its own, so the node it sits in is kept to go back to once
+  # the start ends. A block inside an attribute value goes back to text instead, since its tags are
+  # added before the element's.
+  defp set_block_parent_node_type(%{node_type: :attribute} = context) do
+    %{context | block_parent_node_type: :text}
+  end
+
+  defp set_block_parent_node_type(%{node_type: node_type} = context) do
+    %{context | block_parent_node_type: node_type}
   end
 
   defp set_expression_tag_name(%{token_buffer: token_buffer} = context) do
