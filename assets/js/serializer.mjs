@@ -324,14 +324,31 @@ export default class Serializer {
     return `${typePrefix}${term.node}${$.DELIMITER}${term.segments.join(",")}`;
   }
 
+  // A capture of a function of the module it's written in, &my_fun/2, is a compiled fun in compiled
+  // code, named after that function. The names of the other compiled funs start with "-", and a fun
+  // whose code the page doesn't hold has none (see Interpreter.resolveCompiledFun()).
   static #serializeFunctionCapture(term) {
-    if (term.capturedModule === null) {
+    let module = term.capturedModule;
+    let functionName = term.capturedFunction;
+
+    if (
+      module === null &&
+      term.lambda !== null &&
+      term.name !== null &&
+      !term.name.startsWith("-") &&
+      term.env.length === 0
+    ) {
+      module = Type.capturedModuleName(term.context.module);
+      functionName = term.name;
+    }
+
+    if (module === null) {
       throw new HologramRuntimeError(
         "cannot serialize function: not a named function capture",
       );
     }
 
-    return `c${term.capturedModule}${$.DELIMITER}${term.capturedFunction}${$.DELIMITER}${term.arity}`;
+    return `c${module}${$.DELIMITER}${functionName}${$.DELIMITER}${term.arity}`;
   }
 
   static #serializeJsString(value, key) {
