@@ -1,0 +1,473 @@
+defmodule Hologram.Compiler.Bytecode.OtpServersTest do
+  use Hologram.Test.BasicCase, async: true
+
+  import ExUnit.CaptureLog
+  import Hologram.Test.BytecodeRunner
+
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Reflection
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
+  @otp_modules [
+    :application,
+    :epp,
+    :erl_features,
+    :erl_scan,
+    :erlang,
+    :error_logger,
+    :gen,
+    :gen_server,
+    :io_lib,
+    :io_lib_format,
+    :io_lib_pretty,
+    :lists,
+    :logger,
+    :logger_config,
+    :maps,
+    :proc_lib,
+    :sys,
+    :unicode
+  ]
+
+  @moduletag :tmp_dir
+
+  # OTP's own modules run compiled, with the hand ports of their functions, as in a build. Only in
+  # pausable mode, since a spawned process doesn't run during a plain call.
+  defp assert_waits_with_otp_like_beam(source, calls, tmp_dir) do
+    binary = compile_erlang(source)
+    js_results = run_js_with_otp(binary, calls, tmp_dir)
+
+    assert js_results == run_beam(binary, calls)
+
+    js_results
+  end
+
+  # The :otp_modules option adds modules to the ones that run compiled.
+  defp run_js_with_otp(binary, calls, tmp_dir, opts \\ []) do
+    {more_modules, opts} = Keyword.pop(opts, :otp_modules, [])
+    otp_modules = more_modules ++ @otp_modules
+
+    other_modules =
+      for module <- otp_modules do
+        {^module, binary, _file} = :code.get_object_code(module)
+        binary
+      end
+
+    ported =
+      for module <- [:erts_internal | otp_modules],
+          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir) do
+        {module, name, arity}
+      end
+
+    run_js(
+      binary,
+      calls,
+      tmp_dir,
+      [other_modules: other_modules, pausable: :all, ported: ported] ++ opts
+    )
+  end
+
+  # Runs the calls on the client, then returns their results and the lines printed to the browser
+  # console, each as {console_method, text}.
+  defp run_js_with_console(binary, calls, tmp_dir, opts \\ []) do
+    setup_js = """
+    const printed = [];
+
+    for (const method of ["debug", "error", "info", "warn"]) {
+      console[method] = (text) => printed.push([method, text]);
+    }
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
+      Type.list(
+        printed.map(([method, text]) =>
+          Type.tuple([Type.atom(method), Type.bitstring(text)]),
+        ),
+      ),
+    );
+    """
+
+    opts = Keyword.update(opts, :setup_js, setup_js, &(&1 <> "\n" <> setup_js))
+    all_calls = Enum.concat(calls, printed: [])
+    results = run_js_with_otp(binary, all_calls, tmp_dir, opts)
+    {call_results, [{:ok, printed}]} = Enum.split(results, -1)
+
+    {call_results, printed}
+  end
+
+  describe "logger" do
+    test "prints messages in every form", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_logger).
+      -export([f/0, format_report/1, format_report/2, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        [
+          logger:error("my string"),
+          logger:error("~p and ~ts", [{a, "b"}, <<"c">>]),
+          logger:error(fun(X) -> {"lazy ~p", [X]} end, 1),
+          logger:error(#{a => 1}),
+          logger:error(#{a => 1}, #{report_cb => fun otp_servers_test_logger:format_report/1}),
+          logger:error(#{a => 2}, #{report_cb => fun otp_servers_test_logger:format_report/2}),
+          logger:error("left out", #{domain => [otp, sasl]}),
+          logger:error("~p", [a, b]),
+          error_logger:warning_msg("my ~p", [warning])
+        ].
+      format_report(#{a := A}) -> {"one ~p", [A]}.
+      format_report(#{a := A}, #{single_line := false}) -> io_lib:format("two ~p", [A]).
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir)
+
+      assert results == [ok: List.duplicate(:ok, 9)]
+
+      assert printed == [
+               error: "[error] my string",
+               error: ~s'[error] {a,"b"} and c',
+               error: "[error] lazy 1",
+               error: "[error] [a: 1]",
+               error: "[error] one 1",
+               error: "[error] two 2",
+               error: ~s'[error] {~c"~p", [:a, :b]}',
+               warn: "[warning] my warning"
+             ]
+    end
+  end
+
+  describe "proc_lib" do
+    test "spawn_link/1 with a fun", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_spawn_link).
+      -export([local/1, external/0, report/0]).
+      local(Tag) ->
+        Parent = self(),
+        Child = proc_lib:spawn_link(fun() ->
+          Parent ! {
+            self(),
+            Tag,
+            get('$ancestors') =:= [Parent],
+            get('$initial_call'),
+            process_info(self(), links) =:= {links, [Parent]}
+          }
+        end),
+        receive {Child, Tag, Ancestors, InitialCall, Linked} ->
+          {Tag, Ancestors, InitialCall, Linked}
+        end.
+      external() ->
+        true = register(otp_servers_test_parent, self()),
+        Child = proc_lib:spawn_link(fun otp_servers_test_spawn_link:report/0),
+        Result = receive {Child, InitialCall} -> InitialCall end,
+        unregister(otp_servers_test_parent),
+        Result.
+      report() ->
+        otp_servers_test_parent ! {self(), get('$initial_call')}.
+      """
+
+      assert [
+               {:ok, {:my_tag, true, {:otp_servers_test_spawn_link, _name, 0}, true}},
+               {:ok, {:otp_servers_test_spawn_link, :report, 0}}
+             ] =
+               assert_waits_with_otp_like_beam(
+                 source,
+                 [local: [:my_tag], external: []],
+                 tmp_dir
+               )
+    end
+  end
+
+  describe "gen_server" do
+    # Each message is sent only once the server is asleep, so it has to wake the server up.
+    test "a hibernating server handles its next message", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_hibernate).
+      -behaviour(gen_server).
+      -export([f/0, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+      f() ->
+        {ok, Pid} = gen_server:start_link(otp_servers_test_hibernate, [init], []),
+        AfterInit = ask(Pid),
+        AfterCall = ask(Pid),
+        wait_until_asleep(Pid, 5000),
+        ok = gen_server:cast(Pid, cast),
+        AfterCast = ask(Pid),
+        wait_until_asleep(Pid, 5000),
+        Pid ! info,
+        AfterInfo = ask(Pid),
+        {AfterInit, AfterCall, AfterCast, AfterInfo}.
+      ask(Pid) ->
+        wait_until_asleep(Pid, 5000),
+        gen_server:call(Pid, call, infinity).
+      wait_until_asleep(_Pid, 0) -> exit(awake);
+      wait_until_asleep(Pid, N) ->
+        case process_info(Pid, [status, message_queue_len]) of
+          [{status, waiting}, {message_queue_len, 0}] -> ok;
+          _Other ->
+            receive after 1 -> ok end,
+            wait_until_asleep(Pid, N - 1)
+        end.
+      init(Log) -> {ok, Log, hibernate}.
+      handle_call(call, _From, Log) -> {reply, Log, [call | Log], hibernate}.
+      handle_cast(cast, Log) -> {noreply, [cast | Log], hibernate}.
+      handle_info(info, Log) -> {noreply, [info | Log], hibernate}.
+      """
+
+      assert assert_waits_with_otp_like_beam(source, [f: []], tmp_dir) == [
+               {:ok,
+                {
+                  [:init],
+                  [:call, :init],
+                  [:cast, :call, :call, :init],
+                  [:info, :call, :cast, :call, :call, :init]
+                }}
+             ]
+    end
+
+    # The server collects garbage instead of going to sleep then.
+    test "a server that hibernates with a message waiting handles it", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_hibernate_waiting).
+      -behaviour(gen_server).
+      -export([f/0, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+      f() ->
+        {ok, _Pid} = gen_server:start_link(otp_servers_test_hibernate_waiting, self(), []),
+        receive {log, Log} -> Log end.
+      init(Parent) ->
+        self() ! from_init,
+        {ok, {Parent, [init]}, hibernate}.
+      handle_info(from_init, {Parent, Log}) ->
+        gen_server:cast(self(), from_info),
+        {noreply, {Parent, [from_init | Log]}, hibernate};
+      handle_info(from_cast, {Parent, Log}) ->
+        Parent ! {log, [from_cast | Log]},
+        {noreply, {Parent, Log}, hibernate}.
+      handle_cast(from_info, {Parent, Log}) ->
+        self() ! from_cast,
+        {noreply, {Parent, [from_info | Log]}, hibernate}.
+      handle_call(_Request, _From, State) -> {reply, ok, State}.
+      """
+
+      assert assert_waits_with_otp_like_beam(source, [f: []], tmp_dir) == [
+               ok: [:from_cast, :from_info, :from_init, :init]
+             ]
+    end
+
+    test "a crashing server keeps its exit reason and prints its report", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_crash).
+      -behaviour(gen_server).
+      -export([crash/0, stop/0, printed/0, init/1, handle_call/3, handle_cast/2]).
+      printed() -> bytecode_runner_js:printed().
+      crash() -> run(crash).
+      stop() -> run(stop).
+      run(Msg) ->
+        {ok, Pid} = gen_server:start({local, otp_servers_test_crash}, otp_servers_test_crash, my_state, []),
+        Ref = monitor(process, Pid),
+        gen_server:cast(Pid, Msg),
+        receive
+          {'DOWN', Ref, process, Pid, {Reason, [{M, F, _, _} | _]}} -> {crashed, Reason, M, F};
+          {'DOWN', Ref, process, Pid, Reason} -> {stopped, Reason}
+        end.
+      init(State) -> {ok, State}.
+      handle_call(_Request, _From, State) -> {reply, ok, State}.
+      handle_cast(crash, State) -> {noreply, State + 1};
+      handle_cast(stop, State) -> {stop, my_reason, State}.
+      """
+
+      binary = compile_erlang(source)
+      calls = [crash: [], stop: []]
+
+      {results, printed} = run_js_with_console(binary, calls, tmp_dir)
+
+      # The server prints its reports to the log.
+      {beam_results, _log} = with_log(fn -> run_beam(binary, calls) end)
+      assert results == beam_results
+
+      assert [
+               ok: {:crashed, :badarith, _module, _function},
+               ok: {:stopped, :my_reason}
+             ] = results
+
+      assert [error: crash_report, error: stop_report] = printed
+
+      assert crash_report ==
+               "[error] GenServer :otp_servers_test_crash terminating\n" <>
+                 "** (ArithmeticError) bad argument in arithmetic expression\n" <>
+                 "    :erlang.\"+\"(:my_state, 1)\n" <>
+                 "Last message: {:\"$gen_cast\", :crash}\nState: :my_state"
+
+      assert stop_report ==
+               "[error] GenServer :otp_servers_test_crash terminating\n** (stop) :my_reason\n" <>
+                 "Last message: {:\"$gen_cast\", :stop}\nState: :my_state"
+    end
+
+    # The report runs Elixir's own Exception.format_exit/1 here.
+    test "a server that stops prints its reason as the server does", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_stop_reason).
+      -behaviour(gen_server).
+      -export([f/1, printed/0, init/1, handle_call/3, handle_cast/2]).
+      printed() -> bytecode_runner_js:printed().
+      f(Reason) ->
+        {ok, Pid} = gen_server:start(otp_servers_test_stop_reason, nil, []),
+        Ref = monitor(process, Pid),
+        gen_server:cast(Pid, {stop, Reason}),
+        receive {'DOWN', Ref, process, Pid, Result} -> Result end.
+      init(State) -> {ok, State}.
+      handle_call(_Request, _From, State) -> {reply, ok, State}.
+      handle_cast({stop, Reason}, State) -> {stop, Reason, State}.
+      """
+
+      reasons = [:noproc, {:bad_cast, :my_message}, {:bad_return_value, :oops}]
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console(Enum.map(reasons, &{:f, [&1]}), tmp_dir,
+          setup_js: ir_js([Exception])
+        )
+
+      assert results == Enum.map(reasons, &{:ok, &1})
+
+      printed_reasons =
+        for {:error, text} <- printed do
+          [_title, rest] = String.split(text, " terminating\n", parts: 2)
+          [reason, _message] = String.split(rest, "\nLast message: ", parts: 2)
+          reason
+        end
+
+      assert printed_reasons == Enum.map(reasons, &"** (stop) #{Exception.format_exit(&1)}")
+    end
+  end
+
+  # The expected results are written out instead of taken from the BEAM, whose own kernel_sup has
+  # children and ends the whole node when it ends.
+  describe "kernel_sup" do
+    # Node is compiled from its BEAM file too, since code compiled from IR can't wait.
+    defp run_js_with_kernel_sup(source, calls, tmp_dir) do
+      otp_modules = [Node, :erl_distribution, :hologram_kernel, :net_kernel, :supervisor]
+
+      source
+      |> compile_erlang()
+      |> run_js_with_otp(calls, tmp_dir, otp_modules: otp_modules)
+    end
+
+    test "Node.stop/0 without distribution", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_node_stop).
+      -export([f/0]).
+      f() -> {'Elixir.Node':stop(), 'Elixir.Node':stop()}.
+      """
+
+      not_found = {:error, :not_found}
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) ==
+               [ok: {not_found, not_found}]
+    end
+
+    test "runs without children, in the same process each time", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup).
+      -export([f/0]).
+      f() ->
+        Before = lists:member(kernel_sup, registered()),
+        Children = supervisor:which_children(kernel_sup),
+        Pid = whereis(kernel_sup),
+        ChildrenAgain = supervisor:which_children(kernel_sup),
+        {
+          Before,
+          Children,
+          ChildrenAgain,
+          whereis(kernel_sup) =:= Pid,
+          lists:member(kernel_sup, registered()),
+          process_info(Pid, [registered_name, trap_exit, links])
+        }.
+      """
+
+      info = [registered_name: :kernel_sup, trap_exit: true, links: []]
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) ==
+               [ok: {false, [], [], true, true, info}]
+    end
+
+    # A supervisor hibernates after a second without messages.
+    test "answers after it hibernated", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_idle).
+      -export([f/0]).
+      f() ->
+        [] = supervisor:which_children(kernel_sup),
+        Pid = whereis(kernel_sup),
+        receive after 1200 -> ok end,
+        {supervisor:which_children(kernel_sup), whereis(kernel_sup) =:= Pid}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [ok: {[], true}]
+    end
+
+    test "a new one starts after it was killed", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_killed).
+      -export([f/0]).
+      f() ->
+        Pid = whereis(kernel_sup),
+        [] = supervisor:which_children(Pid),
+        exit(Pid, kill),
+        Registered = lists:member(kernel_sup, registered()),
+        {Registered, supervisor:which_children(kernel_sup), whereis(kernel_sup) =:= Pid}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [ok: {false, [], false}]
+    end
+
+    # With intensity 0 it doesn't restart a child, it ends.
+    test "a child runs under it, and a new one starts after the child ended", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_child).
+      -behaviour(gen_server).
+      -export([f/0, start_link/0, init/1, handle_call/3, handle_cast/2]).
+      f() ->
+        Spec = \#{id => my_child, start => {otp_servers_test_kernel_sup_child, start_link, []}},
+        {ok, Child} = supervisor:start_child(kernel_sup, Spec),
+        Pid = whereis(kernel_sup),
+        [{my_child, Child, worker, _}] = supervisor:which_children(kernel_sup),
+        Answer = gen_server:call(Child, ping, infinity),
+        Ref = monitor(process, Pid),
+        exit(Child, kill),
+        Reason = receive {'DOWN', Ref, process, Pid, R} -> R end,
+        {Answer, Reason, supervisor:which_children(kernel_sup), whereis(kernel_sup) =:= Pid}.
+      start_link() -> gen_server:start_link(otp_servers_test_kernel_sup_child, [], []).
+      init([]) -> {ok, nil}.
+      handle_call(ping, _From, State) -> {reply, pong, State}.
+      handle_cast(_Msg, State) -> {noreply, State}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) ==
+               [ok: {:pong, :shutdown, [], false}]
+    end
+
+    test "nobody else can take its name", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_name).
+      -export([f/0]).
+      f() -> register(kernel_sup, self()).
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [{:error, :error, :badarg}]
+    end
+
+    test "a kernel process that doesn't run on the client exits with noproc", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_code_server).
+      -export([f/0]).
+      f() -> gen_server:call(code_server, my_request, infinity).
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [
+               {:error, :exit,
+                {:noproc, {:gen_server, :call, [:code_server, :my_request, :infinity]}}}
+             ]
+    end
+  end
+end

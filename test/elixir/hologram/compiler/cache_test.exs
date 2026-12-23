@@ -290,6 +290,17 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().compile_state_changed?
     end
 
+    test "is set by put_page_state/2", %{path: path} do
+      dump_compile_state(path, false)
+
+      put_page_state(Module1, %{
+        bundle_info: %{digest: "a", js_inputs: %{}},
+        modules: MapSet.new()
+      })
+
+      assert get().compile_state_changed?
+    end
+
     test "is set by delete_page/1", %{path: path} do
       dump_compile_state(path, false)
 
@@ -1037,6 +1048,18 @@ defmodule Hologram.Compiler.CacheTest do
     assert PLT.get(get().page_mfas_plt, Module1) == {:ok, mfas}
   end
 
+  test "put_page_state/2" do
+    page_state = %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new([Module1])}
+    mfas = [{Module1, :fun_1, 0}]
+    put_page(Module1, page_state, mfas)
+
+    new_page_state = %{page_state | modules: MapSet.new([Module1, Module2])}
+
+    assert put_page_state(Module1, new_page_state) == :ok
+    assert PLT.get(get().pages_plt, Module1) == {:ok, new_page_state}
+    assert PLT.get(get().page_mfas_plt, Module1) == {:ok, mfas}
+  end
+
   test "put_pending_pages/1" do
     put_pending_pages([Module1, Module2])
 
@@ -1073,12 +1096,13 @@ defmodule Hologram.Compiler.CacheTest do
   describe "reset/0" do
     test "starts a call graph with the modules the setting picks" do
       on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
-      assert get().call_graph.beam_elixir_modules == MapSet.new()
+      std_lib_modules = Reflection.list_std_lib_elixir_modules()
+      assert get().call_graph.beam_elixir_modules == MapSet.new(std_lib_modules)
 
       Application.put_env(:hologram, :bytecode_elixir_modules, [Module1])
       reset()
 
-      assert get().call_graph.beam_elixir_modules == MapSet.new([Module1])
+      assert get().call_graph.beam_elixir_modules == MapSet.new([Module1 | std_lib_modules])
     end
 
     test "stops the kept call graph and starts an empty one" do

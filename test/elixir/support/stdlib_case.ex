@@ -14,9 +14,13 @@ defmodule Hologram.Test.StdlibCase do
   # groups it's in.
   @type case_list :: [{String.t(), [atom]}]
 
+  # Where a suite comes from: Elixir's own tests, the tests of OTP's emulator (ERTS) or the ones of
+  # its stdlib.
+  @type suite_kind :: :elixir | :erts | :otp
+
   using do
     quote do
-      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3]
+      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3, before_otp: 2, from_otp: 2]
 
       @moduletag :stdlib
       # Covers the download, Chrome's slow first start on a fresh machine and the cases.
@@ -26,24 +30,29 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Runs the suite, like `{:otp, "proplists_SUITE"}` or `{:elixir, "tuple_test"}`, in headless Chrome
-  and flunks with every problem `problems/3` finds. Prints how many cases passed, failed, were
-  skipped and weren't run, the reason of each skipped one, how many callbacks of the suite and its
-  groups failed, and which end callbacks were never called because of a new browser.
+  Runs the suite, like `{:otp, "proplists_SUITE"}`, `{:erts, "tuple_SUITE"}` or
+  `{:elixir, "tuple_test"}`, in headless Chrome and flunks with every problem `problems/3` finds.
+  Prints how many cases passed, failed, were skipped and weren't run, the reason of each skipped
+  one, how many callbacks of the suite and its groups failed, and which end callbacks were never
+  called because of a new browser.
 
   ## Options
 
+    * `:called` - the modules the suite calls by a name known only at run time, whose exported
+      functions all go on the page (default: none)
     * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms
       (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
-      shrinks once they pass (default: none)
-    * `:not_run` - the cases that never start, for the ones that run too long (default: none)
+      shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
+    * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
+      group whose init callback can't run on the client (default: none)
   """
-  @spec assert_suite_passes({StdlibSources.kind(), String.t()}, Path.t(), keyword) :: :ok
+  @spec assert_suite_passes({suite_kind, String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
-    opts = Keyword.validate!(opts, [:case_timeout, failing: [], not_run: []])
+    opts = Keyword.validate!(opts, [:case_timeout, called: [], failing: [], not_run: []])
 
-    suite = compile!(kind, name, Path.join(tmp_dir, "beams"))
+    compiled = compile!(kind, name, Path.join(tmp_dir, "beams"))
+    suite = %{compiled | called: opts[:called]}
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
@@ -62,11 +71,29 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Returns a message for each case that failed without being listed, name listed as failing that
-  has a result but didn't fail in any of its groups, listed name no case has, and name listed more
-  than once, and one for a suite without cases. A failed callback of the suite or of a group always
-  gets a message, since the lists hold only cases. Takes the suite's cases, the results of the run,
-  and the lists as in `assert_suite_passes/3`.
+  Returns the case list when the running OTP is earlier than the given release, and an empty list
+  otherwise, for the cases that behave differently on an earlier release.
+  """
+  @spec before_otp(pos_integer, case_list) :: case_list
+  def before_otp(release, case_list) do
+    if String.to_integer(System.otp_release()) < release, do: case_list, else: []
+  end
+
+  @doc """
+  Returns the case list when the running OTP is the given release or a later one, and an empty list
+  otherwise, for the cases an earlier release doesn't have, or that behave differently on it.
+  """
+  @spec from_otp(pos_integer, case_list) :: case_list
+  def from_otp(release, case_list) do
+    if String.to_integer(System.otp_release()) >= release, do: case_list, else: []
+  end
+
+  @doc """
+  Returns a message for each case that failed without being listed, case listed as failing that timed
+  out, name listed as failing that has a result but didn't fail in any of its groups, listed name no
+  case has, and name listed more than once, and one for a suite without cases. A failed callback of
+  the suite or of a group always gets a message, since the lists hold only cases. Takes the suite's
+  cases, the results of the run, and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
           failing: case_list,
@@ -80,18 +107,26 @@ defmodule Hologram.Test.StdlibCase do
     case_names = Enum.map(cases, & &1.name)
 
     failed =
-      for %{status: {:failed, message}} = result <- results,
+      for %{status: {:failed, failure}} = result <- results,
           result.callback? or result.name not in failing,
-          do: "#{label(result, cases)} failed: #{message}"
+          do: "#{label(result, cases)} failed: #{StdlibRunner.failure_text(failure)}"
 
     case_results = Enum.reject(results, & &1.callback?)
+
+    # A timeout says nothing about the reason the case is listed for, and takes long.
+    timed_out =
+      for %{status: {:failed, {:timeout, _timeout_ms} = failure}} = result <- case_results,
+          result.name in failing,
+          do:
+            "#{label(result, cases)} is listed as failing, but it timed out, so list it as not run: " <>
+              StdlibRunner.failure_text(failure)
 
     result_names =
       case_results
       |> Enum.map(& &1.name)
       |> Enum.uniq()
 
-    failed_names = for %{name: name, status: {:failed, _message}} <- case_results, do: name
+    failed_names = for %{name: name, status: {:failed, _failure}} <- case_results, do: name
 
     not_failed =
       for name <- result_names,
@@ -106,7 +141,7 @@ defmodule Hologram.Test.StdlibCase do
 
     no_cases = if cases == [], do: ["the suite has no cases"], else: []
 
-    no_cases ++ failed ++ not_failed ++ unknown ++ repeated
+    no_cases ++ failed ++ timed_out ++ not_failed ++ unknown ++ repeated
   end
 
   @doc """
@@ -120,7 +155,7 @@ defmodule Hologram.Test.StdlibCase do
     {callback_results, case_results} = Enum.split_with(results, & &1.callback?)
 
     passed = Enum.count(case_results, &(&1.status == :passed))
-    failed = Enum.count(case_results, &match?({:failed, _message}, &1.status))
+    failed = Enum.count(case_results, &match?({:failed, _failure}, &1.status))
 
     skipped =
       for %{status: {:skipped, reason}} = result <- case_results,
@@ -154,6 +189,13 @@ defmodule Hologram.Test.StdlibCase do
     |> StdlibSources.fetch!()
     |> Path.join("lib/elixir/test/elixir/#{name}.exs")
     |> StdlibSuite.compile_elixir!(beam_dir)
+  end
+
+  defp compile!(:erts, name, beam_dir) do
+    :otp
+    |> StdlibSources.fetch!()
+    |> Path.join("erts/emulator/test/#{name}.erl")
+    |> StdlibSuite.compile_otp!(beam_dir)
   end
 
   defp compile!(:otp, name, beam_dir) do

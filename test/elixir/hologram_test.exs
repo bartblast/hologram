@@ -15,16 +15,21 @@ defmodule HologramTest do
       :ok
     end
 
-    test "defaults to an empty list when the config key is not set" do
+    test "returns the standard library modules when the config key is not set" do
       Application.delete_env(:hologram, :bytecode_elixir_modules)
 
-      assert bytecode_elixir_modules() == []
+      assert bytecode_elixir_modules() == Reflection.list_std_lib_elixir_modules()
+      assert Enum in bytecode_elixir_modules()
     end
 
-    test "returns the modules the config key is set to" do
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Enum, Map])
+    test "adds the modules the config key is set to, each once" do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [Enum, Hologram.JS, Hologram.JS])
 
-      assert bytecode_elixir_modules() == [Enum, Map]
+      assert bytecode_elixir_modules() -- Reflection.list_std_lib_elixir_modules() == [
+               Hologram.JS
+             ]
+
+      assert Enum.uniq(bytecode_elixir_modules()) == bytecode_elixir_modules()
     end
   end
 

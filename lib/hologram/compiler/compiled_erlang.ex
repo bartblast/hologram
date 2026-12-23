@@ -5,7 +5,8 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   Every function is compiled, unless:
 
-    1. it has a hand port in the module's file in the Erlang JS dir, which is used instead,
+    1. it has a hand port in the module's file in the Erlang JS dir, which is used instead (see
+       `hand_ported_functions/2`),
     2. it's implemented in C, or there is no BEAM code for it: the module has no BEAM file or
        doesn't define the function,
     3. the bytecode compiler can't compile it yet.
@@ -59,6 +60,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
+    Bytecode.KernelSupervisor,
     Bytecode.NamedTargets,
     PauseTargets,
     ProtocolDispatcher,
@@ -75,6 +77,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     UnicodeDifferences,
     UnicodeRuns
   ]
+
+  # The ports that stand in for functions that wait for a message, which only a build with pausable
+  # execution can do. Such a build compiles the functions instead.
+  # TODO: in #2304, remove these ports once pausable execution is always on.
+  @ports_without_pausable_execution [{:io, :execute_request, 3}]
 
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
@@ -179,8 +186,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   Returns the digest of everything the given module's info is built from: the path and content of
   its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, for an
-  Elixir module the manually ported ones, the compiler's own code, the Erlang/OTP version and
-  whether pausable execution is on. Returns `:missing` when the module has no BEAM file.
+  Elixir module the manually ported ones and whether client stacktraces are on, the compiler's own
+  code, the Erlang/OTP version and whether pausable execution is on. Returns `:missing` when the
+  module has no BEAM file.
 
   The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
 
@@ -193,7 +201,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     case read_beam(module, consolidated_beams) do
       {beam_path, binary} ->
         hand_ported = hand_ported_functions(module, erlang_js_dir)
-        build_digest(beam_path, binary, hand_ported, manually_ported_functions(module))
+        build_digest(module, beam_path, binary, hand_ported, manually_ported_functions(module))
 
       nil ->
         :missing
@@ -223,6 +231,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   the ones its file marks with `// Start <function>/<arity>`. The set is empty when the module
   has no file there.
 
+  With pausable execution on, the ports used only without it are left out.
+
   An async version of a port (see `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`)
   isn't a ported function of its own.
   """
@@ -240,12 +250,15 @@ defmodule Hologram.Compiler.CompiledErlang do
         {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
       end
 
-    ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
-    |> Regex.scan(content)
-    |> MapSet.new(fn [_full, name, arity] ->
-      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-      {String.to_atom(name), String.to_integer(arity)}
-    end)
+    ported =
+      ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
+      |> Regex.scan(content)
+      |> MapSet.new(fn [_full, name, arity] ->
+        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+        {String.to_atom(name), String.to_integer(arity)}
+      end)
+
+    MapSet.difference(ported, unused_ports(module))
   end
 
   @doc """
@@ -296,7 +309,7 @@ defmodule Hologram.Compiler.CompiledErlang do
         %{
           beam_path: beam_path,
           compiled: compiled,
-          digest: build_digest(beam_path, binary, hand_ported, manually_ported),
+          digest: build_digest(module, beam_path, binary, hand_ported, manually_ported),
           pause_targets: pause_targets,
           records?: beam_file.records != [],
           skipped: skipped
@@ -323,10 +336,12 @@ defmodule Hologram.Compiler.CompiledErlang do
   # listed from the original binary: a hidden one lists none. The struct keys of their entity types
   # count too, because the rewrite hides a map that has every key of the struct, and a field added
   # to the entity type changes that without changing the binary. The pausable execution setting
-  # counts because sends and receives are compiled only with it on. An Erlang module has no manually
-  # ported functions, and an Elixir one has no port file.
+  # counts because sends and receives are compiled only with it on. The client stacktraces setting
+  # counts for an Elixir module, because the call graph has the calls of its clause heads only with it
+  # on (see CallGraph.build_beam_module/4). An Erlang module has no manually ported functions, and an
+  # Elixir one has no port file.
   # sobelow_skip ["Crypto.WeakHash"]
-  defp build_digest(beam_path, binary, hand_ported, manually_ported) do
+  defp build_digest(module, beam_path, binary, hand_ported, manually_ported) do
     ported = MapSet.union(hand_ported, manually_ported)
     hidden = ServerOnlyDefaults.list_hidden(binary)
 
@@ -344,8 +359,10 @@ defmodule Hologram.Compiler.CompiledErlang do
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
+    clause_heads? = Reflection.alias?(module) and Hologram.client_stacktraces?()
+
     {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(ported), compiler_digests,
-     otp_version, Hologram.pausable_execution?()}
+     otp_version, Hologram.pausable_execution?(), clause_heads?}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end
@@ -433,6 +450,17 @@ defmodule Hologram.Compiler.CompiledErlang do
       expand_path(consolidated_path)
     else
       beam_path(module)
+    end
+  end
+
+  # The ports of the module that this build doesn't use.
+  defp unused_ports(module) do
+    if Hologram.pausable_execution?() do
+      for {^module, function, arity} <- @ports_without_pausable_execution,
+          into: MapSet.new(),
+          do: {function, arity}
+    else
+      MapSet.new()
     end
   end
 end

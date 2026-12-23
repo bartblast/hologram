@@ -238,7 +238,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
+  # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
+  # garbage_collect/0, which calls one.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -270,6 +271,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           binary_to_integer: 2,
           convert_time_unit: 3,
           fun_info: 1,
+          garbage_collect: 0,
           list_to_integer: 1,
           list_to_integer: 2,
           localtime_to_universaltime: 1
@@ -659,6 +661,164 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # String is compiled, and the functions of String.Unicode with the tables are hand ports, as in a
+  # build. The characters from U+20000 up have no case. contexts/2 puts each character between a letter
+  # and a sigma, then between a sigma and a letter.
+  test "string case modes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(string_case_modes).
+    -export([capitalize/2, characters/3, contexts/2, downcase/2, upcase/2]).
+
+    capitalize(String, Mode) -> 'Elixir.String':capitalize(String, Mode).
+
+    downcase(String, Mode) -> 'Elixir.String':downcase(String, Mode).
+
+    upcase(String, Mode) -> 'Elixir.String':upcase(String, Mode).
+
+    characters(Function, Last, Mode) ->
+      Text = << <<C/utf8, " ">> || C <- lists:seq(0, Last), C < 16#D800 orelse C > 16#DFFF >>,
+      'Elixir.String':Function(Text, Mode).
+
+    contexts(Last, Mode) ->
+      Text =
+        << <<16#391/utf8, C/utf8, 16#3A3/utf8, " ", 16#391/utf8, 16#3A3/utf8, C/utf8, 16#391/utf8, " ">>
+          || C <- lists:seq(0, Last), C < 16#D800 orelse C > 16#DFFF >>,
+      'Elixir.String':downcase(Text, Mode).
+    """
+
+    last = 0x1FFFF
+    modes = [:default, :ascii, :greek, :turkic]
+
+    # The :ascii mode of Elixir recurses once for each character, which overflows the JS stack.
+    # TODO: in #2304, use the same characters for it.
+    character_calls =
+      for function <- [:downcase, :upcase], mode <- modes do
+        {:characters, [function, if(mode == :ascii, do: 0xFF, else: last), mode]}
+      end
+
+    strings = [
+      "",
+      "HoLoGrAm",
+      "ΑΣ",
+      "ΌΣΟΣ ΣΑΣ Σ",
+      "ΑΣ.Β",
+      "Α.Σ",
+      "AΣ",
+      "IΣ",
+      "ΣΣ",
+      "iİıI",
+      "I\u0307İ\u0307",
+      <<"ΑΣ", 255, "ΣI">>,
+      <<0xC3, "AΣ", 0xE1, 0xB8, "aΣ">>,
+      <<5::3>>,
+      :abc
+    ]
+
+    string_calls =
+      for function <- [:capitalize, :downcase, :upcase],
+          string <- strings,
+          mode <- [:bad | modes] do
+        {function, [string, mode]}
+      end
+
+    calls =
+      [{:contexts, [last, :default]}, {:contexts, [last, :greek]}] ++
+        character_calls ++ string_calls
+
+    other_modules =
+      Enum.map(
+        [:lists, :string, :unicode, :unicode_util, Enum, IO, String, String.Unicode],
+        fn module ->
+          {^module, binary, _path} = :code.get_object_code(module)
+          binary
+        end
+      )
+
+    ported =
+      for {String.Unicode, _fun, _arity} = mfa <- CallGraph.manually_ported_elixir_mfas(), do: mfa
+
+    port_url = BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")
+
+    setup_js = """
+    const {default: port} = await import("#{port_url}");
+
+    for (const name in port) {
+      Interpreter.defineManuallyPortedFunction("String.Unicode", name, "public", port[name]);
+    }
+    """
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: ported,
+      setup_js: setup_js,
+      timeout: 300_000
+    )
+  end
+
+  # The functions of Elixir that replaced hand-written ports. An app env with a value isn't tested, since
+  # the client can't set one.
+  test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(former_elixir_ports).
+    -export([encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+
+    encode(String, Predicate) -> 'Elixir.URI':encode(String, predicate(Predicate)).
+
+    encode_long(Size) ->
+      'Elixir.URI':encode(binary:copy(<<"a ">>, Size div 2), predicate(unreserved)).
+
+    ensure_loaded(Module) -> 'Elixir.Code':ensure_loaded(Module).
+
+    get_env(App, Key, Default) -> 'Elixir.Application':get_env(App, Key, Default).
+
+    predicate(all) -> fun(_) -> true end;
+    predicate(arity_2) -> fun(_, _) -> true end;
+    predicate(none) -> fun(_) -> false end;
+    predicate(not_space) -> fun(Char) -> Char =/= $\\s end;
+    predicate(truthy) -> fun($a) -> keep; ($b) -> false; (_) -> nil end;
+    predicate(unreserved) -> fun 'Elixir.URI':'char_unreserved?'/1;
+    predicate(Term) -> Term.
+    """
+
+    strings = [
+      "",
+      "abcXYZ019-._~",
+      ":/?#[]@!$&'()*+,;=",
+      "hello%20world",
+      "line1\nline2\ttab",
+      "café au lait",
+      "全息图",
+      <<255, ?A>>,
+      <<5::3>>,
+      :abc
+    ]
+
+    encode_calls =
+      for string <- strings,
+          predicate <- [:all, :arity_2, :none, :not_a_fun, :not_space, :truthy, :unreserved] do
+        {:encode, [string, predicate]}
+      end
+
+    calls =
+      encode_calls ++
+        [
+          encode_long: [20_000],
+          ensure_loaded: [URI],
+          ensure_loaded: [MyModule],
+          ensure_loaded: [1],
+          get_env: [:my_app_not_set, :my_key, :default],
+          get_env: ["my_app", :my_key, :default]
+        ]
+
+    other_modules =
+      Enum.map([:binary, Application, Code, URI], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
     run =
       assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,
@@ -722,34 +882,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test "Tuple", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_compilers(Tuple, tmp_dir, other_modules: [:erlang])
-  end
-
-  # Runs the Elixir module compiled from its bytecode, then from its IR, with the same options.
-  defp assert_runs_like_beam_in_both_compilers(module, tmp_dir, opts) do
-    functions = opts[:only] || module.module_info(:exports) -- [module_info: 0, module_info: 1]
-
-    # A macro runs at compile time, so the IR compiler's JS has none.
-    only =
-      Enum.reject(functions, fn {name, _arity} ->
-        name
-        |> Atom.to_string()
-        |> String.starts_with?("MACRO-")
-      end)
-
-    opts = Keyword.put(opts, :only, only)
-    assert_module_runs_like_beam(module, tmp_dir, opts)
-
-    # Elixir makes __info__/1 when it compiles the module, so it isn't in the IR.
-    ir_known =
-      opts
-      |> Keyword.get(:known, %{})
-      |> Map.put({:__info__, 1}, "by design")
-
-    assert_module_runs_like_beam(
-      module,
-      tmp_dir,
-      [compiler: :ir] ++ Keyword.put(opts, :known, ir_known)
-    )
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see

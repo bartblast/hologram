@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.JavaScriptInterop.DispatchEventPage
   alias HologramFeatureTests.JavaScriptInterop.DOMPatchingPage
   alias HologramFeatureTests.JavaScriptInterop.LoneSurrogatesPage
+  alias HologramFeatureTests.JavaScriptInterop.NativeValuesPage
   alias HologramFeatureTests.JavaScriptInterop.NpmImportPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsSourcePage
@@ -246,6 +247,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "[3, 7]")
     end
 
+    feature "URI.encode/2", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback URI.encode"))
+      |> assert_text(css("#call_result"), ~s/"é%20b"/)
+    end
+
     feature "nested callbacks", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -270,13 +278,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
 
     feature "callback that awaits passed to code that can't wait", %{session: session} do
       expected_msg =
-        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from URI.encode/2, which can't wait for it. " <>
+        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from IO.warn_once/3, which can't wait for it. " <>
           can_not_wait_hint()
 
       assert_client_error session, MisuseError, expected_msg, fn ->
         session
         |> visit(AsyncPage)
-        |> click(button("Callback URI.encode"))
+        |> click(button("Callback IO.warn_once"))
       end
     end
 
@@ -605,7 +613,52 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
+  describe "native value lifetime" do
+    feature "element is released once it's removed and no term holds it", %{session: session} do
+      session
+      |> visit(NativeValuesPage)
+      |> click(button("Add element"))
+      |> assert_text(css("#result"), ":added")
+      |> click(button("Measure element"))
+      |> assert_text(css("#result"), "123")
+      |> click(button("Remove element"))
+      |> assert_text(css("#result"), ":removed")
+      # Polled, as one collection may not be enough for a DOM node.
+      |> await_script("gc(); return globalThis.measuredElementRef.deref() === undefined;")
+    end
+
+    feature "value kept in state works after garbage collection", %{session: session} do
+      session
+      |> visit(NativeValuesPage)
+      |> click(button("Store calculator"))
+      |> assert_text(css("#result"), ":stored")
+      |> collect_garbage()
+      |> click(button("Use stored calculator"))
+      |> assert_text(css("#result"), "15")
+    end
+
+    feature "value sent in a command works in the reply's action", %{session: session} do
+      session
+      |> visit(NativeValuesPage)
+      |> click(button("Send calculator"))
+      |> assert_text(css("#command_status"), ":sent")
+      |> collect_garbage()
+      |> assert_text(css("#command_status"), ":replied")
+      |> assert_text(css("#result"), "25")
+    end
+  end
+
   defp can_not_wait_hint do
     "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls or a function called in a way the compiler can't follow, like apply/3 or a function capture passed around. Await the task in an action instead, or use a for comprehension in place of the callback."
+  end
+
+  # Collects twice, in scripts of their own: a WeakRef target stays alive until the script that
+  # read it ends, and the callbacks that drop the entries of collected values run between scripts.
+  defp collect_garbage(session) do
+    session
+    |> execute_script("gc();")
+    |> sleep(100)
+    |> execute_script("gc();")
+    |> sleep(100)
   end
 end

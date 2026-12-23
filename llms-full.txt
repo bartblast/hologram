@@ -579,6 +579,8 @@ Write element and attribute names the way the browser stores them. That's all lo
 
 These build errors end with the file and line of each tag they name, like `<div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)`.
 
+As in HTML, Hologram ignores a line break right after a `<pre>`, `<textarea>` or `<listing>` start tag, so you can start the text on its own line. It ignores only the first one, so leave an empty line there if the text has to start with a line break. A line break at the start of an interpolated value stays, like the one in `<pre>{@code}</pre>` when `@code` is `"\nhello"`.
+
 ##### Nesting
 
 The browser's HTML parser doesn't keep every element where the markup puts it. A `<div>` inside a `<p>` closes the `<p>`, so the `<div>` lands after it. A `<table>` moves text and most elements out in front of it. Hologram needs the page the browser builds to match the template, so each element has to be valid where it sits.
@@ -1289,6 +1291,8 @@ The `cid` is used to target actions and commands at specific components using th
 - `init/3`: When the component's lifecycle starts as part of server-side page rendering (pages are always first rendered on the server when you navigate to them)
 - `init/2`: When the component's lifecycle starts by being dynamically added to an already-loaded page
 
+There is one exception. When a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and `init/3` can then run twice. See "When `init/3` Runs Twice" in the Pages documentation.
+
 A component module can define both functions since you may have multiple instances - some starting on the server and others starting directly on the client. Each instance has its own unique `cid` and separate state.
 
 ###### Server-side Initialization (init/3)
@@ -1319,6 +1323,8 @@ end
 ```
 
 A component is rendered as part of a page, so its `init/3` can't end the request. A status set there with `put_status` or `put_redirect` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
+
+A component's `init/3` shouldn't log the user in or out either. Do that in the page's middleware or in a command, as "Logging In Before the Page Renders" in the Middleware documentation shows.
 
 ###### Client-side Initialization (init/2)
 
@@ -1521,6 +1527,18 @@ end
 The `init/3` function is optional. If you don't need to initialize state or perform any preparation, you can omit it entirely - Hologram provides a default implementation that simply returns the `Component` and `Server` structs unchanged.
 
 Server-side middleware attached to the page runs before `init/3`, so you can authenticate, authorize, or enrich the request before the page renders.
+
+##### When `init/3` Runs Twice
+
+A page's `init/3` normally runs once per request. It can run twice when a layout's or component's `init/3` logs the user in or out. If the app has a user entity, or the page has read entities by then, Hologram renders the page again for the new user. The page's own `init/3` runs again first. The others that ran by then run again too, unless the second render doesn't reach them, like when the page's `init/3` ends the request for the new user.
+
+The second render builds the state from scratch, and the broadcasts and subscriptions the first one queued aren't sent twice. Anything else an `init/3` did is repeated when it runs again: it writes a row again, sends an email again, or finds a one-time token already used up.
+
+To avoid this, change the user in middleware, which runs before any `init/3`, or in a command. See "Logging In Before the Page Renders" in the Middleware documentation. Hologram logs a warning when a layout's or component's `init/3` changes the user while a page renders. A later version will raise an error there.
+
+A layout or component that logs in only when `server.user_id` is `nil` skips that code in the second render. The user stays logged in, but the broadcasts, subscriptions and stash entries queued in that code are lost.
+
+When the page's own `init/3` calls `put_user_id`, it runs once. Its reads still go through the access rules of the previous user, even the ones after the call, so state filled from them holds what the previous user may read.
 
 ##### Ending the Request
 
@@ -1730,6 +1748,8 @@ end
 To link a stylesheet or other static files from the `<head>`, see the Assets documentation.
 
 Like any component, a layout can't end the request. A status set in its `init/3` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
+
+A layout's `init/3` can read who is logged in, but shouldn't log the user in or out. Do that in the page's middleware or in a command, as "Logging In Before the Page Renders" in the Middleware documentation shows.
 
 #### Component ID
 
@@ -2080,6 +2100,20 @@ The reach events fire when a scroll container is scrolled so one of its edges co
 A reach event carries no data - it is a pure trigger. To branch on the edge in a shared handler, pass it as an action argument.
 
 It also fires on mount when the edge is already in view - for example, a short list keeps loading until the viewport fills. To stop it firing, resolve the binding to `nil` from state, the same way any binding is switched off.
+
+While the edge stays in range, the event fires again each time the content grows, and stops once the edge is out of range.
+
+If a load takes time, turn the event off during the load, and once there's nothing more to load. Turn it back on in the same update that adds the items:
+
+```holo
+<div $reach_bottom={if @more? && !@loading? do :load_more end} style="height: 400px; overflow: auto">
+  ...
+</div>
+```
+
+Keep a loading row outside the scroll container, since inside it counts as added content.
+
+The event doesn't fire when a shorter list replaces the current one while the edge stays in range, like after a tab or filter change. The action that switches lists should load enough items to put the edge out of range, or all of them if there are fewer. With the default range, that means content more than twice the size of the container.
 
 Append `within(distance)` to set how far before the edge it fires - a length such as `200px` or a percentage of the container such as `50%`. The default is `100%` - the container's height for the top and bottom edges, its width for the left and right.
 
@@ -3617,6 +3651,70 @@ end
 
 App-wide concerns are assembled per page or component - a shared base module or composite plugged into the ones that need it. This avoids the anti-pattern of a global gate wrongly applying to public pages (login, registration) that need no auth. Truly-universal concerns that apply to every request - CSRF protection and telemetry, for example - are handled at the framework level, not via your middleware.
 
+#### Logging In Before the Page Renders
+
+Log users in and out, and check what they may access, in middleware or in a command. A layout or component only shows things: its `init/3` reads who is logged in and doesn't change it. It can still have state, load data for the header and handle commands, so a login popup in a navbar that logs in through a command is fine.
+
+A login that needs no form, like one from a "remember me" cookie, goes in middleware:
+
+```elixir
+defmodule MyApp.Middleware.RememberMe do
+  use Hologram.Middleware
+  use Hologram.DB
+
+  alias MyApp.User
+
+  def call(%{user_id: nil} = server, _opts) do
+    log_in(server, get_cookie(server, "remember_token"))
+  end
+
+  def call(server, _opts), do: server
+
+  defp log_in(server, nil), do: server
+
+  defp log_in(server, token) do
+    user =
+      User
+      |> filter(remember_token == ^token)
+      |> one()
+      |> trust()
+      |> DB.read()
+
+    if user do
+      put_user_id(server, user.id)
+    else
+      server
+    end
+  end
+end
+```
+
+`User` is the app's user entity here, with a server-only `remember_token` attribute. The lookup needs `trust()`, since it runs as a visitor, and the access rules normally don't let visitors read users. When the user is already logged in, the first clause doesn't match and nothing is looked up.
+
+Attach it in a base page module, next to the `layout`:
+
+```elixir
+defmodule MyApp.SitePage do
+  defmacro __using__(_opts) do
+    quote do
+      use Hologram.Page
+
+      middleware MyApp.Middleware.RememberMe
+
+      layout MyApp.MainLayout
+    end
+  end
+end
+```
+
+Every page with `use MyApp.SitePage` then logs the user in before anything on it runs, so the page renders once, for the new user. A few things to know:
+
+- Error pages use `Hologram.ErrorPage`, so the base module doesn't reach them. Attach the middleware to each one yourself.
+- It also runs before the page's own commands, but not before the commands of its components.
+- Middleware after it in the chain finds the new `server.user_id`, but still reads and writes entities as the visitor.
+
+A layout or component that logs the user in from its `init/3` makes Hologram render the page again when the app has a user entity, or the page has read entities by then, as the Pages documentation explains. Otherwise the page isn't rendered again, and it keeps what it took from the previous user, like a `server.user_id` that the page's `init/3` put in the state.
+
 #### Dispatch and Scoping
 
 Where middleware runs depends on where it is attached:
@@ -3804,7 +3902,7 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 
 If your app uses the data layer, pass the ID of the user's entity, as in `put_user_id(server, user.id)`, where `user` is an entity of the type marked with `user: true`. Access rules and roles then apply to that user, in the browser and on the server. When the user changes, the browser drops the entities the previous user could read and gets the ones the new user can. An ID no user entity can have, like an integer ID from another table, counts as a logged-out visitor there. See The User Entity in the Entities documentation.
 
-Middleware that reads or writes entities does it as the logged-in user too, so it sees only what that user may read. To go past the access rules, use `trust()`, as Access Control describes.
+Middleware that reads or writes entities does it as the user the request arrived with, so it sees only what that user may read. A `put_user_id` earlier in the chain doesn't change that. To go past the access rules, use `trust()`, as Access Control describes.
 
 ##### Session and Cookies
 
@@ -5127,7 +5225,7 @@ Server code reads and writes it like any other attribute. In the browser, the fi
 
 Hologram removes server-only values from the entities it sends to the browser, on its own. That covers the HTML the server renders, page and component state, props, context, and every entity the data layer syncs: wherever such a value would leave the server, Hologram puts `%ServerOnly{}` in its place. So in the browser, and in any template, even one rendered on the server, a server-only attribute holds `%ServerOnly{}`.
 
-This works on entities. A value you copy out of one, like `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the browser like any other. Keep server-only values in server code, and put the entity in state, not the value.
+This works on entities. A value you copy out of one, like `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the browser like any other. A value copied out while the app compiles, like into a module attribute, is a plain value too. Keep server-only values in server code, and put the entity in state, not the value.
 
 Your server code works with the real value. An entity that `init/3`, a command or a job reads through `DB` holds it, and you don't need to remove it yourself before putting the entity in state or passing it as a prop. A prop holds `%ServerOnly{}` in a component's `init/3` too, so when `init/3` needs the real value, read the entity through `DB`. A prop's `default:` and the props a page's `layout` line spells out hold `%ServerOnly{}` too.
 
@@ -7428,12 +7526,14 @@ A tab running the old code can write, whether it keeps syncing or shows the noti
 Values the tab got through `old_clients_get:` need more care when they come back:
 
 - A value sent back unchanged is left alone. A form that saves all its fields doesn't overwrite the real status with the older one the tab was shown. The other side of this is that picking the value the tab already shows changes nothing.
-- An edit of a value that moved to another entity is saved there. This works when `old_clients_get:` is a path to the new place, like `client.name`, and a migration's backfill copied the value there unchanged. A copy made by a job or a script doesn't count. The access rules of the other entity apply, and if they refuse the edit, the server refuses the whole batch.
+- An edit of a value that moved to another entity is saved there. This works when `old_clients_get:` is a path to the new place, like `client.name`, and a migration's backfill copied the value there unchanged. A copy made by a job or a script doesn't count. When the backfill picked the value from several entities with `most_common`, the server can leave the edit out if one of them was deleted or pointed elsewhere between the edit and the migration, as the picked value is then the newer one. The access rules of the other entity apply, and if they refuse the edit, the server refuses the whole batch.
 - When a to-one relationship became a to-many one, picking another entity in the old tab removes the link it had and adds the new one. If the entity then has several links, the tab shows the one `old_clients_get:` names, which may not be the one the user picked.
 
 A value with nowhere to go, like an edit of an attribute the deploy deleted, is left out. The server applies the rest and logs a warning with the entity type and the field, never the value, and a tab that edited an entity goes back to the value it had before. The server's answer lists the value as left out, and the server keeps it in the batch's record, but an app can't see in the browser what was left out yet.
 
-This can lose part of an edit after a migration that merges fields, like one that fills `full_name` from `first_name` and `last_name`, then deletes both. An offline update that set only `first_name` can't be merged, since the stored `last_name` is gone, so `full_name` stays as it was. An update that sets every field the merge reads is merged. Before the deploy, while the fields still exist, the server takes the ones an update doesn't set from the stored entity.
+Some migrations merge fields, like one that fills `full_name` from `first_name` and `last_name`, then deletes both. When an offline update that set only `first_name` arrives after the migration, the server merges it with the `last_name` the entity had before the deploy, which it reads from its log. If two tabs each changed one of the names offline, `full_name` gets both changes, whichever arrives first. If two edits changed the same name, the newer one wins, even when the older one arrives after the migration.
+
+Once someone has edited `full_name` itself, an update that set only one of the names is left out, and `full_name` stays as it is. The same happens when the server's log can't tell what the other name was. An update that set both names doesn't need the log for that, so it competes with the edit of `full_name`, and the newer one wins.
 
 The server refuses the batch when it can't fill in a required value or convert a value to an attribute's new type. It also refuses one that creates or updates an entity of a deleted type, sets a deleted enum value, or grants a deleted role.
 
@@ -7647,9 +7747,9 @@ An entity type's module in a migration, like `MyApp.Task` in `update_entity_type
 
 These operations go at the top level of a migration:
 
-- `create_entity_type`, `update_entity_type` and `delete_entity_type` create, update and delete an entity type. Deleting one deletes its entities.
+- `create_entity_type`, `update_entity_type` and `delete_entity_type` create, update and delete an entity type. Deleting one deletes its entities and every role grant on that type.
 - `rename_entity_type` renames an entity type and keeps its entities. It goes first in the file, and the lines below it use the new name.
-- `create_role`, `update_role`, `rename_role` and `delete_role` work on global role modules.
+- `create_role`, `update_role`, `rename_role` and `delete_role` work on global role modules. Deleting a role deletes its grants.
 - `set_user_entity_type` says which entity type is the user one. Changing or removing an existing one also needs `delete_role_grants()`, because grants belong to users of the old type.
 
 These go inside an `update_entity_type` block:
@@ -7658,7 +7758,7 @@ These go inside an `update_entity_type` block:
 - `add_relationship`, `update_relationship`, `rename_relationship` and `delete_relationship`.
 - `add_enum_value`, `rename_enum_value`, `delete_enum_value` and `reorder_enum_values`.
 - `add_unique` and `delete_unique`, for unique keys.
-- `add_role`, `update_role`, `rename_role` and `delete_role`, for the roles of the entity type. Deleting a role deletes its grants.
+- `add_role`, `update_role`, `rename_role` and `delete_role`, for the roles of the entity type. Deleting a role deletes its grants on this entity type. A role with the same name on another entity type keeps its grants.
 
 Here's a migration that uses some of them:
 
@@ -9347,7 +9447,7 @@ Some code can't wait for a task. A function that awaits one raises an error ther
 
 - Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
 - Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
-- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `URI.encode/2` and `DB.transaction`.
+- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `DB.transaction`.
 - Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
 
 Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
@@ -9460,6 +9560,8 @@ Values are automatically converted when crossing the Elixir/JavaScript boundary.
 * Determined by `Number.isInteger()`: values like `42` or `3.0` become `integer`, values like `3.14` become `float`. `NaN`, `Infinity` and `-Infinity` become an opaque native value with `type: :number` and `value` set to `:nan`, `:infinity` or `:neg_infinity`.
 
 **Opaque native values** are JavaScript values that don't have a direct Elixir equivalent. They are represented as `Hologram.JS.NativeValue` structs and can be passed back to JS interop functions. You can pattern match on the `type` field (`:bigint`, `:function`, `:number`, `:object`, `:symbol`, `:undefined`). Elixir orders any struct above any number, so `JS.eval("NaN") > 100` is `true`. Match on the struct before you compare a number that may be `NaN` or infinite.
+
+Hologram keeps the JavaScript value for as long as your Elixir code in the browser holds its native value, for example in the state of the current page or of a page the user can return to with the Back button. When you send a native value in a command's params, Hologram also keeps it until the command's reply arrives, so the action the command puts can use it. If you need the value after that, for example because the server sends it back later in a broadcast, keep it in component state. Otherwise the browser can free the JavaScript value, and the native value that comes back no longer works.
 
 #### DOM Patching
 
@@ -9623,7 +9725,7 @@ Enabling it outside of `dev` and `test` has trade-offs worth weighing:
 
 - Argument values appear in stacktrace frames, and can leave the device through screenshots, support tickets, or pasted console output.
 - Source paths and line numbers reveal the project's file layout, on top of the module names already readable in the bundle.
-- Bundles grow, since every expression carries the source line it sits on, every function clause the shape it matches, and every module its source metadata. The compiled Elixir in a bundle is roughly a third larger over the wire.
+- Bundles grow, since every expression carries the source line it sits on, every function clause the shape it matches, and every module its source metadata. The compiled Elixir in a bundle is roughly a quarter larger over the wire.
 
 ##### client_error_overlay
 
@@ -9971,6 +10073,10 @@ schema.__changeset__()
 
 So a type's reflection functions ship with a page when two things hold. The type can reach the page: the page's client code names it, or `init/3`, a command or code that broadcasts an action creates it. And the page's client code, or the runtime every page loads, calls the function on a module it does not name, like `schema.__changeset__()` above or `apply(schema, :__schema__, [:fields])`. A call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code. A caller that holds the function's module in a variable, like `helper.build(schema)`, counts too. A caller that knows the function's name only at runtime, like `apply(helper, name, [schema])`, does not.
 
+A call in a struct type's protocol implementation counts too, on a page that can hold the struct, when the page's client code or the runtime calls the protocol. For example, a page whose `init/3` creates a struct can print it, so a `schema.__changeset__()` in the struct's `String.Chars` implementation counts there. When an Ecto schema's own client code makes such a call, the function it calls ships with the schema's code.
+
+A call in an exception's `message/1` counts on a page that can hold the exception and whose own client code calls `Exception.message/1`, directly or through a function like `Exception.format_banner/3`. It does not count when the page only re-raises the exception, or when only a struct's protocol implementation calls `Exception.message/1`. If nothing else ships the reflection function, `Exception.message/1` then returns a fallback text that starts with "got UndefinedFunctionError" instead of the message.
+
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
 
 #### Dynamic Components
@@ -10005,12 +10111,14 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
+An Elixir function the compiler can't compile yet, like `Process.sleep/1`, doesn't run in the browser. A function that calls it, directly or through other functions, isn't done either. In the progress of that function, the missing one counts like an Erlang function that isn't done.
+
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
 ##### Status Meanings
 
-- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done
-- **in progress** - For an Elixir function, only some of the Erlang functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
+- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done and the compiler can compile every Elixir function it calls
+- **in progress** - For an Elixir function, only some of the functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
 - **todo** - Doesn't run in the browser yet
 
 #### Implementation Scope

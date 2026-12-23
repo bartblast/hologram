@@ -1028,13 +1028,14 @@ export default class Interpreter {
 
   // Builds a native record as a put_record instruction without a source creates it. The module and
   // name are atom texts (JS strings), fieldNames JS strings and values terms, both in instruction
-  // order. An external create raises {badrecord, {M, N}} when the record isn't registered or isn't
-  // exported. A local one always finds its entry, since a module registers its records before its
-  // functions. Then it raises {badfield, {{M, N}, F}} for the first given field the definition
-  // lacks, then {novalue, {{M, N}, F}} for the first field in declaration order with neither a
-  // given value nor a default. The record shares the entry's definition.
+  // order. An external create fails with {badrecord, {M, N}} when the record isn't registered or
+  // isn't exported. A local one always finds its entry, since a module registers its records before
+  // its functions. Then it fails with {badfield, {{M, N}, F}} for the first given field the
+  // definition lacks, then with {novalue, {{M, N}, F}} for the first field in declaration order with
+  // neither a given value nor a default. On failure it raises the error when raise is true, else
+  // returns undefined. The record shares the entry's definition.
   // Deps: [:erlang.error/1]
-  static createNativeRecord(module, name, external, fieldNames, values) {
+  static createNativeRecord(module, name, external, fieldNames, values, raise) {
     const entry = Interpreter.nativeRecordEntry(module, name);
 
     if (
@@ -1042,6 +1043,8 @@ export default class Interpreter {
       (entry === undefined ||
         !Type.nativeRecordDefinitionIsExported(entry.definition))
     ) {
+      if (!raise) return undefined;
+
       Erlang["error/1"](
         Type.tuple([
           Type.atom("badrecord"),
@@ -1053,27 +1056,31 @@ export default class Interpreter {
     const definition = entry.definition;
     const recordValues = [...entry.defaults];
 
-    fieldNames.forEach((fieldName, i) => {
+    for (let i = 0; i < fieldNames.length; i++) {
       const index = Type.nativeRecordDefinitionFieldIndex(
         definition,
-        fieldName,
+        fieldNames[i],
       );
 
       if (index === undefined) {
+        if (!raise) return undefined;
+
         Interpreter.#raiseNativeRecordFieldError(
           "badfield",
           Type.atom(module),
           Type.atom(name),
-          fieldName,
+          fieldNames[i],
         );
       }
 
       recordValues[index] = values[i];
-    });
+    }
 
     const missingIndex = recordValues.indexOf(undefined);
 
     if (missingIndex !== -1) {
+      if (!raise) return undefined;
+
       const fieldName = Type.atomToString(
         Type.nativeRecordDefinitionFieldNames(definition)[missingIndex],
       );
@@ -1734,6 +1741,12 @@ export default class Interpreter {
       Type.atomToString(Type.nativeRecordModule(term)) === module &&
       Type.atomToString(Type.nativeRecordName(term)) === name
     );
+  }
+
+  // Whether a thrown value is the exit signal that ends the running process, which a port that
+  // catches everything has to let through. The code of a port can't name the ProcessExit class.
+  static isProcessExit(error) {
+    return ProcessExit.is(error);
   }
 
   static isStrictlyEqual(left, right) {
@@ -2701,34 +2714,39 @@ export default class Interpreter {
 
   // Returns a copy of the native record with the given fields set, as a put_record instruction with
   // a source updates it. fieldNames are JS strings and values terms, both in instruction order. The
-  // copy keeps the record's definition. A non-record raises {badrecord, Record}, a field the
-  // definition lacks {badfield, {{M, N}, F}}, the first such field in instruction order.
+  // copy keeps the record's definition. A non-record fails with {badrecord, Record}, a field the
+  // definition lacks with {badfield, {{M, N}, F}}, the first such field in instruction order. On
+  // failure it raises the error when raise is true, else returns undefined.
   // Deps: [:erlang.error/1]
-  static updateNativeRecord(record, fieldNames, values) {
+  static updateNativeRecord(record, fieldNames, values, raise) {
     if (!Type.isNativeRecord(record)) {
+      if (!raise) return undefined;
+
       Erlang["error/1"](Type.tuple([Type.atom("badrecord"), record]));
     }
 
     const definition = Type.nativeRecordDefinitionOf(record);
     const recordValues = [...Type.nativeRecordValues(record)];
 
-    fieldNames.forEach((fieldName, i) => {
+    for (let i = 0; i < fieldNames.length; i++) {
       const index = Type.nativeRecordDefinitionFieldIndex(
         definition,
-        fieldName,
+        fieldNames[i],
       );
 
       if (index === undefined) {
+        if (!raise) return undefined;
+
         Interpreter.#raiseNativeRecordFieldError(
           "badfield",
           Type.nativeRecordModule(record),
           Type.nativeRecordName(record),
-          fieldName,
+          fieldNames[i],
         );
       }
 
       recordValues[index] = values[i];
-    });
+    }
 
     return Type.nativeRecord(definition, recordValues);
   }

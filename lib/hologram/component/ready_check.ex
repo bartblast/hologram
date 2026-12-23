@@ -3,13 +3,14 @@ defmodule Hologram.Component.ReadyCheck do
 
   # Warns about a ready?/1 in a template asking about a derived field that is always ready, which is
   # likely a mistake. A field is ready or not through the lazy entity types (sync_mode: :lazy) its
-  # query reads, and through the fields and props it reads, so this is told once the model is
-  # compiled, when the module is verified.
+  # query reads, and through the fields and props it reads. The types are compiled by the time the
+  # module is verified, which is when this is told. The data model may not be, so nothing here reads
+  # it: it could be missing, or the previous build's.
   #
   # Only the field's declared type is known then, so nothing is told of a field that could not be
   # ready: one whose type leads to a lazy type through relationships or derived fields, which its
-  # query could read, one declared :integer, which could count rows of a lazy type, and one reading a
-  # prop.
+  # query could read, one whose type leads to the app's user entity type without telling which type
+  # that is, one declared :integer, which could count rows of a lazy type, and one reading a prop.
   #
   # The warning names the module's file, without a line, because template code holds no lines of it.
 
@@ -63,22 +64,41 @@ defmodule Hologram.Component.ReadyCheck do
     for entry <- entries, entry.name not in maybe_unready, do: entry.name
   end
 
-  # The types a row of the given type leads to, directly.
+  # The relationships as declared where a type keeps them apart, since resolving their user entity
+  # target reads the data model.
+  defp declared_relationships(entity_type) do
+    if Reflection.has_function?(entity_type, :__declared_relationships__, 0),
+      do: entity_type.__declared_relationships__(),
+      else: entity_type.__relationships__()
+  end
+
+  # The types a row of the given type leads to, directly, with :user_entity standing for the app's
+  # user entity type where a relationship is declared with it.
   defp led_to_types(entity_type) do
-    entity_type.__relationships__()
+    entity_type
+    |> declared_relationships()
     |> Enum.concat(entity_type.__inverse_relationships__())
     |> Enum.concat(entity_type.__derived__())
     |> Enum.flat_map(fn {_name, type, _opts} -> List.wrap(type) end)
-    |> Enum.filter(&Reflection.entity?/1)
+    |> Enum.filter(&(&1 == :user_entity or Reflection.entity?(&1)))
   end
 
-  defp leads_to_lazy?([], _seen), do: false
+  # A :user_entity met on the way is told of at the end, since the user entity type can come after it.
+  # A walk that met that type has covered what it leads to. Otherwise it is unknown and could be lazy
+  # or lead to a lazy type.
+  defp may_lead_to_lazy?([], seen) do
+    :user_entity in seen and not Enum.any?(seen, &Reflection.user_entity?/1)
+  end
 
-  defp leads_to_lazy?([entity_type | rest], seen) do
+  defp may_lead_to_lazy?([:user_entity | rest], seen) do
+    may_lead_to_lazy?(rest, [:user_entity | seen])
+  end
+
+  defp may_lead_to_lazy?([entity_type | rest], seen) do
     cond do
       Reflection.lazy_entity?(entity_type) -> true
-      entity_type in seen -> leads_to_lazy?(rest, seen)
-      true -> leads_to_lazy?(led_to_types(entity_type) ++ rest, [entity_type | seen])
+      entity_type in seen -> may_lead_to_lazy?(rest, seen)
+      true -> may_lead_to_lazy?(led_to_types(entity_type) ++ rest, [entity_type | seen])
     end
   end
 
@@ -86,7 +106,7 @@ defmodule Hologram.Component.ReadyCheck do
 
   defp may_read_lazy?([type]), do: may_read_lazy?(type)
 
-  defp may_read_lazy?(type), do: Reflection.entity?(type) and leads_to_lazy?([type], [])
+  defp may_read_lazy?(type), do: Reflection.entity?(type) and may_lead_to_lazy?([type], [])
 
   # A page has params instead, which it reads from its URL.
   defp prop_names(module) do

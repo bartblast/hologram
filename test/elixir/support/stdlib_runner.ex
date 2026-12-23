@@ -39,6 +39,13 @@ defmodule Hologram.Test.StdlibRunner do
   # The name of the test's exit callback that kills the current browser. A test has one per name.
   @kill_callback {__MODULE__, :kill_browser}
 
+  # The browser's time zone, so that the results don't depend on the machine's. It isn't UTC, since
+  # y2k_SUITE fails there on the server too.
+  @timezone "Europe/Warsaw"
+
+  # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
+  @type failure :: String.t() | {:timeout, integer}
+
   # The groups are the names of the ones the case sits in, outermost first. A callback of the suite or
   # of a group has a result only when it failed, or was never called because of a new browser, with
   # the callback's name, and the group itself comes last in its groups.
@@ -47,7 +54,7 @@ defmodule Hologram.Test.StdlibRunner do
           name: atom,
           groups: [atom],
           callback?: boolean,
-          status: :passed | :not_called | {:failed, String.t()} | {:skipped, term},
+          status: :passed | :not_called | {:failed, failure} | {:skipped, term},
           time_ms: non_neg_integer
         }
 
@@ -57,8 +64,9 @@ defmodule Hologram.Test.StdlibRunner do
 
   A case that gives no answer in time is run once more in a new browser before it counts as failed,
   since Chrome itself hangs now and then on CI. When the second run gives an answer, the first one's
-  error is printed and added to `hangs.txt`, since the client runtime may be what hung. The same goes
-  for the init callback of the suite or of a group.
+  error is printed and added to `hangs.txt`, since the client runtime may be what hung. When neither
+  run gives one, the failure is a timeout if the first run timed out, and the second run's error
+  otherwise. The same goes for the init callback of the suite or of a group.
 
   When such an init callback skips, all the cases in the suite or group are skipped. When it fails,
   they get no result.
@@ -133,6 +141,13 @@ defmodule Hologram.Test.StdlibRunner do
       Supervisor.stop(server)
     end
   end
+
+  @doc """
+  Returns the text of the reason of a `:failed` status.
+  """
+  @spec failure_text(failure) :: String.t()
+  def failure_text({:timeout, timeout_ms}), do: "no answer within #{timeout_ms} ms"
+  def failure_text(message), do: message
 
   @doc """
   Returns the names of the groups the case sits in, outermost first, as in its result.
@@ -271,7 +286,7 @@ defmodule Hologram.Test.StdlibRunner do
       {{:error, message}, time_ms} ->
         state
         |> restart_browser()
-        |> fail_scope(scope, message, time_ms)
+        |> fail_scope(scope, unanswered_failure(first_error, message), time_ms)
     end
   end
 
@@ -351,9 +366,11 @@ defmodule Hologram.Test.StdlibRunner do
         end
 
       {{:error, message}, time_ms} ->
+        status = {:failed, unanswered_failure(first_error, message)}
+
         state
         |> restart_browser()
-        |> add_result(case_result(suite_case, {:failed, message}, time_ms))
+        |> add_result(case_result(suite_case, status, time_ms))
     end
   end
 
@@ -383,7 +400,8 @@ defmodule Hologram.Test.StdlibRunner do
   # uploads the ChromeDriver logs when there's a hangs.txt.
   defp report_recovery(module, name, groups, error, %{log_dir: log_dir}) do
     message =
-      "#{inspect(module)} #{label(name, groups)} answered only in a second browser: #{error}"
+      "#{inspect(module)} #{label(name, groups)} answered only in a second browser: " <>
+        failure_text(error)
 
     prefix =
       if System.get_env("GITHUB_ACTIONS") == "true",
@@ -441,10 +459,10 @@ defmodule Hologram.Test.StdlibRunner do
         {:ok, json}
 
       {:ok, {:ok, %{"value" => %{"message" => "script timeout" <> _details}}}} ->
-        {:error, "no answer within #{case_timeout} ms"}
+        {:error, {:timeout, case_timeout}}
 
       nil ->
-        {:error, "no answer within #{case_timeout} ms"}
+        {:error, {:timeout, case_timeout}}
 
       {:ok, {:ok, %{"value" => %{"message" => message}}}} ->
         {:error, message}
@@ -503,6 +521,12 @@ defmodule Hologram.Test.StdlibRunner do
 
     # For a run that raises or is cut off by ExUnit, since a browser that hangs outlives its session.
     ExUnit.Callbacks.on_exit(@kill_callback, fn -> kill_browser(os_pid) end)
+
+    {:ok, %{"value" => %{}}} =
+      HTTPClient.request(:post, session.url <> "/goog/cdp/execute", %{
+        cmd: "Emulation.setTimezoneOverride",
+        params: %{timezoneId: @timezone}
+      })
 
     Wallaby.Browser.visit(session, url)
 
@@ -582,6 +606,11 @@ defmodule Hologram.Test.StdlibRunner do
   end
 
   defp step_status(:elixir, result), do: plain_status(result)
+
+  # The failure of a case or a callback that gave no answer in either browser. A timeout in the first
+  # one is kept whatever the second one's error is, since a case listed as failing may not time out.
+  defp unanswered_failure({:timeout, _timeout_ms} = first_error, _second_error), do: first_error
+  defp unanswered_failure(_first_error, second_error), do: second_error
 
   defp failure_message(kind, value, stacktrace) do
     case Exception.normalize(kind, value, stacktrace) do

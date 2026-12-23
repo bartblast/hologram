@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
   alias Hologram.Compiler.RegexUnicode
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeRuns
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.NodeRunner
 
   @categories %{"Lu" => {:letter, :uppercase}}
@@ -38,6 +39,20 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       {question, question_runs} -> {question, runs.(question_runs)}
     end)
     |> Jason.encode!()
+  end
+
+  # What Elixir takes the character for when it looks for the end of a word: "c" for cased, "i" for
+  # ignorable, "o" for other. Only a cased one keeps the sigma before it from ending a word, and an
+  # ignorable one leaves that to the next character.
+  defp case_context(code_point) do
+    alone = String.downcase(<<"αΣ", code_point::utf8>>, :greek)
+    before_letter = String.downcase(<<"αΣ", code_point::utf8, "α">>, :greek)
+
+    cond do
+      not String.starts_with?(alone, "ας") -> "c"
+      String.starts_with?(before_letter, "ας") -> "o"
+      true -> "i"
+    end
   end
 
   # The functions below make the texts tokenize.mjs describes.
@@ -156,6 +171,91 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       for {first, last} <- list().unassigned, code_point <- first..last do
         assert MapSet.member?(server_unassigned, code_point)
       end
+    end
+  end
+
+  # The hand port of String.Unicode has its own list of the characters that some browsers don't know.
+  # The characters from U+20000 up have no case, and every supported browser knows which of them are
+  # ignorable.
+  @tag :tmp_dir
+  test "the client's String.Unicode gives the server's result for every character", %{
+    tmp_dir: tmp_dir
+  } do
+    code_points = Enum.concat(0..0xD7FF, 0xE000..0x1FFFF)
+    script_path = Path.join(tmp_dir, "run.mjs")
+
+    File.write!(script_path, """
+    import "#{BytecodeRunner.import_url("test/javascript/support/minimal_window.mjs")}";
+    import Bitstring from "#{BytecodeRunner.import_url("assets/js/bitstring.mjs")}";
+    import Type from "#{BytecodeRunner.import_url("assets/js/type.mjs")}";
+    import port from "#{BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")}";
+
+    const chars = [];
+
+    for (let codePoint = 0; codePoint <= 0x1ffff; codePoint++) {
+      if (codePoint < 0xd800 || codePoint > 0xdfff) {
+        chars.push(String.fromCodePoint(codePoint));
+      }
+    }
+
+    const string = Type.bitstring(chars.join(" "));
+
+    const convert = (name, mode) =>
+      Bitstring.toText(port[name](string, Type.list(), Type.atom(mode))).split(" ");
+
+    const contexts = chars.map(
+      (char) => Type.atomToString(port["case_context/1"](char.codePointAt(0)))[0],
+    );
+
+    console.log(
+      JSON.stringify([
+        convert("downcase/3", "default"),
+        convert("downcase/3", "turkic"),
+        convert("upcase/3", "default"),
+        convert("upcase/3", "turkic"),
+        contexts,
+      ]),
+    );
+    """)
+
+    {output, status} =
+      NodeRunner.run([script_path], tmp_dir, "converting the case of characters", 30_000)
+
+    assert status == 0, output
+
+    string = Enum.map_join(code_points, " ", &<<&1::utf8>>)
+
+    different = fn function, mode, client_items ->
+      server_items =
+        string
+        |> function.(mode)
+        |> String.split(" ")
+
+      assert length(client_items) == length(server_items)
+
+      for {server_item, client_item} <- Enum.zip(server_items, client_items),
+          server_item != client_item,
+          do: {server_item, client_item}
+    end
+
+    [downcase, turkic_downcase, upcase, turkic_upcase, contexts] = Jason.decode!(output)
+
+    # The lists are long, so a failure shows only the different items.
+    assert different.(&String.downcase/2, :default, downcase) == []
+    assert different.(&String.downcase/2, :turkic, turkic_downcase) == []
+    assert different.(&String.upcase/2, :default, upcase) == []
+    assert different.(&String.upcase/2, :turkic, turkic_upcase) == []
+
+    # Versions before 1.20.4 have another rule for the end of a word, without case_context/1, and
+    # 1.20.4 doesn't take U+055F for ignorable.
+    if Version.match?(System.version(), ">= 1.20.5") do
+      different_contexts =
+        for {code_point, context} <- Enum.zip(code_points, contexts),
+            server_context = case_context(code_point),
+            server_context != context,
+            do: {code_point, server_context, context}
+
+      assert different_contexts == []
     end
   end
 

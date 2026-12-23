@@ -2648,6 +2648,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :append_element, [:abc, 1]}
     end
 
+    test "appends an element when the result has the max tuple size" do
+      tuple = :erlang.make_tuple(16_777_214, :a)
+
+      assert tuple_size(:erlang.append_element(tuple, :b)) == 16_777_215
+    end
+
+    test "raises ArgumentError if the result would be past the max tuple size" do
+      tuple = :erlang.make_tuple(16_777_215, :a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a tuple"),
+                   {:erlang, :append_element, [tuple, :b]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -5417,6 +5431,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "bitstring_to_list/1" do
+    test "bytes-based binary" do
+      assert :erlang.bitstring_to_list(<<1, 2, 255>>) === [1, 2, 255]
+    end
+
+    test "text-based binary" do
+      assert :erlang.bitstring_to_list("ał") === [97, 197, 130]
+    end
+
+    test "empty binary" do
+      assert :erlang.bitstring_to_list("") === []
+    end
+
+    test "whole bytes and leftover bits" do
+      assert :erlang.bitstring_to_list(<<1, 2, 5::4>>) === [1, 2, <<5::4>>]
+    end
+
+    test "only leftover bits" do
+      assert :erlang.bitstring_to_list(<<5::3>>) === [<<5::3>>]
+    end
+
+    test "part of a bitstring that starts in the middle of a byte" do
+      <<_skipped::4, part::bitstring-size(15), _rest::bitstring>> = <<0xF0, 0x1A, 0xBC>>
+
+      # 0x01, then the first 7 bits of 0xab
+      assert :erlang.bitstring_to_list(part) === [1, <<0b1010101::7>>]
+    end
+
+    test "raises ArgumentError if the argument is not a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring"),
+                   {:erlang, :bitstring_to_list, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.bitstring_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :bitstring_to_list, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "bnot/1" do
     test "positive integer" do
       # 2 = 0b00000010, -3 = 0b11111101
@@ -7858,22 +7921,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     assert_priority_order(down, :ordinary, ahead?)
   end
 
-  defp wait_for_message_count(count, attempts \\ 500) do
-    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
-
-    cond do
-      length >= count ->
-        :ok
-
-      attempts == 0 ->
-        flunk("expected #{count} messages, got #{length}")
-
-      true ->
-        Process.sleep(10)
-        wait_for_message_count(count, attempts - 1)
-    end
-  end
-
   defp assert_exit_signal_goes_nowhere(function, extra_args) do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -9147,6 +9194,62 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "fun_info_mfa/1" do
+    test "external function, Elixir module" do
+      assert :erlang.fun_info_mfa(&Module1.fun_1/1) == {Module1, :fun_1, 1}
+    end
+
+    test "external function, Erlang module" do
+      assert :erlang.fun_info_mfa(&:erlang.abs/1) == {:erlang, :abs, 1}
+    end
+
+    test "local function" do
+      fun = fn x, y -> x + y end
+      {:name, name} = :erlang.fun_info(fun, :name)
+
+      assert :erlang.fun_info_mfa(fun) == {__MODULE__, name, 2}
+    end
+
+    test "compiled fun, its environment isn't counted in the arity" do
+      var = wrap_term(1)
+      fun = fn x -> {x, var} end
+
+      assert {__MODULE__, _name, 1} = :erlang.fun_info_mfa(fun)
+    end
+
+    test "compiled fun whose code the page doesn't hold" do
+      <<131, pid::binary>> = :erlang.term_to_binary(self())
+
+      # NEW_FUN_EXT of a fun of a module that isn't loaded
+      binary =
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, 25, "fun_info_mfa_test_no_code", 97, 0,
+          97, 123, pid::binary>>
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info_mfa(fun) == {:fun_info_mfa_test_no_code, [], 1}
+    end
+
+    test "raises ArgumentError if the arg is not a fun" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :fun_info_mfa, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.fun_info_mfa(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :fun_info_mfa, [:abc], @erts_info}
+    end
+  end
+
   describe "function_exported/3" do
     # Erlang module
 
@@ -9539,10 +9642,133 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
     # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set"
+    # "returns the group leader that was set, with and without the scheduler"
+    # "returns the group leader of the spawned process that calls it"
 
     test "returns the PID of the group leader" do
       assert is_pid(:erlang.group_leader())
+    end
+  end
+
+  describe "group_leader/2" do
+    defp dead_pid do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      pid
+    end
+
+    setup do
+      [other_creation_pid: remote_pid(node(), :erlang.system_info(:creation) + 1)]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = dead_pid()
+
+      result =
+        run_in_new_process(fn ->
+          {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+        end)
+
+      assert result === {true, leader}
+    end
+
+    test "sets a group leader of another node or of another creation of the local node", %{
+      other_creation_pid: other_creation_pid
+    } do
+      for leader <- [remote_pid(), other_creation_pid] do
+        result =
+          run_in_new_process(fn ->
+            {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+          end)
+
+        assert result === {true, leader}
+      end
+    end
+
+    test "does nothing for a process of another node" do
+      group_leader = :erlang.group_leader()
+
+      assert :erlang.group_leader(remote_pid(), remote_pid()) === true
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      group_leader = :erlang.group_leader()
+      leader = remote_pid()
+
+      assert :erlang.group_leader(leader, pid) === true
+      assert Process.info(pid, :group_leader) === {:group_leader, leader}
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "raises ArgumentError if the group leader is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :group_leader, [:abc, self()]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID, also for a port" do
+      for term <- [:abc, closed_port()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid"),
+                     {:erlang, :group_leader, [remote_pid(), term]}
+      end
+    end
+
+    test "raises ArgumentError if neither argument is a PID" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a pid"}, {2, "not a pid"}]),
+                   {:erlang, :group_leader, [:abc, 1]}
+    end
+
+    test "raises ArgumentError for a process that has ended" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), dead_pid()]}
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), other_creation_pid]}
+    end
+
+    test "stacktrace for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      leader = remote_pid()
+
+      stacktrace =
+        try do
+          :erlang.group_leader(leader, other_creation_pid)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erts_internal, :group_leader, [^leader, ^other_creation_pid],
+                [error_info: %{module: :erl_erts_errors}]},
+               {:erlang, :group_leader, 2, []}
+               | _rest
+             ] = stacktrace
+    end
+
+    test "error frame carries args and error_info" do
+      stacktrace =
+        try do
+          :erlang.group_leader(:abc, 1)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erlang, :group_leader, [:abc, 1], [error_info: %{module: :erl_erts_errors}]}
+               | _rest
+             ] = stacktrace
     end
   end
 
@@ -10327,8 +10553,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only test "throws when the build doesn't ship the scheduler, also for an invalid
-    # argument" has no counterpart here.
+    # The client-only tests have no counterpart here:
+    # - "only the root process is alive when the build doesn't ship the scheduler"
+    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
 
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
@@ -11155,6 +11382,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "list_to_bitstring/1" do
+    test "empty list" do
+      assert :erlang.list_to_bitstring([]) == <<>>
+    end
+
+    test "nested list of integers and binaries" do
+      assert :erlang.list_to_bitstring([1, [<<2, 3>>, 4]]) == <<1, 2, 3, 4>>
+    end
+
+    test "bitstrings with leftover bits" do
+      assert :erlang.list_to_bitstring([<<0b101::3>>, 255, <<0b01::2>>]) ==
+               <<0b1011111111101::13>>
+    end
+
+    test "bitstrings with leftover bits, text already read" do
+      assert :erlang.list_to_bitstring([<<0b0100::4>>, <<0b0100::4>>]) == "D"
+    end
+
+    test "improper list with a bitstring tail" do
+      assert :erlang.list_to_bitstring([255 | <<0b10::2>>]) == <<0b1111111110::10>>
+    end
+
+    test "nested improper list with a bitstring tail inside a proper list" do
+      assert :erlang.list_to_bitstring([[<<1::1>> | <<0b01::2>>], 255]) == <<0b10111111111::11>>
+    end
+
+    test "deeply nested list" do
+      expected = :binary.copy(<<1>>, @deep_nesting) <> <<3>> <> :binary.copy(<<2>>, @deep_nesting)
+
+      iolist = deep_iolist([3])
+
+      assert :erlang.list_to_bitstring(iolist) == expected
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, ["abc"]}
+    end
+
+    test "raises ArgumentError if list contains an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[:abc]]}
+    end
+
+    test "raises ArgumentError if list contains an integer greater than 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[256]]}
+    end
+
+    test "raises ArgumentError if list contains a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[-1]]}
+    end
+
+    test "raises ArgumentError if improper list has a non-bitstring tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[1 | 2]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.list_to_bitstring(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :list_to_bitstring, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   # The client version works exactly the same as list_to_atom/1.
   describe "list_to_existing_atom/1" do
@@ -11790,6 +12102,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_tuple, [[1, 2 | 3]]}
     end
 
+    test "accepts a list as long as the max tuple size" do
+      list = :lists.duplicate(16_777_215, :a)
+
+      assert tuple_size(:erlang.list_to_tuple(list)) == 16_777_215
+    end
+
+    test "raises ArgumentError if the list is longer than the max tuple size" do
+      list = :lists.duplicate(16_777_216, :a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_tuple, [list]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -12075,6 +12401,103 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :make_tuple, [:a, :x], @erts_info}
+    end
+  end
+
+  describe "make_tuple/3" do
+    test "creates tuple with all elements set to the default value when there are no pairs" do
+      assert :erlang.make_tuple(3, :a, []) === {:a, :a, :a}
+    end
+
+    test "sets the elements at the given positions" do
+      assert :erlang.make_tuple(3, :a, [{3, :c}, {1, :b}]) === {:b, :a, :c}
+    end
+
+    test "uses the last pair when a position is repeated" do
+      assert :erlang.make_tuple(3, :a, [{2, :b}, {2, :c}]) === {:a, :c, :a}
+    end
+
+    test "creates an empty tuple when arity is zero" do
+      assert :erlang.make_tuple(0, :a, []) === {}
+    end
+
+    test "raises ArgumentError when arity is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [-1, :a, []]}
+    end
+
+    test "raises ArgumentError when arity is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :make_tuple, [2.0, :a, []]}
+    end
+
+    test "raises ArgumentError when arity is one past the max tuple size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [16_777_216, :a, []]}
+    end
+
+    test "raises ArgumentError when the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :make_tuple, [3, :a, :b]}
+    end
+
+    test "raises ArgumentError when the third argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :make_tuple, [3, :a, [{1, :b} | :c]]}
+    end
+
+    test "raises ArgumentError when a list item is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [:b]]}
+    end
+
+    test "raises ArgumentError when a list item is not a pair" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{1, :b, :c}]]}
+    end
+
+    test "raises ArgumentError when a position is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{1.0, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{0, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is one past the arity" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{4, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is given for arity zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [0, :a, [{1, :b}]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.make_tuple(arg, :x, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :make_tuple, [:a, :x, []], @erts_info}
     end
   end
 
@@ -16751,6 +17174,402 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "process_info/2" do
+    # The client-only tests have no counterpart here:
+    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
+    #   another process runs"
+    # "current_stacktrace: a process that hasn't run yet"
+    # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
+    # "current_stacktrace: leaves out the frame of process_info/2 itself"
+    # "current_stacktrace: the root process while another process runs"
+    # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "status: the root process while another process runs"
+    # "throws the error of a function that isn't ported for the other valid items"
+    # "throws when the build doesn't ship the scheduler, also for an invalid item"
+
+    @invalid_item_msg build_argument_error_msg(2, "invalid item or item list")
+
+    defp assert_info(pid, item, expected) do
+      assert :erlang.process_info(pid, item) == {item, expected}
+      assert :erlang.process_info(pid, [item]) == [{item, expected}]
+    end
+
+    # The process ends with the test.
+    defp spawn_waiting_process do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      wait_for_status(pid, :waiting)
+
+      pid
+    end
+
+    defp wait_for_status(pid, status) do
+      unless Process.info(pid, :status) == {:status, status} do
+        Process.sleep(1)
+        wait_for_status(pid, status)
+      end
+    end
+
+    # The tuples keep the recursive calls from being tail calls.
+    defp recursive_stacktrace(0), do: :erlang.process_info(self(), :current_stacktrace)
+
+    defp recursive_stacktrace(count), do: {recursive_stacktrace(count - 1)}
+
+    # The client gives the same placeholder values for every process, so only their shapes are
+    # compared here.
+    defp assert_placeholder_shapes(pid) do
+      assert [
+               current_function: {module, function, arity},
+               heap_size: heap_size,
+               initial_call: {:erlang, :apply, 2},
+               reductions: reductions,
+               stack_size: stack_size
+             ] =
+               :erlang.process_info(pid, [
+                 :current_function,
+                 :heap_size,
+                 :initial_call,
+                 :reductions,
+                 :stack_size
+               ])
+
+      assert is_atom(module)
+      assert is_atom(function)
+      assert is_integer(arity)
+
+      for size <- [heap_size, reductions, stack_size] do
+        assert is_integer(size)
+        assert size >= 0
+      end
+    end
+
+    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
+      test_pid = self()
+
+      # The test process is spawned with a module and function, which give another initial call.
+      spawn_link(fn ->
+        assert_placeholder_shapes(self())
+        send(test_pid, :done)
+      end)
+
+      assert_receive :done
+    end
+
+    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
+      assert_placeholder_shapes(spawn_waiting_process())
+    end
+
+    test "current_stacktrace: the process itself" do
+      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
+               :erlang.process_info(self(), :current_stacktrace)
+
+      assert [file: file, line: line] = location
+      assert List.to_string(file) =~ "erlang_test.exs"
+      assert is_integer(line)
+    end
+
+    test "current_stacktrace: a waiting process" do
+      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
+               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
+    end
+
+    test "current_stacktrace: gives one entry for the equal frames in a row of a recursive call" do
+      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
+               recursive_stacktrace(3)
+
+      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
+      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
+    end
+
+    test "dictionary and {dictionary, Key}: the process itself" do
+      # The test process can have entries of its own.
+      assert_info(self(), {:dictionary, :a}, :undefined)
+
+      Process.put(:a, 1)
+
+      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
+      assert {:a, 1} in dictionary
+
+      assert_info(self(), {:dictionary, :a}, 1)
+      assert_info(self(), {:dictionary, :b}, :undefined)
+    end
+
+    test "dictionary and {dictionary, Key}: a waiting process" do
+      empty_pid = spawn_waiting_process()
+      assert_info(empty_pid, :dictionary, [])
+      assert_info(empty_pid, {:dictionary, :a}, :undefined)
+
+      filled_pid =
+        spawn_link(fn ->
+          Process.put(:a, 1)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(filled_pid, :waiting)
+
+      assert_info(filled_pid, :dictionary, a: 1)
+      assert_info(filled_pid, {:dictionary, :a}, 1)
+      assert_info(filled_pid, {:dictionary, :b}, :undefined)
+    end
+
+    test "dictionary and {dictionary, Key}: compares the key exactly" do
+      Process.put(1, :a)
+
+      assert_info(self(), {:dictionary, 1}, :a)
+      assert_info(self(), {:dictionary, 1.0}, :undefined)
+    end
+
+    test "links: the process itself" do
+      # The test process can have links of its own.
+      {:links, links} = :erlang.process_info(self(), :links)
+      pid = spawn_waiting_process()
+
+      {:links, new_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(new_links) == Enum.sort([pid | links])
+
+      Process.unlink(pid)
+      {:links, last_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(last_links) == Enum.sort(links)
+
+      Process.exit(pid, :kill)
+    end
+
+    # The order of the links differs, so they're sorted here.
+    test "links: a waiting process with many links" do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          pid_2 = spawn_link(fn -> Process.sleep(:infinity) end)
+          send(test_pid, {:linked, pid_2})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:linked, pid_2}
+
+      assert {:links, links} = :erlang.process_info(pid, :links)
+      assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
+    end
+
+    test "messages and message_queue_len: the process itself" do
+      assert_info(self(), :messages, [])
+      assert_info(self(), :message_queue_len, 0)
+
+      send(self(), :a)
+      send(self(), :b)
+
+      assert_info(self(), :messages, [:a, :b])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "messages and message_queue_len: a waiting process" do
+      pid = spawn_waiting_process()
+      send(pid, :a)
+      send(pid, :b)
+
+      assert_info(pid, :messages, [:a, :b])
+      assert_info(pid, :message_queue_len, 2)
+    end
+
+    test "messages and message_queue_len: leave out a received message" do
+      for message <- [:a, :b, :c], do: send(self(), message)
+
+      assert_received :a
+
+      assert_info(self(), :messages, [:b, :c])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "messages and message_queue_len: include a message that a receive has skipped" do
+      send(self(), :a)
+
+      receive do
+        :b -> :ok
+      after
+        0 -> :ok
+      end
+
+      assert_info(self(), :messages, [:a])
+      assert_info(self(), :message_queue_len, 1)
+    end
+
+    test "registered_name: the process itself" do
+      Process.register(self(), :my_process_info_name_1)
+
+      assert_info(self(), :registered_name, :my_process_info_name_1)
+    end
+
+    test "registered_name: a waiting process" do
+      pid = spawn_waiting_process()
+      Process.register(pid, :my_process_info_name_2)
+
+      assert_info(pid, :registered_name, :my_process_info_name_2)
+
+      end_process(pid)
+    end
+
+    test "registered_name: gives an empty list alone, and a tuple in a list, for a process with no name" do
+      for pid <- [self(), spawn_waiting_process()] do
+        assert :erlang.process_info(pid, :registered_name) == []
+        assert :erlang.process_info(pid, [:registered_name]) == [registered_name: []]
+      end
+    end
+
+    # The name goes through :erlang.register/2, since Process.register/2 refuses nil.
+    test "registered_name: takes nil as a name" do
+      pid = spawn_waiting_process()
+      :erlang.register(nil, pid)
+
+      assert_info(pid, :registered_name, nil)
+
+      end_process(pid)
+    end
+
+    test "status: the process itself" do
+      assert_info(self(), :status, :running)
+    end
+
+    test "status: a waiting process" do
+      assert_info(spawn_waiting_process(), :status, :waiting)
+    end
+
+    # A suspended process would say suspended, so this one is kept busy. It's running or, while it
+    # waits for its turn, runnable.
+    test "status: a process that is ready to run" do
+      pid =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      assert {:status, status} = :erlang.process_info(pid, :status)
+      assert status in [:garbage_collecting, :runnable, :running]
+
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+
+    test "trap_exit: the process itself" do
+      assert_info(self(), :trap_exit, false)
+
+      Process.flag(:trap_exit, true)
+      assert_info(self(), :trap_exit, true)
+    end
+
+    test "trap_exit: a waiting process" do
+      assert_info(spawn_waiting_process(), :trap_exit, false)
+
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.flag(:trap_exit, true)
+          send(test_pid, :trapping)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :trapping
+      assert_info(pid, :trap_exit, true)
+
+      Process.exit(pid, :kill)
+    end
+
+    test "gives the items of a list in its order, repeated ones too" do
+      assert :erlang.process_info(self(), [:status, :trap_exit, :status]) ==
+               [status: :running, trap_exit: false, status: :running]
+    end
+
+    test "gives an empty list for an empty list" do
+      assert :erlang.process_info(self(), []) == []
+    end
+
+    test "returns :undefined for a process that has ended" do
+      pid = ended_pid()
+
+      items = [
+        :current_function,
+        :current_stacktrace,
+        :dictionary,
+        :heap_size,
+        :initial_call,
+        :links,
+        :message_queue_len,
+        :messages,
+        :reductions,
+        :registered_name,
+        :stack_size,
+        :status,
+        :trap_exit
+      ]
+
+      for arg <- items ++ [items, [], {:dictionary, :a}, :memory] do
+        assert :erlang.process_info(pid, arg) == :undefined
+      end
+    end
+
+    test "returns :undefined for a PID of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert :erlang.process_info(pid, :links) == :undefined
+
+      assert_error ArgumentError, @invalid_item_msg, {:erlang, :process_info, [pid, :a]}
+    end
+
+    test "raises ArgumentError if the first argument is not a PID" do
+      for item <- [:links, :a] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a pid"),
+                     {:erlang, :process_info, [:a, item]}
+      end
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      for item <- [:links, :a, []] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a local pid"),
+                     {:erlang, :process_info, [remote_pid(), item]}
+      end
+    end
+
+    test "raises ArgumentError if the item is invalid" do
+      for item <- [
+            :a,
+            1,
+            "links",
+            {:dictionary},
+            {:dictionary, 1, 2},
+            {:a, 1},
+            [:links, :a],
+            [:memory, :a],
+            [[:links]],
+            [:links | :links]
+          ] do
+        assert_error ArgumentError, @invalid_item_msg, {:erlang, :process_info, [self(), item]}
+      end
+    end
+
+    test "raises ArgumentError if the item is invalid and the process has ended" do
+      pid = ended_pid()
+
+      for item <- [:a, [:a]] do
+        assert_error ArgumentError, @invalid_item_msg, {:erlang, :process_info, [pid, item]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      item = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.process_info(self(), item)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :process_info, [self(), :a], @erts_info}
+    end
+  end
+
   describe "put/2" do
     test "returns :undefined for a missing key" do
       result =
@@ -17123,7 +17942,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "registers a process under a standard output device's name once it's unregistered"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
@@ -17272,6 +18092,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "raises ArgumentError if a standard output device is given a second name" do
+      expected_msg = build_argument_error_msg(2, "this process or port already has a name")
+
+      assert_error ArgumentError,
+                   expected_msg,
+                   {:erlang, :register, [:my_name_to_register_device, Process.whereis(:user)]}
+    end
+
     test "blames the name if it's invalid and the process has ended" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "'undefined' is not a valid name"),
@@ -17334,6 +18162,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "registered/0" do
     # The client-only tests have no counterpart here:
+    # "leaves out the unregistered name of a standard output device"
     # "returns only the standard output devices when no process has a name"
     # "returns only the standard output devices when the build doesn't ship the scheduler"
 
@@ -19031,6 +19860,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert top_frame == {:erlang, :spawn_opt, args, error_info}
       end
+    end
+  end
+
+  describe "spawn_request_abandon/1" do
+    test "returns false for a spawn request, which is answered already" do
+      ref = :erts_internal.spawn_request(:erlang, :node, [], [])
+
+      assert :erlang.spawn_request_abandon(ref) === false
+
+      # The reply stays in the mailbox
+      assert_received {:spawn_reply, ^ref, :ok, _pid}
+    end
+
+    test "returns false for a reference of no request, also of another node" do
+      remote_ref =
+        :erlang.binary_to_term(<<131, 90, 3::16, 119, 6, "a@host", 1::32, 3::32, 2::32, 1::32>>)
+
+      assert :erlang.spawn_request_abandon(make_ref()) === false
+      assert :erlang.spawn_request_abandon(remote_ref) === false
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :a
+          |> wrap_term()
+          |> :erlang.spawn_request_abandon()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn_request_abandon, [:a], @erts_info}
     end
   end
 

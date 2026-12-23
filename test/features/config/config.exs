@@ -19,6 +19,10 @@ config :hologram,
     trusted_types: ["default"]
   ]
 
+# Has the browser run this module as erlc compiled it, like the standard library.
+# TODO: in #2300, when every module compiles from bytecode, remove this setting.
+config :hologram, bytecode_elixir_modules: [HologramFeatureTests.CompiledElixirFixture]
+
 # Lower than the default, so a write over it is refused in the browser only if the setting reached
 # the bundles. Only the write queue page's "Create oversized" writes this much.
 config :hologram, :sync, max_write_batch_size: 2_000_000

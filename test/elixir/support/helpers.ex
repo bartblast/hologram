@@ -520,6 +520,33 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Makes the load of the system's CA certificates fail with `:enoent` for the rest of the test, and
+  puts back the configured path when the test exits.
+
+  `:public_key` caches the certificates once for the whole VM, so only a test in an `async: false`
+  module may call it.
+  """
+  @spec put_missing_system_cacerts() :: :ok
+  def put_missing_system_cacerts do
+    original_path = Application.fetch_env(:public_key, :cacerts_path)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case original_path do
+        {:ok, path} -> Application.put_env(:public_key, :cacerts_path, path)
+        :error -> Application.delete_env(:public_key, :cacerts_path)
+      end
+
+      :public_key.cacerts_clear()
+    end)
+
+    missing_path = Path.join(System.tmp_dir!(), "hologram_no_such_cacerts.pem")
+    Application.put_env(:public_key, :cacerts_path, missing_path)
+    :public_key.cacerts_clear()
+
+    :ok
+  end
+
+  @doc """
   Sets the given sync limits for the length of the test and goes back to the fixed ones after it.
 
   The limits are one value for the whole node, so a test that sets them cannot be async.
@@ -839,6 +866,32 @@ defmodule Hologram.Test.Helpers do
   @spec unnormalized_ast(module) :: AST.t()
   def unnormalized_ast(module) do
     BeamFile.elixir_quoted!(module)
+  end
+
+  @doc """
+  Waits until the mailbox of the current process holds at least `count` messages, then returns `:ok`.
+  The messages stay in the mailbox, so a test can check their order. Fails the test after about 5 seconds.
+
+  ## Examples
+
+      iex> wait_for_message_count(2)
+      :ok
+  """
+  @spec wait_for_message_count(non_neg_integer, non_neg_integer) :: :ok
+  def wait_for_message_count(count, attempts \\ 500) do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+
+    cond do
+      length >= count ->
+        :ok
+
+      attempts == 0 ->
+        flunk("expected #{count} messages, got #{length}")
+
+      true ->
+        Process.sleep(10)
+        wait_for_message_count(count, attempts - 1)
+    end
   end
 
   @doc """

@@ -22,6 +22,7 @@ import {
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  resetNodeTable,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -4229,12 +4230,12 @@ describe("Interpreter", () => {
           Interpreter.callAnonymousFunctionSync(
             fun,
             [Type.integer(1)],
-            "URI.encode/2",
+            "IO.warn_once/3",
           ),
         "Hologram.MisuseError",
         buildCantWaitErrorMsg(
           "the anonymous function in Aaa.Bbb",
-          "it was called from URI.encode/2, which can't wait for it",
+          "it was called from IO.warn_once/3, which can't wait for it",
         ),
       );
     });
@@ -5487,6 +5488,32 @@ describe("Interpreter", () => {
               ),
               Type.integer(1),
             ],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
           ]),
         );
 
@@ -8906,13 +8933,14 @@ describe("Interpreter", () => {
       [undefined],
     );
 
-    const create = (name, external, fieldNames, values) =>
+    const create = (name, external, fieldNames, values, raise = true) =>
       createNativeRecord(
         "create_native_record_test",
         name,
         external,
         fieldNames,
         values,
+        raise,
       );
 
     it("sets the given fields in declaration order", () => {
@@ -9019,6 +9047,36 @@ describe("Interpreter", () => {
         () => create("point", false, ["z"], [Type.integer(1)]),
         "ErlangError",
         "Erlang error: {:badfield, {{:create_native_record_test, :point}, :z}}",
+      );
+    });
+
+    it("external create of an unexported record returns undefined when not raising", () => {
+      assert.isUndefined(
+        create("hidden", true, ["x"], [Type.integer(1)], false),
+      );
+    });
+
+    it("external create of a record not registered returns undefined when not raising", () => {
+      assert.isUndefined(
+        create("absent", true, ["x"], [Type.integer(1)], false),
+      );
+    });
+
+    it("field the definition lacks returns undefined when not raising", () => {
+      assert.isUndefined(
+        create(
+          "point",
+          false,
+          ["y", "z"],
+          [Type.integer(2), Type.integer(3)],
+          false,
+        ),
+      );
+    });
+
+    it("field with neither a given value nor a default returns undefined when not raising", () => {
+      assert.isUndefined(
+        create("point", false, ["x"], [Type.integer(1)], false),
       );
     });
   });
@@ -12431,7 +12489,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.pid("my_node@my_host", [11, 222, 3]);
         const result = Interpreter.inspect(term);
@@ -12452,7 +12510,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.port("my_node@my_host", [11, 3]);
         const result = Interpreter.inspect(term);
@@ -12518,7 +12576,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.reference("my_node@my_host", 7, [6, 5, 4]);
         const result = Interpreter.inspect(term);
@@ -13028,6 +13086,31 @@ describe("Interpreter", () => {
       assert.isTrue(Interpreter.isEqual(left, right));
     });
 
+    // fun == fun
+    it("returns true for a boxed local function compared to itself", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+
+      assert.isTrue(Interpreter.isEqual(fun, fun));
+    });
+
+    // {fun} == {fun}
+    it("returns true for boxed tuples holding the same local function", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const left = Type.tuple([fun]);
+      const right = Type.tuple([fun]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
+    // %{a: fun} == %{a: fun}
+    it("returns true for boxed maps whose value is the same local function", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const left = Type.map([[Type.atom("a"), fun]]);
+      const right = Type.map([[Type.atom("a"), fun]]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
     it("returns true for native records sharing a definition", () => {
       const left = nativeRecordFixture();
 
@@ -13291,6 +13374,22 @@ describe("Interpreter", () => {
     it("tuple", () => {
       const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
       assert.isFalse(isNativeRecordOf(tuple, "nr", "point"));
+    });
+  });
+
+  describe("isProcessExit()", () => {
+    it("returns true for a process exit", () => {
+      const error = new ProcessExit(Type.atom("my_reason"));
+
+      assert.isTrue(Interpreter.isProcessExit(error));
+    });
+
+    it("returns false for any other thrown value", () => {
+      assert.isFalse(
+        Interpreter.isProcessExit(new HologramBoxedError(Type.atom("badarg"))),
+      );
+
+      assert.isFalse(Interpreter.isProcessExit(null));
     });
   });
 
@@ -13747,6 +13846,26 @@ describe("Interpreter", () => {
         );
 
         assert.isFalse(isStrictlyEqual(function1, function2));
+      });
+
+      it("the same local function", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(fun, fun));
+      });
+
+      it("the same local function inside a tuple", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(Type.tuple([fun]), Type.tuple([fun])));
+      });
+
+      it("the same local function as a map value", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const map1 = Type.map([[Type.atom("a"), fun]]);
+        const map2 = Type.map([[Type.atom("a"), fun]]);
+
+        assert.isTrue(isStrictlyEqual(map1, map2));
       });
     });
 
@@ -24274,6 +24393,7 @@ describe("Interpreter", () => {
         nativeRecordFixture(),
         ["y"],
         [Type.integer(9)],
+        true,
       );
 
       assert.deepStrictEqual(Type.nativeRecordValues(result), [
@@ -24284,7 +24404,7 @@ describe("Interpreter", () => {
 
     it("keeps the record's definition", () => {
       const record = nativeRecordFixture(undefined, {isExported: false});
-      const result = updateNativeRecord(record, ["x"], [Type.integer(9)]);
+      const result = updateNativeRecord(record, ["x"], [Type.integer(9)], true);
 
       assert.strictEqual(
         Type.nativeRecordDefinitionOf(result),
@@ -24294,7 +24414,7 @@ describe("Interpreter", () => {
 
     it("leaves the record's values unchanged", () => {
       const record = nativeRecordFixture();
-      updateNativeRecord(record, ["x"], [Type.integer(9)]);
+      updateNativeRecord(record, ["x"], [Type.integer(9)], true);
 
       assert.deepStrictEqual(Type.nativeRecordValues(record), [
         Type.integer(1),
@@ -24309,6 +24429,7 @@ describe("Interpreter", () => {
             Type.tuple([Type.atom("point"), Type.integer(1)]),
             ["x"],
             [Type.integer(9)],
+            true,
           ),
         "ErlangError",
         "Erlang error: {:badrecord, {:point, 1}}",
@@ -24322,9 +24443,32 @@ describe("Interpreter", () => {
             nativeRecordFixture(),
             ["x", "z"],
             [Type.integer(9), Type.integer(9)],
+            true,
           ),
         "ErlangError",
         "Erlang error: {:badfield, {{:nr, :point}, :z}}",
+      );
+    });
+
+    it("non-record returns undefined when not raising", () => {
+      assert.isUndefined(
+        updateNativeRecord(
+          Type.tuple([Type.atom("point"), Type.integer(1)]),
+          ["x"],
+          [Type.integer(9)],
+          false,
+        ),
+      );
+    });
+
+    it("field the record lacks returns undefined when not raising", () => {
+      assert.isUndefined(
+        updateNativeRecord(
+          nativeRecordFixture(),
+          ["x", "z"],
+          [Type.integer(9), Type.integer(9)],
+          false,
+        ),
       );
     });
   });

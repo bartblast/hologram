@@ -178,6 +178,17 @@ const Erlang_Erl_Erts_Errors = {
       return isLocal(term) ? localError : "not_local_pid";
     };
 
+    // Mirrors OTP's must_be_local_pid/1, which compares only the node names.
+    const mustBePidOfOwnNode = (term) => {
+      if (!Type.isPid(term)) {
+        return "not_pid";
+      }
+
+      return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+    };
+
+    const mustBePid = (term) => (Type.isPid(term) ? "" : "not_pid");
+
     const mustBeLocalPort = (term) => {
       if (Type.isPort(term)) {
         return isLocal(term) ? "" : "not_local_port";
@@ -497,6 +508,7 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "bit_size":
+      case "bitstring_to_list":
       case "byte_size":
         return args?.length === 1 ? ["not_bitstring"] : [];
 
@@ -585,6 +597,9 @@ const Erlang_Erl_Erts_Errors = {
           : ["not_fun"];
       }
 
+      case "fun_info_mfa":
+        return args?.length === 1 ? ["not_fun"] : [];
+
       case "function_exported":
       case "make_fun": {
         if (args?.length !== 3) {
@@ -600,6 +615,11 @@ const Erlang_Erl_Erts_Errors = {
 
       case "get_cookie":
         return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
+      case "group_leader":
+        return args?.length === 2
+          ? [mustBePid(args[0]), mustBePid(args[1])]
+          : [];
 
       case "hd":
       case "tl":
@@ -710,6 +730,9 @@ const Erlang_Erl_Erts_Errors = {
       case "list_to_binary":
         return ["not_iolist"];
 
+      case "list_to_bitstring":
+        return ["not a bitstring list"];
+
       case "list_to_existing_atom": {
         if (args?.length !== 1) {
           return [];
@@ -786,11 +809,17 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "make_tuple": {
-        if (args?.length !== 2) {
+        if (args?.length === 2) {
+          return ["range"];
+        }
+
+        if (args?.length !== 3) {
           return [];
         }
 
-        return ["range"];
+        const arityError = mustBeNonNegInt(args[0]);
+
+        return [arityError, "", maybeOptionListError(args[2], arityError)];
       }
 
       // OTP gives no text for a bad time_offset item. For monitor/2 its formatter has no clause for it.
@@ -1041,6 +1070,18 @@ const Erlang_Erl_Erts_Errors = {
           : [pidError, optionError];
       }
 
+      case "process_info": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const pidError = mustBePidOfOwnNode(args[0]);
+
+        return args.length === 2 && pidError === ""
+          ? ["", "invalid item or item list"]
+          : [pidError];
+      }
+
       case "ref_to_list":
         return ["not_ref"];
 
@@ -1157,6 +1198,65 @@ const Erlang_Erl_Erts_Errors = {
             ];
         }
       }
+
+      case "spawn_request": {
+        const optionError = isCause("badopt") ? "bad_option" : "";
+
+        switch (args?.length) {
+          case 1:
+            return ["not_fun"];
+
+          case 2:
+            // spawn_request(Fun, Options)
+            if (Type.isAnonymousFunction(args[0])) {
+              return ["", optionError];
+            }
+
+            // spawn_request(Node, Fun)
+            if (Type.isAnonymousFunction(args[1])) {
+              return ["not_atom"];
+            }
+
+            return Type.isAtom(args[0])
+              ? ["", "not_fun"]
+              : ["not a fun or an atom"];
+
+          case 3:
+            // spawn_request(Node, Fun, Options)
+            if (Type.isAnonymousFunction(args[1])) {
+              return [
+                mustBeAtom(args[0]),
+                "",
+                mustBeList(args[2], optionError),
+              ];
+            }
+
+            // spawn_request(Module, Function, Args)
+            return mustBeMfArgs(...args);
+
+          case 4:
+            // spawn_request(Node, Module, Function, Args)
+            if (Type.isAtom(args[2])) {
+              return [mustBeAtom(args[0]), ...mustBeMfArgs(...args.slice(1))];
+            }
+
+            // spawn_request(Module, Function, Args, Options)
+            return [...mustBeMfArgs(...args.slice(0, 3)), optionError];
+
+          case 5:
+            return [
+              mustBeAtom(args[0]),
+              ...mustBeMfArgs(...args.slice(1, 4)),
+              optionError,
+            ];
+
+          default:
+            return [];
+        }
+      }
+
+      case "spawn_request_abandon":
+        return args?.length === 1 ? ["not_ref"] : [];
 
       case "split_binary": {
         if (args?.length !== 2) {
