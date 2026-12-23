@@ -106,6 +106,8 @@ defmodule Hologram.Policy do
   @role_operations [:grant_role, :revoke_role]
 
   defmacro __using__(_opts) do
+    EntityValidator.validate_use_policy!(__CALLER__.module)
+
     quote do
       import Hologram.Policy, only: [allow: 1, allow: 2, policy: 1, role: 1, role: 2]
 
