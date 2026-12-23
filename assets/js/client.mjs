@@ -773,10 +773,7 @@ export default class Client {
     // write as the one it holds. A redirect is dropped with it.
     if (replyTag !== null && replyTag !== IdentityTracker.tag) {
       if (!Type.isNil(nextAction) || selfEchoes.data.length > 0 || redirect) {
-        console.warn(
-          "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
-          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
-        );
+        $.#warnOfDroppedActions(command);
       }
 
       return;
@@ -849,11 +846,33 @@ export default class Client {
       }
     });
 
-    // Not awaited: a page that fails to load reports itself, and checking the stream's identity
-    // doesn't wait for a page.
     if (redirect) {
+      // The check above doesn't see a stale reply when the command named no identity.
+      if ($.#isReplyStale(response, identity)) {
+        $.#warnOfDroppedActions(command);
+        return;
+      }
+
+      // Not awaited: a page that fails to load reports itself, and checking the stream's identity
+      // doesn't wait for a page.
       Hologram.followCommandRedirect(redirect, epoch, navigation);
     }
+  }
+
+  // Whether the tab is known to have moved past the identity a reply was made for, before the reply
+  // arrived or while its body was on its way. A superseded reply that isn't older doesn't count: one
+  // for a cleared session is superseded too, and its redirect to a login page has to be followed.
+  static #isReplyStale(response, identity) {
+    return identity.period === IdentityTracker.SUPERSEDED
+      ? IdentityTracker.isOlder(response.headers.get(IdentityTracker.HEADER))
+      : identity.period !== IdentityTracker.period;
+  }
+
+  static #warnOfDroppedActions(command) {
+    console.warn(
+      "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+      Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
+    );
   }
 
   static #failCommand(message) {

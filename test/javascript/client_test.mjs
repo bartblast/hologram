@@ -3731,6 +3731,68 @@ describe("Client", () => {
         );
       });
 
+      describe("without a data layer", () => {
+        beforeEach(() => {
+          Hologram.dataLayer = null;
+
+          sinon.stub(Client, "settleIdentity").resolves();
+        });
+
+        it("drops it and warns when the reply is older than the latest identity", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(followingRedirect);
+          sinon.assert.calledOnce(warning);
+        });
+
+        it("drops it and warns when the identity changes while the body is on its way", async () => {
+          const reply = replyWith({redirect});
+
+          sinon.stub(globalThis, "fetch").resolves({
+            ...reply,
+            json: async () => {
+              IdentityTracker.observe("3.tag-3");
+
+              return reply.json();
+            },
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(followingRedirect);
+          sinon.assert.calledOnce(warning);
+        });
+
+        it("follows it when the reply is the one that moves the identity", async () => {
+          IdentityTracker.observe("1.tag-1");
+
+          sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(followingRedirect);
+          sinon.assert.notCalled(warning);
+        });
+
+        it("follows it when the reply was made for a cleared session", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          sinon.stub(globalThis, "fetch").resolves({
+            ...replyWith({redirect}),
+            headers: new Headers({"hologram-identity-tag": "none.tag-0"}),
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(followingRedirect);
+          sinon.assert.notCalled(warning);
+        });
+      });
+
       it("follows nothing when the reply carries none", async () => {
         sinon.stub(globalThis, "fetch").resolves(replyWith({}));
 
