@@ -1,5 +1,9 @@
 "use strict";
 
+import {setTimeout as delay} from "node:timers/promises";
+import v8 from "node:v8";
+import vm from "node:vm";
+
 import {assert} from "../../../assets/node_modules/chai/index.js";
 
 import Batches from "../../../assets/js/batches.mjs";
@@ -54,6 +58,10 @@ export {JSDOM};
 
 export * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
 export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
+
+// Node defines gc() only in contexts created after the flag is set.
+v8.setFlagsFromString("--expose-gc");
+const runGarbageCollector = vm.runInNewContext("gc");
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -440,6 +448,38 @@ export function clearIdentityTracker() {
   IdentityTracker.period = null;
   IdentityTracker.periods = new Set();
   IdentityTracker.tag = null;
+}
+
+// Collects garbage and waits until the FinalizationRegistry callbacks for it have run. Values that
+// should be collected must be created in a function of their own, so no local variable holds them.
+export async function collectGarbage() {
+  // The target of a WeakRef can't be collected until the job that created or read it ends.
+  await delay(1);
+
+  // V8 runs the callbacks of registries in the order in which their targets were collected, which
+  // the JavaScript spec doesn't promise. So when the second round's callback has run, all the
+  // callbacks for the first round's garbage have too.
+  await collectSentinel();
+  await collectSentinel();
+}
+
+async function collectSentinel() {
+  let isCollected = false;
+
+  const registry = new FinalizationRegistry(() => {
+    isCollected = true;
+  });
+
+  (() => registry.register({}, null))();
+
+  runGarbageCollector();
+
+  for (let i = 0; i < 1000 && !isCollected; i++) {
+    await delay(1);
+  }
+
+  // Reading the registry here also keeps it alive, a collected one wouldn't run its callback.
+  assert.isTrue(isCollected, `${registry} didn't run its callback after a GC`);
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
