@@ -12,6 +12,7 @@ import InitialScripts from "./initial_scripts.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageMount from "./page_mount.mjs";
 import PageTransition from "./page_transition.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
@@ -61,7 +62,9 @@ export default class PageRender {
       // goes from there to the mounted state's render. Rendered before the page's own render,
       // since each render resets the bindings it collects.
       const servedVirtualDocument =
-        isBootRender && !Hologram.isServedStateMounted && BootData.data !== null
+        isBootRender &&
+        !PageMount.isServedStateMounted &&
+        BootData.data !== null
           ? $.#renderServedPage()
           : null;
 
@@ -74,7 +77,7 @@ export default class PageRender {
       // PageTransition.show), or with the mount's first render, as after a history restore. The
       // boot render is a mount too, but its page appeared with the document.
       Renderer.isPageArrival =
-        Hologram.isMounting && !PageTransition.isPageShown && !isBootRender;
+        PageMount.isMounting && !PageTransition.isPageShown && !isBootRender;
       Renderer.resetFocusCandidates();
 
       if (isBootRender) {

@@ -47,6 +47,7 @@ import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
@@ -124,7 +125,7 @@ describe("PageTransition", () => {
     PageTransition.end();
     PageTransition.endArrival();
 
-    Hologram.isServedStateMounted = false;
+    PageMount.isServedStateMounted = false;
     LiveReload.requestedPageDigests = new Map();
     MountData.drop();
     PageCode.chunkDigests.clear();
@@ -252,7 +253,7 @@ describe("PageTransition", () => {
       } finally {
         Hologram.dataLayer = null;
         recording.restore();
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
       }
 
       // The page on screen is the one that mounted.

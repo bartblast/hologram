@@ -19,6 +19,7 @@ import MountedPage from "./mounted_page.mjs";
 import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageTransition from "./page_transition.mjs";
@@ -429,7 +430,7 @@ export default class BackForward {
 
           $.#restore(pageSnapshot);
 
-          Hologram.mountWhenReady(isPageModuleRegistered);
+          PageMount.mountWhenReady(isPageModuleRegistered);
         });
       });
     };
@@ -1230,7 +1231,9 @@ export default class BackForward {
   // ahead of the screen, or it is mounting.
   static #isNavigationUnderWay() {
     return (
-      $.#popstatesDeciding > 0 || !PageEpochs.isSettled() || Hologram.isMounting
+      $.#popstatesDeciding > 0 ||
+      !PageEpochs.isSettled() ||
+      PageMount.isMounting
     );
   }
 
@@ -1511,7 +1514,7 @@ export default class BackForward {
   static #restore(pageSnapshot) {
     // The snapshot is of the identity that lasts now, so the page belongs to the period that lasts
     // now, whichever document took it.
-    Hologram.restorePageState(pageSnapshot, IdentityTracker.period);
+    PageMount.restorePageState(pageSnapshot, IdentityTracker.period);
 
     // A document that hasn't mounted yet learns who it is for from its boot data. Its first period
     // still lasts: no snapshot is found restorable once that period has ended, before this document

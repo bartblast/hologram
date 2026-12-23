@@ -29,6 +29,7 @@ import LocalDatabase from "../../assets/js/local_database.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -2292,7 +2293,7 @@ describe("ActionRunner", () => {
       ActionQueue.entries = [];
       PageEpochs.domEpoch = 0;
       PageEpochs.registryEpoch = 0;
-      Hologram.isMounting = false;
+      PageMount.isMounting = false;
       PageRender.isRendering = false;
       clock.restore();
       sinon.restore();
@@ -2433,7 +2434,7 @@ describe("ActionRunner", () => {
     });
 
     it("holds the queue while the page is mounting", () => {
-      Hologram.isMounting = true;
+      PageMount.isMounting = true;
 
       ActionScheduler.enqueue(action1, 0);
 

@@ -37,7 +37,7 @@ export default class Client {
   // Starts at the current time, not at 0: a reloaded document can take its instance id from a
   // snapshot while the previous document's stream is still registered on the server, which would
   // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
-  // when the clock went back in between (see Hologram.restorePageState).
+  // when the clock went back in between (see PageMount.restorePageState).
   static switchNumber = Date.now();
 
   // The run that binds the mounted page's subscriptions on the server, if any (see
@@ -389,11 +389,11 @@ export default class Client {
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
         payload.fetchedPage = toParam;
 
-        // The mount starts the registry from these (see Hologram.#mountPage).
+        // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
-        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // (see PageMount.#mount). A navigation's payload can get the mark later (see
         // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;

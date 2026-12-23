@@ -17,7 +17,7 @@ export default class SubscriptionReceiptRegistry {
   static #claimedKeys = new WeakMap();
 
   // A copy of the entries, which a page request claims and the page's mount starts the registry
-  // from (see Hologram.#mountPage). Kept in `claims` until the next mount, or until the request
+  // from (see PageMount.#mount). Kept in `claims` until the next mount, or until the request
   // brings no page, so that what the live connection sends meanwhile goes into it too (see
   // `mergeStreamed/2` and `refreshStreamed/1`).
   static claim() {

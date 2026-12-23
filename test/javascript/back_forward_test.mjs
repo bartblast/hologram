@@ -34,6 +34,7 @@ import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
@@ -253,9 +254,9 @@ describe("BackForward", () => {
 
       consoleErrorStub = sinon.stub(console, "error");
       fetchPageStub = sinon.stub(Client, "fetchPage");
-      mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+      mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
       reloadStub = sinon.stub(BrowserLocation, "reload");
-      restorePageStateStub = sinon.stub(Hologram, "restorePageState");
+      restorePageStateStub = sinon.stub(PageMount, "restorePageState");
 
       fetchPageDigestStub = sinon
         .stub(Client, "fetchPageDigest")
@@ -1256,7 +1257,7 @@ describe("BackForward", () => {
         assert.deepStrictEqual(snapshotChunkScripts(), []);
         assert.strictEqual(App.instanceId, instanceId);
 
-        const mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+        const mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
 
         try {
           announce("restored-1");
@@ -1290,7 +1291,7 @@ describe("BackForward", () => {
           "restored-1",
         ]);
 
-        const mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+        const mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
 
         try {
           announce("restored-1");
@@ -1357,14 +1358,14 @@ describe("BackForward", () => {
 
           assert.equal(domEpochDuringRender, 1);
           assert.equal(PageEpochs.domEpoch, 1);
-          assert.isFalse(Hologram.isMounting);
+          assert.isFalse(PageMount.isMounting);
           assert.isFalse(PageTransition.isPageShown);
         } finally {
           delete window.requestAnimationFrame;
           delete globalThis.Hologram.assetManifest;
           AssetPathRegistry.entries = assetPathEntries;
           LiveReload.pageBundleDigests.delete(mountedModule.value);
-          Hologram.isMounting = false;
+          PageMount.isMounting = false;
           PageTransition.isPageShown = false;
           renderStub.restore();
           scrollToStub.restore();
@@ -1427,7 +1428,7 @@ describe("BackForward", () => {
           delete globalThis.Hologram.assetManifest;
           AssetPathRegistry.entries = assetPathEntries;
           LiveReload.pageBundleDigests.delete(mountedModule.value);
-          Hologram.isMounting = false;
+          PageMount.isMounting = false;
           PageTransition.isPageShown = false;
           renderStub.restore();
           scrollToStub.restore();
@@ -1513,7 +1514,7 @@ describe("BackForward", () => {
 
         frame = null;
         App.instanceId = instanceId;
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
         PageTransition.isPageShown = false;
         fetchPageDigestStub.resetHistory();
         fetchPageStub.resetHistory();
@@ -1597,7 +1598,7 @@ describe("BackForward", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
         PageTransition.isPageShown = false;
         PageEpochs.domEpoch = 0;
         PageEpochs.registryEpoch = 0;
@@ -2550,7 +2551,7 @@ describe("BackForward", () => {
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
         PageEpochs.domEpoch = 0;
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
         PageEpochs.registryEpoch = 0;
       });
 
@@ -2618,7 +2619,7 @@ describe("BackForward", () => {
 
       it("is not left alone while the page is mounting", async () => {
         const fetchPageStub = sinon.stub(Client, "fetchPage");
-        Hologram.isMounting = true;
+        PageMount.isMounting = true;
 
         try {
           await BackForward.handlePopstateEvent({
@@ -2791,7 +2792,7 @@ describe("BackForward", () => {
 
         // The page's bundle is in, so the snapshot is restored, and the mount is left out.
         ScriptRegistry.statuses.set("restored-under-url-1", "loaded");
-        mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+        mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -3307,7 +3308,7 @@ describe("BackForward", () => {
 
         // The page's bundle is in, so the snapshot is restored, and the mount is left out.
         ScriptRegistry.statuses.set("restored-before-first-render-1", "loaded");
-        sinon.stub(Hologram, "mountWhenReady");
+        sinon.stub(PageMount, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -3681,7 +3682,7 @@ describe("BackForward", () => {
             delete globalThis.Hologram.assetManifest;
             AssetPathRegistry.entries = assetPathEntries;
             LiveReload.pageBundleDigests.delete(mountedModule.value);
-            Hologram.isMounting = false;
+            PageMount.isMounting = false;
             PageTransition.isPageShown = false;
             moveSpy.restore();
             renderStub.restore();
@@ -3844,7 +3845,7 @@ describe("BackForward", () => {
 
         // The page's bundle is in, so the snapshot is restored, and the mount is left out.
         ScriptRegistry.statuses.set("restored-error-page-1", "loaded");
-        mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+        mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -4075,7 +4076,7 @@ describe("BackForward", () => {
 
         // The page's bundle is in, so the snapshot is restored, and the mount is left out.
         ScriptRegistry.statuses.set("restored-for-identity-1", "loaded");
-        mountWhenReadyStub = sinon.stub(Hologram, "mountWhenReady");
+        mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
 
         fetchPageDigestStub = sinon
           .stub(Client, "fetchPageDigest")
@@ -5858,7 +5859,7 @@ describe("BackForward", () => {
     });
 
     it("saves the number of the last subscription switch", async () => {
-      Hologram.restorePageState(
+      PageMount.restorePageState(
         {
           componentRegistryEntries: Type.map(),
           instanceId: "saved-instance",

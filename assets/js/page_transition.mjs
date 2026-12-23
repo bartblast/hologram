@@ -7,11 +7,11 @@ import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
-import Hologram from "./hologram.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
 import Renderer from "./renderer.mjs";
@@ -138,7 +138,7 @@ export default class PageTransition {
 
     // A page whose code the tab holds mounts now. The mount of any other waits for its bundle to
     // announce itself.
-    Hologram.mountWhenReady(isPageModuleRegistered);
+    PageMount.mountWhenReady(isPageModuleRegistered);
   }
 
   // Takes the page's own bundle out of the document the server described, leaving every other

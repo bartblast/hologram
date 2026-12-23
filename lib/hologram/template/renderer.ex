@@ -1787,8 +1787,8 @@ defmodule Hologram.Template.Renderer do
   # state and once as the child's props, a derived field's rows once beside the rows the page
   # carries - for the client to immediately overwrite. The keys stay and hold an empty map: the
   # client reads the fields with :maps.get/2, which raises on a key that isn't there. What this
-  # relies on is that nothing runs a handler before that first render, which is why #mountPage
-  # (hologram.mjs) says so where it orders its drains.
+  # relies on is that nothing runs a handler before that first render, which is why PageMount
+  # (page_mount.mjs) says so where it orders its drains.
   defp hollow_struct(component_registry) do
     Map.new(component_registry, fn {cid, %{module: module, struct: struct}} ->
       {cid, %{module: module, struct: %{struct | derived: %{}, props: %{}}}}
