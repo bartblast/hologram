@@ -1939,21 +1939,29 @@ defmodule Hologram.Entity.Validator do
       String.contains?(string, "__")
   end
 
+  # Hologram finds entity types by their Elixir module names, so a type with an Erlang-style name,
+  # like :voucher, would be left out wherever it looks for them: it would get no table, and its
+  # server-only values would stay in the struct sent to the browser. The nil of a use outside
+  # a module passes through, for Elixir's own error to report.
+  #
   # Each segment of the module name becomes a segment of the table name, and the segments are
   # joined with single underscores, so one that snake-cases to a leading or trailing underscore,
   # or to two in a row (`Blog_Post` is `blog__post`), would put __ into the table name and every
   # name derived from it.
-  #
-  # A module that isn't an alias has no segments to check - the mapper can't name it either, which
-  # is a separate matter from this rule.
+  defp validate_module_name!(nil), do: :ok
+
   defp validate_module_name!(module) do
+    if not Reflection.alias?(module) do
+      raise Hologram.CompileError,
+        message:
+          "invalid entity type module name #{inspect(module)} - Hologram finds entity types by their Elixir module names, so give it a name like MyApp.Voucher"
+    end
+
     segment =
-      if Reflection.alias?(module) do
-        module
-        |> Module.split()
-        |> Enum.map(&Macro.underscore/1)
-        |> Enum.find(&loose_underscores?/1)
-      end
+      module
+      |> Module.split()
+      |> Enum.map(&Macro.underscore/1)
+      |> Enum.find(&loose_underscores?/1)
 
     if segment do
       raise Hologram.CompileError,
