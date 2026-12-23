@@ -22,49 +22,19 @@ import ScriptRegistry from "./script_registry.mjs";
 import Sse from "./sse.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
 
-// TODO: test
+// Starts the runtime in the document the server sent, up to the mount of its page, and handles the
+// document being left and shown again.
 export default class Hologram {
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
-  // starting and handed by run() to the restore, which can still pass it over (see
+  // starting and handed by #setUp to the restore, which can still pass it over (see
   // BackForward.restoreStartSnapshot). Null when there is none, and once it is handed over.
   static #documentSnapshot = null;
 
   static #isInitiated = false;
-
-  static run() {
-    Hologram.#onReady(async () => {
-      try {
-        await $.#setUp();
-      } catch (error) {
-        BootState.fail();
-        throw error;
-      }
-
-      PageMount.mountDocument();
-    });
-  }
-
-  // The start's steps before the mount: the runtime's own setup and the restore of a snapshot.
-  static async #setUp() {
-    if (!Hologram.#isInitiated) {
-      await Hologram.#init();
-    }
-
-    // When one of the document's own scripts fails the mount never comes (see #init), and the start
-    // has failed.
-    ScriptRegistry.whenLoaded(InitialScripts.digests()).catch(() =>
-      BootState.fail(),
-    );
-
-    const pageSnapshot = $.#documentSnapshot;
-    $.#documentSnapshot = null;
-
-    await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
 
   // Made public to make tests easier
   //
@@ -106,6 +76,26 @@ export default class Hologram {
     }
   }
 
+  static run() {
+    $.#onReady(async () => {
+      try {
+        await $.#setUp();
+      } catch (error) {
+        BootState.fail();
+        throw error;
+      }
+
+      PageMount.mountDocument();
+    });
+  }
+
+  static #exposeGlobals() {
+    console.inspect = (term) => console.log(Interpreter.inspect(term));
+
+    ActionScheduler.takeOverShim();
+    globalThis.Hologram.dispatchAction = ActionScheduler.dispatch;
+  }
+
   // Executed only once, on the initial page load.
   static async #init() {
     // First, since everything below can read the data model: the handlers registered here as much
@@ -120,62 +110,19 @@ export default class Hologram {
     // from it.
     BootData.read();
 
-    window.addEventListener("error", (event) => {
-      UncaughtErrors.handle(event.error);
-    });
+    $.#listenForErrors();
 
-    // Async action errors surface as rejected Promises (from the .then() path
-    // in ActionRunner.execute) and fire "unhandledrejection" instead of "error".
-    window.addEventListener("unhandledrejection", (event) => {
-      UncaughtErrors.handle(event.reason);
-    });
+    window.addEventListener("beforeunload", $.handleBeforeunloadEvent);
 
-    window.addEventListener("beforeunload", Hologram.handleBeforeunloadEvent);
+    const documentEntry = $.#takeOverHistory();
 
-    // Before any popstate is handled, which looks the entry up in the list.
-    BackForward.loadUntaggedEntries();
-
-    window.addEventListener("popstate", BackForward.handlePopstateEvent);
-
-    // The page on screen is the document's own, which a popstate taken over below leaves.
-    BackForward.isPageAtLocation = true;
-
-    // Right after the listener above, so that no popstate falls between the shell's records and
-    // the listener.
-    const documentEntry = BackForward.takeOverPopstates();
-
-    // The page's URL is the address of the document's entry, or of the entry the browser went to
-    // when the move is left to the page (see BackForward.takeOverPopstates).
-    BackForward.pageUrl = documentEntry.isMoveHandled
-      ? documentEntry.address
-      : BackForward.entryUrl();
-
-    BackForward.listenForEntryChange();
-    BackForward.listenForPagehide();
-
-    // The page is being left, for good or into the browser's back/forward cache.
-    window.addEventListener("pagehide", () => {
-      Sse.suspend();
-      IdentityBroadcast.suspend();
-    });
-
-    window.addEventListener("pageshow", Hologram.handlePageshowEvent);
-
-    // Losing focus definitively ends any burst of events from an element, so its pending
-    // debounced dispatches fire now instead of waiting out the rest of their windows.
-    document.addEventListener("focusout", (event) =>
-      Debouncer.flush(event.target),
-    );
-
-    // Capture phase guarantees the flush precedes the form's own bound handler reading the event
-    // payload and dispatching.
-    document.addEventListener("submit", ClickHold.flushForm, true);
+    $.#listenForPageEvents();
 
     PageUser.initIdentity();
 
-    // Recorded before anything is awaited: a jump to a #fragment can come at any point from here
-    // on. Neither branch below changes the URL, and a snapshot restored at boot is of the page the
-    // document was loaded for, under that URL.
+    // Recorded before the snapshot's lookup is awaited: a jump to a #fragment can come at any point
+    // from here on. Tagging the entry below doesn't change the URL, and a snapshot restored at boot
+    // is of the page the document was loaded for, under that URL.
     BackForward.pagePath = documentEntry.pathname;
 
     BackForward.initHistoryId(documentEntry);
@@ -188,7 +135,7 @@ export default class Hologram {
     // that follows the mount runs synchronously, and the group is joined before the stream opens.
     // The actor is read only when the group is named by it - the mount finds it already read, as it
     // has always taken what is held over what the page defines.
-    await Hologram.dataLayer?.boot({
+    await $.dataLayer?.boot({
       readActorKey: () => MountData.holdBootData(BootData.data).actorKey,
       replica: {
         id: globalThis.Hologram.replicaId,
@@ -201,7 +148,7 @@ export default class Hologram {
     // into the tag the stream follows: a tag taken in before that would have the first handshake
     // name it as followed over the previous user's rows, while one taken in after makes the
     // handshake name another tag than the followed one, which the stream then follows.
-    if (Hologram.dataLayer) {
+    if ($.dataLayer) {
       IdentityBroadcast.start();
     }
 
@@ -209,7 +156,7 @@ export default class Hologram {
     Client.connect(false);
 
     PortedFunctions.define();
-    Hologram.dataLayer?.defineManuallyPortedFunctions();
+    $.dataLayer?.defineManuallyPortedFunctions();
 
     // PageRender.virtualDocument stays null here: the first PageRender.render() mirrors itself onto
     // the server's DOM, which is what makes those nodes survive the first patch. Reading the page
@@ -217,11 +164,45 @@ export default class Hologram {
     // carries are the render's, not the markup's - and every node would fail to match and be
     // rebuilt.
 
-    console.inspect = (term) => console.log(Interpreter.inspect(term));
+    $.#exposeGlobals();
+    $.#loadInitialScripts();
 
-    ActionScheduler.takeOverShim();
-    globalThis.Hologram.dispatchAction = ActionScheduler.dispatch;
+    $.#isInitiated = true;
+  }
 
+  static #listenForErrors() {
+    window.addEventListener("error", (event) => {
+      UncaughtErrors.handle(event.error);
+    });
+
+    // Async action errors surface as rejected Promises (from the .then() path
+    // in ActionRunner.execute) and fire "unhandledrejection" instead of "error".
+    window.addEventListener("unhandledrejection", (event) => {
+      UncaughtErrors.handle(event.reason);
+    });
+  }
+
+  static #listenForPageEvents() {
+    // The page is being left, for good or into the browser's back/forward cache.
+    window.addEventListener("pagehide", () => {
+      Sse.suspend();
+      IdentityBroadcast.suspend();
+    });
+
+    window.addEventListener("pageshow", $.handlePageshowEvent);
+
+    // Losing focus definitively ends any burst of events from an element, so its pending
+    // debounced dispatches fire now instead of waiting out the rest of their windows.
+    document.addEventListener("focusout", (event) =>
+      Debouncer.flush(event.target),
+    );
+
+    // Capture phase guarantees the flush precedes the form's own bound handler reading the event
+    // payload and dispatching.
+    document.addEventListener("submit", ClickHold.flushForm, true);
+  }
+
+  static #loadInitialScripts() {
     // A page bundle or a chunk announces itself when it has run (see ScriptRegistry), which can be
     // before or after this point: the ones that ran already are defined here, the rest as they
     // announce themselves.
@@ -243,8 +224,6 @@ export default class Hologram {
     PageCode.noteChunks(globalThis.Hologram.initialChunkDigests ?? []);
 
     PageCode.defineLoadedScripts();
-
-    Hologram.#isInitiated = true;
   }
 
   static #onReady(callback) {
@@ -259,6 +238,51 @@ export default class Hologram {
         callback();
       });
     }
+  }
+
+  // The start's steps before the mount: the runtime's own setup and the restore of a snapshot.
+  static async #setUp() {
+    if (!$.#isInitiated) {
+      await $.#init();
+    }
+
+    // When one of the document's own scripts fails the mount never comes (see
+    // #loadInitialScripts), and the start has failed.
+    ScriptRegistry.whenLoaded(InitialScripts.digests()).catch(() =>
+      BootState.fail(),
+    );
+
+    const pageSnapshot = $.#documentSnapshot;
+    $.#documentSnapshot = null;
+
+    await BackForward.restoreStartSnapshot(pageSnapshot);
+  }
+
+  // Takes the history over from the browser and the shell, and returns the document's own entry (see
+  // BackForward.takeOverPopstates).
+  static #takeOverHistory() {
+    // Before any popstate is handled, which looks the entry up in the list.
+    BackForward.loadUntaggedEntries();
+
+    window.addEventListener("popstate", BackForward.handlePopstateEvent);
+
+    // The page on screen is the document's own, which a popstate taken over below leaves.
+    BackForward.isPageAtLocation = true;
+
+    // Right after the listener above, so that no popstate falls between the shell's records and
+    // the listener.
+    const documentEntry = BackForward.takeOverPopstates();
+
+    // The page's URL is the address of the document's entry, or of the entry the browser went to
+    // when the move is left to the page (see BackForward.takeOverPopstates).
+    BackForward.pageUrl = documentEntry.isMoveHandled
+      ? documentEntry.address
+      : BackForward.entryUrl();
+
+    BackForward.listenForEntryChange();
+    BackForward.listenForPagehide();
+
+    return documentEntry;
   }
 }
 

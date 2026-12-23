@@ -51,7 +51,7 @@ export default class ActionRunner {
   // function async would wrap ALL errors (including from sync actions) in rejected
   // Promises, breaking ChromeDriver/Wallaby error detection which relies on the
   // synchronous "error" event. Async action errors are caught separately via the
-  // "unhandledrejection" event listener in Hologram.#init().
+  // "unhandledrejection" event listener (see Hologram.#listenForErrors()).
   //
   // Returns the promise of an asynchronous action, settled once its result has been processed - or
   // dropped, when the page it ran on has been left - so that a caller can wait for the commit. A
