@@ -98,6 +98,14 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([:gen_statem], init: 1, "MACRO-my_macro": 3) == [init: 1]
     end
 
+    test "server handler of a page or a component is not a state function" do
+      exports = [command: 3, init: 1, init: 3, open: 3]
+
+      assert callbacks([Hologram.Page, :gen_statem], exports) == [init: 1, open: 3]
+      assert callbacks([:gen_statem, Hologram.Component], exports) == [init: 1, open: 3]
+      assert callbacks([:gen_statem], exports) == exports
+    end
+
     test "callback that isn't exported is left out" do
       assert callbacks([GenServer], init: 1, start_link: 1) == [init: 1]
     end

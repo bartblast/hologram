@@ -16,6 +16,9 @@ defmodule Hologram.Compiler.OtpBehaviours do
     terminate: 2
   ]
 
+  # The functions of a page or a component that run on the server only.
+  @server_handlers [command: 3, init: 3]
+
   @supervisor_callbacks [init: 1]
 
   @callbacks %{
@@ -92,6 +95,10 @@ defmodule Hologram.Compiler.OtpBehaviours do
   @doc """
   Returns the functions among the given exports of a module that the OTP behaviours among the given
   behaviours of the module call, sorted. Returns an empty list for a module with no OTP behaviour.
+
+  The `command/3` and `init/3` of a page or a component are never listed, though they could be state
+  functions of a `:gen_statem`, because they run on the server only and their code must not get to the
+  browser.
   """
   @spec callbacks([module], [{atom, arity}]) :: [{atom, arity}]
   def callbacks(behaviours, exports) do
@@ -101,6 +108,7 @@ defmodule Hologram.Compiler.OtpBehaviours do
 
       otp_behaviours ->
         exports
+        |> reject_server_handlers(behaviours)
         |> Enum.filter(fn export -> Enum.any?(otp_behaviours, &callback?(&1, export)) end)
         |> Enum.sort()
     end
@@ -130,4 +138,10 @@ defmodule Hologram.Compiler.OtpBehaviours do
   end
 
   defp callback?(behaviour, export), do: export in @callbacks[behaviour]
+
+  defp reject_server_handlers(exports, behaviours) do
+    if Hologram.Component in behaviours or Hologram.Page in behaviours,
+      do: exports -- @server_handlers,
+      else: exports
+  end
 end
