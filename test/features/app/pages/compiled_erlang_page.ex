@@ -239,9 +239,11 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   end
 
   # Maps that would overflow the JavaScript stack in code that takes a stack frame per entry.
+  # TODO: in #2304, build the lists with for again. Until then a for over this many elements
+  # overflows the stack itself.
   def large_maps_result do
-    large_pairs = for key <- 1..20_000, do: {key, key}
-    other_pairs = for key <- 10_001..30_000, do: {key, 1}
+    large_pairs = :lists.map(fn key -> {key, key} end, :lists.seq(1, 20_000))
+    other_pairs = :lists.map(fn key -> {key, 1} end, :lists.seq(10_001, 30_000))
 
     large_map = :maps.from_list(large_pairs)
     other_map = :maps.from_list(other_pairs)
