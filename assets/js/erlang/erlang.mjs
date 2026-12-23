@@ -3380,7 +3380,7 @@ const Erlang = {
     try {
       return Erlang["binary_to_atom/2"](binary, encoding);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError(
@@ -5153,7 +5153,7 @@ const Erlang = {
     try {
       return Bitstring.toCodepoints(Erlang["float_to_binary/2"](float, opts));
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "float_to_list", [
@@ -5744,7 +5744,7 @@ const Erlang = {
     try {
       return Erlang["integer_to_binary/2"](integer, Type.integer(10));
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "integer_to_binary", [
@@ -5786,7 +5786,7 @@ const Erlang = {
     try {
       return Erlang["integer_to_list/2"](integer, Type.integer(10));
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "integer_to_list", [
@@ -6242,7 +6242,7 @@ const Erlang = {
     try {
       return Erlang["list_to_atom/1"](codePoints);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "list_to_existing_atom", [

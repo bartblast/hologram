@@ -100,6 +100,12 @@ export default class HologramBoxedError extends Error {
     }
   }
 
+  // Tells whether a thrown value is a boxed error of kind error, rather than a throw, an exit or a JS
+  // error. Checking the struct instead would work it out, which most code that asks doesn't need.
+  static isError(value) {
+    return $.#isBoxed(value) && Type.atomToString(value.kind) === "error";
+  }
+
   // Ends the catching of an error by a catcher that turned the deferring flag on: writes the flag's
   // previous value back, and when that's off, builds the report of a boxed error, as nothing above
   // may do it. Returns the error to throw. A derivation that raises throws out of here instead.

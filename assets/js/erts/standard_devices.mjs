@@ -205,7 +205,9 @@ export default class StandardDevices {
       // error, like the one for a function that awaits a task, which nothing raises on the BEAM.
       if (
         !(error instanceof HologramBoxedError) ||
-        (error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
+        (HologramBoxedError.isError(error) &&
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.isStruct(error.value, "Hologram.MisuseError"))
       ) {
         throw error;
       }

@@ -374,6 +374,20 @@ describe("StandardDevices", () => {
         assert.throws(() => requestUser(request), "my message");
       });
 
+      it("gives an error when the function throws a misuse error struct", () => {
+        const struct = Type.errorStruct("Hologram.MisuseError", "my message");
+
+        const request = tuple([
+          atom("put_chars"),
+          unicode,
+          atom("erlang"),
+          atom("throw"),
+          list([struct]),
+        ]);
+
+        assertBoxedStrictEqual(requestUser(request), error(atom("throw")));
+      });
+
       it("passes on Hologram's own misuse error", () => {
         sinon
           .stub(Interpreter, "applySync")

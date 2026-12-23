@@ -723,6 +723,47 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("isError()", () => {
+    const badarg = Type.atom("badarg");
+
+    it("tells an error from a throw and an exit", () => {
+      const isError = (kind) =>
+        HologramBoxedError.isError(
+          new HologramBoxedError(badarg, Type.atom(kind)),
+        );
+
+      assert.isTrue(isError("error"));
+      assert.isFalse(isError("throw"));
+      assert.isFalse(isError("exit"));
+    });
+
+    it("is false for any other thrown value", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      for (const value of [new TypeError("my fault"), null, "a", proxy]) {
+        assert.isFalse(HologramBoxedError.isError(value));
+      }
+    });
+
+    it("doesn't work out the struct", () => {
+      const normalizeError = sinon.spy(Interpreter, "normalizeError");
+
+      try {
+        HologramBoxedError.deferring = true;
+
+        assert.isTrue(
+          HologramBoxedError.isError(new HologramBoxedError(badarg)),
+        );
+
+        sinon.assert.notCalled(normalizeError);
+      } finally {
+        HologramBoxedError.deferring = false;
+        normalizeError.restore();
+      }
+    });
+  });
+
   describe("deferring", () => {
     const badarg = Type.atom("badarg");
     const errorKind = Type.atom("error");
