@@ -1462,6 +1462,18 @@ defmodule Hologram.Template.ParserTest do
                ]
     end
 
+    test "with element having an attribute value with block symbols" do
+      value = "{%if @a}b{%else}c{/if}{%for d <- @e}f{/for}{%raw}g"
+
+      assert parse_markup("{%raw}<div id=\"#{value}\"></div>{/raw}") ==
+               [
+                 block_start: "raw",
+                 start_tag: {"div", [{"id", [text: value]}]},
+                 end_tag: "div",
+                 block_end: "raw"
+               ]
+    end
+
     test "with script, having expression" do
       assert parse_markup("{%raw}<script>{@abc}</script>{/raw}") ==
                [
@@ -2601,6 +2613,142 @@ defmodule Hologram.Template.ParserTest do
         """)
 
       test_syntax_error_msg("{%raw}<Aa.Bb cid={@abc}></Aa.Bb>{/raw}", expected_msg)
+    end
+
+    test "if block start inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{%if @b}c{/if}">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{%if @b}c{/if}\">", expected_msg)
+    end
+
+    test "if block end inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{/if}">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{/if}\">", expected_msg)
+    end
+
+    test "else subblock inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{%else}b">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{%else}b\">", expected_msg)
+    end
+
+    test "for block start inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="{%for a <- @b}c">
+                 ^
+        """)
+
+      test_syntax_error_msg("<div id=\"{%for a <- @b}c\">", expected_msg)
+    end
+
+    test "for block end inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{/for}">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{/for}\">", expected_msg)
+    end
+
+    test "raw block start inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="{%raw}{a}{/raw}">
+                 ^
+        """)
+
+      test_syntax_error_msg("<div id=\"{%raw}{a}{/raw}\">", expected_msg)
+    end
+
+    test "raw block end inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        {%raw}<div id="a{/raw}">
+                        ^
+        """)
+
+      test_syntax_error_msg("{%raw}<div id=\"a{/raw}\">", expected_msg)
+    end
+
+    test "if block start inside property value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a, do: "b"}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <Aa.Bb cid="a{%if @b}c{/if}">
+                     ^
+        """)
+
+      test_syntax_error_msg("<Aa.Bb cid=\"a{%if @b}c{/if}\">", expected_msg)
     end
 
     test "unclosed start tag" do

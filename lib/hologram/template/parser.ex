@@ -27,6 +27,15 @@ defmodule Hologram.Template.Parser do
   # The tokens that open a tag, a public comment or a doctype.
   @tag_opening_symbols ~w(< <! <!-- </)
 
+  @block_inside_attribute_value_details StringUtils.normalize_newlines("""
+                                        Reason:
+                                        Block inside attribute or property value detected.
+
+                                        Hint:
+                                        Use an expression instead, e.g. class={if @a, do: "b"}.
+                                        To put a curly bracket in the value as text, escape it: '\\{'.
+                                        """)
+
   @default_error_details StringUtils.normalize_newlines("""
                          Reason:
                          Unknown reason.
@@ -967,6 +976,21 @@ defmodule Hologram.Template.Parser do
     |> parse_tokens(:text, rest)
   end
 
+  # An attribute value is a list of text and expressions, so there's nowhere to put a block. Inside a
+  # raw block the block symbols are text, except for the one that ends the raw block.
+  def parse_tokens(%{node_type: :attribute, raw?: false} = context, :text, [
+        {:symbol, symbol} = token | rest
+      ])
+      when symbol in ["{%raw}", "{%else}", "{%for", "{/for}", "{%if", "{/if}"] do
+    raise_error(@block_inside_attribute_value_details, context, :text, token, rest)
+  end
+
+  def parse_tokens(%{node_type: :attribute, raw?: true} = context, :text, [
+        {:symbol, "{/raw}"} = token | rest
+      ]) do
+    raise_error(@block_inside_attribute_value_details, context, :text, token, rest)
+  end
+
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "{%raw}"} = token | rest]) do
     context
     |> mark_tag_line()
@@ -1330,7 +1354,7 @@ defmodule Hologram.Template.Parser do
   end
 
   # A tag's line is the line its opening token sits on. Attribute values are parsed in the text
-  # status too, so a block or expression symbol inside one doesn't move the line of its tag.
+  # status too, so an expression symbol inside one doesn't move the line of its tag.
   defp mark_tag_line(%{node_type: :attribute} = context), do: context
 
   defp mark_tag_line(context) do
@@ -1509,12 +1533,7 @@ defmodule Hologram.Template.Parser do
   end
 
   # A block's start is read as a node of its own, so the node it sits in is kept to go back to once
-  # the start ends. A block inside an attribute value goes back to text instead, since its tags are
-  # added before the element's.
-  defp set_block_parent_node_type(%{node_type: :attribute} = context) do
-    %{context | block_parent_node_type: :text}
-  end
-
+  # the start ends.
   defp set_block_parent_node_type(%{node_type: node_type} = context) do
     %{context | block_parent_node_type: node_type}
   end
