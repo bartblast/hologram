@@ -5311,11 +5311,13 @@ describe("BackForward", () => {
     let ingestMountDataSpy,
       instanceId,
       originalBootFields,
+      originalSwitchNumber,
       restoreAnswersSpy,
       restoreCountsSpy;
 
     beforeEach(() => {
       instanceId = App.instanceId;
+      originalSwitchNumber = Client.switchNumber;
       IdentityTracker.init("1.tag-1");
 
       originalBootFields = Object.fromEntries(
@@ -5374,6 +5376,7 @@ describe("BackForward", () => {
       ComponentRegistry.clear();
       LiveReload.pageBundleDigests.delete(pageModule.value);
       App.instanceId = instanceId;
+      Client.switchNumber = originalSwitchNumber;
       PageEpochs.domEpoch = 0;
       PageEpochs.registryEpoch = 0;
     });
@@ -5466,6 +5469,37 @@ describe("BackForward", () => {
       assert.doesNotThrow(() =>
         BackForward.restoreDocumentSnapshot(pageSnapshot),
       );
+    });
+
+    // The clock went back since the document that saved the snapshot.
+    it("numbers subscription switches on from the snapshot's number when it is higher", () => {
+      Client.switchNumber = 1_000;
+
+      BackForward.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        switchNumber: 2_000,
+      });
+
+      assert.equal(Client.switchNumber, 2_000);
+    });
+
+    it("keeps the document's own switch number when it is higher than the snapshot's", () => {
+      Client.switchNumber = 2_000;
+
+      BackForward.restoreDocumentSnapshot({
+        ...pageSnapshot,
+        switchNumber: 1_000,
+      });
+
+      assert.equal(Client.switchNumber, 2_000);
+    });
+
+    it("keeps the document's own switch number for a snapshot taken before snapshots saved it", () => {
+      Client.switchNumber = 2_000;
+
+      BackForward.restoreDocumentSnapshot(pageSnapshot);
+
+      assert.equal(Client.switchNumber, 2_000);
     });
   });
 
@@ -5797,6 +5831,53 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnceWithExactly(restoreStub, pageSnapshot);
       });
+    });
+  });
+
+  describe("savePageSnapshot()", () => {
+    let originalHistoryId, originalInstanceId, originalSwitchNumber;
+
+    beforeEach(() => {
+      originalHistoryId = BackForward.historyId;
+      originalInstanceId = App.instanceId;
+      originalSwitchNumber = Client.switchNumber;
+    });
+
+    afterEach(() => {
+      sessionStorage.removeItem(snapshotKeyOf("history-switch-number"));
+
+      BackForward.historyId = originalHistoryId;
+      App.instanceId = originalInstanceId;
+      Client.switchNumber = originalSwitchNumber;
+
+      ComponentRegistry.clear();
+      PageEpochs.domEpoch = 0;
+      PageEpochs.registryEpoch = 0;
+    });
+
+    it("saves the number of the last subscription switch", async () => {
+      Hologram.restorePageState(
+        {
+          componentRegistryEntries: Type.map(),
+          instanceId: "saved-instance",
+          pageModule: Type.atom("Elixir.MyApp.SavedPage"),
+          pageParams: Type.map(),
+          scrollPosition: [0, 0],
+          subscriptionReceipts: [],
+        },
+        null,
+      );
+
+      BackForward.historyId = "history-switch-number";
+      Client.switchNumber = 3_000;
+
+      await BackForward.savePageSnapshot(true);
+
+      const savedSnapshot = Deserializer.deserialize(
+        sessionStorage.getItem(snapshotKeyOf("history-switch-number")),
+      );
+
+      assert.equal(savedSnapshot.switchNumber, 3_000);
     });
   });
 

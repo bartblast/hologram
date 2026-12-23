@@ -269,6 +269,10 @@ export default class Sse {
         App.subscriptionReceiptRegistry.entries,
       );
 
+      // Read together with the receipts, which the stream's subscriptions start from. A switch
+      // numbered while the handshake is on its way is newer than they are.
+      const switchNumber = Client.switchNumber;
+
       const receiptsPeriod = $.#receiptsPeriod();
 
       const response = await fetch($.HANDSHAKE_PATH, {
@@ -371,6 +375,7 @@ export default class Sse {
       const params = new URLSearchParams({
         instance_id: App.instanceId,
         handshake_id: handshakeId,
+        switch_number: switchNumber,
         ...greeting,
       });
 

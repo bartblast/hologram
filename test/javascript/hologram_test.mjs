@@ -3029,6 +3029,84 @@ describe("Hologram", () => {
         sinon.assert.calledOnceWithExactly(assignStub, pagePath);
         sinon.assert.notCalled(loadNewPageStub);
       });
+
+      // The page's switch of the subscriptions has the number of the first click, lower than the
+      // one of the navigation in between, so the mount has to bind them.
+      describe("clicked again before the fetch is answered", () => {
+        const click = () =>
+          Hologram.executeLoadPrefetchedPageAction(
+            loadPrefetchedPageAction,
+            eventTargetNode,
+          );
+
+        it("has the mount bind the subscriptions when another navigation came in between", () => {
+          click();
+          Hologram.beginNavigation();
+          click();
+
+          successCallbacks[0]({type: "page"});
+
+          sinon.assert.calledOnce(clientFetchPageStub);
+
+          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
+            isPrefetched: true,
+            type: "page",
+          });
+        });
+
+        it("has the mount bind the subscriptions after a further click with nothing in between", () => {
+          click();
+          Hologram.beginNavigation();
+          click();
+          click();
+
+          successCallbacks[0]({type: "page"});
+
+          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
+            isPrefetched: true,
+            type: "page",
+          });
+        });
+
+        // The press after the timeout prefetches the page, which switches no subscriptions, and
+        // the first click's fetch answers before the prefetch.
+        it("has the mount bind the subscriptions when the fetch answers for a newer prefetch", () => {
+          click();
+          Hologram.beginNavigation();
+
+          const [firstEntry] = Hologram.prefetchedPages.values();
+          firstEntry.timestamp -= Config.fetchPageTimeoutMs + 1;
+
+          Hologram.executePrefetchPageAction(
+            loadPrefetchedPageAction,
+            eventTargetNode,
+          );
+
+          click();
+
+          successCallbacks[0]({type: "page"});
+
+          sinon.assert.calledTwice(clientFetchPageStub);
+
+          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
+            isPrefetched: true,
+            type: "page",
+          });
+        });
+
+        it("leaves the subscriptions to the request when nothing came in between", () => {
+          click();
+          click();
+
+          successCallbacks[0]({type: "page"});
+
+          sinon.assert.calledOnce(clientFetchPageStub);
+
+          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
+            type: "page",
+          });
+        });
+      });
     });
 
     // A press long before the click, e.g. one dragged off the link, left a page that may be stale.

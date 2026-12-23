@@ -37,6 +37,7 @@ describe("Client", () => {
       originalDomEpoch,
       originalInstanceId,
       originalRegistryEpoch,
+      originalSwitchNumber,
       reconnectStub;
 
     const receipt = (channel, token) =>
@@ -49,7 +50,7 @@ describe("Client", () => {
     const putReceipts = (...receipts) =>
       App.subscriptionReceiptRegistry.merge(Type.list(receipts), Type.list());
 
-    const requestBody = (...tokens) =>
+    const requestBody = (switchNumber, ...tokens) =>
       Serializer.serialize(
         Type.map([
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
@@ -57,6 +58,7 @@ describe("Client", () => {
             Type.atom("receipts"),
             Type.list(tokens.map((token) => Type.bitstring(token))),
           ],
+          [Type.bitstring("switch_number"), Type.integer(switchNumber)],
         ]),
         "server",
       );
@@ -95,6 +97,11 @@ describe("Client", () => {
       PageEpochs.domEpoch = epoch;
       PageEpochs.registryEpoch = epoch;
 
+      // The requests of a test are numbered from 1001.
+      originalSwitchNumber = Client.switchNumber;
+      Client.switchNumber = 1_000;
+      sinon.stub(Date, "now").returns(1_000);
+
       IdentityTracker.init("1.tag-1");
     });
 
@@ -111,6 +118,7 @@ describe("Client", () => {
       App.instanceId = originalInstanceId;
       PageEpochs.domEpoch = originalDomEpoch;
       PageEpochs.registryEpoch = originalRegistryEpoch;
+      Client.switchNumber = originalSwitchNumber;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
@@ -126,7 +134,7 @@ describe("Client", () => {
       sinon.assert.calledOnceWithExactly(fetchStub, "/hologram/subscriptions", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: requestBody("token-a", "token-b"),
+        body: requestBody(1_001, "token-a", "token-b"),
         signal: sinon.match.instanceOf(AbortSignal),
       });
 
@@ -150,7 +158,7 @@ describe("Client", () => {
 
       assert.equal(
         fetchStub.secondCall.args[1].body,
-        requestBody("token-a", "token-b"),
+        requestBody(1_002, "token-a", "token-b"),
       );
 
       answers[1].resolve({ok: true});
@@ -158,6 +166,25 @@ describe("Client", () => {
 
       sinon.assert.calledTwice(fetchStub);
       sinon.assert.notCalled(reconnectStub);
+    });
+
+    it("numbers each request higher than the one before", async () => {
+      const run = Client.bindSubscriptions(epoch);
+
+      IdentityTracker.observe("2.tag-2");
+      answers[0].resolve({ok: true});
+      await waitForEventLoop();
+
+      answers[1].resolve({ok: false, status: 500});
+      await waitForEventLoop();
+
+      answers[2].resolve({ok: true});
+      await run;
+
+      assert.deepStrictEqual(
+        fetchStub.args.map(([_url, {body}]) => body),
+        [requestBody(1_001), requestBody(1_002), requestBody(1_003)],
+      );
     });
 
     it("sends the request once more when it isn't answered in time", async () => {
@@ -208,7 +235,7 @@ describe("Client", () => {
         sinon.assert.calledTwice(fetchStub);
         assert.equal(
           fetchStub.secondCall.args[1].body,
-          requestBody("token-a2"),
+          requestBody(1_002, "token-a2"),
         );
 
         answers[1].resolve({ok: true});
@@ -392,6 +419,28 @@ describe("Client", () => {
 
         const [claim] = App.subscriptionReceiptRegistry.claims;
         assert.equal(claim.size, 1);
+
+        answers[1].resolve(notPage());
+        await fetching;
+      });
+
+      it("numbers a navigation's page request higher than its own", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const fetching = fetchPage();
+
+        answers[0].resolve({ok: true});
+        await run;
+        await waitForEventLoop();
+
+        assert.equal(fetchStub.firstCall.args[1].body, requestBody(1_001));
+
+        assert.equal(
+          fetchStub.secondCall.args[1].body,
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, 1_002),
+            "server",
+          ),
+        );
 
         answers[1].resolve(notPage());
         await fetching;
@@ -601,6 +650,7 @@ describe("Client", () => {
 
         assert.deepStrictEqual(requestUrls(), ["/hologram/subscriptions"]);
         assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+        assert.equal(Client.switchNumber, 1_001);
         sinon.assert.notCalled(onSuccess);
         sinon.assert.calledOnce(onNotPage);
       });
@@ -1068,6 +1118,20 @@ describe("Client", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("carries the number of the subscription switch when given one", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload(false, 1_001);
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("switch_number"), Type.integer(1_001)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   describe("connect()", () => {
@@ -1321,10 +1385,12 @@ describe("Client", () => {
   });
 
   describe("fetchPage()", () => {
-    let fetchStub,
+    let dateNowStub,
+      fetchStub,
       onNotPageStub,
       onSuccessStub,
       originalInstanceId,
+      originalSwitchNumber,
       originalSync;
 
     const pageModule = Type.alias("MyPage");
@@ -1350,6 +1416,10 @@ describe("Client", () => {
       originalSync = globalThis.Hologram.sync;
       globalThis.Hologram.sync = null;
 
+      originalSwitchNumber = Client.switchNumber;
+      Client.switchNumber = 1_000;
+      dateNowStub = sinon.stub(Date, "now").returns(1_000);
+
       IdentityTracker.init("1.tag-1");
     });
 
@@ -1358,6 +1428,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
+      Client.switchNumber = originalSwitchNumber;
       globalThis.Hologram.sync = originalSync;
 
       IdentityTracker.documentPeriod = null;
@@ -1401,13 +1472,47 @@ describe("Client", () => {
       assert.isTrue(onSuccessStub.firstCall.args[0].isPrefetched);
     });
 
+    it("takes no switch number for a prefetch", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        isPrefetch: true,
+      });
+
+      assert.equal(Client.switchNumber, 1_000);
+    });
+
+    it("numbers each navigation higher than the one before", async () => {
+      fetchStub = sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      // The clock moves on, stands still and goes back.
+      for (const now of [2_000, 2_000, 1_500]) {
+        dateNowStub.returns(now);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      }
+
+      assert.deepStrictEqual(
+        fetchStub.args.map(([_url, {body}]) => body),
+        [2_000, 2_001, 2_002].map((switchNumber) =>
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, switchNumber),
+            "server",
+          ),
+        ),
+      );
+    });
+
     it("marks neither for a navigation", async () => {
       fetchStub = sinon
         .stub(globalThis, "fetch")
         .resolves(pageDataResponse({type: "page"}));
 
       const expectedBody = Serializer.serialize(
-        Client.buildPageRequestPayload(),
+        Client.buildPageRequestPayload(false, 1_001),
         "server",
       );
 
