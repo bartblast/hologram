@@ -9283,6 +9283,152 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    # Compiles a policy module with allow lines with and without a condition and a role, and a module that
+    # holds a copy of its declarations in a module attribute. Returns the beams by module and the policy
+    # module.
+    defp compile_policy_declarations(caller) do
+      module = "#{inspect(caller)}.Declared"
+
+      code = """
+      defmodule #{module} do
+        use Hologram.Policy
+
+        role :admin, extends: :editor
+
+        allow :read
+        allow :read, when: code == "secret-1" or (logged_in() and rank in [7001, 7002])
+        allow :update, to: :admin, as: :rename, only: [label], when: ^[code: "secret-2", label: {:attribute, :code}]
+        allow {:grant_role, [:editor]}, to: :admin, when: starts_with(code, "secret-3", mode: :exact)
+        allow :cancel, when: parent.code != "secret-4"
+      end
+
+      defmodule #{inspect(caller)} do
+        @declarations #{module}.__declarations__()
+
+        def body, do: @declarations
+
+        def head(@declarations), do: 1
+      end
+      """
+
+      {compile_modules(code), Module.safe_concat([module])}
+    end
+
+    # The declarations compile_policy_declarations/1 makes, as the client may have them.
+    defp hidden_declarations(module) do
+      hidden = %ServerOnly{}
+
+      expected_conditions = [
+        nil,
+        [or: [[code: {:==, hidden}], [{:logged_in}, {:rank, {:in, hidden}}]]],
+        [code: hidden, label: {:attribute, :code}],
+        [code: {:starts_with, hidden, [mode: :exact]}],
+        [{[:parent, :code], {:!=, hidden}}]
+      ]
+
+      [role | allows] = module.__declarations__()
+
+      hidden_allows =
+        Enum.zip_with(allows, expected_conditions, fn
+          allow, nil ->
+            allow
+
+          {:allow, operation, spec}, condition ->
+            {:allow, operation, Keyword.replace!(spec, :when, condition)}
+        end)
+
+      [role | hidden_allows]
+    end
+
+    test "puts the placeholder in place of the values the rules in __declarations__/0 compare with" do
+      {beams, module} = compile_policy_declarations(__MODULE__.PolicyDeclarations)
+      module_def = IR.for_module(module, beams[module])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :__declarations__)) == expected
+
+      # The server runs the module itself.
+      assert {:allow, :cancel, [when: [{[:parent, :code], {:!=, "secret-4"}}]]} in module.__declarations__()
+    end
+
+    test "encodes __declarations__/0 to JavaScript with no value a rule compares with" do
+      {beams, module} = compile_policy_declarations(__MODULE__.PolicyDeclarationsEncoded)
+      module_def = IR.for_module(module, beams[module])
+
+      encode = fn module_def ->
+        module_def
+        |> function_clause_ir(:__declarations__)
+        |> Encoder.encode_ir(%Context{module: module})
+      end
+
+      js_before = encode.(module_def)
+
+      js =
+        module_def
+        |> hide_server_only_defaults()
+        |> encode.()
+
+      for text <- ["secret-1", "secret-2", "secret-3", "secret-4", "7001", "7002"] do
+        assert String.contains?(js_before, text)
+        refute String.contains?(js, text)
+      end
+    end
+
+    test "puts the placeholder in the copies of a policy module's declarations" do
+      caller = __MODULE__.PolicyDeclarationCopies
+      {beams, module} = compile_policy_declarations(caller)
+      module_def = IR.for_module(caller, beams[caller])
+      result = hide_server_only_defaults(module_def)
+
+      expected =
+        module
+        |> hidden_declarations()
+        |> IR.for_term!()
+        |> sort_map_pairs()
+
+      assert sort_map_pairs(body_ir(result, :body)) == expected
+
+      assert function_clause_ir(module_def, :head).blame
+
+      clause = function_clause_ir(result, :head)
+
+      assert [param] = clause.params
+      assert sort_map_pairs(param) == expected
+      assert clause.blame == nil
+    end
+
+    test "keeps the tuples of three items that aren't a copied allow declaration" do
+      module = __MODULE__.PolicyDeclarationLookalikes
+
+      code = """
+      defmodule #{inspect(module)} do
+        def condition, do: {:allow, :read, [when: "a"]}
+
+        def name, do: {:deny, :read, [when: [code: {:==, "a"}]]}
+
+        def operation, do: {:allow, :archive, [when: [code: {:==, "a"}]]}
+
+        def pattern({:allow, :read, [when: [code: {:==, code}]]}), do: code
+
+        def skip({:allow, :read, [to: _, when: [code: {:==, "a"}]]}), do: 1
+
+        def variable(code), do: {:allow, :read, [when: [code: {:==, code}, label: {:==, "a"}]]}
+
+        def variable_operation(role), do: {:allow, {:grant_role, role}, [when: [code: {:==, "a"}]]}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert hide_server_only_defaults(module_def) == module_def
+    end
+
     test "keeps the other functions of an entity type" do
       other_functions = fn module_def ->
         Enum.reject(
