@@ -962,6 +962,35 @@ defmodule Hologram.ControllerTest do
     Jason.encode!([2, %{"t" => "m", "d" => serialized_map_data}])
   end
 
+  # Whether the given function, given the parsed JSON body of a request, answers it with a 400 and
+  # logs why the body can't be decoded.
+  defp assert_undecodable_body_refused(valid_entries, fun) do
+    capture = "cString\x7Flength\x7F1"
+    unknown_atom = "amy_unknown_atom_of_controller_test_#{System.unique_integer([:positive])}"
+
+    build_body = fn value ->
+      [4, %{"t" => "m", "d" => [["aextra", value] | valid_entries]}]
+    end
+
+    bodies = [
+      {build_body.(capture), "a function can't be sent to the server"},
+      {build_body.(unknown_atom), "not an already existing atom"},
+      {nil, "no function clause matching"}
+    ]
+
+    Enum.each(bodies, fn {body, expected_reason} ->
+      {conn, log} = with_log(fn -> fun.(body) end)
+
+      assert conn.halted == true
+      assert conn.status == 400
+      assert conn.resp_body == "Bad Request"
+
+      assert log =~ "[error]"
+      assert log =~ "request body can't be decoded"
+      assert log =~ expected_reason
+    end)
+  end
+
   # Entries of a payload whose list under the given key isn't a proper list of valid items, or whose
   # instance ID isn't a string.
   defp malformed_payload_entries(list_key, valid_item) do
@@ -4354,6 +4383,82 @@ defmodule Hologram.ControllerTest do
         assert conn.halted == true
         assert conn.status == 400
         assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 when a command field is missing or has a wrong type" do
+      range = %{
+        "t" => "m",
+        "d" => [
+          ["a__struct__", "aElixir.Range"],
+          ["afirst", "i1"],
+          ["alast", "i3"],
+          ["astep", "i1"]
+        ]
+      }
+
+      valid_fields = %{
+        "amodule" => "a#{Module6}",
+        "aname" => "amy_command_a",
+        "aparams" => %{"t" => "m", "d" => []},
+        "atarget" => "b0#{binary_to_hex("my_target_1")}"
+      }
+
+      wrong_values = [
+        {"amodule", "i1"},
+        {"amodule", "amy_command_a"},
+        {"amodule", "aElixir.String"},
+        {"aname", "i1"},
+        {"aname", "b0#{binary_to_hex("my_command_a")}"},
+        {"aparams", "i1"},
+        {"aparams", %{"t" => "l", "d" => []}},
+        {"aparams", range},
+        {"atarget", "i1"},
+        {"atarget", "anil"}
+      ]
+
+      missing =
+        valid_fields
+        |> Map.keys()
+        |> Enum.map(&Map.delete(valid_fields, &1))
+
+      wrong = Enum.map(wrong_values, fn {key, value} -> Map.put(valid_fields, key, value) end)
+
+      common_entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["asub_receipts", %{"t" => "l", "d" => []}]
+      ]
+
+      Enum.each(missing ++ wrong, fn fields ->
+        entries = common_entries ++ Enum.map(fields, &Tuple.to_list/1)
+
+        conn =
+          :post
+          |> conn_with_parsed_json("/hologram/command", [4, %{"t" => "m", "d" => entries}])
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["amodule", "a#{Module6}"],
+        ["aname", "amy_command_a"],
+        ["aparams", %{"t" => "m", "d" => []}],
+        ["asub_receipts", %{"t" => "l", "d" => []}],
+        ["atarget", "b0#{binary_to_hex("my_target_1")}"]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/command", body)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
       end)
     end
   end
@@ -8100,6 +8205,21 @@ defmodule Hologram.ControllerTest do
         assert conn.resp_body == "Bad Request"
       end)
     end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["areceipts", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/sse/handshake", body, %{
+          hologram_session_id: "test-session-id"
+        })
+        |> handle_sse_handshake_request()
+      end)
+    end
   end
 
   describe "handle_subsequent_page_request/2" do
@@ -8581,6 +8701,25 @@ defmodule Hologram.ControllerTest do
         assert conn.halted == true
         assert conn.status == 400
         assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          body,
+          %{}
+        )
+        |> handle_subsequent_page_request(Module4)
       end)
     end
 
@@ -9946,6 +10085,21 @@ defmodule Hologram.ControllerTest do
         assert conn.halted == true
         assert conn.status == 400
         assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["areceipts", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/subscriptions", body, %{
+          hologram_session_id: "test-session-id"
+        })
+        |> handle_subscriptions_request()
       end)
     end
   end
