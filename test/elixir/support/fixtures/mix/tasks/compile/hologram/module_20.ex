@@ -6,6 +6,8 @@ defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module20 do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module21
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module22
 
+  def start_link(count), do: GenServer.start_link(__MODULE__, count)
+
   @impl GenServer
   def init(count), do: {:ok, %Module21{count: count}}
 

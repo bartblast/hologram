@@ -59,6 +59,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module49
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module50
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module51
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module52
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module53
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module54
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module55
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
@@ -2663,6 +2668,50 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute has_vertex?(call_graph, otp_vertex(Module9))
     end
+
+    test "function that gives a supervisor its children, only with pausable execution on", %{
+      module_info_plt: module_info_plt
+    } do
+      child_edges = [
+        {{Module51, :init, 1}, otp_vertex(Module50)},
+        {{Module51, :init, 1}, otp_vertex(Module52)},
+        {{Module51, :init, 1}, otp_vertex(Module55)},
+        {{Module51, :init, 1}, {Module53, :start, 2}}
+      ]
+
+      pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
+      build(pausable_call_graph, IR.for_module(Module51))
+
+      assert child_edges -- edges(pausable_call_graph) == []
+
+      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
+      build(plain_call_graph, IR.for_module(Module51))
+
+      assert child_edges -- edges(plain_call_graph) == child_edges
+    end
+
+    test "protocol metadata function gets no children, with pausable execution on", %{
+      empty_call_graph: call_graph
+    } do
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{
+          expressions: [%IR.ListType{data: [%IR.AtomType{value: Module52}]}]
+        }
+      }
+
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+
+      for name <- [:__protocol__, :my_fun] do
+        function_def = %IR.FunctionDefinition{name: name, arity: 1, clause: clause}
+        build(pausable_call_graph, function_def, Protocol1)
+      end
+
+      assert otp_edges(call_graph, Module52) == [
+               {{Protocol1, :my_fun, 1}, otp_vertex(Module52)}
+             ]
+    end
   end
 
   test "build_for_module/3", %{empty_call_graph: call_graph} do
@@ -3293,6 +3342,28 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(call_graph, {Module49, :my_fun_2, 2}, indirect_call)
       refute has_vertex?(call_graph, {Module49, :my_fun_3, 2})
+    end
+
+    test "puts the children a function erlc inlined away gives a supervisor on its callers, only with pausable execution on",
+         %{module_info_plt: module_info_plt} do
+      info = CompiledErlang.info(Module54, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_2, 1})
+
+      child_edges = [
+        {{Module54, :my_fun_1, 1}, otp_vertex(Module52)},
+        {{Module54, :my_fun_1, 1}, {Module53, :start, 2}}
+      ]
+
+      pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module54, info, IR.for_module(Module54))
+
+      assert child_edges -- edges(pausable_call_graph) == []
+      refute has_vertex?(pausable_call_graph, {Module54, :my_fun_2, 1})
+
+      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module54, info, IR.for_module(Module54))
+
+      assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
     test "adds no indirect calls of a protocol's functions", %{empty_call_graph: call_graph} do
@@ -4806,6 +4877,16 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result == MapSet.new([{Module50, :handle_call, 3}, {Task, :await, 1}])
     end
+
+    test "does not mark a supervisor as async when a callback of its child awaits" do
+      call_graph = otp_call_graph_fixture()
+      build(call_graph, IR.for_module(Module51))
+
+      assert has_edge?(call_graph, {Module51, :init, 1}, otp_vertex(Module50))
+
+      assert list_async_mfas(call_graph) ==
+               MapSet.new([{Module50, :handle_call, 3}, {Task, :await, 1}])
+    end
   end
 
   test "list_callers/2", %{empty_call_graph: call_graph} do
@@ -6317,6 +6398,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                {Module50, :handle_cast, 2},
                {Module50, :handle_info, 2},
                {Module50, :init, 1},
+               {Module50, :start_link, 1},
                {Module50, :terminate, 2}
              ]
     end
@@ -6362,8 +6444,6 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         assert mfa in result
       end
-
-      refute {Supervisor.Default, :init, 1} in result
     end
 
     test "includes what a Supervisor started with a list of children runs", %{ir_plt: ir_plt} do
@@ -6395,6 +6475,34 @@ defmodule Hologram.Compiler.CallGraphTest do
             ] do
           assert mfa in result
         end
+      end
+    end
+
+    test "includes no code of supervisors when the page only starts a task", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Task, :async, 1}, {Task, :await, 1}], ir_plt)
+
+      assert {Task.Supervised, :reply, 3} in result
+
+      supervisor_modules = [DynamicSupervisor, Supervisor, Task.Supervisor, :supervisor]
+      assert Enum.filter(result, &(elem(&1, 0) in supervisor_modules)) == []
+    end
+
+    test "includes the children of a supervisor, one in each form", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([Module51], ir_plt)
+
+      for mfa <- [
+            {Module50, :child_spec, 1},
+            {Module50, :handle_call, 3},
+            {Module50, :init, 1},
+            {Module51, :init, 1},
+            {Module52, :child_spec, 1},
+            {Module52, :start_link, 1},
+            {Module53, :start, 2},
+            {Module55, :child_spec, 1},
+            {Module55, :start_link, 1},
+            {Agent.Server, :init, 1}
+          ] do
+        assert mfa in result
       end
     end
 

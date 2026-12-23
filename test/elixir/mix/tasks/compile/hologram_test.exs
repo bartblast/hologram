@@ -6812,6 +6812,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
                {Module20, :handle_cast, 2},
                {Module20, :handle_info, 2},
                {Module20, :init, 1},
+               {Module20, :start_link, 1},
                {Module20, :terminate, 2},
                {Module22, :next, 1}
              ]

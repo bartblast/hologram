@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.OtpChildren
   alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
 
@@ -24,8 +25,9 @@ defmodule Hologram.Compiler.CallGraph do
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
-  # built with, since only then code that names kernel_sup, the dynamic calls of OTP's servers and
-  # the modules with OTP callbacks (see otp_vertex/1) get edges.
+  # built with, since only then code that names kernel_sup, the dynamic calls of OTP's servers, the
+  # modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor its children (see
+  # Hologram.Compiler.OtpChildren) get edges.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
@@ -1388,8 +1390,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
-  function. They go on the function of the same name and arity, when the BEAM file has it, and on
-  each function erlc inlined it into. A protocol gets no indirect calls, as in the IR build.
+  function, and with pausable execution on, the children each gives a supervisor (see
+  `Hologram.Compiler.OtpChildren`). They go on the function of the same name and arity, when the BEAM
+  file has it, and on each function erlc inlined it into. A protocol gets no indirect calls, as in the
+  IR build.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
   # there), or a kept graph dump keeps what the previous code added.
@@ -2369,7 +2373,9 @@ defmodule Hologram.Compiler.CallGraph do
   module defines.
 
   The module's own vertex has an edge to it when the module has OTP callbacks, so a page that names
-  the module holds them, however the name gets to OTP. It's a vertex of its own, so that the walks of
+  the module holds them, however the name gets to OTP. So does a function that names the module as a
+  supervisor's child (see `Hologram.Compiler.OtpChildren`), whether the module has OTP callbacks or
+  only `child_spec/1`. It's a vertex of its own, so that the walks of
   server code and the ones that decide what waits can stop at it: naming a server isn't running its
   callbacks. The graph has these edges only with pausable execution on.
   """
@@ -2981,10 +2987,11 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # An edge from the function to each dynamic and indirect call its clause holds, so that the call is
-  # replaced with the function when its module is patched, and dumped with the graph.
+  # replaced with the function when its module is patched, and dumped with the graph, and to each
+  # child it gives a supervisor.
   defp add_tracked_call_edges(call_graph, fun_def_vertex, clause, protocol?) do
     edges =
-      for vertex <- tracked_call_vertices(fun_def_vertex, clause, protocol?) do
+      for vertex <- tracked_call_vertices(call_graph, fun_def_vertex, clause, protocol?) do
         {fun_def_vertex, vertex}
       end
 
@@ -3075,14 +3082,14 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  defp beam_tracked_call_edges(_module, _info, nil, _protocol?), do: []
+  defp beam_tracked_call_edges(_call_graph, _module, _info, nil, _protocol?), do: []
 
-  defp beam_tracked_call_edges(module, info, module_def, protocol?) do
+  defp beam_tracked_call_edges(call_graph, module, info, module_def, protocol?) do
     function_defs = for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
     ir_callers = ir_local_callers(function_defs)
 
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
-        vertices = tracked_call_vertices({module, name, arity}, clause, protocol?),
+        vertices = tracked_call_vertices(call_graph, {module, name, arity}, clause, protocol?),
         vertices != [],
         {host_function, host_arity} <- beam_tracked_call_hosts({name, arity}, info, ir_callers),
         vertex <- vertices,
@@ -3091,7 +3098,7 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The functions of the module's BEAM file that run the dynamic and indirect calls of the given IR
+  # The functions of the module's BEAM file that run the tracked calls of the given IR
   # function: the function itself when the BEAM file has it, and every caller erlc inlined it into,
   # found through the IR's local calls: a caller whose compiled code has no local call of it. A
   # caller that erlc inlined away too is followed to its own callers. Each IR function is followed
@@ -3144,7 +3151,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     edges =
       beam_call_edges(call_graph, module, info, protocol?) ++
-        beam_tracked_call_edges(module, info, module_def, protocol?)
+        beam_tracked_call_edges(call_graph, module, info, module_def, protocol?)
 
     update_graph(call_graph.pid, fn graph ->
       graph
@@ -4651,7 +4658,9 @@ defmodule Hologram.Compiler.CallGraph do
   # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
   # calls and its indirect calls. A protocol's function gets no indirect calls: it dispatches with a
   # remote call on the implementation module, and has edges to the implementations already.
-  defp tracked_call_vertices(mfa, clause, protocol?) do
+  # With pausable execution on, also the vertices of the children the function gives a supervisor (see
+  # Hologram.Compiler.OtpChildren), unless it only lists a protocol's metadata.
+  defp tracked_call_vertices(call_graph, mfa, clause, protocol?) do
     dynamic_calls =
       for {name, arity, kind} <- DynamicCallSites.list(clause) do
         {:dynamic_call, mfa, name, arity, kind}
@@ -4659,10 +4668,18 @@ defmodule Hologram.Compiler.CallGraph do
 
     indirect_calls = if protocol?, do: [], else: DynamicCallSites.list_indirect_calls(clause)
 
-    dynamic_calls ++
+    indirect_call_vertices =
       for {target, arg_kinds} <- indirect_calls do
         {:indirect_call, mfa, target, arg_kinds}
       end
+
+    children =
+      if call_graph.pausable_execution? and
+           not protocol_metadata_mfa?(mfa, call_graph.module_info_plt),
+         do: OtpChildren.list(clause),
+         else: []
+
+    dynamic_calls ++ indirect_call_vertices ++ children
   end
 
   # Replaces the agent's graph with what the function makes of it, keeping the modules and the reach.
