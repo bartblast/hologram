@@ -525,8 +525,8 @@ defmodule Hologram.Server do
     * `:secure` - Whether the cookie should only be sent over HTTPS (default: `true`)
 
   The browser can change a cookie before sending it back, so a value holding a function, a
-  `%Hologram.Query{}`, a `%Hologram.File{}` or a `%Hologram.Template.TrustedHTML{}`, at any
-  depth, raises `Hologram.MisuseError`.
+  `%Hologram.Query{}`, a `%Hologram.File{}`, a `%Hologram.Template.TrustedHTML{}` or a stream over
+  something the server holds, like a `%File.Stream{}`, at any depth, raises `Hologram.MisuseError`.
 
   ## Examples
 

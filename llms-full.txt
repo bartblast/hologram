@@ -2854,6 +2854,10 @@ A command's params can't hold HTML marked with `trust_html/1`. A command whose p
 
 An entity the browser sends in a command's params never carries `trust()`, even one the server trusted before sending it, so the rules judge any write of it. A query can't be sent at all. A command whose params hold one fails before it runs. Send the values the query is built from and build it in the command.
 
+A function can't be sent either, not even a capture like `&String.length/1`. Send an atom instead, and choose the function for it in the command. The same goes for a stream over something the server holds, like a `%File.Stream{}` or a database stream. Send the data itself.
+
+Check a param's type before you rely on it, for example with `is_list/1` before you go through a list.
+
 Many writes don't need a command, since an action can write entities itself.
 
 #### Triggering Commands
@@ -4477,7 +4481,7 @@ When working with cookies, consider the following security best practices:
 - **Minimal data** - Store only necessary data in cookies to keep them lightweight and secure
 - **Set expiration** - Use `max_age` to limit cookie lifetime
 
-The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file or HTML marked with `trust_html/1`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires or your app sets it again.
+The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file, HTML marked with `trust_html/1` or a stream over something the server holds, like a `%File.Stream{}`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires or your app sets it again.
 
 With the data layer, a query is refused too, and an entity read from a cookie never carries `trust()`, so the access rules judge any write of it.
 
@@ -6580,7 +6584,7 @@ You can't use `DB.read` on a lazy type in an action. The browser has only the la
 
 If a field already loaded the entities you need, read that field, like `component.derived.products`. To load different ones, change the state that the field's query uses. For anything else, use a command.
 
-The argument of a lazy field can't hold a query. Pass plain values and build the query in the field.
+The argument of a lazy field can't hold a query, a function or a stream over something the server holds, like a `%File.Stream{}`. Pass plain values and build the query in the field.
 
 Offline, a field whose query is open keeps its answer. The user's own writes show in it as described above. A field that needs a new answer keeps its last one and isn't ready. An app can't tell yet whether that is because the browser is offline or because the answer is on its way. Sync and Offline covers reconnecting and deploys.
 
@@ -10034,7 +10038,7 @@ Everything a request carries comes from the client and can be faked: a page's pa
 
 A command can be sent to any component, not only through the buttons a page shows, and only the middleware of the component it names runs. A gate on a page doesn't cover its components' commands, so attach it to each component that needs it. The Middleware documentation shows how.
 
-Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file or trusted HTML. See the Cookies documentation.
+Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. A command whose params hold a function, even a capture like `&String.length/1`, or a stream over something the server holds, like a `%File.Stream{}`, fails the same way. Send an atom the command maps to a function, or the data itself. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file, trusted HTML or such a stream. See the Cookies documentation.
 
 With the data layer, an entity a command gets in its params or reads from a cookie never carries `trust()`, so the access rules judge any write of it. A query can't come from the client at all. A command whose params hold one fails before it runs. Send the values the query is built from and build it in the command.
 

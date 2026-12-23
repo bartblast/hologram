@@ -962,6 +962,38 @@ defmodule Hologram.ControllerTest do
     Jason.encode!([2, %{"t" => "m", "d" => serialized_map_data}])
   end
 
+  # Entries of a payload whose list under the given key isn't a proper list of valid items, or whose
+  # instance ID isn't a string.
+  defp malformed_payload_entries(list_key, valid_item) do
+    range = %{
+      "t" => "m",
+      "d" => [
+        ["a__struct__", "aElixir.Range"],
+        ["afirst", "i1"],
+        ["alast", "i3"],
+        ["astep", "i1"]
+      ]
+    }
+
+    malformed_lists = [
+      "anil",
+      range,
+      %{"t" => "m", "d" => []},
+      %{"t" => "il", "d" => [valid_item, valid_item]},
+      %{"t" => "l", "d" => ["i1"]}
+    ]
+
+    valid_instance_id = "b0#{binary_to_hex("test-instance-id")}"
+    valid_list = %{"t" => "l", "d" => [valid_item]}
+
+    Enum.map(malformed_lists, &[["ainstance_id", valid_instance_id], ["a#{list_key}", &1]]) ++
+      [
+        [["ainstance_id", "i1"], ["a#{list_key}", valid_list]],
+        [["a#{list_key}", valid_list]],
+        [["ainstance_id", valid_instance_id]]
+      ]
+  end
+
   # A term the way it reads in a decoded response: serialized, then read back as plain JSON.
   defp serialized_term(term) do
     serialized = Serializer.serialize!(term)
@@ -4297,6 +4329,32 @@ defmodule Hologram.ControllerTest do
                    end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+
+    test "returns 400 when the payload is malformed" do
+      "sub_receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        command_entries = [
+          ["amodule", "a#{Module6}"],
+          ["aname", "amy_command_a"],
+          ["aparams", %{"t" => "m", "d" => []}],
+          ["atarget", "b0#{binary_to_hex("my_target_1")}"]
+        ]
+
+        conn =
+          :post
+          |> conn_with_parsed_json("/hologram/command", [
+            4,
+            %{"t" => "m", "d" => entries ++ command_entries}
+          ])
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
     end
   end
 
@@ -8023,6 +8081,25 @@ defmodule Hologram.ControllerTest do
       assert [4, %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_a", "spage", _token]}]}] =
                refreshed_receipts
     end
+
+    test "returns 400 when the payload is malformed" do
+      "receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/sse/handshake",
+            [4, %{"t" => "m", "d" => entries}],
+            %{hologram_session_id: "test-session-id"}
+          )
+          |> handle_sse_handshake_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
   end
 
   describe "handle_subsequent_page_request/2" do
@@ -8484,6 +8561,49 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+
+    test "returns 400 when the payload is malformed" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      "client_claimed_sub_keys"
+      |> malformed_payload_entries(%{"t" => "t", "d" => ["aroom", "b0#{binary_to_hex("page")}"]})
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            [4, %{"t" => "m", "d" => entries}],
+            %{}
+          )
+          |> handle_subsequent_page_request(Module4)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "takes a claimed subscription key whose cid isn't a string" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      sub_keys = %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom", "i1"]}]}
+
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["aclient_claimed_sub_keys", sub_keys]
+      ]
+
+      conn =
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          [4, %{"t" => "m", "d" => entries}],
+          %{}
+        )
+        |> handle_subsequent_page_request(Module4)
+
+      assert conn.status == 200
     end
   end
 
@@ -9808,6 +9928,25 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 204
 
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+    end
+
+    test "returns 400 when the payload is malformed" do
+      "receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/subscriptions",
+            [4, %{"t" => "m", "d" => entries}],
+            %{hologram_session_id: "test-session-id"}
+          )
+          |> handle_subscriptions_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
     end
   end
 

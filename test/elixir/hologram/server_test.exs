@@ -962,6 +962,12 @@ defmodule Hologram.ServerTest do
                    fn -> put_cookie(%Server{}, "query", [%Hologram.Query{entity: Version}]) end
     end
 
+    test "refuses a File.Stream struct" do
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> put_cookie(%Server{}, "stream", [File.stream!("a.txt")]) end
+    end
+
     test "refuses a Hologram.File struct" do
       assert_error Hologram.MisuseError,
                    "a %Hologram.File{} can't be sent to the server - a dropped file lives only in the browser, so handle the drop in an action",

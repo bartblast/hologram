@@ -5,6 +5,12 @@ defmodule Hologram.Runtime.ClientTermTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Test.Fixtures.Policy.Module1
 
+  test "refuse_capture!/0" do
+    assert_error Hologram.MisuseError,
+                 "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                 fn -> refuse_capture!() end
+  end
+
   describe "sanitize/1" do
     test "resets the claim and the stamp of entity metadata" do
       metadata = %Metadata{claim: :trust, stamp: 4_000_000_000_000_000}
@@ -68,6 +74,32 @@ defmodule Hologram.Runtime.ClientTermTest do
       assert_error Hologram.MisuseError,
                    "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote",
                    fn -> sanitize(%{__struct__: Hologram.Template.TrustedHTML}) end
+    end
+
+    test "structs that read something the server holds" do
+      modules = [
+        DBConnection.PrepareStream,
+        DBConnection.Stream,
+        Ecto.Adapters.SQL.Stream,
+        File.Stream,
+        GenEvent.Stream,
+        IO.Stream,
+        Postgrex.Stream
+      ]
+
+      Enum.each(modules, fn module ->
+        assert_error Hologram.MisuseError,
+                     "a %#{inspect(module)}{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                     fn -> sanitize(%{__struct__: module}) end
+      end)
+    end
+
+    test "other enumerable structs" do
+      date_range = Date.range(~D[2026-01-01], ~D[2026-01-03])
+
+      assert sanitize(1..10) == 1..10
+      assert sanitize(date_range) == date_range
+      assert sanitize(MapSet.new([1, 2])) == MapSet.new([1, 2])
     end
 
     test "other map" do
@@ -177,6 +209,12 @@ defmodule Hologram.Runtime.ClientTermTest do
       assert_error Hologram.MisuseError,
                    "a cookie can't hold a function - store the data it works on instead",
                    fn -> sanitize_deep(%{&String.upcase/1 => 1}) end
+    end
+
+    test "nested struct that reads something the server holds" do
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> sanitize_deep(%{a: [%{__struct__: File.Stream, path: "a.txt"}]}) end
     end
 
     test "nested function" do
