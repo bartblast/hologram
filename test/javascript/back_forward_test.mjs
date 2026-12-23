@@ -31,6 +31,7 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -543,7 +544,7 @@ describe("BackForward", () => {
       const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
       assert.isFalse(isTakenOver());
 
-      Hologram.beginNavigation();
+      Navigation.begin();
       assert.isTrue(isTakenOver());
     });
 
@@ -692,7 +693,7 @@ describe("BackForward", () => {
           state: "history-binding-2",
         });
 
-        Hologram.navigationCount += 1;
+        Navigation.count += 1;
         await restoring;
 
         sinon.assert.notCalled(abortStub);
@@ -743,7 +744,7 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(fetchStub);
 
-        Hologram.navigationCount += 1;
+        Navigation.count += 1;
 
         answer("overtaken-digest");
         await restoring;
@@ -809,7 +810,7 @@ describe("BackForward", () => {
 
         await waitForEventLoop();
 
-        Hologram.navigationCount += 1;
+        Navigation.count += 1;
 
         record();
         await restoring;
@@ -1184,7 +1185,7 @@ describe("BackForward", () => {
 
         assert.deepStrictEqual(toParam, Type.tuple([pageModule, Type.map()]));
 
-        const loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
+        const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
         const payload = {type: "page"};
 
         try {
@@ -3161,7 +3162,7 @@ describe("BackForward", () => {
           );
 
           try {
-            await Hologram.loadNewPage("/clicked", payload);
+            await Navigation.loadNewPage("/clicked", payload);
             await deciding;
 
             // The popstate's save and the navigation's.
@@ -3185,7 +3186,7 @@ describe("BackForward", () => {
             state: "history-url-elsewhere-14",
           });
 
-          await Hologram.loadNewPage("/clicked", payload);
+          await Navigation.loadNewPage("/clicked", payload);
           await deciding;
 
           sinon.assert.notCalled(reloadStub);
@@ -3212,7 +3213,7 @@ describe("BackForward", () => {
           .throws(new Error("not to be shown"));
 
         try {
-          await Hologram.loadNewPage("/clicked", {
+          await Navigation.loadNewPage("/clicked", {
             chunks: [],
             identityPeriod: null,
             pageDigest: "clicked",
@@ -3344,7 +3345,7 @@ describe("BackForward", () => {
 
       it("waits for the first render, which mirrors the page's own render, and then restores the entry's snapshot", async () => {
         seedSnapshot("history-before-first-render-1", IdentityTracker.period);
-        const navigationCount = Hologram.navigationCount;
+        const navigationCount = Navigation.count;
 
         const popstate = BackForward.handlePopstateEvent({
           state: "history-before-first-render-1",
@@ -3352,7 +3353,7 @@ describe("BackForward", () => {
 
         await flushPromises();
 
-        assert.equal(Hologram.navigationCount, navigationCount);
+        assert.equal(Navigation.count, navigationCount);
         sinon.assert.notCalled(fetchPageDigestStub);
 
         const mirrorStub = firstRender();
@@ -3425,7 +3426,7 @@ describe("BackForward", () => {
       it("reloads the entry at once when the start failed", async () => {
         BootState.state = "failed";
         seedSnapshot("history-before-first-render-3", IdentityTracker.period);
-        const navigationCount = Hologram.navigationCount;
+        const navigationCount = Navigation.count;
 
         await BackForward.handlePopstateEvent({
           state: "history-before-first-render-3",
@@ -3433,7 +3434,7 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(reloadStub);
         sinon.assert.notCalled(fetchPageDigestStub);
-        assert.equal(Hologram.navigationCount, navigationCount);
+        assert.equal(Navigation.count, navigationCount);
       });
 
       // Without the note the reload would be checked again, and a script's push taken for a press
@@ -4310,11 +4311,11 @@ describe("BackForward", () => {
         await BackForward.handlePopstateEvent({state: "history-identity-6"});
         await flushPromises();
 
-        // What a click on a link does (see executeLoadPrefetchedPageAction).
-        Hologram.navigationCount += 1;
+        // What a click on a link does (see PagePrefetch.load).
+        Navigation.count += 1;
 
         const [_toParam, showPage] = fetchPageStub.firstCall.args;
-        const loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
+        const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
 
         try {
           showPage({type: "page"});

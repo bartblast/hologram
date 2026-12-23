@@ -26,6 +26,7 @@ import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -69,7 +70,7 @@ describe("ActionRunner", () => {
     beforeEach(() => {
       ComponentRegistry.clear();
       Batches.reset();
-      originalNavigationCount = Hologram.navigationCount;
+      originalNavigationCount = Navigation.count;
 
       callNamedFunctionStub = sinon
         .stub(Interpreter, "callNamedFunction")
@@ -91,7 +92,7 @@ describe("ActionRunner", () => {
       ComponentRegistry.clear();
       Batches.reset();
       Hologram.dataLayer = null;
-      Hologram.navigationCount = originalNavigationCount;
+      Navigation.count = originalNavigationCount;
       SyncStream.rowsChangedSinceRender = false;
       sinon.restore();
     });
@@ -1419,7 +1420,7 @@ describe("ActionRunner", () => {
         const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
         assert.isFalse(isTakenOver());
 
-        Hologram.beginNavigation();
+        Navigation.begin();
         assert.isTrue(isTakenOver());
       } finally {
         fetchPageStub.restore();

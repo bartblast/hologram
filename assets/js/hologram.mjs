@@ -6,13 +6,10 @@ import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
-import Bitstring from "./bitstring.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
-import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
-import Config from "./config.mjs";
 import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
 import Dispatch from "./dispatch.mjs";
@@ -30,8 +27,10 @@ import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import MountedPage from "./mounted_page.mjs";
+import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PagePrefetch from "./page_prefetch.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
@@ -43,7 +42,6 @@ import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
-import Utils from "./utils.mjs";
 
 // Events
 import ChangeEvent from "./events/change_event.mjs";
@@ -65,10 +63,6 @@ import TransitionEvent from "./events/transition_event.mjs";
 
 // TODO: test
 export default class Hologram {
-  // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
-  // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
-  static #MAX_REDIRECT_HOPS = 10;
-
   // Made public to make tests easier
   // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
   // none (see holdForClick): the dispatches that wait, in order, each a function that runs it, the
@@ -91,13 +85,13 @@ export default class Hologram {
 
   // Made public to make tests easier
   // Whether a navigation has put its page on screen under the page's own entry while the registry
-  // still holds the page it was left from. Set by #showNewPage and cleared when the registry takes
+  // still holds the page it was left from. Set by showNewPage and cleared when the registry takes
   // a page, in #loadMountData or restorePageState. A history restore waiting for its page
   // leaves it alone: the page being left stays on screen under its own entry until the restore.
   static isPageOnItsWay = false;
 
   // Whether the destination of the navigation in progress is on screen already, put there by the
-  // interim patch in #showNewPage. That patch is where the page appears, so it is where focus is
+  // interim patch in showNewPage. That patch is where the page appears, so it is where focus is
   // settled, and the mount's render then has nothing of the kind to do. A history restore has no
   // interim patch - the left page stays up until the mount's render - so there the mount's render
   // is where the page appears. Cleared when a navigation starts and when a mount's render is done.
@@ -107,16 +101,6 @@ export default class Hologram {
   // from its boot data block. False when it was mounted with a navigation's state, or with a
   // snapshot's, as on a history restore. Set by #mountPage.
   static isServedStateMounted = false;
-
-  // Made public to make tests easier
-  // The navigations begun so far: every click on a link and every page an action puts, every page
-  // loadNewPage is asked for, and every popstate. A page on its way - its fetch, a redirect's hop,
-  // the frame it is shown in - is dropped when a navigation was begun after it, so that what the
-  // visitor did last is what they get.
-  static navigationCount = 0;
-
-  // Made public to make tests easier
-  static prefetchedPages = new Map();
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
   // starting and handed by run() to the restore, which can still pass it over (see
@@ -128,196 +112,6 @@ export default class Hologram {
   // The module of the page a navigation in flight is to mount, which hasn't mounted or been
   // restored since, or null.
   static loadingPageModule = null;
-
-  // Made public to make tests easier
-  static executeLoadPrefetchedPageAction(action, eventTargetNode) {
-    const toParam = Hologram.#getToParam(action);
-    const pagePath = Hologram.#buildPagePath(toParam);
-
-    if ($.isStopped()) {
-      $.loadAfresh($.beginNavigation(), pagePath);
-      return;
-    }
-
-    // A click that no pointer press came before - Enter on a focused link, a screen reader,
-    // element.click() - finds nothing prefetched, and one whose press came long ago finds a stale
-    // page, so the click fetches the page itself then. Its fetch is still on its way below, so the
-    // click confirms the navigation and the fetch finishes it. Being a navigation's, the fetch
-    // binds the page's subscriptions with its request, unless another navigation came between two
-    // clicks that share it (see below).
-    Hologram.executePrefetchPageAction(action, eventTargetNode, false);
-
-    const mapKey = Hologram.#buildPrefetchedPagesMapKey(
-      eventTargetNode,
-      pagePath,
-    );
-
-    const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-    if (mapValue.isPage === false) {
-      // Handed to the browser, which takes over from any page still on its way.
-      const navigation = $.beginNavigation();
-
-      Hologram.prefetchedPages.delete(mapKey);
-      $.loadAfresh(navigation, pagePath);
-    } else if (mapValue.payload === null) {
-      // The navigation begins at the click, while the page is still being fetched, so that going
-      // back or forward meanwhile, or another click, takes over from it.
-      //
-      // A click that comes back to the page after another navigation took over sends no request, so
-      // the page's switch of the subscriptions still has the number of the first click. The
-      // navigation in between can have switched them with a higher one, and the connection refuses
-      // the page's then, so its mount has to bind them.
-      if (
-        mapValue.isNavigateConfirmed &&
-        $.navigationCount !== mapValue.navigation
-      ) {
-        mapValue.isBoundByMount = true;
-      }
-
-      mapValue.isNavigateConfirmed = true;
-      mapValue.navigation = $.beginNavigation();
-    } else {
-      Hologram.prefetchedPages.delete(mapKey);
-      Hologram.loadNewPage(pagePath, mapValue.payload);
-    }
-  }
-
-  // Made public to make tests easier
-  //
-  // With isPrefetch false the fetch is the one of a click that found nothing prefetched (see
-  // executeLoadPrefetchedPageAction).
-  static executePrefetchPageAction(action, eventTargetNode, isPrefetch = true) {
-    // The page will be loaded afresh rather than from what a prefetch would bring.
-    if ($.isStopped()) {
-      return;
-    }
-
-    Hologram.#ensureDomNodeHasHologramId(eventTargetNode);
-
-    const toParam = Hologram.#getToParam(action);
-    const pagePath = Hologram.#buildPagePath(toParam);
-
-    const mapKey = Hologram.#buildPrefetchedPagesMapKey(
-      eventTargetNode,
-      pagePath,
-    );
-
-    if (
-      !Hologram.prefetchedPages.has(mapKey) ||
-      Hologram.#isPrefetchPageTimedOut(mapKey)
-    ) {
-      // The page it replaces is never mounted, and its claim would otherwise be kept up to date
-      // until the next mount.
-      Hologram.#releasePrefetchClaim(Hologram.prefetchedPages.get(mapKey));
-
-      const mapValue = {
-        isNavigateConfirmed: false,
-        isPage: true,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: Date.now(),
-      };
-
-      Hologram.prefetchedPages.set(mapKey, mapValue);
-
-      // The click sets its navigation after the fetch starts, so it is read when asked for.
-      const fetchOpts = isPrefetch
-        ? {isPrefetch: true}
-        : {isTakenOver: () => $.navigationCount !== mapValue.navigation};
-
-      // A prefetch keeps whatever the server described, a page or a redirect, and acts on it only
-      // once the user commits to going there - following a redirect on hover would fetch pages
-      // nobody asked for.
-      Client.fetchPage(
-        toParam,
-        (payload) => {
-          // The entry can have timed out and been replaced by one of the same link, which this
-          // answer then fills. The replaced fetch's switch of the subscriptions can be refused, as
-          // for a click that comes back to the page (see executeLoadPrefetchedPageAction), and the
-          // newer fetch can be a prefetch, which switches nothing. So the mount has to bind them.
-          if (Hologram.prefetchedPages.get(mapKey) !== mapValue) {
-            payload.isPrefetched = true;
-          }
-
-          Hologram.handlePrefetchPageSuccess(mapKey, payload);
-        },
-        () => {
-          // The entry can have timed out and been replaced by one of the same link, which is
-          // answered by a fetch of its own.
-          if (Hologram.prefetchedPages.get(mapKey) === mapValue) {
-            Hologram.handlePrefetchPageNotPage(mapKey);
-          }
-        },
-        fetchOpts,
-      );
-    }
-  }
-
-  // Made public to make tests easier
-  //
-  // What a prefetch found instead of a page: a denial that has no error page, or a response the
-  // page's middleware or init/3 wrote itself. The entry is kept rather than dropped, so that a click
-  // hands the target straight to the browser instead of fetching it again.
-  static handlePrefetchPageNotPage(mapKey) {
-    const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-    if (typeof mapValue === "undefined") {
-      return;
-    }
-
-    // A navigation begun after the click takes over (see executeLoadPrefetchedPageAction).
-    if (mapValue.isNavigateConfirmed) {
-      Hologram.prefetchedPages.delete(mapKey);
-
-      if ($.navigationCount !== mapValue.navigation) {
-        return;
-      }
-
-      $.loadAfresh(mapValue.navigation, mapValue.pagePath);
-    } else {
-      mapValue.isPage = false;
-    }
-  }
-
-  static handlePrefetchPageSuccess(mapKey, payload) {
-    const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-    if (typeof mapValue === "undefined") {
-      return;
-    }
-
-    // A prefetch made before the last mount, answering into an entry the same link made since: the
-    // receipts its request claimed went with that mount, and the page mounted from them would lose
-    // the ones the tab holds now. The entry's own fetch answers it.
-    if (
-      payload.claimedSubReceipts &&
-      !App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts)
-    ) {
-      return;
-    }
-
-    Hologram.#releasePrefetchClaim(mapValue);
-
-    // A navigation begun after the click takes over (see executeLoadPrefetchedPageAction).
-    if (mapValue.isNavigateConfirmed) {
-      Hologram.prefetchedPages.delete(mapKey);
-
-      if ($.navigationCount === mapValue.navigation) {
-        // As for a prefetched page (see executeLoadPrefetchedPageAction).
-        if (mapValue.isBoundByMount) {
-          payload.isPrefetched = true;
-        }
-
-        Hologram.loadNewPage(mapValue.pagePath, payload);
-      } else {
-        // Dropped for the later navigation, so no mount will take its claim.
-        $.releaseClaimOf(payload);
-      }
-    } else {
-      mapValue.payload = payload;
-    }
-  }
 
   // Processes a UI event and returns a dispatch function that runs the resulting action or
   // command, or null when the binding is disabled or the event is ignored. The edge concerns
@@ -399,19 +193,16 @@ export default class Hologram {
       if (Dispatch.isAction(dispatch)) {
         switch (Hologram.#getActionName(dispatch)) {
           case "__load_prefetched_page__":
-            return Hologram.executeLoadPrefetchedPageAction(
-              dispatch,
-              eventTarget,
-            );
+            return PagePrefetch.load(dispatch, eventTarget);
 
           // The press is checked here rather than in PointerEvent.isEventIgnored(), because an app's
           // own $pointer_down binding must still run for every press.
           case "__prefetch_page__":
-            if (!$.#canPressNavigate(event)) {
+            if (!PagePrefetch.canPressNavigate(event)) {
               return;
             }
 
-            return Hologram.executePrefetchPageAction(dispatch, eventTarget);
+            return PagePrefetch.prefetch(dispatch, eventTarget);
 
           default: {
             const delay = Erlang_Maps["get/3"](
@@ -486,7 +277,7 @@ export default class Hologram {
 
       // The navigation begins at the click, so that it takes over from a page still on its way.
       if (actionName === "__load_prefetched_page__") {
-        $.beginNavigation();
+        Navigation.begin();
       }
 
       $.clickHold.dispatches.push(() => runDispatch(dispatch));
@@ -526,142 +317,6 @@ export default class Hologram {
     slotsByElement.set(element, slots.add(slotKey));
 
     return true;
-  }
-
-  // Made public to make tests easier
-  //
-  // Takes the page the server described, or where it says to go instead. A redirect is followed by
-  // asking for the page it names, so only the page actually arrived at is mounted and only its path
-  // enters history - the same trail a browser leaves, where the pages passed through on the way are
-  // not places the user can go back to.
-  //
-  // The page goes into a new history entry, unless the id of an entry is given: that entry exists
-  // already (the browser went back or forward to it) and the page is shown in its place.
-  static async loadNewPage(
-    pagePath,
-    payload,
-    hopCount = 0,
-    historyEntryId = null,
-  ) {
-    const navigation = $.beginNavigation();
-
-    // Asked for before the server stopped serving the tab, and answered after (see loadAfresh).
-    // Ahead of the identity's check below, which waits for the server.
-    if ($.isStopped()) {
-      return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-    }
-
-    // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
-    // the previous identity too.
-    if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
-      return $.#fetchForCurrentIdentity(
-        payload,
-        pagePath,
-        hopCount,
-        historyEntryId,
-        navigation,
-      );
-    }
-
-    // The page it leads to is fetched with a claim of its own.
-    if (payload.type === "redirect") {
-      $.releaseClaimOf(payload);
-
-      return Hologram.#followRedirect(
-        payload,
-        hopCount,
-        historyEntryId,
-        navigation,
-      );
-    }
-
-    const pageModule = Deserializer.deserialize(payload.pageModule);
-
-    // The tab holds this page's code from an earlier visit, and a live reload has rebuilt it since.
-    // Running the held copy would show the page as it was before the edit, so the browser loads
-    // the page afresh instead.
-    if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
-      return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-    }
-
-    // A page going into an entry the browser went to saves nothing here: the page being left was
-    // saved when the browser left its entry.
-    let savedUrl = null;
-
-    if (historyEntryId === null) {
-      const saving = BackForward.savePageSnapshot();
-      savedUrl = BackForward.pageUrl;
-
-      await saving;
-    }
-
-    window.requestAnimationFrame(() => {
-      // A navigation begun since takes over: another page asked for, or the browser gone back or
-      // forward. Showing this page now would undo what the visitor did last, and the entry it was
-      // meant for may not be the browser's any more.
-      if ($.navigationCount !== navigation) {
-        $.releaseClaimOf(payload);
-        return;
-      }
-
-      // The server can have stopped serving the tab while the snapshot was saved or the frame was
-      // awaited, and the page then loads afresh like any other (see loadAfresh).
-      if ($.isStopped()) {
-        $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-        return;
-      }
-
-      // The identity can have changed while the snapshot was saved or the frame was awaited.
-      if (PageUser.isOfEndedIdentity(payload)) {
-        $.releaseClaimOf(payload);
-
-        $.#fetchForCurrentIdentity(
-          payload,
-          pagePath,
-          hopCount,
-          historyEntryId,
-          navigation,
-        );
-
-        return;
-      }
-
-      // App code can have changed the left page's URL since it was saved, and Back looks for its
-      // snapshot under the URL its entry has. Waiting for this save would hold the new page back. When
-      // the document is left right after, the write to OPFS can be lost, and a Back to the entry from
-      // another document renders its page fresh.
-      if (
-        historyEntryId === null &&
-        BackForward.isPageAtLocation &&
-        BackForward.entryUrl() !== savedUrl
-      ) {
-        BackForward.savePageSnapshot();
-      }
-
-      // The entry's id is taken in the frame that shows the page. Until then the page being left
-      // is on screen, and a popstate meanwhile saves it under its own entry's id, or takes an
-      // entry the browser makes for a jump to a #fragment for it (see
-      // BackForward.handlePopstateEvent).
-      BackForward.historyId = historyEntryId ?? BackForward.newHistoryId();
-
-      // Before the destination appears, so that the focus its appearance settles leaves the
-      // focused element scrolled into view, as on a document load, rather than being scrolled
-      // back off screen.
-      window.scrollTo(0, 0);
-      Hologram.#showNewPage(payload);
-
-      if (historyEntryId === null) {
-        history.pushState(BackForward.historyId, null, pagePath);
-      } else {
-        // A redirect can have led to another path than the one the entry held.
-        history.replaceState(BackForward.historyId, null, pagePath);
-      }
-
-      BackForward.pagePath = window.location.pathname;
-      BackForward.markPageAtLocation();
-    });
   }
 
   static run() {
@@ -704,13 +359,6 @@ export default class Hologram {
     await BackForward.restoreStartSnapshot(pageSnapshot);
   }
 
-  // Takes the next number for a navigation the visitor began (see navigationCount).
-  static beginNavigation() {
-    $.navigationCount += 1;
-
-    return $.navigationCount;
-  }
-
   // Whether the browser can act on the click once it is over: fire a submit or change event, or open
   // or close the popover or dialog a button names, for which the button has to be in the document.
   // A click on a label clicks its input.
@@ -731,26 +379,6 @@ export default class Hologram {
       control.form !== null ||
       control.hasAttribute("popovertarget") ||
       control.hasAttribute("commandfor")
-    );
-  }
-
-  static #buildPagePath(toParam) {
-    return Bitstring.toText(
-      Elixir_Hologram_Router_Helpers["page_path/1"](toParam),
-    );
-  }
-
-  static #buildPrefetchedPagesMapKey(eventTargetNode, pagePath) {
-    return `${eventTargetNode.__hologramId__}:${pagePath}`;
-  }
-
-  // Whether a press can become a click that navigates: one of the main button or the first finger,
-  // judged by the same modifier rule as the click itself. A touch that turns into a scroll or a long
-  // press passes too, since it looks the same as a tap when it starts, and the head start on taps is
-  // worth more than the requests those waste.
-  static #canPressNavigate(event) {
-    return (
-      event.isPrimary && event.button === 0 && !ClickEvent.isEventIgnored(event)
     );
   }
 
@@ -803,12 +431,6 @@ export default class Hologram {
       headVnode.children = headVnode.children.filter(
         (childVnode) => childVnode?.key !== key,
       );
-    }
-  }
-
-  static #ensureDomNodeHasHologramId(eventNode) {
-    if (typeof eventNode.__hologramId__ === "undefined") {
-      eventNode.__hologramId__ = Utils.uuidv7();
     }
   }
 
@@ -883,14 +505,6 @@ export default class Hologram {
       case "transitionstart":
         return TransitionEvent;
     }
-  }
-
-  // Deps: [:maps.get/2]
-  static #getToParam(dispatch) {
-    return Erlang_Maps["get/2"](
-      Type.atom("to"),
-      Erlang_Maps["get/2"](Type.atom("params"), dispatch),
-    );
   }
 
   // Made public to make tests easier
@@ -1116,16 +730,6 @@ export default class Hologram {
     );
   }
 
-  // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
-  // registry would otherwise keep updating until the next mount.
-  static releaseClaimOf(payload) {
-    const claim = payload?.claimedSubReceipts;
-
-    if (claim) {
-      App.subscriptionReceiptRegistry.releaseClaim(claim);
-    }
-  }
-
   // Ends the hold on the dispatches of a click and runs the ones that waited, in order. Every one
   // runs when one raises, and the first error is raised at the end.
   static releaseClickHold() {
@@ -1154,19 +758,8 @@ export default class Hologram {
     }
   }
 
-  static #releasePrefetchClaim(mapValue) {
-    $.releaseClaimOf(mapValue?.payload);
-  }
-
-  static #isPrefetchPageTimedOut(mapKey) {
-    return (
-      Date.now() - Hologram.prefetchedPages.get(mapKey).timestamp >
-      Config.fetchPageTimeoutMs
-    );
-  }
-
   // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
-  // which #showNewPage decodes and holds. A loaded document has no payload, so it carries the same
+  // which showNewPage decodes and holds. A loaded document has no payload, so it carries the same
   // values in its boot data block.
   static #loadMountData(isPageModuleRegistered) {
     const mountData = MountData.take(BootData.data);
@@ -1199,7 +792,7 @@ export default class Hologram {
 
   static #mountPage(isPageModuleRegistered = false) {
     // Nothing pending from the page the user left is dropped here. It is dropped at the instant
-    // the user leaves instead - in #showNewPage and BackForward.handlePopstateEvent - which is
+    // the user leaves instead - in showNewPage and BackForward.handlePopstateEvent - which is
     // the last point at which every pending timer provably belongs to the page being left.
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
@@ -1244,7 +837,7 @@ export default class Hologram {
 
     Hologram.#maybeInitAssetPathRegistry();
 
-    Hologram.prefetchedPages.clear();
+    PagePrefetch.clear();
     App.subscriptionReceiptRegistry.releaseClaims();
 
     // What arrived during the transition waits behind the mount's own actions, so that a page
@@ -1271,9 +864,9 @@ export default class Hologram {
 
       // The request of a prefetched page left the tab's subscriptions as they were. A page whose
       // request's switch can be refused is marked the same: one a click came back to while it was
-      // pending (see executeLoadPrefetchedPageAction), or one that answered for a newer fetch of
-      // the same link (see executePrefetchPageAction). Before any action of the page runs, so that
-      // the commands they send wait for it.
+      // pending (see PagePrefetch.load), or one that answered for a newer fetch of the same link
+      // (see PagePrefetch.prefetch). Before any action of the page runs, so that the commands they
+      // send wait for it.
       if (mountData.isPrefetched) {
         Client.bindSubscriptions(epoch);
       }
@@ -1297,7 +890,7 @@ export default class Hologram {
       PageEpochs.show(epoch);
 
       // A restored page replaces the markup of the page left only here. Before the render, as in
-      // #showNewPage.
+      // showNewPage.
       ServerErrorOverlay.hide();
 
       // The registry arrives with every struct's props empty - this render is what writes them, so
@@ -1335,68 +928,6 @@ export default class Hologram {
     });
   }
 
-  // Tested implicitely in feature tests
-  static async navigateToPage(toParam) {
-    const pagePath = $.#buildPagePath(toParam);
-
-    // The navigation begins here rather than when the page arrives: the fetch is a round trip,
-    // and going back or forward meanwhile, or asking for another page, takes over from it.
-    const navigation = $.beginNavigation();
-    const isTakenOver = () => $.navigationCount !== navigation;
-
-    if ($.isStopped()) {
-      return $.loadAfresh(navigation, pagePath);
-    }
-
-    return Client.fetchPage(
-      toParam,
-      (payload) =>
-        isTakenOver()
-          ? $.releaseClaimOf(payload)
-          : Hologram.loadNewPage(pagePath, payload),
-      () => {
-        if (isTakenOver()) {
-          return;
-        }
-
-        $.loadAfresh(navigation, pagePath);
-      },
-      {isTakenOver},
-    );
-  }
-
-  // Whether a navigation loads the next page afresh: the server stopped serving this tab after a
-  // deploy, or serves it across models, its next page being the new build's (see
-  // DataLayer.stopped).
-  static isStopped() {
-    return Hologram.dataLayer?.stopped() === true;
-  }
-
-  // How the tab leaves this document for a page it can't show in-app: a response a page's
-  // middleware wrote itself, a target outside the app, a page whose held code a live reload has
-  // replaced, a page from a server of another build, or any page once the server stopped serving
-  // this tab after a deploy or serves it across models, the next page being another build's code.
-  // Only a stopped tab shows the reload notice. Nothing the person was doing is lost, once what they
-  // wrote is in the store, which is waited for first, up to a deadline (see DataLayer.saved). A
-  // navigation begun meanwhile takes over.
-  //
-  // A page meant for the history entry the browser is on goes into that entry rather than a new
-  // one, so the browser lands where the server sent it rather than asking for a redirect again.
-  // Given no path, the entry is reloaded as it stands.
-  static async loadAfresh(navigation, pagePath, isInEntry = false) {
-    await Hologram.dataLayer?.saved();
-
-    if ($.navigationCount !== navigation) {
-      return;
-    }
-
-    if (pagePath === null) {
-      BrowserLocation.reload();
-    } else {
-      BrowserLocation.handOver(pagePath, isInEntry);
-    }
-  }
-
   // Mounts the page once the scripts it requires are loaded (see MountGate): at once when they
   // are, and otherwise when the last of them announces itself.
   //
@@ -1404,7 +935,7 @@ export default class Hologram {
   // the scripts loaded takes over from it, so a page asked for again for the user signed in since
   // doesn't replace the page that navigation asked for.
   static mountWhenReady(isPageModuleRegistered) {
-    const navigation = $.navigationCount;
+    const navigation = Navigation.count;
 
     MountGate.mountWhenReady(() => {
       if ($.#isMountOfPreviousUser()) {
@@ -1471,96 +1002,6 @@ export default class Hologram {
     }
   }
 
-  // Goes where a page's middleware or init/3 said to go instead, by asking for the page it named.
-  //
-  // A target outside the app carries no page to ask for, so the browser takes it. The hop limit is
-  // there because a redirect can point at a page that redirects again: a cycle would otherwise
-  // fetch forever, silently.
-  //
-  // The hop is a round trip, and a navigation begun meanwhile takes over from it, as it would from
-  // the page's frame (see loadNewPage).
-  static #followRedirect(payload, hopCount, historyEntryId, navigation) {
-    if (!payload.pageModule) {
-      return $.loadAfresh(navigation, payload.to, historyEntryId !== null);
-    }
-
-    const toParam = Type.tuple([
-      Deserializer.deserialize(payload.pageModule),
-      Deserializer.deserialize(payload.pageParams),
-    ]);
-
-    return $.#fetchNextPage(
-      toParam,
-      payload.to,
-      hopCount,
-      historyEntryId,
-      navigation,
-    );
-  }
-
-  // Asks again for a page that was described for an identity that has since changed, once it's
-  // known who is signed in, so that the page shown is the one the server renders for them, with
-  // its middleware run for them. The same request that got the payload, so a redirect leads where
-  // it leads now.
-  static async #fetchForCurrentIdentity(
-    payload,
-    pagePath,
-    hopCount,
-    historyEntryId,
-    navigation,
-  ) {
-    await Client.settleIdentity();
-
-    if ($.navigationCount !== navigation) {
-      return null;
-    }
-
-    return $.#fetchNextPage(
-      payload.fetchedPage,
-      pagePath,
-      hopCount,
-      historyEntryId,
-      navigation,
-    );
-  }
-
-  static #fetchNextPage(
-    toParam,
-    pagePath,
-    hopCount,
-    historyEntryId,
-    navigation,
-  ) {
-    if (hopCount >= $.#MAX_REDIRECT_HOPS) {
-      throw new HologramRuntimeError(
-        `Too many redirects (over ${$.#MAX_REDIRECT_HOPS}), last one to: ${pagePath}`,
-      );
-    }
-
-    const isTakenOver = () => $.navigationCount !== navigation;
-
-    return Client.fetchPage(
-      toParam,
-      (nextPayload) =>
-        isTakenOver()
-          ? $.releaseClaimOf(nextPayload)
-          : Hologram.loadNewPage(
-              pagePath,
-              nextPayload,
-              hopCount + 1,
-              historyEntryId,
-            ),
-      () => {
-        if (isTakenOver()) {
-          return;
-        }
-
-        $.loadAfresh(navigation, pagePath, historyEntryId !== null);
-      },
-      {isTakenOver},
-    );
-  }
-
   // Puts the page the server described on screen, before any of that page's own code has arrived.
   //
   // The payload carries the render the server performed, so patching it into the document shows
@@ -1577,7 +1018,7 @@ export default class Hologram {
   // A page this client has already run needs no bundle at all, so it mounts as soon as the patch
   // is done. Otherwise the bundle is fetched, and running it announces the page is ready to
   // mount.
-  static #showNewPage(payload) {
+  static showNewPage(payload) {
     // What an earlier page buffered and never got to dispatch belongs to that page, and that
     // page is being left too. The buffer predates stamping - a document load fills it before the
     // runtime exists - so it is the one queue the epoch cannot speak for, and it is emptied by

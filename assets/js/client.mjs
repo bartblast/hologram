@@ -394,7 +394,7 @@ export default class Client {
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
         // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
-        // Hologram.executePrefetchPageAction and Hologram.handlePrefetchPageSuccess).
+        // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;
         }
