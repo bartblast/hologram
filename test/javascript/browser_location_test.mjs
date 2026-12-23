@@ -1,6 +1,7 @@
 "use strict";
 
 import {
+  assert,
   defineRuntimeGlobals,
   ownUrl,
   registerWebApis,
@@ -8,6 +9,7 @@ import {
 } from "./support/helpers.mjs";
 
 import BrowserLocation from "../../assets/js/browser_location.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 
 defineRuntimeGlobals();
 registerWebApis();
@@ -86,6 +88,44 @@ describe("BrowserLocation", () => {
       sinon.assert.notCalled(reloadStub);
       sinon.assert.notCalled(replaceStateStub);
       sinon.assert.notCalled(replaceStub);
+    });
+
+    it("assigns a URL of another scheme than javascript:", () => {
+      BrowserLocation.handOver("mailto:user@example.com", false);
+
+      sinon.assert.calledOnceWithExactly(assignStub, "mailto:user@example.com");
+    });
+
+    describe("a javascript: URL", () => {
+      const assertRefused = (url, isInEntry) => {
+        assert.throw(
+          () => BrowserLocation.handOver(url, isInEntry),
+          HologramRuntimeError,
+          "can't navigate to a javascript: URL",
+        );
+
+        sinon.assert.notCalled(assignStub);
+        sinon.assert.notCalled(pushStateStub);
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(replaceStateStub);
+        sinon.assert.notCalled(replaceStub);
+      };
+
+      it("is refused for a new entry", () => {
+        assertRefused("javascript:alert(1)", false);
+      });
+
+      it("is refused for the entry the tab is on", () => {
+        assertRefused("javascript:alert(1)", true);
+      });
+
+      it("is refused for a new entry when it is disguised", () => {
+        assertRefused(" JaVa\tScript:alert(1)", false);
+      });
+
+      it("is refused for the entry the tab is on when it is disguised", () => {
+        assertRefused(" JaVa\tScript:alert(1)", true);
+      });
     });
   });
 });

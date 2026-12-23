@@ -117,6 +117,10 @@ defmodule Hologram.Router do
     Controller.handle_sse_handshake_request(conn)
   end
 
+  post "/hologram/subscriptions" do
+    Controller.handle_subscriptions_request(conn)
+  end
+
   post "/hologram/sync" do
     Controller.handle_sync_request(conn)
   end

@@ -14,12 +14,16 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Component
   alias Hologram.Component.Derived, as: ComponentDerived
   alias Hologram.DB
+  alias Hologram.DB.Codec
+  alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.DB.QueryRunner
   alias Hologram.Entity
   alias Hologram.Entity.Derived
+  alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Identifier
+  alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
@@ -39,6 +43,14 @@ defmodule Hologram.Template.Renderer do
 
   # https://html.spec.whatwg.org/multipage/syntax.html#void-elements
   @void_elems ~w(area base br col embed hr img input link meta param source track wbr)
+
+  # The HTML elements whose content loses a line feed right after the start tag when parsed.
+  # See leading_line_feed/3.
+  #
+  # https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody
+  #
+  # WARNING: must match LEADING_LINE_FEED_ELEMENTS in the client renderer (renderer.mjs).
+  @leading_line_feed_elems ~w(listing pre textarea)
 
   # The elements the HTML parser reads as raw text: their content reaches the language they hold -
   # JavaScript, CSS - without entity decoding, so entity-encoding it on the way out would put a
@@ -523,7 +535,9 @@ defmodule Hologram.Template.Renderer do
           sync_count_types: %{},
           sync_counts: %{},
           sync_lazy_keys: %{},
+          sync_log_seq: nil,
           sync_point: "1234",
+          sync_policy_digest: "fedcba9876543210fedcba9876543210",
           sync_rebuild_seq: 0,
           sync_rows: %{},
           sync_tokens_digest: "0123456789abcdef0123456789abcdef"
@@ -547,7 +561,9 @@ defmodule Hologram.Template.Renderer do
               sync_count_types: %{String.t() => [String.t()]},
               sync_counts: %{String.t() => integer},
               sync_lazy_keys: %{String.t() => [any] | nil},
+              sync_log_seq: non_neg_integer | String.t() | nil,
               sync_point: String.t(),
+              sync_policy_digest: String.t() | nil,
               sync_rebuild_seq: non_neg_integer,
               sync_rows: map,
               sync_tokens_digest: String.t() | nil
@@ -617,6 +633,10 @@ defmodule Hologram.Template.Renderer do
     # render, and a page naming the raised one would claim its rows were read after that rebuild.
     rebuild_seq = Rebuild.seq()
 
+    # Read before any row for the same reason, since a live reload can change the rules during the
+    # render.
+    policy_digest = read_policy_digest()
+
     Carry.start()
 
     {page_component_struct, page_server_struct} =
@@ -634,6 +654,7 @@ defmodule Hologram.Template.Renderer do
         params,
         page_component_struct,
         page_server_struct,
+        policy_digest,
         rebuild_seq,
         opts
       )
@@ -1307,6 +1328,26 @@ defmodule Hologram.Template.Renderer do
     do: {name_or_spread, value}
 
   defp drop_attribute_prop_reads(attr_dom), do: attr_dom
+
+  # Drops the line break the HTML parser drops at the start of a pre, a textarea or a listing from the
+  # children of a dynamic tag naming one, and the text node itself when nothing is left of it. Only
+  # template text is a text node here, so the line break a value starts with stays. Takes the elements
+  # the children sit in, nil when they aren't known, and then the element is read as an HTML one.
+  #
+  # WARNING: must match the client renderer's #dropLeadingLineBreak (renderer.mjs).
+  defp drop_leading_line_break([{:text, text} | rest] = children_dom, tag_name, ancestors)
+       when tag_name in @leading_line_feed_elems do
+    if ancestors == nil or hd(ancestors).namespace == :html do
+      case String.replace(text, ~r/\A(\r\n|\n|\r)/, "") do
+        "" -> rest
+        kept_text -> [{:text, kept_text} | rest]
+      end
+    else
+      children_dom
+    end
+  end
+
+  defp drop_leading_line_break(children_dom, _tag_name, _ancestors), do: children_dom
 
   # What Hologram.Template.PropReads records tells which props aren't ready, which on the server they
   # always are.
@@ -2127,6 +2168,19 @@ defmodule Hologram.Template.Renderer do
 
   defp key_scope_parts(%{level: level, outer: outer}), do: (level || "") <> outer
 
+  # The HTML parser drops one line feed right after the start tag of a pre, a textarea or a listing,
+  # so content that starts with a line break is printed with a line feed in front of it, which the
+  # parser drops instead. A carriage return counts too, since the parser turns it, alone or with the
+  # line feed after it, into a line feed first. Takes the context the element sits in.
+  #
+  # WARNING: must match the client renderer's #printNoscriptNode (renderer.mjs).
+  defp leading_line_feed(tag_name, <<first_char, _rest::binary>>, context)
+       when tag_name in @leading_line_feed_elems and first_char in [?\n, ?\r] do
+    if HTMLNormalizer.element_namespace(tag_name, context) == :html, do: "\n", else: ""
+  end
+
+  defp leading_line_feed(_tag_name, _children_html, _context), do: ""
+
   # An initial page puts the nonce in the context when it is given one, and nothing otherwise.
   defp maybe_put_csp_nonce_context(page_component_struct, opts, true) do
     case opts[:csp_nonce] do
@@ -2317,7 +2371,9 @@ defmodule Hologram.Template.Renderer do
 
       children_html = print_node(children, tag_name, children_print_opts)
 
-      "<#{tag_name}#{attributes_html}>#{children_html}</#{tag_name}>"
+      leading_line_feed = leading_line_feed(tag_name, children_html, print_opts.context)
+
+      "<#{tag_name}#{attributes_html}>#{leading_line_feed}#{children_html}</#{tag_name}>"
     end
   end
 
@@ -2468,6 +2524,20 @@ defmodule Hologram.Template.Renderer do
         "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead"
   end
 
+  # Read once the page's rows, their sets and their verdicts were, so nothing in them is past it.
+  defp read_log_seq(sync_rows) when sync_rows == %{}, do: nil
+
+  defp read_log_seq(_sync_rows), do: Codec.encode_wire(Oplog.last_seq(), :integer)
+
+  # The digest cursors name the rules by, nil when the model has no entity types or the digest can't
+  # be read, like with no secret key base. That's no reason to fail the page: the browser takes one
+  # naming none for a page of unknown rules.
+  defp read_policy_digest do
+    if Model.exists?(), do: Policy.cursor_digest()
+  rescue
+    _error -> nil
+  end
+
   # The session user's row, read through the policied path - the framework grants itself
   # no bypass, so the value is the row AS VISIBLE to that user: nil when the user entity's
   # read rules deny it (or none matches the own row), nil when anonymous, nil when no user
@@ -2551,8 +2621,16 @@ defmodule Hologram.Template.Renderer do
         tag_name: tag_name
     }
 
+    # The template compiler does this for a tag whose name is written in the template.
+    kept_children_dom =
+      if origin == :dynamic_tag do
+        drop_leading_line_break(children_dom, tag_name, children_ancestors)
+      else
+        children_dom
+      end
+
     {children, component_registry, mutated_server_struct} =
-      render_tree(children_dom, children_env, server_struct)
+      render_tree(kept_children_dom, children_env, server_struct)
 
     # Checked on the rendered children rather than where the value is interpolated, since the value
     # can get here through a nested element, which doesn't carry this tag name, and the browser
@@ -2589,6 +2667,7 @@ defmodule Hologram.Template.Renderer do
          params,
          page_component_struct,
          page_server_struct,
+         policy_digest,
          rebuild_seq,
          opts
        ) do
@@ -2642,6 +2721,9 @@ defmodule Hologram.Template.Renderer do
 
     component_registry_for_client = hollow_struct(component_registry_with_page_struct)
 
+    # Taken before the log's last seq is read, since taking the rows reads the verdicts they carry.
+    sync_rows = Carry.take(final_server_struct.user_id)
+
     # The values a mount reads, grouped because they travel together, and returned as terms for the
     # controller to serialize: into the first page's boot data block, or into a navigation's
     # payload. The values that depend on the render's Realtime state, the self-echoes and the
@@ -2655,7 +2737,13 @@ defmodule Hologram.Template.Renderer do
     # the one the point was worked out under, the only one it says anything about, and is nil when
     # the point was worked out under none (see FinalSeq.sync_tokens_digest/0). The rebuild seq is
     # the one the node had when the render started, so the browser can tell a page rendered before
-    # the last rebuild it did (see Hologram.Sync.Rebuild).
+    # the last rebuild it did (see Hologram.Sync.Rebuild). The policy digest is the one a cursor names
+    # the rules by, so the browser can tell a page whose verdicts and sets were judged by other rules
+    # than its stored rows were. The log seq says how far the log went when the rows were read, as a
+    # sync frame's does (see Hologram.Sync.Frame.encode_deltas_envelope/7), so every logged change in
+    # them is at or below it. A page carrying no rows has nothing to say it of, and names none. It's
+    # read apart from the digest of the sync tokens, so after a failover it can be of another log than
+    # the digest says. The browser drops it then, with every other seq, once it's told the new digest.
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
@@ -2664,9 +2752,11 @@ defmodule Hologram.Template.Renderer do
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
       sync_lazy_keys: Carry.take_lazy_keys(),
+      sync_log_seq: read_log_seq(sync_rows),
       sync_point: Integer.to_string(FinalSeq.current()),
+      sync_policy_digest: policy_digest,
       sync_rebuild_seq: rebuild_seq,
-      sync_rows: Carry.take(final_server_struct.user_id),
+      sync_rows: sync_rows,
       sync_tokens_digest: FinalSeq.sync_tokens_digest()
     }
 

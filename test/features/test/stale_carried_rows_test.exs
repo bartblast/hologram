@@ -5,6 +5,8 @@ defmodule HologramFeatureTests.StaleCarriedRowsTest do
   import Hologram.Query, only: [add_relationship: 3]
 
   alias Hologram.DB
+  alias Hologram.DB.Oplog
+  alias Hologram.Sync.FinalSeq
   alias HologramFeatureTests.AnsweredPairsPage
   alias HologramFeatureTests.Entities.Binder
   alias HologramFeatureTests.Entities.Decal
@@ -14,8 +16,12 @@ defmodule HologramFeatureTests.StaleCarriedRowsTest do
   # meanwhile, is in the store and not on the page - and the leading tab, which heard it already,
   # posts it to nobody again. So a tab that joins has to take the stored copy over its page's.
   #
-  # The second tab's runtime is held, which holds it between its page's render and its read of the
-  # store. Its page bundle isn't: the runtime reads the store without it.
+  # There the second tab's runtime is held, which holds it between its page's render and its read of
+  # the store. Its page bundle isn't: the runtime reads the store without it.
+  #
+  # A page's render can also have read a change the store doesn't hold yet, since the leading tab
+  # hasn't heard it. Then the tab that joins has to keep its page's copy. There the first tab's sync
+  # frames are held instead, and the second tab starts at its own pace.
   setup do
     truncate_every_entity_table()
 
@@ -247,5 +253,114 @@ defmodule HologramFeatureTests.StaleCarriedRowsTest do
       |> stored_binder_and_place(binder)
 
     assert %{"name" => "top", "note" => "b"} = record["row"]
+  end
+
+  # The first tab, up and leading, with the page's rows in the store and every frame its stream
+  # brings from here on held. The stream is opened anew, since only a stream opened after the hold is
+  # armed is held, and the marker says it has caught up, so what comes next is the test's change.
+  defp open_first_tab_holding_frames(session) do
+    held =
+      session
+      |> visit(AnsweredPairsPage)
+      |> await_local_fill()
+      |> assert_text(css("#binders"), "main(a)[]")
+      |> await_durable_writes()
+      |> hold_sync_frames()
+
+    held
+    |> current_instance_id()
+    |> simulate_sse_disconnect()
+
+    await_held_all_marker(held)
+  end
+
+  # Blocks until a page rendered from here on names a point at or past the log's last change, and
+  # the first tab's stream has brought that change, which the tab holds.
+  defp await_change_final_and_held(first) do
+    await_published(Oplog.last_seq())
+
+    await_held(first, ~s|event.type === "sync_deltas"|)
+  end
+
+  defp await_published(seq, attempts_left \\ 100)
+
+  defp await_published(seq, 0) do
+    raise ExUnit.AssertionError,
+      message:
+        "Timed out waiting for the published limit to reach #{seq}, it is #{FinalSeq.published()}"
+  end
+
+  defp await_published(seq, attempts_left) do
+    if FinalSeq.published() < seq do
+      Process.sleep(50)
+      await_published(seq, attempts_left - 1)
+    end
+  end
+
+  # Blocks until the tab has shown what it took from the store. It holds a place once it has read
+  # the store, and what that changed is on the screen after the next animation frame. Without the
+  # wait, the page's HTML could pass for what the tab shows once it has started.
+  defp await_store_shown(session) do
+    session
+    |> await_local_fill()
+    |> await_script("""
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+    });
+    """)
+  end
+
+  # Opens the second tab after the change, checks that it shows the change while the first one
+  # still doesn't, then lets the first tab's frames through and checks both show it.
+  defp assert_shown_before_and_after_frames(first, old_text, new_text) do
+    first_handle = tab_handle(first)
+
+    second =
+      first
+      |> open_tab(AnsweredPairsPage)
+      |> await_store_shown()
+      |> assert_text(css("#binders"), new_text)
+
+    second_handle = tab_handle(second)
+
+    refute leader?(second)
+
+    second
+    |> focus_tab(first_handle)
+    |> assert_text(css("#binders"), old_text)
+    |> release_sync_frames()
+    |> assert_text(css("#binders"), new_text)
+    |> await_durable_writes()
+    |> focus_tab(second_handle)
+    |> assert_text(css("#binders"), new_text)
+  end
+
+  feature "shows a value the page's render read past the store", %{
+    binder: binder,
+    session: session
+  } do
+    first = open_first_tab_holding_frames(session)
+
+    DB.update!(Binder, binder.id, note: "b")
+
+    first
+    |> await_change_final_and_held()
+    |> assert_shown_before_and_after_frames("main(a)[]", "main(b)[]")
+  end
+
+  feature "lists a member the page's render read past the store", %{
+    binder: binder,
+    decal: decal,
+    session: session
+  } do
+    first = open_first_tab_holding_frames(session)
+
+    binder
+    |> add_relationship(:decals, decal.id)
+    |> DB.update!()
+
+    first
+    |> await_change_final_and_held()
+    |> assert_shown_before_and_after_frames("main(a)[]", "main(a)[red]")
   end
 end

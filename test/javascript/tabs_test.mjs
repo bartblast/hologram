@@ -3128,6 +3128,26 @@ describe("Tabs", () => {
         );
       });
 
+      it("takes up how far the log went with the store's rows that name it", async () => {
+        LocalDatabase.noteLogSeq("MyApp.Task", "t-carried", 5);
+
+        sinon.stub(Durability, "readBase").resolves({
+          cursor: "place-2",
+          records: [
+            Object.assign(record("t-stored", "stored"), {logSeq: 7}),
+            record("t-carried", "stored"),
+          ],
+        });
+
+        await follow();
+
+        Tabs.receive(state("place-3"));
+        await waitForEventLoop();
+
+        assert.equal(LocalDatabase.logSeq("MyApp.Task", "t-stored"), 7);
+        assert.isNull(LocalDatabase.logSeq("MyApp.Task", "t-carried"));
+      });
+
       // A number a page of another digest of the sync tokens showed says nothing of the stored row.
       it("takes up the store of another digest of the sync tokens without the numbers held", async () => {
         LocalDatabase.adoptSyncTokensDigest("digest-1");

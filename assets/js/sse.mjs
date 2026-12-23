@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -11,6 +12,7 @@ import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
+import MountedPage from "./mounted_page.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
@@ -228,6 +230,7 @@ export default class Sse {
     GlobalRegistry.set("sseConnected?", false);
   }
 
+  // Deps: [:maps.get/2]
   static async connect() {
     const runId = $.runId;
     const isStale = () => runId !== $.runId;
@@ -267,6 +270,10 @@ export default class Sse {
       const presentedReceipts = new Map(
         App.subscriptionReceiptRegistry.entries,
       );
+
+      // Read together with the receipts, which the stream's subscriptions start from. A switch
+      // numbered while the handshake is on its way is newer than they are.
+      const switchNumber = Client.switchNumber;
 
       const receiptsPeriod = $.#receiptsPeriod();
 
@@ -365,11 +372,12 @@ export default class Sse {
 
       // An app without a data model greets with nothing, the way a tab that does not lead does.
       const greeting =
-        Hologram.dataLayer?.buildStreamGreeting(Hologram.pageModule()) ?? {};
+        Hologram.dataLayer?.buildStreamGreeting(MountedPage.module()) ?? {};
 
       const params = new URLSearchParams({
         instance_id: App.instanceId,
         handshake_id: handshakeId,
+        switch_number: switchNumber,
         ...greeting,
       });
 
@@ -383,7 +391,7 @@ export default class Sse {
 
       // An action or a broadcast arrives as JSON holding the serialized term and the digests of the
       // chunks the struct types in it need, which are loaded before the action runs (see
-      // Hologram.schedulePushedAction). The other events carry the serialized term alone.
+      // ActionScheduler.schedulePushed). The other events carry the serialized term alone.
       $.eventSource.addEventListener("action", (event) => {
         const {action: serializedAction, chunks} = JSON.parse(event.data);
         const action = Deserializer.deserialize(serializedAction);
@@ -398,7 +406,7 @@ export default class Sse {
           return;
         }
 
-        Hologram.schedulePushedAction(action, chunks);
+        ActionScheduler.schedulePushed(action, chunks);
       });
 
       $.eventSource.addEventListener("add_sub_receipts", (event) => {
@@ -420,7 +428,7 @@ export default class Sse {
             target: cid,
           });
 
-          Hologram.schedulePushedAction(action, chunks);
+          ActionScheduler.schedulePushed(action, chunks);
         }
       });
 
@@ -474,8 +482,8 @@ export default class Sse {
       $.eventSource.addEventListener("reload", (event) => {
         LiveReload.handleReload(
           JSON.parse(event.data),
-          Hologram.pageModule(),
-          Hologram.requestedPageModule(),
+          MountedPage.module(),
+          MountedPage.requestedPageModule(),
           Hologram.loadingPageModule,
         );
       });

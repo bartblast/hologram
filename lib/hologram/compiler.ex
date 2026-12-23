@@ -43,6 +43,9 @@ defmodule Hologram.Compiler do
   # validator applies them, defaults included, such as a text attribute's min_length of 1. What is
   # missing from the list is missing on purpose: :values already travels as the entry's enum values,
   # :default as its defaults, and :server_only as the names a client is told it may not have.
+  #
+  # They are also the options left out of a server-only attribute's options in the code the client
+  # gets, see hide_server_only_defaults/2, since a pattern or a bound can spell the default.
   @baked_constraint_opts [
     :format,
     :in,
@@ -106,7 +109,7 @@ defmodule Hologram.Compiler do
   ]
 
   # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of Hologram.#deps in assets/js/hologram.mjs.
+  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs.
   @script_deps ~w(
     Bitstring
     ERTS
@@ -764,8 +767,8 @@ defmodule Hologram.Compiler do
   The statement cannot run when the bundle does: the terms it builds need the runtime's classes,
   and the bundle can run before the runtime has. So the bundle leaves a function behind that runs
   the statement given the runtime's classes, and dispatches `hologram:dataModelLoaded`, and the
-  runtime calls the function before it boots (see `defineDataModel()` in
-  `assets/js/hologram.mjs`).
+  runtime calls the function before it boots (see `PageCode.defineDataModel()` in
+  `assets/js/page_code.mjs`).
   """
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
@@ -848,7 +851,9 @@ defmodule Hologram.Compiler do
   path yet.
   Neither an entity type's struct, its derived `Inspect` implementation, nor a struct literal of it in
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
-  struct, see `hide_server_only_defaults/2`.
+  struct. The type's attribute list and the copies of it in module attributes hold neither the default nor
+  the attribute's validation options. A policy rule, or a copy of one, doesn't hold the values it
+  compares attributes with. See `hide_server_only_defaults/2`.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
@@ -1306,7 +1311,7 @@ defmodule Hologram.Compiler do
     subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
 
     # Set here only by a build without the data layer, so that the runtime does not wait for a data
-    # model bundle (see defineDataModel() in assets/js/hologram.mjs).
+    # model bundle (see PageCode.defineDataModel() in assets/js/page_code.mjs).
     sync_constants_js =
       if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
 
@@ -2228,6 +2233,18 @@ defmodule Hologram.Compiler do
     * a pattern that spells every field of an entity type's struct, like a module attribute in a
       clause head, holds `%ServerOnly{}` in place of the defaults. A pattern of some of the fields stays
       as it is, with the values the code spells.
+    * a literal list or map of options with `server_only: true`, like the lists in an entity type's
+      `__attributes__/0` or a copy of one in a module attribute, holds `%ServerOnly{}` as its
+      `:default`, when it has one, and is left without the validation options. An app's own options can't
+      be told apart from a copy, so they are changed too, also when their values are calls, since a copy
+      can hold calls. Options that hold a variable, a pin or `_` are no copy, so they stay as they are, in
+      code and in patterns.
+    * a literal policy rule, like the ones in an entity type's `__policies__/0` or a copy of one in a
+      module attribute, holds `%ServerOnly{}` in place of each value it compares an attribute with,
+      server-only or not. The names, the operators and the search options stay. The same goes for the
+      `:when` of a literal allow declaration, like the ones in a policy module's `__declarations__/0`. An
+      app's own tuple of the same shape is changed too, and a rule that holds a variable, a pin or `_`
+      stays as it is, in code and in patterns.
     * a function clause changed in its head or its guards loses its blame, whose texts spell the
       defaults.
 
@@ -4495,6 +4512,82 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The given options of a literal {name, operation, options} tuple as the client may have them. An allow
+  # declaration, as a policy module's __declarations__/0 lists it, loses the values its :when compares
+  # attributes with. Any other options stay as they are, like an attribute's own, and so do the ones of
+  # a declaration that holds a variable, a pin or a placeholder: a copied one never does, so the
+  # developer wrote it.
+  defp hide_allow_opts(opts, :allow, operation) do
+    if policy_operation?(operation) and literal?([operation, opts]) do
+      Enum.map(opts, fn
+        %IR.TupleType{data: [%IR.AtomType{value: :when} = key, %IR.ListType{} = predicates]} ->
+          %IR.TupleType{data: [key, hide_predicates_values(predicates)]}
+
+        opt ->
+          opt
+      end)
+    else
+      opts
+    end
+  end
+
+  defp hide_allow_opts(opts, _name, _operation), do: opts
+
+  # The given items of a literal list, or a map literal's pairs as such items (see
+  # hide_attribute_opts_map/1), as the client may have them. The options of a server-only attribute
+  # get the sentinel with the given meta as their default, when they declare one, and lose the
+  # validation options. Any other items stay as they are, and so do options that hold a variable, a pin or
+  # a placeholder: options copied from a declaration never do, so the developer wrote them.
+  defp hide_attribute_opts(items, sentinel_meta) do
+    if server_only_opts?(items) and literal?(items) do
+      sentinel = IR.for_term!(%ServerOnly{__meta__: sentinel_meta})
+
+      items
+      |> Enum.reject(fn %IR.TupleType{data: [key, _value]} ->
+        key.value in @baked_constraint_opts
+      end)
+      |> Enum.map(fn
+        %IR.TupleType{data: [%IR.AtomType{value: :default} = key, _value]} ->
+          %IR.TupleType{data: [key, sentinel]}
+
+        opt ->
+          opt
+      end)
+    else
+      items
+    end
+  end
+
+  # The given pairs of a map literal as the client may have them, see hide_attribute_opts/2. The pairs of
+  # a struct are its fields, not options, so they stay as they are.
+  defp hide_attribute_opts_map(data) do
+    if List.keymember?(data, @struct_key_ir, 0) do
+      data
+    else
+      data
+      |> Enum.map(fn {key, value} -> %IR.TupleType{data: [key, value]} end)
+      |> hide_attribute_opts(%{})
+      |> Enum.map(fn %IR.TupleType{data: [key, value]} -> {key, value} end)
+    end
+  end
+
+  # The given value a predicate compares an attribute with, as the client may have it: an attribute
+  # operand and the actor hold no value, so they stay, and so do an operator and a search's options.
+  # Anything else, like a bare value or a list of operator tuples, gives way to the placeholder whole.
+  defp hide_compared_value(%IR.TupleType{data: [%IR.AtomType{value: name} = operator, operand]})
+       when name != :attribute do
+    %IR.TupleType{data: [operator, hide_operand(operand)]}
+  end
+
+  defp hide_compared_value(%IR.TupleType{
+         data: [%IR.AtomType{value: name} = operator, operand, opts]
+       })
+       when name in [:contains, :starts_with] do
+    %IR.TupleType{data: [operator, hide_operand(operand), opts]}
+  end
+
+  defp hide_compared_value(value), do: hide_operand(value)
+
   # Nothing tells a derived implementation from a hand-written one but the shape of the code, see
   # put_inspect_defaults/2.
   defp hide_derived_inspect_defaults(%IR.ModuleDefinition{} = module_def, hidden_values_plt) do
@@ -4525,8 +4618,87 @@ defmodule Hologram.Compiler do
     %{module_def | body: %{module_def.body | expressions: expressions}}
   end
 
-  # Hides the server-only defaults in the struct literals of the given IR, and in its patterns that spell
-  # a whole struct.
+  # The given operand of an operator as the client may have it, see hide_compared_value/1.
+  defp hide_operand(%IR.TupleType{data: [%IR.AtomType{value: :actor}]} = operand), do: operand
+
+  defp hide_operand(%IR.TupleType{data: [%IR.AtomType{value: :attribute}, _name]} = operand),
+    do: operand
+
+  defp hide_operand(_operand), do: IR.for_term!(%ServerOnly{})
+
+  # The given items of a literal 6-tuple as the client may have them. A policy rule, as
+  # __policies__/0 lists it, loses the values its predicates compare attributes with. Any other items
+  # stay as they are, and so does a rule that holds a variable, a pin or a placeholder: a copied one
+  # never does, so the developer wrote it.
+  defp hide_policy_values([operation, to, via, predicates, name, fields] = items) do
+    if policy_items?(items) and literal?(items) do
+      [operation, to, via, hide_predicates_values(predicates), name, fields]
+    else
+      items
+    end
+  end
+
+  # The given entry of a rule's predicates as the client may have it. An alternative and a quantifier
+  # are told by their shape, as the stages tell them (see scoped_triples!/3 in Hologram.Query.Stage),
+  # since an attribute can have the same name. An entry of no known shape is hidden whole.
+  defp hide_predicate_values(%IR.TupleType{data: [%IR.AtomType{value: :logged_in}]} = entry),
+    do: entry
+
+  defp hide_predicate_values(%IR.TupleType{
+         data: [%IR.AtomType{value: :or} = name, %IR.ListType{data: alternatives} = value]
+       }) do
+    new_value =
+      if Enum.all?(alternatives, &is_struct(&1, IR.ListType)) do
+        %IR.ListType{data: Enum.map(alternatives, &hide_predicates_values/1)}
+      else
+        hide_compared_value(value)
+      end
+
+    %IR.TupleType{data: [name, new_value]}
+  end
+
+  defp hide_predicate_values(%IR.TupleType{
+         data: [
+           %IR.AtomType{value: quantifier} = name,
+           %IR.TupleType{data: [source, %IR.ListType{} = predicates]} = value
+         ]
+       })
+       when quantifier in [:all, :any, :none] do
+    new_value =
+      if quantifier_source?(source) do
+        %IR.TupleType{data: [source, hide_predicates_values(predicates)]}
+      else
+        hide_compared_value(value)
+      end
+
+    %IR.TupleType{data: [name, new_value]}
+  end
+
+  # A role or an operation asked of the row after the change, along a chain of relationship names.
+  defp hide_predicate_values(
+         %IR.TupleType{
+           data: [
+             %IR.TupleType{data: [%IR.AtomType{value: check}, _asked]},
+             %IR.ListType{}
+           ]
+         } = entry
+       )
+       when check in [:can, :has_role],
+       do: entry
+
+  defp hide_predicate_values(%IR.TupleType{data: [name, value]}) do
+    %IR.TupleType{data: [name, hide_compared_value(value)]}
+  end
+
+  defp hide_predicate_values(_entry), do: IR.for_term!(%ServerOnly{})
+
+  defp hide_predicates_values(%IR.ListType{data: entries}) do
+    %IR.ListType{data: Enum.map(entries, &hide_predicate_values/1)}
+  end
+
+  # Hides the server-only defaults in the struct literals and the attribute options of the given IR, and
+  # in its patterns that spell a whole struct or all the options. Hides the values its policy rules
+  # compare attributes with too, see hide_policy_values/1 and hide_allow_opts/3.
   defp hide_struct_literal_defaults(%leaf{} = ir, _plt)
        when leaf in [IR.AtomType, IR.IntegerType, IR.StringType, IR.Variable] do
     ir
@@ -4567,7 +4739,12 @@ defmodule Hologram.Compiler do
         plt
       )
     else
-      %{map_type | data: hide_struct_literal_defaults(new_data, plt)}
+      visible_data =
+        new_data
+        |> hide_attribute_opts_map()
+        |> hide_struct_literal_defaults(plt)
+
+      %{map_type | data: visible_data}
     end
   end
 
@@ -4624,6 +4801,48 @@ defmodule Hologram.Compiler do
     }
   end
 
+  defp hide_struct_literal_defaults(
+         %IR.TupleType{
+           data: [%IR.AtomType{value: name} = name_ir, type_ir, %IR.ListType{data: items}]
+         },
+         plt
+       ) do
+    new_items =
+      items
+      |> hide_allow_opts(name, type_ir)
+      |> hide_attribute_opts(%{field: name})
+      |> hide_struct_literal_defaults(plt)
+
+    %IR.TupleType{
+      data: [
+        name_ir,
+        hide_struct_literal_defaults(type_ir, plt),
+        %IR.ListType{data: new_items}
+      ]
+    }
+  end
+
+  defp hide_struct_literal_defaults(
+         %IR.TupleType{data: [_operation, _to, _via, _predicates, _name, _fields] = items},
+         plt
+       ) do
+    new_items =
+      items
+      |> hide_policy_values()
+      |> hide_struct_literal_defaults(plt)
+
+    %IR.TupleType{data: new_items}
+  end
+
+  defp hide_struct_literal_defaults(%IR.ListType{data: items}, plt) do
+    new_items =
+      items
+      |> hide_attribute_opts(%{})
+      |> hide_struct_literal_defaults(plt)
+
+    %IR.ListType{data: new_items}
+  end
+
   defp hide_struct_literal_defaults(list, plt) when is_list(list) do
     Enum.map(list, &hide_struct_literal_defaults(&1, plt))
   end
@@ -4642,15 +4861,64 @@ defmodule Hologram.Compiler do
   defp hide_struct_literal_defaults(ir, _plt), do: ir
 
   # A pattern can't hold a call, and the browser's structs hold the sentinels, so a pattern of a whole
-  # struct gets them. One that spells some of the fields is what the developer wrote.
+  # struct gets them. One that spells some of the fields is what the developer wrote. A pattern of an
+  # attribute's options is changed like the options themselves, see hide_attribute_opts/2, and so is one
+  # of a policy rule, see hide_policy_values/1 and hide_allow_opts/3.
   defp hide_struct_pattern_defaults(%IR.MapType{data: data} = map_type, plt) do
     {module, hidden_values} = struct_hidden_values(data, plt)
     new_data = put_hidden_values(data, hidden_values)
 
-    visible_data =
+    struct_data =
       if new_data != data and whole_struct?(data, module), do: new_data, else: data
 
-    %{map_type | data: hide_struct_pattern_defaults(visible_data, plt)}
+    visible_data =
+      struct_data
+      |> hide_attribute_opts_map()
+      |> hide_struct_pattern_defaults(plt)
+
+    %{map_type | data: visible_data}
+  end
+
+  defp hide_struct_pattern_defaults(
+         %IR.TupleType{
+           data: [%IR.AtomType{value: name} = name_ir, type_ir, %IR.ListType{data: items}]
+         },
+         plt
+       ) do
+    new_items =
+      items
+      |> hide_allow_opts(name, type_ir)
+      |> hide_attribute_opts(%{field: name})
+      |> hide_struct_pattern_defaults(plt)
+
+    %IR.TupleType{
+      data: [
+        name_ir,
+        hide_struct_pattern_defaults(type_ir, plt),
+        %IR.ListType{data: new_items}
+      ]
+    }
+  end
+
+  defp hide_struct_pattern_defaults(
+         %IR.TupleType{data: [_operation, _to, _via, _predicates, _name, _fields] = items},
+         plt
+       ) do
+    new_items =
+      items
+      |> hide_policy_values()
+      |> hide_struct_pattern_defaults(plt)
+
+    %IR.TupleType{data: new_items}
+  end
+
+  defp hide_struct_pattern_defaults(%IR.ListType{data: items}, plt) do
+    new_items =
+      items
+      |> hide_attribute_opts(%{})
+      |> hide_struct_pattern_defaults(plt)
+
+    %IR.ListType{data: new_items}
   end
 
   defp hide_struct_pattern_defaults(list, plt) when is_list(list) do
@@ -4999,6 +5267,33 @@ defmodule Hologram.Compiler do
     |> Enum.uniq()
   end
 
+  # Whether the given IR holds no variable, pin or placeholder. Any call counts as a literal: a copied
+  # date or regex can be one, and a kind of call missed here would give the client a default. So does a
+  # named function capture, whose IR holds variables that no code spells.
+  defp literal?(%IR.AnonymousFunctionType{captured_function: name}) when name != nil,
+    do: true
+
+  defp literal?(%struct{})
+       when struct in [IR.MatchPlaceholder, IR.PinOperator, IR.Variable] do
+    false
+  end
+
+  defp literal?(list) when is_list(list), do: Enum.all?(list, &literal?/1)
+
+  defp literal?(map) when is_map(map) do
+    map
+    |> Map.values()
+    |> literal?()
+  end
+
+  defp literal?(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> literal?()
+  end
+
+  defp literal?(_ir), do: true
+
   # The ref an element's $ref attribute names, when its name is a literal: an atom on its own, or
   # first in a tuple, with or without the braces that wrap the whole tuple (see expression_value/1
   # in Hologram.Template.Renderer). An identifier's atoms can't be nil, true or false.
@@ -5223,6 +5518,39 @@ defmodule Hologram.Compiler do
 
   defp policy_digest(entity_types), do: Policy.digest(entity_types)
 
+  defp policy_fields?(%IR.AtomType{value: nil}), do: true
+
+  defp policy_fields?(%IR.TupleType{data: [%IR.AtomType{value: option}, %IR.ListType{}]})
+       when option in [:except, :only],
+       do: true
+
+  defp policy_fields?(_fields), do: false
+
+  # Whether the given items of a literal 6-tuple have the shape of a policy rule, as __policies__/0 lists
+  # it.
+  defp policy_items?([
+         operation,
+         _to,
+         _via,
+         %IR.ListType{},
+         %IR.AtomType{},
+         fields
+       ]) do
+    policy_operation?(operation) and policy_fields?(fields)
+  end
+
+  defp policy_items?(_items), do: false
+
+  # Whether the given IR is an operation an allow line can grant, bare or with the roles it is about.
+  defp policy_operation?(%IR.AtomType{value: name}) do
+    name in Policy.framework_operations() or name in Policy.job_operations()
+  end
+
+  defp policy_operation?(%IR.TupleType{data: [%IR.AtomType{} = name, _roles]}),
+    do: policy_operation?(name)
+
+  defp policy_operation?(_operation), do: false
+
   # The grant store, when the given entity types of a data model hold it - which they do exactly
   # when it designates a user entity type.
   defp put_grant_type(entity_types, all_entity_types) do
@@ -5331,6 +5659,14 @@ defmodule Hologram.Compiler do
 
   defp put_struct_values(ir, _module, _values), do: ir
 
+  # Whether the given IR is a quantifier's source: a list of relationships, or one read on a row above.
+  defp quantifier_source?(%IR.ListType{}), do: true
+
+  defp quantifier_source?(%IR.TupleType{data: [%IR.AtomType{value: :outer}, _levels, _hops]}),
+    do: true
+
+  defp quantifier_source?(_source), do: false
+
   defp ref_loop_text({:for, module}),
     do: "for each item of a {%for} in the template of #{inspect(module)}"
 
@@ -5426,6 +5762,15 @@ defmodule Hologram.Compiler do
       [refs] -> refs
       spliced_parts -> {:seq, spliced_parts}
     end
+  end
+
+  # Whether the given items, of a literal list or made of a map literal's pairs, are options that hold
+  # server_only: true. When a list repeats the option, the first one counts, as in an entity type.
+  defp server_only_opts?(items) do
+    Enum.all?(items, &match?(%IR.TupleType{data: [%IR.AtomType{}, _value]}, &1)) and
+      items
+      |> Enum.find(&match?(%IR.TupleType{data: [%IR.AtomType{value: :server_only}, _value]}, &1))
+      |> then(&match?(%IR.TupleType{data: [_key, %IR.AtomType{value: true}]}, &1))
   end
 
   # The placeholder each server-only attribute of the given entity type holds in the browser, as IR by

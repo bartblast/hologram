@@ -23,7 +23,7 @@ defmodule Hologram.Runtime.RequestBodyTest do
   defp parse(conn, pass) do
     opts =
       Plug.Parsers.init(
-        parsers: [:urlencoded, :multipart, :json],
+        parsers: [:urlencoded, {:multipart, file_length: 10}, :json],
         pass: pass,
         json_decoder: Jason,
         length: 10

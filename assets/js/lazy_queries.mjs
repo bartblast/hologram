@@ -296,8 +296,10 @@ export default class LazyQueries {
         (LocalDatabase.baseRow(type, id) === null ||
           LocalDatabase.isCarried(type, id))
       ) {
-        $.#fileRecord(record);
+        // Before it's filed, since its log seq is of a copy the session checked rather than a page's
+        // (see LocalDatabase.noteLogSeq).
         LocalDatabase.unmarkCarried(type, id);
+        $.#fileRecord(record);
       }
     }
   }
@@ -640,7 +642,7 @@ export default class LazyQueries {
   }
 
   // Files a row as another tab of the group holds it.
-  static #fileRecord({facts, id, row, type, waiting}) {
+  static #fileRecord({facts, id, logSeq, row, type, waiting}) {
     // Its revisions are seen, as a frame's are (see Deltas): the next stamp this tab hands out has to
     // be above them.
     for (const revision of Object.values(row["$revisions"] ?? {})) {
@@ -652,6 +654,8 @@ export default class LazyQueries {
     for (const [relationship, targetIds] of Object.entries(facts)) {
       LocalDatabase.replaceFacts(type, relationship, id, targetIds);
     }
+
+    LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
   }
 
   // Forgets what a session was asked and answered.
@@ -999,7 +1003,9 @@ export default class LazyQueries {
       }
 
       if (LocalDatabase.baseRow(type, id) === null) {
-        $.#fileRecord(record);
+        // Without its log seq, since that tab can hold another digest of the sync tokens than this
+        // one. The session's answer about the row brings one, or else the next frame that puts it.
+        $.#fileRecord(Object.assign({}, record, {logSeq: null}));
         LocalDatabase.markCarried(type, id);
 
         if (record.refilled || isBehind) {

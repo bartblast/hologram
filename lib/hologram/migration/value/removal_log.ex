@@ -21,9 +21,9 @@ defmodule Hologram.Migration.Value.RemovalLog do
   mapping of the model before the file and that data model's digest, and returns :ok. Call it in the
   file's transaction before its ops run. The entries go in four parts: the updates of the dropped
   fields, all of a table's where its first one comes in the removals, then the pairs of the join
-  tables dropped on their own, then the rows of the emptied role grant store, then the rows of the
-  deleted entity types. Every grant points at a user row, and a file changing the user entity type
-  may delete the old one, so the grants go ahead of the types. Of two deleted types, the one
+  tables dropped on their own, then the rows of the role grant store the file deletes, then the rows
+  of the deleted entity types. Every grant points at a user row, and a file changing the user entity
+  type may delete the old one, so the grants go ahead of the types. Of two deleted types, the one
   pointing at the other goes first, as app code would have to delete them.
 
   A row holding a value in a field the file drops gets one `update` for all its dropped fields, with
@@ -34,16 +34,22 @@ defmodule Hologram.Migration.Value.RemovalLog do
   A row of an entity type the file deletes gets what an app delete of it logs: a
   `delete_relationship` for each pair it holds in a to-many, then a `delete`. A join table the file
   drops while the entity type holding the to-many stays gets a `delete_relationship` per pair. A
-  grant the file deletes, emptying the store on a user entity type change, gets the `delete` a
-  revoke logs.
+  grant the file deletes, with its role or the entity type it's held on, or emptying the store on a
+  user entity type change, gets the `delete` a revoke logs, one however many of the removals name
+  it.
   """
   @spec log!(list(map), %{module => map}, String.t()) :: :ok
   def log!(removals, mapping, data_model_digest) do
     written_at = DateTime.from_unix!(Clock.stamp(), :microsecond)
 
-    %{drop_column: dropped_columns, drop_table: dropped_tables, delete_rows: emptied} =
+    %{
+      delete_grants: deleted_grants,
+      delete_rows: emptied,
+      drop_column: dropped_columns,
+      drop_table: dropped_tables
+    } =
       Map.merge(
-        %{delete_rows: [], drop_column: [], drop_table: []},
+        %{delete_grants: [], delete_rows: [], drop_column: [], drop_table: []},
         Enum.group_by(removals, & &1.op)
       )
 
@@ -72,6 +78,13 @@ defmodule Hologram.Migration.Value.RemovalLog do
     for %{table: table} <- emptied,
         {entity_type, entry} <- [LogRows.table_entry(mapping, table)] do
       log_entity_deletes!(table, entity_type, entry, written_at, data_model_digest)
+    end
+
+    for {table, grants} <- Enum.group_by(deleted_grants, & &1.table, & &1.grants),
+        {entity_type, entry} <- [LogRows.table_entry(mapping, table)] do
+      filter = grants_filter(Enum.concat(grants))
+
+      log_entity_deletes!(table, entity_type, entry, written_at, data_model_digest, filter)
     end
 
     entities =
@@ -130,10 +143,37 @@ defmodule Hologram.Migration.Value.RemovalLog do
     end
   end
 
+  # The condition matching the grants that hold every label of one of the given maps of column names
+  # to labels, a nil one standing for a column holding none, with its parameters. Compared as text,
+  # since a label a later op of the file adds isn't in the enum yet.
+  defp grants_filter(grants) do
+    {conditions, params} =
+      grants
+      |> Enum.uniq()
+      |> Enum.map_reduce([], fn labels, params ->
+        {checks, params} = Enum.map_reduce(labels, params, &label_check/2)
+
+        {"(#{Enum.join(checks, " AND ")})", params}
+      end)
+
+    {"(#{Enum.join(conditions, " OR ")})", Enum.reverse(params)}
+  end
+
   defp join_table_entry({entity_type, entry}, table) do
     join_table = Enum.find(entry.join_tables, &(&1.name == table))
 
     if join_table, do: {:join_table, entity_type, join_table}
+  end
+
+  # Takes and returns the parameters so far newest first.
+  defp label_check({column, nil}, params) do
+    {~s|"$t".#{Mapper.quote_identifier(column)} IS NULL|, params}
+  end
+
+  defp label_check({column, label}, params) do
+    check = ~s|"$t".#{Mapper.quote_identifier(column)}::text = $#{length(params) + 1}|
+
+    {check, [label | params]}
   end
 
   # A foreign key keeps app code from deleting a row while a row or a pair still points at it, so a
@@ -208,21 +248,33 @@ defmodule Hologram.Migration.Value.RemovalLog do
   end
 
   # Each page of rows takes the pairs of its rows along, each row's in the order an app delete logs
-  # them: by to-many, then by target.
-  defp log_entity_deletes!(table, entity_type, entry, written_at, data_model_digest) do
+  # them: by to-many, then by target. The filter is a condition on the rows with its parameters,
+  # which the page's come after.
+  defp log_entity_deletes!(
+         table,
+         entity_type,
+         entry,
+         written_at,
+         data_model_digest,
+         {condition, params} \\ {"TRUE", []}
+       ) do
     columns =
       Enum.filter(entry.columns, &(Revisions.settable?(&1) or &1.name in @delete_times))
 
     selected =
       Enum.map_join(columns, fn column -> ~s(, "$t".#{Mapper.quote_identifier(column.name)}) end)
 
+    after_id = "$#{length(params) + 1}"
+    page_size = "$#{length(params) + 2}"
+
     sql =
       ~s|SELECT "$t"."id"#{selected} FROM #{LogRows.qualified(table)} AS "$t" | <>
-        ~s|WHERE ($1::uuid IS NULL OR "$t"."id" > $1) ORDER BY "$t"."id" LIMIT $2|
+        ~s|WHERE #{condition} AND (#{after_id}::uuid IS NULL OR "$t"."id" > #{after_id}) | <>
+        ~s|ORDER BY "$t"."id" LIMIT #{page_size}|
 
     LogRows.append_pages!(
       sql,
-      [],
+      params,
       fn rows ->
         ids = Enum.map(rows, &hd/1)
         pairs = Enum.map(entry.join_tables, &{&1, page_pairs(&1, ids)})

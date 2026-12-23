@@ -14,6 +14,7 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
   alias HologramFeatureTests.TemplateSyntax.InterpolationPage
   alias HologramFeatureTests.TemplateSyntax.JSONScriptInterpolationPage
   alias HologramFeatureTests.TemplateSyntax.PropSpreadPage
+  alias HologramFeatureTests.TemplateSyntax.PublicCommentBlocksPage
   alias HologramFeatureTests.TemplateSyntax.PublicCommentEscapingPage
   alias HologramFeatureTests.TemplateSyntax.PublicCommentPage
   alias HologramFeatureTests.TemplateSyntax.RawBlockPage
@@ -279,6 +280,21 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
     session
     |> visit(PublicCommentPage)
     |> assert_public_comment("my comment")
+  end
+
+  # The comment is read at parse time, before the runtime boots, so the first assertion is about the
+  # server's own text. The client must render the same text, at hydration and after a change.
+  feature "public comment with blocks", %{session: session} do
+    current_text_script = "return document.getElementById('public_comment').firstChild.data;"
+
+    session
+    |> visit(PublicCommentBlocksPage)
+    |> assert_script_result("return window.__publicComment;", " a b d 1 2 e ")
+    |> assert_script_result(current_text_script, " a b d 1 2 e ")
+    |> assert_has(css("#public_comment > span#after_comment", text: "after comment"))
+    |> click(button("Change state"))
+    |> await_script_result(current_text_script, " a c d 3 4 5 e ")
+    |> assert_has(css("#public_comment > span#after_comment", text: "after comment"))
   end
 
   # The comment is read at parse time, before the runtime boots, so the first assertion is about the

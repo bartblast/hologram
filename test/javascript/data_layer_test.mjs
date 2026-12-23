@@ -13,6 +13,7 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -2409,6 +2410,7 @@ describe("DataLayer", () => {
 
       sinon.assert.calledOnceWithExactly(applying, rows, {
         insertOnly: true,
+        logSeq: null,
         syncTokensDigest: null,
       });
 
@@ -2434,18 +2436,19 @@ describe("DataLayer", () => {
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
     });
 
-    it("notes the point the page's render read at, with its digest of the sync tokens and its node's rebuild seq", () => {
+    it("notes the point the page's render read at, with its digest of the sync tokens, its node's rebuild seq and its policy digest", () => {
       const noting = sinon.spy(LocalDatabase, "noteCarriedPoint");
 
       DataLayer.ingestMountData({
         actorKey: null,
         syncPoint: "42",
+        syncPolicyDigest: "p0",
         syncRebuildSeq: 3,
         syncRows: {},
         syncTokensDigest: "digest-1",
       });
 
-      sinon.assert.calledOnceWithExactly(noting, "42", "digest-1", 3);
+      sinon.assert.calledOnceWithExactly(noting, "42", "digest-1", 3, "p0");
       sinon.assert.callOrder(noting, applying);
     });
 
@@ -2454,8 +2457,30 @@ describe("DataLayer", () => {
 
       DataLayer.ingestMountData({actorKey: null, syncRows: {}});
 
-      sinon.assert.calledOnceWithExactly(noting, null, null, 0);
+      sinon.assert.calledOnceWithExactly(noting, null, null, 0, null);
     });
+
+    for (const [name, held, syncTokensDigest, expected] of [
+      ["under the digest of the sync tokens held", "digest-1", "digest-1", 45],
+      ["under the first digest told", null, "digest-1", 45],
+      ["not under another digest", "digest-2", "digest-1", null],
+      ["not under no digest", null, undefined, null],
+    ]) {
+      it(`files how far the log went when the rows were read ${name}`, () => {
+        applying.restore();
+        LocalDatabase.adoptSyncTokensDigest(held);
+
+        DataLayer.ingestMountData({
+          actorKey: null,
+          syncLogSeq: 45,
+          syncRows: {put_entity: {"MyApp.Task": [{id: "t1"}]}},
+          syncTokensDigest,
+        });
+
+        assert.isNotNull(LocalDatabase.baseRow("MyApp.Task", "t1"));
+        assert.equal(LocalDatabase.logSeq("MyApp.Task", "t1"), expected);
+      });
+    }
 
     describe("a page rendered before a rebuild", () => {
       const key = "MyApp.Counting/count/";
@@ -2509,6 +2534,16 @@ describe("DataLayer", () => {
         });
       }
 
+      it("takes the components of a page whose seq is lower as rendered for the previous user when the tab moved before the mount", () => {
+        const mark = sinon.stub(ComponentRegistry, "markForPreviousUser");
+        DataLayer.isRenderedForPreviousUser = true;
+
+        mount(rebuilt, 1);
+
+        sinon.assert.notCalled(applying);
+        sinon.assert.calledOnce(mark);
+      });
+
       for (const [name, cursor, seq] of [
         ["equal to the held place's", rebuilt, 2],
         ["higher than the held place's", rebuilt, 3],
@@ -2520,6 +2555,7 @@ describe("DataLayer", () => {
 
           sinon.assert.calledOnceWithExactly(applying, rows, {
             insertOnly: true,
+            logSeq: null,
             syncTokensDigest: "digest-1",
           });
 
@@ -4346,7 +4382,7 @@ describe("DataLayer", () => {
           syncTokensDigest: "digest-1",
         });
 
-        sinon.assert.calledOnceWithExactly(noting, "42", "digest-1", 0);
+        sinon.assert.calledOnceWithExactly(noting, "42", "digest-1", 0, null);
         sinon.assert.callOrder(resetting, noting);
       });
 
@@ -4773,7 +4809,7 @@ describe("DataLayer", () => {
 
         let batchUserId;
 
-        sinon.stub(Hologram, "schedulePushedAction").callsFake(() => {
+        sinon.stub(ActionScheduler, "schedulePushed").callsFake(() => {
           Batches.open("page");
           batchUserId = Batches.current().actorKey;
           Batches.discard();

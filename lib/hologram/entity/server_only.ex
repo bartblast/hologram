@@ -11,8 +11,9 @@ defmodule Hologram.Entity.ServerOnly do
 
   This works on entities. A value you copy out of one, like
   `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the
-  browser like any other. Keep server-only values in server code, and put the entity in state, not
-  the value.
+  browser like any other. A value copied out while the app compiles, like into a module attribute,
+  is a plain value too. Keep server-only values in server code, and put the entity in state, not the
+  value.
 
   Your server code works with the real value. An entity that `init/3`, a command or a job reads
   through `DB` holds it, and you don't need to remove it yourself before putting the entity in
@@ -46,7 +47,13 @@ defmodule Hologram.Entity.ServerOnly do
 
   A declared `default:` stays on the server too. A struct built in the browser holds
   `%ServerOnly{}` in every server-only attribute it was given no value for, whether the attribute
-  declares a default or not, and the server fills in the default when it creates the row.
+  declares a default or not, and the server fills in the default when it creates the row. An entity
+  type's `__attributes__/0` called in the browser gives `%ServerOnly{}` as that default too, and
+  leaves out the attribute's validation options, except the `values:` of an enum. Its
+  `__policies__/0` gives `%ServerOnly{}` there in place of every value a rule compares an attribute
+  with, server-only or not, and so does a policy module's `__declarations__/0`. There it only means
+  that the list leaves the value out: the browser still gets the values compared with other
+  attributes, since `can?/3` needs them to check a rule there.
 
   In a create, `%ServerOnly{}` in a server-only attribute means that nobody set it. The server
   writes the declared default, or nil with none, and refuses a required attribute that has no

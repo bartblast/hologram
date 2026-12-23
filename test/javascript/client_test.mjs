@@ -2,6 +2,7 @@
 
 import {
   assert,
+  collectGarbage,
   componentRegistryEntryFixture,
   defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
@@ -10,16 +11,19 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import Connection from "../../assets/js/connection.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -29,6 +33,668 @@ defineRuntimeGlobals();
 registerWebApis();
 
 describe("Client", () => {
+  describe("bindSubscriptions()", () => {
+    const epoch = 5;
+
+    let answers,
+      fetchStub,
+      originalDomEpoch,
+      originalInstanceId,
+      originalRegistryEpoch,
+      originalSwitchNumber,
+      reconnectStub;
+
+    const receipt = (channel, token) =>
+      Type.tuple([
+        Type.atom(channel),
+        Type.bitstring("page"),
+        Type.bitstring(token),
+      ]);
+
+    const putReceipts = (...receipts) =>
+      App.subscriptionReceiptRegistry.merge(Type.list(receipts), Type.list());
+
+    const requestBody = (switchNumber, ...tokens) =>
+      Serializer.serialize(
+        Type.map([
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [
+            Type.atom("receipts"),
+            Type.list(tokens.map((token) => Type.bitstring(token))),
+          ],
+          [Type.bitstring("switch_number"), Type.integer(switchNumber)],
+        ]),
+        "server",
+      );
+
+    const requestUrls = () => fetchStub.args.map(([url]) => url);
+
+    // Leaves the page the way a navigation does (see Hologram.showNewPage).
+    const leavePage = () => {
+      PageEpochs.domEpoch = epoch + 1;
+      Client.abortBinding();
+    };
+
+    // Each request waits for the test to answer it, and ends when it's aborted.
+    beforeEach(() => {
+      answers = [];
+
+      fetchStub = sinon.stub(globalThis, "fetch").callsFake(
+        (_url, {signal} = {}) =>
+          new Promise((resolve, reject) => {
+            answers.push({resolve, reject});
+
+            signal?.addEventListener("abort", () => reject(signal.reason));
+          }),
+      );
+
+      reconnectStub = sinon.stub(Sse, "reconnect").resolves();
+
+      App.subscriptionReceiptRegistry.entries.clear();
+      App.subscriptionReceiptRegistry.releaseClaims();
+
+      originalInstanceId = App.instanceId;
+      App.instanceId = "test-instance-id";
+
+      originalDomEpoch = PageEpochs.domEpoch;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+      PageEpochs.domEpoch = epoch;
+      PageEpochs.registryEpoch = epoch;
+
+      // The requests of a test are numbered from 1001.
+      originalSwitchNumber = Client.switchNumber;
+      Client.switchNumber = 1_000;
+      sinon.stub(Date, "now").returns(1_000);
+
+      IdentityTracker.init("1.tag-1");
+    });
+
+    // A run a failed test left under way would hold back the requests of the tests after it. The
+    // wait needs the real timers back.
+    afterEach(async () => {
+      sinon.restore();
+
+      Client.abortBinding();
+      await waitForEventLoop();
+
+      App.subscriptionReceiptRegistry.entries.clear();
+      App.subscriptionReceiptRegistry.releaseClaims();
+      App.instanceId = originalInstanceId;
+      PageEpochs.domEpoch = originalDomEpoch;
+      PageEpochs.registryEpoch = originalRegistryEpoch;
+      Client.switchNumber = originalSwitchNumber;
+
+      IdentityTracker.documentPeriod = null;
+      IdentityTracker.period = null;
+      IdentityTracker.periods = new Set();
+      IdentityTracker.tag = null;
+    });
+
+    it("posts the receipts the tab holds", async () => {
+      putReceipts(receipt("room_a", "token-a"), receipt("room_b", "token-b"));
+
+      const run = Client.bindSubscriptions(epoch);
+
+      sinon.assert.calledOnceWithExactly(fetchStub, "/hologram/subscriptions", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: requestBody(1_001, "token-a", "token-b"),
+        signal: sinon.match.instanceOf(AbortSignal),
+      });
+
+      answers[0].resolve({ok: true});
+      await run;
+
+      sinon.assert.calledOnce(fetchStub);
+      sinon.assert.notCalled(reconnectStub);
+    });
+
+    it("sends the receipts held then once more after a failed request", async () => {
+      putReceipts(receipt("room_a", "token-a"));
+
+      const run = Client.bindSubscriptions(epoch);
+
+      putReceipts(receipt("room_b", "token-b"));
+      answers[0].reject(new TypeError("Failed to fetch"));
+      await waitForEventLoop();
+
+      sinon.assert.calledTwice(fetchStub);
+
+      assert.equal(
+        fetchStub.secondCall.args[1].body,
+        requestBody(1_002, "token-a", "token-b"),
+      );
+
+      answers[1].resolve({ok: true});
+      await run;
+
+      sinon.assert.calledTwice(fetchStub);
+      sinon.assert.notCalled(reconnectStub);
+    });
+
+    it("numbers each request higher than the one before", async () => {
+      const run = Client.bindSubscriptions(epoch);
+
+      IdentityTracker.observe("2.tag-2");
+      answers[0].resolve({ok: true});
+      await waitForEventLoop();
+
+      answers[1].resolve({ok: false, status: 500});
+      await waitForEventLoop();
+
+      answers[2].resolve({ok: true});
+      await run;
+
+      assert.deepStrictEqual(
+        fetchStub.args.map(([_url, {body}]) => body),
+        [requestBody(1_001), requestBody(1_002), requestBody(1_003)],
+      );
+    });
+
+    it("sends the request once more when it isn't answered in time", async () => {
+      const timers = sinon.useFakeTimers();
+
+      const run = Client.bindSubscriptions(epoch);
+
+      await timers.tickAsync(Config.clientFetchTimeoutMs - 1);
+      sinon.assert.calledOnce(fetchStub);
+
+      await timers.tickAsync(1);
+      sinon.assert.calledTwice(fetchStub);
+
+      answers[1].resolve({ok: true});
+      await run;
+
+      sinon.assert.notCalled(reconnectStub);
+    });
+
+    it("reopens the stream after two refused requests", async () => {
+      const run = Client.bindSubscriptions(epoch);
+
+      answers[0].resolve({ok: false, status: 404});
+      await waitForEventLoop();
+
+      sinon.assert.notCalled(reconnectStub);
+
+      answers[1].resolve({ok: false, status: 404});
+      await run;
+
+      sinon.assert.calledTwice(fetchStub);
+      sinon.assert.calledOnce(reconnectStub);
+    });
+
+    describe("when the identity changes while the request is out", () => {
+      it("sends the receipts held then", async () => {
+        putReceipts(receipt("room_a", "token-a"));
+
+        const run = Client.bindSubscriptions(epoch);
+
+        IdentityTracker.observe("2.tag-2");
+        App.subscriptionReceiptRegistry.entries.clear();
+        putReceipts(receipt("room_a", "token-a2"));
+
+        answers[0].resolve({ok: true});
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(fetchStub);
+        assert.equal(
+          fetchStub.secondCall.args[1].body,
+          requestBody(1_002, "token-a2"),
+        );
+
+        answers[1].resolve({ok: true});
+        await run;
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.notCalled(reconnectStub);
+      });
+
+      it("still sends once more after a failure", async () => {
+        const run = Client.bindSubscriptions(epoch);
+
+        IdentityTracker.observe("2.tag-2");
+        answers[0].resolve({ok: true});
+        await waitForEventLoop();
+
+        answers[1].resolve({ok: false, status: 500});
+        await waitForEventLoop();
+
+        sinon.assert.calledThrice(fetchStub);
+
+        answers[2].resolve({ok: true});
+        await run;
+
+        sinon.assert.calledThrice(fetchStub);
+        sinon.assert.notCalled(reconnectStub);
+      });
+
+      it("reopens the stream when it changes again", async () => {
+        const run = Client.bindSubscriptions(epoch);
+
+        IdentityTracker.observe("2.tag-2");
+        answers[0].resolve({ok: true});
+        await waitForEventLoop();
+
+        IdentityTracker.observe("3.tag-3");
+        answers[1].resolve({ok: true});
+        await run;
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnce(reconnectStub);
+      });
+    });
+
+    describe("when the page is left", () => {
+      it("aborts the request and doesn't send it again", async () => {
+        const run = Client.bindSubscriptions(epoch);
+
+        leavePage();
+        await run;
+
+        assert.isTrue(fetchStub.firstCall.args[1].signal.aborted);
+        sinon.assert.calledOnce(fetchStub);
+        sinon.assert.notCalled(reconnectStub);
+      });
+
+      it("doesn't reopen the stream after the second request", async () => {
+        const run = Client.bindSubscriptions(epoch);
+
+        answers[0].resolve({ok: false, status: 500});
+        await waitForEventLoop();
+
+        leavePage();
+        await run;
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.notCalled(reconnectStub);
+      });
+    });
+
+    it("calls off the run before it and sends once that one has ended", async () => {
+      const firstRun = Client.bindSubscriptions(epoch);
+
+      PageEpochs.domEpoch = epoch + 1;
+      PageEpochs.registryEpoch = epoch + 1;
+
+      const secondRun = Client.bindSubscriptions(epoch + 1);
+
+      assert.isTrue(fetchStub.firstCall.args[1].signal.aborted);
+      sinon.assert.calledOnce(fetchStub);
+
+      await firstRun;
+      await waitForEventLoop();
+
+      sinon.assert.calledTwice(fetchStub);
+
+      answers[1].resolve({ok: true});
+      await secondRun;
+
+      sinon.assert.calledTwice(fetchStub);
+      sinon.assert.notCalled(reconnectStub);
+    });
+
+    it("sends only the latest of the runs that waited for one before them", async () => {
+      const runs = [Client.bindSubscriptions(epoch)];
+
+      for (const nextEpoch of [epoch + 1, epoch + 2]) {
+        PageEpochs.domEpoch = nextEpoch;
+        PageEpochs.registryEpoch = nextEpoch;
+        runs.push(Client.bindSubscriptions(nextEpoch));
+      }
+
+      await waitForEventLoop();
+
+      sinon.assert.calledTwice(fetchStub);
+
+      answers[1].resolve({ok: true});
+      await Promise.all(runs);
+
+      sinon.assert.calledTwice(fetchStub);
+      sinon.assert.notCalled(reconnectStub);
+    });
+
+    describe("the requests that wait for it", () => {
+      const pageModule = Type.alias("MyPage");
+
+      const command = Type.commandStruct({
+        name: Type.atom("my_command"),
+        params: Type.map(),
+        target: Type.bitstring("my_target"),
+      });
+
+      // Built in the tests, not while the file loads: the first Headers loads Node's messaging code,
+      // which has to wait for the warm-up in tabs_test.mjs.
+      const notPage = () => ({headers: new Headers(), ok: true});
+
+      const fetchPage = (...opts) =>
+        Client.fetchPage(pageModule, sinon.stub(), sinon.stub(), ...opts);
+
+      // The reply is of no interest here.
+      const sendCommand = () => Client.sendCommand(command).catch(() => {});
+
+      beforeEach(() => {
+        ComponentRegistry.clear();
+
+        ComponentRegistry.putEntry(
+          Type.bitstring("my_target"),
+          componentRegistryEntryFixture({module: Type.alias("MyComponent")}),
+        );
+      });
+
+      afterEach(() => ComponentRegistry.clear());
+
+      it("holds back a command", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const sending = sendCommand();
+
+        await waitForEventLoop();
+        assert.deepStrictEqual(requestUrls(), ["/hologram/subscriptions"]);
+
+        answers[0].resolve({ok: true});
+        await run;
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/command",
+        ]);
+
+        answers[1].reject(new TypeError("Failed to fetch"));
+        await sending;
+      });
+
+      it("holds back a navigation's page request, which claims the receipts held then", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const fetching = fetchPage();
+
+        await waitForEventLoop();
+        assert.deepStrictEqual(requestUrls(), ["/hologram/subscriptions"]);
+        assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+
+        putReceipts(receipt("room_a", "token-a"));
+        answers[0].resolve({ok: true});
+        await run;
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/page/MyPage",
+        ]);
+
+        const [claim] = App.subscriptionReceiptRegistry.claims;
+        assert.equal(claim.size, 1);
+
+        answers[1].resolve(notPage());
+        await fetching;
+      });
+
+      it("numbers a navigation's page request higher than its own", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const fetching = fetchPage();
+
+        answers[0].resolve({ok: true});
+        await run;
+        await waitForEventLoop();
+
+        assert.equal(fetchStub.firstCall.args[1].body, requestBody(1_001));
+
+        assert.equal(
+          fetchStub.secondCall.args[1].body,
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, 1_002),
+            "server",
+          ),
+        );
+
+        answers[1].resolve(notPage());
+        await fetching;
+      });
+
+      it("lets both go once it has failed", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const sending = sendCommand();
+        const fetching = fetchPage();
+
+        answers[0].reject(new TypeError("Failed to fetch"));
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/subscriptions",
+        ]);
+
+        answers[1].reject(new TypeError("Failed to fetch"));
+        await run;
+        await waitForEventLoop();
+
+        assert.sameMembers(requestUrls().slice(2), [
+          "/hologram/command",
+          "/hologram/page/MyPage",
+        ]);
+
+        answers[2].resolve(notPage());
+        answers[3].resolve(notPage());
+        await Promise.all([sending, fetching]);
+      });
+
+      it("holds back a command until the run that replaced it has ended too", async () => {
+        Client.bindSubscriptions(epoch);
+        const sending = sendCommand();
+
+        const secondRun = Client.bindSubscriptions(epoch);
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/subscriptions",
+        ]);
+
+        answers[1].resolve({ok: true});
+        await secondRun;
+        await waitForEventLoop();
+
+        assert.equal(requestUrls()[2], "/hologram/command");
+
+        answers[2].reject(new TypeError("Failed to fetch"));
+        await sending;
+      });
+
+      // Sent after them, it would change the subscriptions of the page mounted since.
+      it("sends a command whose page is left ahead of the next page's subscriptions", async () => {
+        Client.bindSubscriptions(epoch);
+        const sending = Client.sendCommand(command, epoch).catch(() => {});
+        await waitForEventLoop();
+
+        leavePage();
+        PageEpochs.registryEpoch = epoch + 1;
+        const secondRun = Client.bindSubscriptions(epoch + 1);
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/command",
+          "/hologram/subscriptions",
+        ]);
+
+        answers[1].reject(new TypeError("Failed to fetch"));
+        answers[2].resolve({ok: true});
+        await Promise.all([sending, secondRun]);
+      });
+
+      describe("when the user can have changed meanwhile", () => {
+        let originalDataLayer, originalUserSeal, warnStub;
+
+        // Holds a command back, runs the given change and leaves the page for one holding another
+        // seal, as every page does, each seal being encrypted anew.
+        const sendAcross = async (change) => {
+          globalThis.Hologram.pageUserSeal = "seal-1";
+
+          Client.bindSubscriptions(epoch);
+          const sending = Client.sendCommand(command, epoch).catch(() => {});
+          await waitForEventLoop();
+
+          change();
+          leavePage();
+          PageEpochs.registryEpoch = epoch + 1;
+          globalThis.Hologram.pageUserSeal = "seal-2";
+          await waitForEventLoop();
+
+          return sending;
+        };
+
+        const assertDropped = () => {
+          assert.deepStrictEqual(requestUrls(), ["/hologram/subscriptions"]);
+
+          sinon.assert.calledOnceWithExactly(
+            warnStub,
+            "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
+            ":my_command",
+          );
+        };
+
+        const assertSentWithOwnSeal = () => {
+          assert.deepStrictEqual(requestUrls(), [
+            "/hologram/subscriptions",
+            "/hologram/command",
+          ]);
+
+          assert.equal(
+            fetchStub.secondCall.args[1].headers["X-Hologram-User-Seal"],
+            "seal-1",
+          );
+
+          sinon.assert.notCalled(warnStub);
+        };
+
+        beforeEach(() => {
+          originalDataLayer = Hologram.dataLayer;
+          originalUserSeal = globalThis.Hologram.pageUserSeal;
+          warnStub = sinon.stub(console, "warn");
+        });
+
+        afterEach(() => {
+          Hologram.dataLayer = originalDataLayer;
+          globalThis.Hologram.pageUserSeal = originalUserSeal;
+          warnStub.restore();
+        });
+
+        describe("with a data layer", () => {
+          let changes;
+
+          beforeEach(() => {
+            changes = 0;
+
+            Hologram.dataLayer = {
+              actorKeyChanges: () => changes,
+              catchUpIdentity: () => {},
+              commandIdentity: () => null,
+            };
+          });
+
+          it("sends no command of the previous user", async () => {
+            await sendAcross(() => {
+              changes = 1;
+            });
+
+            assertDropped();
+          });
+
+          it("sends a command of the same user, whose session changed", async () => {
+            const sending = sendAcross(() =>
+              IdentityTracker.observe("2.tag-2"),
+            );
+            await waitForEventLoop();
+            await waitForEventLoop();
+
+            assertSentWithOwnSeal();
+
+            answers[1].reject(new TypeError("Failed to fetch"));
+            await sending;
+          });
+        });
+
+        describe("without a data layer", () => {
+          beforeEach(() => {
+            Hologram.dataLayer = null;
+          });
+
+          it("sends no command of an ended identity", async () => {
+            await sendAcross(() => IdentityTracker.observe("2.tag-2"));
+
+            assertDropped();
+          });
+
+          it("sends a command of the same identity", async () => {
+            const sending = sendAcross(() => {});
+            await waitForEventLoop();
+            await waitForEventLoop();
+
+            assertSentWithOwnSeal();
+
+            answers[1].reject(new TypeError("Failed to fetch"));
+            await sending;
+          });
+        });
+      });
+
+      // Its request would bind the tab to a page that is never shown.
+      it("sends no page request of a navigation another one took over from meanwhile", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const onSuccess = sinon.stub();
+        const onNotPage = sinon.stub();
+        let isTakenOver = false;
+
+        const fetching = Client.fetchPage(pageModule, onSuccess, onNotPage, {
+          isTakenOver: () => isTakenOver,
+        });
+
+        isTakenOver = true;
+        answers[0].resolve({ok: true});
+        await Promise.all([run, fetching]);
+
+        assert.deepStrictEqual(requestUrls(), ["/hologram/subscriptions"]);
+        assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+        assert.equal(Client.switchNumber, 1_001);
+        sinon.assert.notCalled(onSuccess);
+        sinon.assert.calledOnce(onNotPage);
+      });
+
+      it("doesn't hold back a prefetch", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        const fetching = fetchPage({isPrefetch: true});
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/page/MyPage",
+        ]);
+
+        answers[0].resolve({ok: true});
+        answers[1].resolve(notPage());
+        await Promise.all([run, fetching]);
+      });
+
+      it("holds back nothing once it has ended", async () => {
+        const run = Client.bindSubscriptions(epoch);
+        answers[0].resolve({ok: true});
+        await run;
+
+        // Both are sent in the same tick.
+        const sending = sendCommand();
+        const fetching = fetchPage();
+
+        assert.deepStrictEqual(requestUrls(), [
+          "/hologram/subscriptions",
+          "/hologram/command",
+          "/hologram/page/MyPage",
+        ]);
+
+        answers[1].reject(new TypeError("Failed to fetch"));
+        answers[2].resolve(notPage());
+        await Promise.all([sending, fetching]);
+      });
+    });
+  });
+
   describe("buildCommandPayload()", () => {
     const module = Type.alias("MyComponent");
 
@@ -442,6 +1108,34 @@ describe("Client", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("says that it is a prefetch's when it is one", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload(true);
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("prefetch?"), Type.boolean(true)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("carries the number of the subscription switch when given one", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload(false, 1_001);
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("switch_number"), Type.integer(1_001)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   describe("connect()", () => {
@@ -695,10 +1389,12 @@ describe("Client", () => {
   });
 
   describe("fetchPage()", () => {
-    let fetchStub,
+    let dateNowStub,
+      fetchStub,
       onNotPageStub,
       onSuccessStub,
       originalInstanceId,
+      originalSwitchNumber,
       originalSync;
 
     const pageModule = Type.alias("MyPage");
@@ -724,6 +1420,10 @@ describe("Client", () => {
       originalSync = globalThis.Hologram.sync;
       globalThis.Hologram.sync = null;
 
+      originalSwitchNumber = Client.switchNumber;
+      Client.switchNumber = 1_000;
+      dateNowStub = sinon.stub(Date, "now").returns(1_000);
+
       IdentityTracker.init("1.tag-1");
     });
 
@@ -732,6 +1432,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
+      Client.switchNumber = originalSwitchNumber;
       globalThis.Hologram.sync = originalSync;
 
       IdentityTracker.documentPeriod = null;
@@ -755,6 +1456,74 @@ describe("Client", () => {
       // Redirects are for the browser to follow, not this fetch: one followed here would be
       // consumed out of sight.
       assert.equal(opts.redirect, "manual");
+    });
+
+    it("marks a prefetch in the request and in the payload it answers with", async () => {
+      fetchStub = sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      const expectedBody = Serializer.serialize(
+        Client.buildPageRequestPayload(true),
+        "server",
+      );
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        isPrefetch: true,
+      });
+
+      assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
+      assert.isTrue(onSuccessStub.firstCall.args[0].isPrefetched);
+    });
+
+    it("takes no switch number for a prefetch", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        isPrefetch: true,
+      });
+
+      assert.equal(Client.switchNumber, 1_000);
+    });
+
+    it("numbers each navigation higher than the one before", async () => {
+      fetchStub = sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      // The clock moves on, stands still and goes back.
+      for (const now of [2_000, 2_000, 1_500]) {
+        dateNowStub.returns(now);
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+      }
+
+      assert.deepStrictEqual(
+        fetchStub.args.map(([_url, {body}]) => body),
+        [2_000, 2_001, 2_002].map((switchNumber) =>
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, switchNumber),
+            "server",
+          ),
+        ),
+      );
+    });
+
+    it("marks neither for a navigation", async () => {
+      fetchStub = sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      const expectedBody = Serializer.serialize(
+        Client.buildPageRequestPayload(false, 1_001),
+        "server",
+      );
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
+      assert.notProperty(onSuccessStub.firstCall.args[0], "isPrefetched");
     });
 
     // A redirect answers by fetching the next page, so whatever the callback goes on to do is part
@@ -1563,7 +2332,7 @@ describe("Client", () => {
       const entry = componentRegistryEntryFixture({module: module});
       ComponentRegistry.putEntry(Type.bitstring("my_target"), entry);
 
-      schedulePushedActionStub = sinon.stub(Hologram, "schedulePushedAction");
+      schedulePushedActionStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       originalHologram = globalThis.Hologram;
       globalThis.Hologram = {csrfToken: "test-csrf-token-123"};
@@ -3033,6 +3802,156 @@ describe("Client", () => {
       sinon.assert.notCalled(schedulePushedActionStub);
     });
 
+    it("resolves a native object held only by the command in the reply's action", async () => {
+      // Only the command holds the ref: the reply is serialized here, and the test gets the promise.
+      const sending = (() => {
+        const params = Type.map([
+          [Type.atom("value"), ERTS.registerNativeObject({a: 1})],
+        ]);
+
+        const action = serialized(
+          Type.actionStruct({name: Type.atom("my_action"), params, target}),
+        );
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          await collectGarbage();
+
+          return {
+            headers: new Headers(),
+            ok: true,
+            json: async () => ({
+              action,
+              selfEchoes: serialized(Type.list()),
+              status: 1,
+              subReceiptAdds: serialized(Type.list()),
+              subReceiptDrops: serialized(Type.list()),
+            }),
+          };
+        });
+
+        return Client.sendCommand(Type.commandStruct({name, params, target}));
+      })();
+
+      await sending;
+      await collectGarbage();
+
+      const [action] = schedulePushedActionStub.firstCall.args;
+
+      const params = action.data[Type.encodeMapKey(Type.atom("params"))][1];
+      const ref = params.data[Type.encodeMapKey(Type.atom("value"))][1];
+
+      assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(ref), {a: 1});
+    });
+
+    describe("holding the command until its reply is read", () => {
+      const accepted = () => ({
+        headers: new Headers(),
+        ok: true,
+        status: 200,
+        json: async () => ({
+          action: serialized(
+            Type.actionStruct({name: Type.atom("next_action")}),
+          ),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      const heldCommands = () =>
+        [...Client.sentCommands].map(({command}) => command);
+
+      it("holds it while the request is out and until the reply's action is scheduled", async () => {
+        let reply;
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .returns(new Promise((resolve) => (reply = resolve)));
+
+        let heldWhenScheduled;
+
+        schedulePushedActionStub.callsFake(() => {
+          heldWhenScheduled = heldCommands();
+        });
+
+        const sending = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(heldCommands(), [command]);
+
+        reply(accepted());
+        await sending;
+
+        assert.deepStrictEqual(heldWhenScheduled, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("lets go of it after a failed request", async () => {
+        let heldDuringRequest;
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          heldDuringRequest = heldCommands();
+          throw new TypeError("Failed to fetch");
+        });
+
+        const error = await Client.sendCommand(command).catch((error) => error);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.deepStrictEqual(heldDuringRequest, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("holds it through a resend", async () => {
+        const heldDuringRequests = [];
+        let heldDuringRecovery;
+
+        sinon.stub(Sse, "reattach").callsFake(async () => {
+          heldDuringRecovery = heldCommands();
+          return true;
+        });
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          heldDuringRequests.push(heldCommands());
+
+          return heldDuringRequests.length === 1
+            ? {
+                headers: new Headers({"hologram-csrf-token": "token-2"}),
+                ok: false,
+                status: 403,
+              }
+            : accepted();
+        });
+
+        await Client.sendCommand(command);
+
+        assert.deepStrictEqual(heldDuringRequests, [[command], [command]]);
+        assert.deepStrictEqual(heldDuringRecovery, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("holds one sent twice at once until both are settled", async () => {
+        const replies = [];
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .callsFake(() => new Promise((resolve) => replies.push(resolve)));
+
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+
+        replies[0](accepted());
+        await first;
+
+        assert.deepStrictEqual(heldCommands(), [command]);
+
+        replies[1](accepted());
+        await second;
+
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+    });
+
     it("dispatches each self-echoed action from the selfEchoes field", async () => {
       const mockResponse = {
         headers: new Headers(),
@@ -3342,7 +4261,7 @@ describe("Client", () => {
 
     // The next action belongs to the page the command was sent from, which the caller names: the
     // displayed page for a command the user triggered, the parent action's page for one an action
-    // put. A self echo is a broadcast, so it is passed on with no stamp and schedulePushedAction
+    // put. A self echo is a broadcast, so it is passed on with no stamp and schedulePushed
     // stamps it with the page the registry answers for when it arrives, whichever page that is.
     it("stamps the next action with the epoch it is given, and leaves a self echo to be stamped on arrival", async () => {
       const mockResponse = {
@@ -3503,6 +4422,331 @@ describe("Client", () => {
       );
 
       assert.equal(stored.data[2].text, "token-b");
+    });
+
+    describe("refused by middleware", () => {
+      const receiptKey = encodedSubscriptionReceiptKey(
+        Type.atom("room_a"),
+        "page",
+      );
+
+      const refuseWith = (headers) => {
+        const json = sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(
+            Type.list([
+              Type.tuple([
+                Type.atom("room_a"),
+                Type.bitstring("page"),
+                Type.bitstring("token-a"),
+              ]),
+            ]),
+          ),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(headers),
+          json,
+          ok: false,
+          status: 403,
+        });
+
+        return json;
+      };
+
+      const sendAndCatch = async () => {
+        try {
+          await Client.sendCommand(command);
+        } catch (error) {
+          return error;
+        }
+
+        return null;
+      };
+
+      it("merges the receipts of a body marked as a command's reply, then fails", async () => {
+        refuseWith({"hologram-command-reply": "true"});
+
+        const error = await sendAndCatch();
+
+        const stored = App.subscriptionReceiptRegistry.entries.get(receiptKey);
+
+        assert.equal(stored?.data[2].text, "token-a");
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+
+      it("delivers the self echoes of a body marked as a command's reply", async () => {
+        const json = refuseWith({"hologram-command-reply": "true"});
+
+        const echo = Type.actionStruct({
+          name: Type.atom("self_echo"),
+          target: target,
+        });
+
+        json.resolves({
+          ...(await json()),
+          selfEchoes: serialized(Type.list([echo])),
+        });
+
+        const error = await sendAndCatch();
+
+        assert.deepStrictEqual(schedulePushedActionStub.args, [[echo, []]]);
+        assert.equal(error?.message, "command failed: 403");
+      });
+
+      it("fails with the status when a body marked as a command's reply can't be read", async () => {
+        const json = refuseWith({"hologram-command-reply": "true"});
+        json.rejects(new SyntaxError("Unexpected end of JSON input"));
+
+        const error = await sendAndCatch();
+
+        sinon.assert.calledOnce(json);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+
+      it("fails without reading a body that isn't marked", async () => {
+        const json = refuseWith({});
+
+        const error = await sendAndCatch();
+
+        sinon.assert.notCalled(json);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+    });
+
+    describe("with a redirect", () => {
+      const redirect = {
+        pageModule: serialized(Type.alias("MyPage")),
+        pageParams: serialized(Type.map()),
+        to: "/my-page",
+        type: "redirect",
+      };
+
+      const identity = {
+        actorEntityId: "entity-2",
+        actorKey: "u2",
+        identityTag: "2.tag-2",
+        userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
+      };
+
+      const receipt = Type.tuple([
+        Type.bitstring("ch1"),
+        Type.bitstring("page"),
+        Type.bitstring("receipt-1"),
+      ]);
+
+      const replyWith = (fields) => ({
+        headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
+        ok: true,
+        json: async () => ({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list([receipt])),
+          subReceiptDrops: serialized(Type.list()),
+          ...fields,
+        }),
+      });
+
+      let followingIdentity,
+        followingRedirect,
+        originalDataLayer,
+        originalNavigationCount,
+        warning;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+        originalNavigationCount = Navigation.count;
+
+        followingIdentity = sinon.spy();
+
+        followingRedirect = sinon
+          .stub(Navigation, "followCommandRedirect")
+          .resolves();
+
+        warning = sinon.stub(console, "warn");
+
+        Hologram.dataLayer = {
+          catchUpIdentity: () => null,
+          commandIdentity: () => null,
+          followReplyIdentity: followingIdentity,
+        };
+
+        Navigation.count = 7;
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+        Navigation.count = originalNavigationCount;
+      });
+
+      it("follows it with the epoch and the navigation count of when the command was sent", async () => {
+        sinon.stub(globalThis, "fetch").callsFake(async () => {
+          Navigation.count = 8;
+
+          return replyWith({redirect});
+        });
+
+        await Client.sendCommand(command, 3);
+
+        sinon.assert.calledOnceWithExactly(followingRedirect, redirect, 3, 7);
+        sinon.assert.notCalled(warning);
+      });
+
+      it("keeps the navigation count of the first send for a command sent again", async () => {
+        const refusal = {
+          headers: new Headers({
+            "hologram-csrf-token": "new-token",
+            "hologram-identity-tag": "2.tag-2",
+          }),
+          ok: false,
+          status: 403,
+        };
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
+          Navigation.count = 8;
+
+          return refusal;
+        });
+
+        fetchStub.onSecondCall().resolves(replyWith({redirect}));
+
+        sinon.stub(Sse, "reattach").resolves(true);
+
+        await Client.sendCommand(command, 3);
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnceWithExactly(followingRedirect, redirect, 3, 7);
+      });
+
+      // The page it leads to is asked for with the receipts and as the user the reply brings.
+      it("follows it after merging the receipts and following the identity", async () => {
+        let receiptsSeen;
+
+        followingRedirect.callsFake(async () => {
+          receiptsSeen = App.subscriptionReceiptRegistry.entries.size;
+        });
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(replyWith({identity, redirect}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(receiptsSeen, 1);
+        sinon.assert.callOrder(followingIdentity, followingRedirect);
+      });
+
+      it("doesn't wait for the page it leads to", async () => {
+        followingRedirect.returns(new Promise(() => {}));
+
+        sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnce(followingRedirect);
+      });
+
+      it("drops it and warns when the reply was made for another identity than the latest one", async () => {
+        IdentityTracker.observe("3.tag-3");
+
+        sinon.stub(Client, "settleIdentity").resolves();
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(replyWith({identity, redirect}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(followingRedirect);
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+          ":my_command",
+        );
+      });
+
+      describe("without a data layer", () => {
+        beforeEach(() => {
+          Hologram.dataLayer = null;
+
+          sinon.stub(Client, "settleIdentity").resolves();
+        });
+
+        it("drops it and warns when the reply is older than the latest identity", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(followingRedirect);
+          sinon.assert.calledOnce(warning);
+        });
+
+        it("drops it and warns when the identity changes while the body is on its way", async () => {
+          const reply = replyWith({redirect});
+
+          sinon.stub(globalThis, "fetch").resolves({
+            ...reply,
+            json: async () => {
+              IdentityTracker.observe("3.tag-3");
+
+              return reply.json();
+            },
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(followingRedirect);
+          sinon.assert.calledOnce(warning);
+        });
+
+        it("follows it when the reply is the one that moves the identity", async () => {
+          IdentityTracker.observe("1.tag-1");
+
+          sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(followingRedirect);
+          sinon.assert.notCalled(warning);
+        });
+
+        it("follows it when the reply was made for a cleared session", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          sinon.stub(globalThis, "fetch").resolves({
+            ...replyWith({redirect}),
+            headers: new Headers({"hologram-identity-tag": "none.tag-0"}),
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(followingRedirect);
+          sinon.assert.notCalled(warning);
+        });
+      });
+
+      it("follows nothing when the reply carries none", async () => {
+        sinon.stub(globalThis, "fetch").resolves(replyWith({}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(followingRedirect);
+      });
     });
 
     describe("the receipts of a reply whose page has been left", () => {

@@ -332,6 +332,18 @@ defmodule Hologram.DB.DDLTest do
     end
   end
 
+  describe "grant_clash_check_statement/3" do
+    test "counts the keys holding both roles, per entity type" do
+      assert grant_clash_check_statement("hologram_role_grant", "role", "entity_type") ==
+               ~s{SELECT "entity_type"::text, COUNT(*) FROM (SELECT "entity_type" } <>
+                 ~s{FROM "hologram_data"."hologram_role_grant" } <>
+                 ~s{WHERE "role"::text IN ($1, $2) } <>
+                 ~s{AND ($3::text IS NULL OR "entity_type"::text = $3) } <>
+                 ~s{GROUP BY "user_id", "entity_type", "entity_id" } <>
+                 ~s{HAVING COUNT(DISTINCT "role") > 1) AS clashes GROUP BY 1 ORDER BY 1}
+    end
+  end
+
   describe "grant_repeat_check_statement/2" do
     test "counts the identity key groups that repeat among the grants holding the label" do
       assert grant_repeat_check_statement("hologram_role_grant", "role") ==
@@ -933,6 +945,25 @@ defmodule Hologram.DB.DDLTest do
         """)
 
       assert statements(op) == [expected_statement]
+    end
+  end
+
+  describe "statements/1 for delete_grants" do
+    test "renders the delete of the rows holding every label of one of the maps" do
+      op = %{
+        op: :delete_grants,
+        table: "hologram_role_grant",
+        grants: [
+          %{"entity_type" => "MyApp.Task", "role" => "it's"},
+          %{"entity_type" => nil, "role" => "MyApp.Admin"}
+        ]
+      }
+
+      assert statements(op) == [
+               ~s{DELETE FROM "hologram_data"."hologram_role_grant" } <>
+                 ~s{WHERE ("entity_type"::text = 'MyApp.Task' AND "role"::text = 'it''s') } <>
+                 ~s{OR ("entity_type" IS NULL AND "role"::text = 'MyApp.Admin')}
+             ]
     end
   end
 
