@@ -900,6 +900,22 @@ defmodule Hologram.Template.DOMTest do
                 ]}
              ]
     end
+
+    test "with an if block, before element node" do
+      tags = Parser.parse_markup("<!-- {%if true}abc{/if} --><div></div>")
+
+      assert [
+               {:public_comment, [{:text, " "}, if_block, {:text, " "}]},
+               {:{}, [line: 1], [:element, "div", [_key], []]}
+             ] = build_ast(tags)
+
+      assert [if_block] ==
+               build_ast([
+                 {:block_start, {"if", "{ true}"}},
+                 {:text, "abc"},
+                 {:block_end, "if"}
+               ])
+    end
   end
 
   describe "build_ast/1, DOCTYPE node" do
@@ -5322,7 +5338,8 @@ defmodule Hologram.Template.DOMTest do
     end
 
     test "raises on a public comment left unclosed" do
-      # <!-- {%if true}a{/if} -->, which the parser reads with the comment's end as text
+      # <!-- {%if true}a{/if} -->, with the comment's end as text,
+      # so only a hand-built tag list holds it
       tags = [
         :public_comment_start,
         {:text, " "},
@@ -5338,7 +5355,8 @@ defmodule Hologram.Template.DOMTest do
     end
 
     test "raises on a public comment left unclosed before its parent's end tag" do
-      # <div><!-- {%if a}{/if} --></div>, which the parser reads with the comment's end as text
+      # <div><!-- {%if a}{/if} --></div>, with the comment's end as text,
+      # so only a hand-built tag list holds it
       tags = [
         {:start_tag, {"div", []}},
         :public_comment_start,
@@ -5355,7 +5373,8 @@ defmodule Hologram.Template.DOMTest do
     end
 
     test "raises on a public comment left unclosed before a stray end tag" do
-      # <!-- {%if a}{/if} --></div>, which the parser reads with the comment's end as text
+      # <!-- {%if a}{/if} --></div>, with the comment's end as text,
+      # so only a hand-built tag list holds it
       tags = [
         :public_comment_start,
         {:text, " "},

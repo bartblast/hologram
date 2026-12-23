@@ -1096,9 +1096,9 @@ defmodule Hologram.Template.DOM do
   # Refuses a closer that doesn't close the innermost open entry, given the deeper entry it closes,
   # if any.
   #
-  # Tags inside a public comment are text, so an end tag reaches an open comment only when the
-  # parser didn't end the comment, and is told the comment isn't closed, whether or not it closes
-  # something outside the comment.
+  # Tags inside a public comment are text, and the parser raises on a comment that isn't closed, so
+  # only a hand-built tag list has an end tag inside an open comment. The end tag is told the comment
+  # isn't closed, whether or not it closes something outside the comment.
   @spec refuse_closer({term, pos_integer | nil}, term, {term, pos_integer | nil}, map | nil) ::
           no_return
   defp refuse_closer(

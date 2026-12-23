@@ -698,6 +698,8 @@ Both approaches work for regular HTML attributes and component props:
 <MyComponent count={Enum.count(@items)} label="Welcome, {@count}" />
 ```
 
+A block, like `{%if}` or `{%raw}`, can't go inside an attribute or prop value. Use an expression there, like `class={if @active? do "active" end}`.
+
 ###### Conditional Attributes
 
 When an attribute expression evaluates to a falsy value (`nil` or `false`), the attribute is not rendered at all. This is useful for conditional attributes:
@@ -1025,6 +1027,20 @@ You can use standard HTML comments in your templates:
   <p>Content</p>
 </div>
 ```
+
+Hologram still evaluates expressions and blocks inside a comment:
+
+```holo
+<!-- Version {@version}{%if @debug?}, debug mode{/if} -->
+```
+
+To keep them as text, for example when you comment out a part of a template, wrap them in a `{%raw}` block:
+
+```holo
+<!-- {%raw}Version {@version}{/raw} -->
+```
+
+If that part has a `{%raw}` block of its own, escape the end of the inner block as `\{/raw}`. Otherwise it ends the outer block too early.
 
 ### Components
 

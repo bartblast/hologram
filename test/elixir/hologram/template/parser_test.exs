@@ -224,6 +224,23 @@ defmodule Hologram.Template.ParserTest do
              ]
     end
 
+    test "public comment with a block" do
+      markup = "<!--\n {%if @a}\n  abc\n {/if}\n-->\n<p></p>"
+
+      assert parse_with_lines(markup) == [
+               {:public_comment_start, 1},
+               {{:text, "\n "}, 1},
+               {{:block_start, {"if", "{ @a}"}}, 2},
+               {{:text, "\n  abc\n "}, 3},
+               {{:block_end, "if"}, 4},
+               {{:text, "\n"}, 4},
+               {:public_comment_end, 5},
+               {{:text, "\n"}, 5},
+               {{:start_tag, {"p", []}}, 6},
+               {{:end_tag, "p"}, 6}
+             ]
+    end
+
     test "doctype" do
       markup = "\n<!DOCTYPE html>\n<html></html>"
 
@@ -1251,6 +1268,105 @@ defmodule Hologram.Template.ParserTest do
                :public_comment_end
              ]
     end
+
+    test "with if block, followed by markup" do
+      assert parse_markup("<!-- {%if @a}b{/if} --><p>c</p>") == [
+               :public_comment_start,
+               {:text, " "},
+               {:block_start, {"if", "{ @a}"}},
+               {:text, "b"},
+               {:block_end, "if"},
+               {:text, " "},
+               :public_comment_end,
+               {:start_tag, {"p", []}},
+               {:text, "c"},
+               {:end_tag, "p"}
+             ]
+    end
+
+    test "with if block that has else subblock" do
+      assert parse_markup("<!--{%if @a}b{%else}c{/if}-->") == [
+               :public_comment_start,
+               {:block_start, {"if", "{ @a}"}},
+               {:text, "b"},
+               {:block_start, "else"},
+               {:text, "c"},
+               {:block_end, "if"},
+               :public_comment_end
+             ]
+    end
+
+    test "with for block, nested in an element" do
+      assert parse_markup("<div><!--{%for item <- @items}{item}{/for}--></div>") == [
+               {:start_tag, {"div", []}},
+               :public_comment_start,
+               {:block_start, {"for", "{ item <- @items}"}},
+               {:expression, "{item}"},
+               {:block_end, "for"},
+               :public_comment_end,
+               {:end_tag, "div"}
+             ]
+    end
+
+    test "with nested blocks" do
+      assert parse_markup("<!--{%for item <- @items}{%if item}a{/if}{/for}-->") == [
+               :public_comment_start,
+               {:block_start, {"for", "{ item <- @items}"}},
+               {:block_start, {"if", "{ item}"}},
+               {:text, "a"},
+               {:block_end, "if"},
+               {:block_end, "for"},
+               :public_comment_end
+             ]
+    end
+
+    test "with two blocks one after the other" do
+      assert parse_markup("<!--{%if @a}b{/if}{%if @c}d{/if}-->") == [
+               :public_comment_start,
+               {:block_start, {"if", "{ @a}"}},
+               {:text, "b"},
+               {:block_end, "if"},
+               {:block_start, {"if", "{ @c}"}},
+               {:text, "d"},
+               {:block_end, "if"},
+               :public_comment_end
+             ]
+    end
+
+    test "with tags inside a block" do
+      assert parse_markup("<!--{%if @a}<div>b</div>{/if}-->") == [
+               :public_comment_start,
+               {:block_start, {"if", "{ @a}"}},
+               {:text, "<div>b</div>"},
+               {:block_end, "if"},
+               :public_comment_end
+             ]
+    end
+
+    test "with a block, nested in a block" do
+      assert parse_markup("{%if @a}<!--{%if @b}c{/if}-->d<p></p>{/if}") == [
+               {:block_start, {"if", "{ @a}"}},
+               :public_comment_start,
+               {:block_start, {"if", "{ @b}"}},
+               {:text, "c"},
+               {:block_end, "if"},
+               :public_comment_end,
+               {:text, "d"},
+               {:start_tag, {"p", []}},
+               {:end_tag, "p"},
+               {:block_end, "if"}
+             ]
+    end
+
+    test "with '-->' symbol inside a block that is still open" do
+      assert parse_markup("<!--{%if @a}b-->{/if}") == [
+               :public_comment_start,
+               {:block_start, {"if", "{ @a}"}},
+               {:text, "b"},
+               :public_comment_end,
+               {:block_end, "if"}
+             ]
+    end
   end
 
   test "DOCTYPE" do
@@ -1342,6 +1458,18 @@ defmodule Hologram.Template.ParserTest do
                  block_start: "raw",
                  start_tag: {"Aaa.Bbb", [{"cid", [text: "aaa{@test}bbb"]}]},
                  end_tag: "Aaa.Bbb",
+                 block_end: "raw"
+               ]
+    end
+
+    test "with element having an attribute value with block symbols" do
+      value = "{%if @a}b{%else}c{/if}{%for d <- @e}f{/for}{%raw}g"
+
+      assert parse_markup("{%raw}<div id=\"#{value}\"></div>{/raw}") ==
+               [
+                 block_start: "raw",
+                 start_tag: {"div", [{"id", [text: value]}]},
+                 end_tag: "div",
                  block_end: "raw"
                ]
     end
@@ -2487,6 +2615,205 @@ defmodule Hologram.Template.ParserTest do
       test_syntax_error_msg("{%raw}<Aa.Bb cid={@abc}></Aa.Bb>{/raw}", expected_msg)
     end
 
+    block_tags = [
+      {"if block start", "{%if @b}"},
+      {"if block end", "{/if}"},
+      {"else subblock", "{%else}"},
+      {"for block start", "{%for b <- @c}"},
+      {"for block end", "{/for}"},
+      {"raw block start", "{%raw}"},
+      {"raw block end", "{/raw}"}
+    ]
+
+    Enum.each(block_tags, fn {name, markup} ->
+      test "#{name} between attributes" do
+        expected_msg =
+          normalize_newlines("""
+          Reason:
+          Block between attributes or properties detected.
+
+          Hint:
+          Use an expression as the value instead, e.g. disabled={@locked}.
+          An attribute is not rendered when its value is nil or false.
+
+          <div #{unquote(markup)}>
+               ^
+          """)
+
+        test_syntax_error_msg("<div #{unquote(markup)}>", expected_msg)
+      end
+
+      test "#{name} right after attribute name" do
+        expected_msg =
+          normalize_newlines("""
+          Reason:
+          Block between attributes or properties detected.
+
+          Hint:
+          Use an expression as the value instead, e.g. disabled={@locked}.
+          An attribute is not rendered when its value is nil or false.
+
+          <div id#{unquote(markup)}>
+                 ^
+          """)
+
+        test_syntax_error_msg("<div id#{unquote(markup)}>", expected_msg)
+      end
+
+      test "#{name} as unquoted attribute value" do
+        expected_msg =
+          normalize_newlines("""
+          Reason:
+          Block inside attribute or property value detected.
+
+          Hint:
+          Use an expression instead, e.g. class={if @a do "b" end}.
+          To put a curly bracket in the value as text, escape it: '\\{'.
+
+          <div id=#{unquote(markup)}>
+                  ^
+          """)
+
+        test_syntax_error_msg("<div id=#{unquote(markup)}>", expected_msg)
+      end
+    end)
+
+    test "if block start inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{%if @b}c{/if}">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{%if @b}c{/if}\">", expected_msg)
+    end
+
+    test "if block end inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{/if}">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{/if}\">", expected_msg)
+    end
+
+    test "else subblock inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{%else}b">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{%else}b\">", expected_msg)
+    end
+
+    test "for block start inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="{%for a <- @b}c">
+                 ^
+        """)
+
+      test_syntax_error_msg("<div id=\"{%for a <- @b}c\">", expected_msg)
+    end
+
+    test "for block end inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a{/for}">
+                  ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a{/for}\">", expected_msg)
+    end
+
+    test "raw block start inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="{%raw}{a}{/raw}">
+                 ^
+        """)
+
+      test_syntax_error_msg("<div id=\"{%raw}{a}{/raw}\">", expected_msg)
+    end
+
+    test "raw block end inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        {%raw}<div id="a{/raw}">
+                        ^
+        """)
+
+      test_syntax_error_msg("{%raw}<div id=\"a{/raw}\">", expected_msg)
+    end
+
+    test "if block start inside property value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <Aa.Bb cid="a{%if @b}c{/if}">
+                     ^
+        """)
+
+      test_syntax_error_msg("<Aa.Bb cid=\"a{%if @b}c{/if}\">", expected_msg)
+    end
+
     test "unclosed start tag" do
       expected_msg =
         normalize_newlines("""
@@ -2853,6 +3180,22 @@ defmodule Hologram.Template.ParserTest do
         """)
 
       test_syntax_error_msg("<!--", expected_msg)
+    end
+
+    test "unclosed public comment with a block" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Unclosed public comment.
+
+        Hint:
+        Close the public comment with '-->' marker.
+
+        <!--{%if @a}b{/if}
+                          ^
+        """)
+
+      test_syntax_error_msg("<!--{%if @a}b{/if}", expected_msg)
     end
 
     test "unclosed DOCTYPE declaration" do
