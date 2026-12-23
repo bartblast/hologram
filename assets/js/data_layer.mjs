@@ -1378,6 +1378,12 @@ export default class DataLayer {
     return [...LocalDatabase.countEntries($.#shownCounts), ...$.#unfiledCounts];
   }
 
+  // The replica to name when asking for a page, or null with no write queued: the page then says up to
+  // which of the replica's batches its rows include (see Batches.landIncluded).
+  static queuedReplicaId() {
+    return Batches.pendingCount() > 0 ? Replica.id : null;
+  }
+
   // Why the given normalized term can't be a derived field's query, or null (see QueryCheck): what it
   // asks for that the browser may not hold, then a type it reads that sync never sends - in the
   // order the server refuses them.
@@ -1616,6 +1622,8 @@ export default class DataLayer {
 
     // And the sender of what older bundles left queued for this user.
     OldDatabases.drain();
+
+    Batches.clearReplicaCookie();
   }
 
   // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see

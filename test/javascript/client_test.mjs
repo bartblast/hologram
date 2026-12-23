@@ -1008,10 +1008,12 @@ describe("Client", () => {
   });
 
   describe("buildPageRequestPayload()", () => {
-    let originalInstanceId, originalSync;
+    let originalDataLayer, originalInstanceId, originalSync;
 
     beforeEach(() => {
       App.subscriptionReceiptRegistry.entries.clear();
+
+      originalDataLayer = Hologram.dataLayer;
 
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
@@ -1020,6 +1022,7 @@ describe("Client", () => {
     });
 
     afterEach(() => {
+      Hologram.dataLayer = originalDataLayer;
       App.instanceId = originalInstanceId;
       globalThis.Hologram.sync = originalSync;
     });
@@ -1044,6 +1047,35 @@ describe("Client", () => {
 
     it("names neither when the tab has no data layer", () => {
       globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload();
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("names the replica while writes of it are queued", () => {
+      globalThis.Hologram.sync = null;
+      Hologram.dataLayer = {queuedReplicaId: () => "replica-1"};
+
+      const result = Client.buildPageRequestPayload();
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("replica_id"), Type.bitstring("replica-1")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("names no replica with nothing queued", () => {
+      globalThis.Hologram.sync = null;
+      Hologram.dataLayer = {queuedReplicaId: () => null};
 
       const result = Client.buildPageRequestPayload();
 
@@ -1642,7 +1674,10 @@ describe("Client", () => {
       const originalDataLayer = Hologram.dataLayer;
       const catchingUp = sinon.spy();
 
-      Hologram.dataLayer = {catchUpIdentity: catchingUp};
+      Hologram.dataLayer = {
+        catchUpIdentity: catchingUp,
+        queuedReplicaId: () => null,
+      };
 
       sinon.stub(globalThis, "fetch").resolves({
         ...pageDataResponse({type: "page"}),

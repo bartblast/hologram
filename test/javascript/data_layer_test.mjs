@@ -39,6 +39,7 @@ import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import ReplicaCookie from "../../assets/js/replica_cookie.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -2269,6 +2270,28 @@ describe("DataLayer", () => {
       DataLayer.flush();
 
       sinon.assert.calledOnceWithExactly(flushing);
+    });
+  });
+
+  describe("queuedReplicaId()", () => {
+    beforeEach(() => {
+      Replica.adopt({id: "replica-1", token: "token-1"});
+    });
+
+    afterEach(() => {
+      Replica.reset();
+    });
+
+    it("is the replica in use while a write is queued", () => {
+      sinon.stub(Batches, "pendingCount").returns(1);
+
+      assert.equal(DataLayer.queuedReplicaId(), "replica-1");
+    });
+
+    it("is null with nothing queued", () => {
+      sinon.stub(Batches, "pendingCount").returns(0);
+
+      assert.isNull(DataLayer.queuedReplicaId());
     });
   });
 
@@ -6297,6 +6320,52 @@ describe("DataLayer", () => {
     });
 
     afterEach(reset);
+
+    describe("the replica cookie an earlier load left", () => {
+      const COOKIE = "hologram_replica=replica-1";
+
+      let originalMode;
+
+      beforeEach(() => {
+        originalMode = Durability.mode;
+        Durability.mode = "indexeddb";
+
+        ReplicaCookie.set("replica-1");
+      });
+
+      afterEach(() => {
+        Durability.mode = originalMode;
+        ReplicaCookie.clear();
+      });
+
+      it("goes when no stored batch moves a counter", () => {
+        restore([{...move(1), writes: []}]);
+
+        assert.equal(document.cookie, "");
+      });
+
+      it("stays while a stored batch moves a counter", () => {
+        restore([move(1)]);
+
+        assert.equal(document.cookie, COOKIE);
+      });
+
+      it("stays in a tab that doesn't send", () => {
+        sinon.stub(Tabs, "sends").returns(false);
+
+        restore([{...move(1), writes: []}]);
+
+        assert.equal(document.cookie, COOKIE);
+      });
+
+      it("stays in a tab with no store", () => {
+        Durability.mode = "memory";
+
+        restore([{...move(1), writes: []}]);
+
+        assert.equal(document.cookie, COOKIE);
+      });
+    });
 
     it("isn't added again after a reload", () => {
       mount(2, {replicaId: "replica-1", seq: 1});

@@ -182,6 +182,9 @@ export default class Client {
   // build without a data model sends neither, having no rows to file.
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
+  //
+  // The replica is named while writes of it are queued, so that the page says which of them its rows
+  // include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(isPrefetch = false) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
@@ -201,9 +204,15 @@ export default class Client {
       );
     }
 
+    // String keys from here on, since a server of an earlier release, which a rolling deploy can still
+    // be running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+    const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
+
+    if (replicaId !== null) {
+      entries.push([Type.bitstring("replica_id"), Type.bitstring(replicaId)]);
+    }
+
     if (isPrefetch) {
-      // A string key, since a server of an earlier release, which a rolling deploy can still be
-      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
     }
 

@@ -414,6 +414,30 @@ describe("Batch", () => {
     });
   });
 
+  describe("movesCounter()", () => {
+    it("is true when any write moves a counter", () => {
+      const batch = new Batch(null);
+
+      batch.append([
+        {new_data: {title: "first"}, op: "create"},
+        {attribute_ops: {likes: {increment: 1}}, op: "update"},
+      ]);
+
+      assert.isTrue(batch.movesCounter());
+    });
+
+    it("is false when none does", () => {
+      const batch = new Batch(null);
+
+      batch.append([
+        {new_data: {title: "first"}, op: "create"},
+        {attribute_ops: {}, op: "update"},
+      ]);
+
+      assert.isFalse(batch.movesCounter());
+    });
+  });
+
   describe("record()", () => {
     it("spells the kept fields and nothing else", () => {
       const batch = new Batch("notes");

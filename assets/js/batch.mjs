@@ -286,6 +286,13 @@ export default class Batch {
     this.state = state;
   }
 
+  // Whether any of its writes moves a counter.
+  movesCounter() {
+    return this.writes.some(
+      (write) => Object.keys(write.attribute_ops ?? {}).length > 0,
+    );
+  }
+
   // What is kept of this batch, and the whole of what a later page load rebuilds it from.
   //
   // THE SHAPE IS FROZEN. A bundle reads what an older bundle wrote - a deploy that changes the

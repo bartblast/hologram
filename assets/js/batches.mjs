@@ -11,6 +11,7 @@ import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
 import Replica from "./replica.mjs";
+import ReplicaCookie from "./replica_cookie.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
@@ -696,6 +697,15 @@ export default class Batches {
         batch.mark("sending");
 
         const sentUnder = Durability.sentUnder();
+
+        // From here on a page can include the batch, and a full load of one can name the replica only
+        // in a cookie. Set by the tab that sends, whoever filed the batch, since only it knows the
+        // pair the batch goes under. Not for a batch no store holds, which a page load leaves behind.
+        // One the store holds can go out from a tab that has lost the store since.
+        if (batch.filed && batch.movesCounter()) {
+          ReplicaCookie.set(sentUnder.replicaId);
+        }
+
         const answer = await Batches.#answerForOwn(batch);
 
         // The server has another batch recorded under this one's number, and none under its id, so
@@ -900,7 +910,7 @@ export default class Batches {
         if (batch.filed !== false || Durability.mode === "memory") {
           Tabs.post({answer, kind: "answered", seq: batch.seq});
 
-          Durability.forgetBatch(batch.seq, sentUnder);
+          Batches.#forget(batch.seq, sentUnder);
         }
 
         Batches.settle(batch.seq, answer);
@@ -1133,6 +1143,22 @@ export default class Batches {
   // tries of one, while the retry waits out its backoff.
   static isSending() {
     return Batches.#isRequestOut;
+  }
+
+  // Takes the replica cookie away once no batch this tab holds moves a counter. One left by a tab that
+  // closed before it could, or by a batch now sent from an old database, goes at the next load. What
+  // the store holds for other users isn't asked about.
+  //
+  // Only in the tab that sends, which is the one that sets it: another can be yet to hear of the
+  // batch the cookie was just set for. A tab with no store can't tell what the store still holds.
+  static clearReplicaCookie() {
+    if (
+      Tabs.sends() &&
+      Durability.mode !== "memory" &&
+      !Batches.pending.some((batch) => batch.movesCounter())
+    ) {
+      ReplicaCookie.clear();
+    }
   }
 
   static pendingCount() {
@@ -1635,6 +1661,14 @@ export default class Batches {
     } finally {
       Batches.#isRequestOut = false;
     }
+  }
+
+  // Drops an answered batch from the store, and then the replica cookie if nothing needs it. Not
+  // before the delete is done: a reload between the two would take up the batch with no cookie sent.
+  static async #forget(seq, sentUnder) {
+    await Durability.forgetBatch(seq, sentUnder);
+
+    Batches.clearReplicaCookie();
   }
 
   // Takes the marks off every batch this tab holds, for a pair whose numbers another load spent
