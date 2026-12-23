@@ -136,7 +136,7 @@ describe("HologramBoxedError", () => {
     // Extra enumerable own-properties on a thrown Error blank out the message that
     // the browser's uncaught-error reporting surfaces, so the internal carriers
     // must stay non-enumerable.
-    it("has no enumerable properties besides the name", () => {
+    it("has no enumerable properties", () => {
       const error = new HologramBoxedError(
         Type.errorStruct("MyType", "my message"),
       );
@@ -147,7 +147,7 @@ describe("HologramBoxedError", () => {
         names.push(name);
       }
 
-      assert.deepStrictEqual(names, ["name"]);
+      assert.deepStrictEqual(names, []);
     });
 
     it("can throw and catch", () => {
@@ -918,11 +918,11 @@ describe("HologramBoxedError", () => {
       assert.include(error.message, "lib/my_module.ex:22: MyModule.my_fun/1");
     });
 
-    it("has no enumerable properties besides the name once it is read", () => {
+    it("has no enumerable own properties once it is read", () => {
       const error = buildRederived(badarg, errorKind);
       readParts(error);
 
-      assert.deepStrictEqual(Object.keys(error), ["name"]);
+      assert.deepStrictEqual(Object.keys(error), []);
     });
 
     it("drops the parts when rederived", () => {
@@ -1068,6 +1068,17 @@ describe("HologramBoxedError", () => {
             configurable: true,
           },
         );
+      });
+
+      // ChromeDriver reads the message from a preview of the first five own properties.
+      it("leaves the message among the first five own properties", () => {
+        const error = new HologramBoxedError(struct);
+        HologramBoxedError.settle(error, false);
+
+        const names = Object.getOwnPropertyNames(error);
+
+        assert.isAtMost(names.length, 5);
+        assert.include(names, "message");
       });
 
       it("doesn't build the report when the flag was on", () => {

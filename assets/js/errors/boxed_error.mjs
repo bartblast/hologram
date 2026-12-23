@@ -72,8 +72,6 @@ export default class HologramBoxedError extends Error {
     // No message is given, as that would define an own property in front of the accessor.
     super();
 
-    this.name = "HologramBoxedError";
-
     Object.defineProperty(this, "kind", {
       value: kind,
       writable: true,
@@ -515,5 +513,14 @@ export default class HologramBoxedError extends Error {
     ]);
   }
 }
+
+// ChromeDriver takes the text of an uncaught error from a preview of its first five own properties,
+// which are stack, kind, value, stacktrace and message, as the message is defined last. With one more
+// before it, the text is empty in the browser's log, so the name isn't an own property.
+Object.defineProperty(HologramBoxedError.prototype, "name", {
+  value: "HologramBoxedError",
+  writable: true,
+  configurable: true,
+});
 
 const $ = HologramBoxedError;
