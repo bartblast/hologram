@@ -1279,10 +1279,11 @@ const Erlang_Ets = {
     };
 
     let compiledClauses = compileClauses(null);
-    const isRenumbered = compiledClauses === RESTART;
+    let renamed = null;
 
-    if (isRenumbered) {
-      compiledClauses = compileClauses(renumberVariables());
+    if (compiledClauses === RESTART) {
+      renamed = renumberVariables();
+      compiledClauses = compileClauses(renamed);
     }
 
     if (compiledClauses.errors) {
@@ -1492,8 +1493,11 @@ const Erlang_Ets = {
       // range of the keys.
       const needsRange =
         isOrdered &&
-        isRenumbered &&
-        keys.some((key) => holdsTerm(key, Type.isNativeRecord));
+        renamed !== null &&
+        keys.some(
+          (key) =>
+            !Interpreter.isStrictlyEqual(key, renameVariables(key, renamed)),
+        );
 
       const objects =
         areKeysBound && !needsRange
