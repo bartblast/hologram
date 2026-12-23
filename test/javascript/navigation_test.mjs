@@ -34,6 +34,7 @@ import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -74,9 +75,9 @@ describe("Navigation", () => {
   // A page a test shows is never mounted, so what its mount would have taken in is dropped here,
   // with the page's markup.
   afterEach(() => {
-    Hologram.isPageOnItsWay = false;
-    Hologram.isPageShown = false;
-    Hologram.loadingPageModule = null;
+    PageTransition.isPageOnItsWay = false;
+    PageTransition.isPageShown = false;
+    PageTransition.loadingPageModule = null;
 
     LiveReload.requestedPageDigests = new Map();
     MountData.drop();

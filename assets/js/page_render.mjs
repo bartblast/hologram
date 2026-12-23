@@ -12,6 +12,7 @@ import InitialScripts from "./initial_scripts.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageTransition from "./page_transition.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
 import Vdom from "./vdom.mjs";
@@ -70,10 +71,10 @@ export default class PageRender {
       );
 
       // A page appears either with a navigation's interim patch, which settles focus itself (see
-      // Hologram.showNewPage), or with the mount's first render, as after a history restore. The
+      // PageTransition.show), or with the mount's first render, as after a history restore. The
       // boot render is a mount too, but its page appeared with the document.
       Renderer.isPageArrival =
-        Hologram.isMounting && !Hologram.isPageShown && !isBootRender;
+        Hologram.isMounting && !PageTransition.isPageShown && !isBootRender;
       Renderer.resetFocusCandidates();
 
       if (isBootRender) {

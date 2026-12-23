@@ -68,7 +68,7 @@ describe("Client", () => {
 
     const requestUrls = () => fetchStub.args.map(([url]) => url);
 
-    // Leaves the page the way a navigation does (see Hologram.showNewPage).
+    // Leaves the page the way a navigation does (see PageTransition.show).
     const leavePage = () => {
       PageEpochs.domEpoch = epoch + 1;
       Client.abortBinding();

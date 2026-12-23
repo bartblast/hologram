@@ -21,6 +21,7 @@ import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
@@ -276,9 +277,9 @@ export default class BackForward {
       return Navigation.loadAfresh(navigation, null);
     }
 
-    // The same boundary as Hologram.showNewPage, on the history's side of it. It cannot wait for
+    // The same boundary as PageTransition.show, on the history's side of it. It cannot wait for
     // the restore below, which a popstate carrying no snapshot skips.
-    Hologram.disarmLeftPage();
+    PageTransition.disarmLeftPage();
 
     let pageSnapshot, refusal;
 
@@ -435,7 +436,7 @@ export default class BackForward {
 
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
     // the tab (see LiveReload.handleReload()).
-    Hologram.loadingPageModule = pageModule;
+    PageTransition.beginLoading(pageModule);
 
     if (PageCode.isPageModuleRegistered(pageModule)) {
       MountGate.require([]);
@@ -847,7 +848,7 @@ export default class BackForward {
     // entry, where it was saved when it was left, and a save now would put it under the entry of
     // the page on its way. A history restore waiting for its page is not such a case: the page
     // being left is still on screen under its own entry, and is saved there.
-    if (Hologram.isPageOnItsWay) {
+    if (PageTransition.isPageOnItsWay) {
       return;
     }
 

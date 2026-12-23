@@ -22,6 +22,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -97,7 +98,7 @@ describe("PageRender", () => {
       clock = null;
       ActionQueue.entries = [];
       Hologram.isMounting = false;
-      Hologram.isPageShown = false;
+      PageTransition.isPageShown = false;
       PageRender.isRendering = false;
       PageRender.virtualDocument = null;
       BootState.state = "pending";
@@ -980,7 +981,7 @@ describe("PageRender", () => {
         });
 
         Hologram.isMounting = true;
-        Hologram.isPageShown = true;
+        PageTransition.isPageShown = true;
 
         PageRender.render();
 

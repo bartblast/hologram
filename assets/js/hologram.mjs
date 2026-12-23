@@ -12,10 +12,7 @@ import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
-import Deserializer from "./deserializer.mjs";
-import ElementRefRegistry from "./element_ref_registry.mjs";
 import EtsStorage from "./ets_storage.mjs";
-import EventListenerRegistry from "./event_listener_registry.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
@@ -32,13 +29,12 @@ import PageEpochs from "./page_epochs.mjs";
 import PagePrefetch from "./page_prefetch.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import PortedFunctions from "./ported_functions.mjs";
-import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
-import Throttler from "./throttler.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
 
 // TODO: test
@@ -52,20 +48,6 @@ export default class Hologram {
   // and cleared by #mountPage.
   static isMounting = false;
 
-  // Made public to make tests easier
-  // Whether a navigation has put its page on screen under the page's own entry while the registry
-  // still holds the page it was left from. Set by showNewPage and cleared when the registry takes
-  // a page, in #loadMountData or restorePageState. A history restore waiting for its page
-  // leaves it alone: the page being left stays on screen under its own entry until the restore.
-  static isPageOnItsWay = false;
-
-  // Whether the destination of the navigation in progress is on screen already, put there by the
-  // interim patch in showNewPage. That patch is where the page appears, so it is where focus is
-  // settled, and the mount's render then has nothing of the kind to do. A history restore has no
-  // interim patch - the left page stays up until the mount's render - so there the mount's render
-  // is where the page appears. Cleared when a navigation starts and when a mount's render is done.
-  static isPageShown = false;
-
   // Whether the page mounted last was mounted with the state the document was served with, read
   // from its boot data block. False when it was mounted with a navigation's state, or with a
   // snapshot's, as on a history restore. Set by #mountPage.
@@ -77,10 +59,6 @@ export default class Hologram {
   static #documentSnapshot = null;
 
   static #isInitiated = false;
-
-  // The module of the page a navigation in flight is to mount, which hasn't mounted or been
-  // restored since, or null.
-  static loadingPageModule = null;
 
   static run() {
     Hologram.#onReady(async () => {
@@ -120,58 +98,6 @@ export default class Hologram {
     $.#documentSnapshot = null;
 
     await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
-
-  // Everything the page being left armed is dropped at the boundary: a debounce or throttle
-  // timer, every registry listener - a <window>/<document> binding, a click_outside, a reach or
-  // resize observer - and the elements its refs named. A timer outlives the page that armed it,
-  // and a listener attached to a target the patch does not own would observe the patch itself: a
-  // detached element's observer reports it at 0x0, a shortened document fires the scroll the
-  // browser clamps, and every such dispatch would carry the destination's epoch. A ref looked up
-  // before the destination's first render would get an element of the page being left. Nothing of
-  // the destination exists yet at either boundary, so nothing of it is taken, and the mount's
-  // render attaches its listeners afresh. Cancel, not flush: a dispatch must never execute on a
-  // page the user has left.
-  static disarmLeftPage() {
-    Debouncer.cancelAll();
-    Throttler.cancelAll();
-    EventListenerRegistry.detachAll();
-    ElementRefRegistry.clear();
-
-    // What was awaiting belongs to the page being left, and the destination may hold the same
-    // cids. Emptied here for the same reason the timers are cancelled here.
-    ActionRunner.forgetAwaiting();
-
-    // A page left before it mounted never showed its exception.
-    MountData.holdServerError(null);
-
-    // Nothing of the destination is on screen yet, whichever way it arrives.
-    $.isPageShown = false;
-  }
-
-  // Takes the page's own bundle out of the document the server described, leaving every other
-  // script it carries to be patched in and run.
-  //
-  // The bundle is fetched here rather than through the patch so that a failure to load is
-  // noticed - ScriptRegistry gives it a failure path, which a script the patch creates would
-  // not have. It also settles what a script element cannot express on its own: a script is keyed
-  // by the source it loads, so navigating back to a page whose bundle is already in the document
-  // would adopt that element and never run it, while navigating to a page whose bundle is in
-  // memory but absent from the document would run it a second time.
-  //
-  // The document is the one just built from the tree, so it is edited in place.
-  static #dropPageBundleScript(virtualDocument, pageModule, pageDigest) {
-    const key = `__hologramScript__:${PageCode.pageBundlePath(pageModule, pageDigest)}`;
-
-    const headVnode = virtualDocument.children.find(
-      (childVnode) => childVnode?.sel === "head",
-    );
-
-    if (headVnode) {
-      headVnode.children = headVnode.children.filter(
-        (childVnode) => childVnode?.key !== key,
-      );
-    }
   }
 
   // Made public to make tests easier
@@ -378,14 +304,13 @@ export default class Hologram {
   }
 
   // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
-  // which showNewPage decodes and holds. A loaded document has no payload, so it carries the same
-  // values in its boot data block.
+  // which PageTransition.show decodes and holds. A loaded document has no payload, so it carries the
+  // same values in its boot data block.
   static #loadMountData(isPageModuleRegistered) {
     const mountData = MountData.take(BootData.data);
 
     MountedPage.set(mountData);
-    Hologram.loadingPageModule = null;
-    Hologram.isPageOnItsWay = false;
+    PageTransition.end();
 
     PageUser.takePeriod(mountData.identityPeriod ?? null);
 
@@ -411,8 +336,8 @@ export default class Hologram {
 
   static #mountPage(isPageModuleRegistered = false) {
     // Nothing pending from the page the user left is dropped here. It is dropped at the instant
-    // the user leaves instead - in showNewPage and BackForward.handlePopstateEvent - which is
-    // the last point at which every pending timer provably belongs to the page being left.
+    // the user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
+    // is the last point at which every pending timer provably belongs to the page being left.
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
     // registry answers for the mounted page from here. The epoch of what is displayed follows in
@@ -509,7 +434,7 @@ export default class Hologram {
       PageEpochs.show(epoch);
 
       // A restored page replaces the markup of the page left only here. Before the render, as in
-      // showNewPage.
+      // PageTransition.show.
       ServerErrorOverlay.hide();
 
       // The registry arrives with every struct's props empty - this render is what writes them, so
@@ -522,7 +447,7 @@ export default class Hologram {
         // A template expression is app code and can raise, so the flag is cleared on the way out
         // either way. Leaving it set would hold every action from here on.
         $.isMounting = false;
-        $.isPageShown = false;
+        PageTransition.endArrival();
 
         // After the render, so that the patch can't touch the overlay, and also when the render
         // raised, since the server's exception is still the first thing to look at. A navigation
@@ -621,102 +546,6 @@ export default class Hologram {
     }
   }
 
-  // Puts the page the server described on screen, before any of that page's own code has arrived.
-  //
-  // The payload carries the render the server performed, so patching it into the document shows
-  // the page a round trip after it was asked for, rather than a round trip plus a bundle plus a
-  // render. What the patch puts on screen is inert - the tree carries no event bindings - until
-  // the mount below renders the page for itself and adopts these nodes, which is what the keys
-  // both renders agree on are for.
-  //
-  // The scripts the server would have served with the page ride in the tree and are patched in
-  // with everything else, so they run here, the same way they run when the browser loads a
-  // document. The mount data isn't among them: it comes beside the tree, as payload fields. The
-  // page's own bundle is the exception, taken out by #dropPageBundleScript.
-  //
-  // A page this client has already run needs no bundle at all, so it mounts as soon as the patch
-  // is done. Otherwise the bundle is fetched, and running it announces the page is ready to
-  // mount.
-  static showNewPage(payload) {
-    // What an earlier page buffered and never got to dispatch belongs to that page, and that
-    // page is being left too. The buffer predates stamping - a document load fills it before the
-    // runtime exists - so it is the one queue the epoch cannot speak for, and it is emptied by
-    // hand.
-    ActionScheduler.dropPendingJsInterop();
-
-    // This line is the last instant that is still only the page being left - nothing of the
-    // destination is on screen, none of its listeners are attached, none of its scripts have run
-    // - so everything armed here provably belongs to the page being left.
-    $.disarmLeftPage();
-
-    // The patch below puts the destination's markup on screen and runs its scripts, so the epoch
-    // of what is displayed advances here, ahead of the registry - the mount brings the registry
-    // level. What the destination's script dispatches from here on carries that epoch and waits
-    // for the mount, while everything armed before this line belongs to the page being left.
-    PageEpochs.beginOnScreen();
-    PageUser.noteMountEpochStart(PageEpochs.domEpoch);
-    Client.abortBinding();
-
-    const pageModule = Deserializer.deserialize(payload.pageModule);
-    const isPageModuleRegistered = PageCode.isPageModuleRegistered(pageModule);
-
-    // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
-    // the tab (see LiveReload.handleReload()).
-    $.loadingPageModule = pageModule;
-    $.isPageOnItsWay = true;
-
-    // The fetch is started before the patch, which is local work, so the network has a head start
-    // on it. Nothing the bundle does can run before the patch is done, since it cannot execute
-    // until this frame's work ends.
-    //
-    // The mount waits for the page's bundle, unless the tab holds the page's code already, and for
-    // the chunks the page needs: the ones it preloads and the ones its state holds values for.
-    const chunkDigests = payload.chunks ?? [];
-
-    if (isPageModuleRegistered) {
-      MountGate.require(chunkDigests);
-    } else {
-      MountGate.require([payload.pageDigest, ...chunkDigests]);
-      PageCode.requestPageBundle(pageModule, payload.pageDigest);
-    }
-
-    PageCode.requestChunks(chunkDigests);
-
-    MountData.expectPage();
-
-    // Readable before the patch, rather than as a side effect of a script the patch inserts and
-    // the browser then runs.
-    MountData.hold(MountData.fromPayload(payload, pageModule));
-
-    MountData.holdServerError(payload.serverError ?? null);
-
-    // See: docs/navigation_payload_wire_format.md
-    const tree = Renderer.decodeTree(payload.tree);
-    const newVirtualDocument = Renderer.renderTree(tree);
-
-    $.#dropPageBundleScript(newVirtualDocument, pageModule, payload.pageDigest);
-
-    // This patch is where the destination appears, so it is where its autofocus lands - in the
-    // same frame as its markup, with no window in which the user could focus a field only to
-    // have the mount's render move focus away later. The mount's render then sees the attribute
-    // on both sides of every element it keeps, and leaves focus alone.
-    Renderer.isPageArrival = true;
-    Renderer.resetFocusCandidates();
-
-    // The overlay belongs to the page being left. Taken down before the patch, since taking it down
-    // gives the body back the scrolling that page had, and the patch may set the destination's.
-    ServerErrorOverlay.hide();
-
-    PageRender.patch(newVirtualDocument);
-
-    Renderer.settleFocus(false);
-    $.isPageShown = true;
-
-    // A page whose code the tab holds mounts now. The mount of any other waits for its bundle to
-    // announce itself.
-    $.mountWhenReady(isPageModuleRegistered);
-  }
-
   // The identity period is the one the restored state answers for, which the page keeps.
   static restorePageState(pageSnapshot, identityPeriod) {
     const {
@@ -757,8 +586,7 @@ export default class Hologram {
       requestedPage: requestedPage ?? null,
     });
 
-    Hologram.loadingPageModule = null;
-    Hologram.isPageOnItsWay = false;
+    PageTransition.end();
 
     PageUser.takePeriod(identityPeriod);
 

@@ -36,6 +36,7 @@ import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
@@ -300,7 +301,7 @@ describe("BackForward", () => {
       BootState.state = "pending";
       PageEpochs.deadEpochs.clear();
       PageEpochs.domEpoch = 0;
-      Hologram.loadingPageModule = null;
+      PageTransition.loadingPageModule = null;
       PageEpochs.registryEpoch = 0;
       PageRender.virtualDocument = null;
     });
@@ -991,12 +992,12 @@ describe("BackForward", () => {
       const consoleErrorStub = sinon.stub(console, "error");
       const fetchStub = sinon.stub(Client, "fetchPageDigest");
 
-      Hologram.isPageShown = true;
+      PageTransition.isPageShown = true;
 
       try {
         await BackForward.handlePopstateEvent({state: "history-2"});
 
-        assert.isFalse(Hologram.isPageShown);
+        assert.isFalse(PageTransition.isPageShown);
       } finally {
         fetchStub.restore();
         consoleErrorStub.restore();
@@ -1350,21 +1351,21 @@ describe("BackForward", () => {
           assert.equal(PageEpochs.domEpoch, 0);
 
           // Whatever a navigation left behind, the mount's render is the last thing that reads it.
-          Hologram.isPageShown = true;
+          PageTransition.isPageShown = true;
 
           frame();
 
           assert.equal(domEpochDuringRender, 1);
           assert.equal(PageEpochs.domEpoch, 1);
           assert.isFalse(Hologram.isMounting);
-          assert.isFalse(Hologram.isPageShown);
+          assert.isFalse(PageTransition.isPageShown);
         } finally {
           delete window.requestAnimationFrame;
           delete globalThis.Hologram.assetManifest;
           AssetPathRegistry.entries = assetPathEntries;
           LiveReload.pageBundleDigests.delete(mountedModule.value);
           Hologram.isMounting = false;
-          Hologram.isPageShown = false;
+          PageTransition.isPageShown = false;
           renderStub.restore();
           scrollToStub.restore();
           sseStartStub.restore();
@@ -1427,7 +1428,7 @@ describe("BackForward", () => {
           AssetPathRegistry.entries = assetPathEntries;
           LiveReload.pageBundleDigests.delete(mountedModule.value);
           Hologram.isMounting = false;
-          Hologram.isPageShown = false;
+          PageTransition.isPageShown = false;
           renderStub.restore();
           scrollToStub.restore();
           sseStartStub.restore();
@@ -1513,7 +1514,7 @@ describe("BackForward", () => {
         frame = null;
         App.instanceId = instanceId;
         Hologram.isMounting = false;
-        Hologram.isPageShown = false;
+        PageTransition.isPageShown = false;
         fetchPageDigestStub.resetHistory();
         fetchPageStub.resetHistory();
         ScriptRegistry.statuses.delete("OTHER-CODE");
@@ -1597,7 +1598,7 @@ describe("BackForward", () => {
         ComponentRegistry.clear();
         App.instanceId = instanceId;
         Hologram.isMounting = false;
-        Hologram.isPageShown = false;
+        PageTransition.isPageShown = false;
         PageEpochs.domEpoch = 0;
         PageEpochs.registryEpoch = 0;
       });
@@ -1904,7 +1905,7 @@ describe("BackForward", () => {
       it("saves nothing for the page it leaves", async () => {
         // A page is on screen and none is on its way, so only the missing id keeps it from being
         // saved.
-        Hologram.isPageOnItsWay = false;
+        PageTransition.isPageOnItsWay = false;
 
         sinon
           .stub(MountedPage, "module")
@@ -2534,7 +2535,7 @@ describe("BackForward", () => {
         // A page is on screen and no navigation's page is on its way, so leaving it saves it.
         pageModuleStub = sinon.stub(MountedPage, "module").returns(pageModule);
 
-        Hologram.isPageOnItsWay = false;
+        PageTransition.isPageOnItsWay = false;
 
         // A page that is left is saved first, so a save means the handler left the page.
         serializeSpy = sinon.spy(Serializer, "serialize");
@@ -2804,7 +2805,7 @@ describe("BackForward", () => {
           .stub(MountedPage, "module")
           .returns(leftPageModule);
 
-        Hologram.isPageOnItsWay = false;
+        PageTransition.isPageOnItsWay = false;
 
         sessionStorage.clear();
 
@@ -3681,7 +3682,7 @@ describe("BackForward", () => {
             AssetPathRegistry.entries = assetPathEntries;
             LiveReload.pageBundleDigests.delete(mountedModule.value);
             Hologram.isMounting = false;
-            Hologram.isPageShown = false;
+            PageTransition.isPageShown = false;
             moveSpy.restore();
             renderStub.restore();
             scrollToStub.restore();

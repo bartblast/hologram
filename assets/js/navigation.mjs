@@ -9,6 +9,7 @@ import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LiveReload from "./live_reload.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import Type from "./type.mjs";
 
@@ -347,7 +348,7 @@ export default class Navigation {
     // focused element scrolled into view, as on a document load, rather than being scrolled
     // back off screen.
     window.scrollTo(0, 0);
-    Hologram.showNewPage(payload);
+    PageTransition.show(payload);
 
     $.#putInHistory(pagePath, historyEntryId);
   }
