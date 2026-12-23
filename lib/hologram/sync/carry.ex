@@ -20,7 +20,7 @@ defmodule Hologram.Sync.Carry do
   # holds. So it does in any tab when the stored copy is known to have been read no later than the
   # page's, under the same rules. Otherwise the stored copy goes over it, less the values the page is
   # known to have newer (see `LocalDatabase.restore` in local_database.mjs). Over a page's copy that
-  # stays, the client doesn't add the queued writes the page or the row's revisions say it includes
+  # stays, the client doesn't add the queued moves the page or the row's revisions say it includes
   # (see `Batches.landIncluded` in batches.mjs).
   #
   # Gathered in the process dictionary rather than threaded through the render: what a render

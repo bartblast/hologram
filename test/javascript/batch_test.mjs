@@ -297,6 +297,44 @@ describe("Batch", () => {
       );
     });
 
+    it("forgets a cancel of the given job when the status is among the fields", () => {
+      const batch = new Batch("jobs");
+
+      const cancel = (id) => ({
+        entity_id: id,
+        entity_type: "MyApp.Job",
+        op: "cancel",
+      });
+
+      batch.append(cancel("j1"));
+      batch.append(cancel("j2"));
+      batch.include(new Set(["MyApp.Job j1", "MyApp.Job j2"]));
+
+      batch.forgetIncludedMoves("MyApp.Job", "j1", ["id", "label"]);
+      assert.isTrue(batch.isLanded(0));
+
+      batch.forgetIncludedMoves("MyApp.Job", "j1", ["id", "status"]);
+      assert.isFalse(batch.isLanded(0));
+      assert.isTrue(batch.isLanded(1));
+    });
+
+    it("keeps the mark of an update setting a status", () => {
+      const batch = new Batch("notes");
+
+      batch.append({
+        entity_id: "n1",
+        entity_type: NOTE,
+        new_data: {status: "a"},
+        op: "update",
+        stamp: 5,
+      });
+
+      batch.include(new Set([`${NOTE} n1`]));
+      batch.forgetIncludedMoves(NOTE, "n1", ["status"]);
+
+      assert.isTrue(batch.isLanded(0));
+    });
+
     it("keeps what a frame landed when the page's copy goes", () => {
       const batch = new Batch("notes");
 
@@ -317,6 +355,60 @@ describe("Batch", () => {
       batch.include(new Set([`${NOTE} n1`]));
 
       assert.deepStrictEqual(batch.record().syncedWriteIndexes, []);
+    });
+  });
+
+  describe("unlanded()", () => {
+    const update = {
+      attribute_ops: {likes: {increment: 1}},
+      entity_id: "n1",
+      entity_type: NOTE,
+      new_data: {title: "a"},
+      op: "update",
+      stamp: 5,
+    };
+
+    const holding = (write) => {
+      const batch = new Batch("notes");
+      batch.append(write);
+
+      return batch;
+    };
+
+    it("is the write itself while nothing marks it", () => {
+      assert.strictEqual(holding(update).unlanded(0), update);
+    });
+
+    it("is the values alone of an update the page's copy includes", () => {
+      const batch = holding(update);
+      batch.include(new Set([`${NOTE} n1`]));
+
+      assert.deepStrictEqual(batch.unlanded(0), {...update, attribute_ops: {}});
+      assert.strictEqual(batch.writes[0], update);
+      assert.deepStrictEqual(update.attribute_ops, {likes: {increment: 1}});
+    });
+
+    it("is nothing of an update that sets no value, once the page's copy includes it", () => {
+      const {new_data: _newData, ...move} = update;
+      const batch = holding(move);
+      batch.include(new Set([`${NOTE} n1`]));
+
+      assert.isNull(batch.unlanded(0));
+    });
+
+    it("is nothing of a create the page's copy includes", () => {
+      const batch = holding(create("n1"));
+      batch.include(new Set([`${NOTE} n1`]));
+
+      assert.isNull(batch.unlanded(0));
+    });
+
+    it("is nothing of a write a frame landed, on the page's copy too", () => {
+      const batch = holding(update);
+      batch.include(new Set([`${NOTE} n1`]));
+      batch.land(new Set([`${NOTE} n1`]));
+
+      assert.isNull(batch.unlanded(0));
     });
   });
 

@@ -72,8 +72,14 @@ export default class Overlay {
 
     for (const batch of Overlay.#batches) {
       batch.writes.forEach((write, index) => {
-        if (write.entity_type === type && !batch.isLanded(index)) {
-          Overlay.#fold(table, type, write);
+        if (write.entity_type !== type) {
+          return;
+        }
+
+        const unlanded = batch.unlanded(index);
+
+        if (unlanded !== null) {
+          Overlay.#fold(table, type, unlanded);
         }
       });
     }
@@ -127,7 +133,7 @@ export default class Overlay {
   }
 
   // The base lets go of the copy it holds of the given row, so a pending write that copy included
-  // folds again (see Batch.includedWriteIndexes).
+  // folds whole again (see Batch.includedWriteIndexes).
   static forgetIncluded(type, id) {
     for (const batch of Overlay.#batches) {
       batch.forgetIncluded(type, id);
@@ -135,7 +141,8 @@ export default class Overlay {
   }
 
   // The base takes other values for the given fields of the copy a page brought, so a pending move of
-  // any of them folds again (see Batch.forgetIncludedMoves).
+  // any of them folds again, and so does a pending cancel when the job's status is among them (see
+  // Batch.forgetIncludedMoves).
   static forgetIncludedMoves(type, id, fields) {
     for (const batch of Overlay.#batches) {
       batch.forgetIncludedMoves(type, id, fields);
@@ -198,13 +205,15 @@ export default class Overlay {
     replacementValues,
     {fillPending = false, overriddenValues, syncTokensDigest = null} = {},
   ) {
-    batch.writes.forEach((write, index) => {
+    batch.writes.forEach((_write, index) => {
       // A write whose frame has already arrived is in the base as the server resolved it, so
       // there is nothing left to move - and folding it in again would apply a moved counter a
       // second time, which is exactly what the frame arriving first would otherwise cost. A create
       // a fill's marker ruled out is passed over the same way: the row is gone or its user may not
       // read it, so it is not this client's to file (see Batches.landUnsent).
-      if (batch.isLanded(index)) {
+      const write = batch.unlanded(index);
+
+      if (write === null) {
         return;
       }
 
@@ -217,6 +226,15 @@ export default class Overlay {
       // revoked or hidden from them since. Applying the write would file its own version of a row
       // no frame ever corrects, or take away a row the sync never said went.
       if (replacementEntry?.$withheld === true) {
+        return;
+      }
+
+      // The page's copy includes the write, so there is something to file only where a patch has put
+      // an older value in that copy since. Otherwise the row is left as the page has it.
+      if (
+        batch.isLanded(index) &&
+        !Overlay.#isNewerThanBase(write, replacementEntry)
+      ) {
         return;
       }
 
@@ -618,6 +636,26 @@ export default class Overlay {
     );
   }
 
+  // Whether the base's row holds an older value than one the given write sets, or than one the server
+  // kept where the write lost. False when the base holds no such row.
+  static #isNewerThanBase(write, replacementEntry) {
+    const row = LocalDatabase.baseRow(write.entity_type, write.entity_id);
+
+    if (row === null) {
+      return false;
+    }
+
+    return (
+      Object.keys(write.new_data).some((field) =>
+        Overlay.#wins(row, write, field),
+      ) ||
+      Object.entries(replacementEntry?.["$revisions"] ?? {}).some(
+        ([field, revision]) =>
+          revision > Overlay.revision(row["$revisions"], field),
+      )
+    );
+  }
+
   // The inverse of a to-many the given relationship of the given type is, when it is one - an
   // entry the build bakes for a type this client holds.
   static #joinInverse(type, relationship) {
@@ -722,7 +760,7 @@ export default class Overlay {
   // nothing for it to lose, which is what makes two clients' moves add up - its revision arrives
   // with the patch frame instead. A move is therefore applied whatever the base holds, exactly as
   // the server applies it: what keeps a move that has ALREADY landed from being added a second
-  // time is the batch's marks (see Batch.isLanded), never a revision read here, since the server
+  // time is the batch's marks (see Batch.unlanded), never a revision read here, since the server
   // does not store a mover's stamp when it advances a contended counter. An equal revision does
   // tell, and only of a page's row, where it puts a mark down (see Batches.landIncluded).
   //
@@ -823,15 +861,18 @@ export default class Overlay {
     return {...write, attribute_ops: attributeOps, new_data: newData};
   }
 
-  // Every pending write naming one row, in the order they were made.
+  // What still folds of every pending write naming one row, in the order they were made.
   static #writesFor(type, id) {
     return Overlay.#batches.flatMap((batch) =>
-      batch.writes.filter(
-        (write, index) =>
-          write.entity_type === type &&
-          write.entity_id === id &&
-          !batch.isLanded(index),
-      ),
+      batch.writes.flatMap((write, index) => {
+        if (write.entity_type !== type || write.entity_id !== id) {
+          return [];
+        }
+
+        const unlanded = batch.unlanded(index);
+
+        return unlanded === null ? [] : [unlanded];
+      }),
     );
   }
 }

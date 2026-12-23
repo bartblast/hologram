@@ -51,8 +51,9 @@ export default class Deltas {
   // counter of a row the store holds. So it does in any tab when the stored copy is known to have
   // been read no later than the page's, under the same rules. Otherwise the stored copy goes over
   // it, less the values the page is known to have newer (see LocalDatabase.restore). Over a page's
-  // copy that stays, a queued write the page or the row's revisions say it includes isn't folded (see
-  // Batches.landIncluded), until a patch names a counter the write moves (see #patchRow).
+  // copy that stays, the counter moves of a queued write the page or the row's revisions say it
+  // includes aren't added and its cancel of a job isn't applied (see Batches.landIncluded), until a
+  // patch names the counter or the job's status (see #patchRow).
   //
   // `logSeq` is how far the log went when the rows were read, null or undefined for a frame or a page
   // that doesn't say. It's kept with the rows left as they were told (see #noteLogSeq).
@@ -325,9 +326,11 @@ export default class Deltas {
   // An updated number above the final point waits beside the row, which keeps the one it held.
   //
   // The rest of a page's copy stands under a patch, and so does what the page said of the queued
-  // writes it includes, except for a move of a counter the patch names: the patch's value can be from
-  // before the move, which would then not show. One whose value has the move comes in a frame naming
-  // the move's batch, which lands it in the same turn (see SyncStream.receiveFrame).
+  // writes it includes, except for a move of a counter the patch names, or a cancel of the job whose
+  // status it names: the patch's value can be from before the write, which would then not show. One
+  // whose value has the write comes in a frame naming the write's batch, which lands it in the same
+  // turn (see SyncStream.receiveFrame). A value the write sets needs none of this: its revision tells
+  // (see Batch.unlanded).
   static #patchRow(type, changes) {
     Deltas.#observeRevisions(changes);
 

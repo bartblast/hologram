@@ -6728,6 +6728,176 @@ describe("DataLayer", () => {
         assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 5);
       });
 
+      describe("in a batch that sets a value too", () => {
+        const setTitle = {
+          entity_id: "p1",
+          entity_type: POST,
+          new_data: {title: "mine"},
+          op: "update",
+          stamp: 150,
+        };
+
+        const shown = () => LocalDatabase.getRow(POST, "p1");
+
+        // The page's row after the batch, and a frame read before it, which has an older title.
+        const mountAndPatch = (writes) => {
+          Batches.reset();
+          Batches.adopt([{...move(1), writes}]);
+
+          mountIncluded();
+          patch({$revisions: {title: 140}, id: "p1", title: "older"}, 0);
+        };
+
+        const mountIncluded = () =>
+          DataLayer.ingestMountData({
+            actorKey: null,
+            syncApplied: {replicaId: "replica-1", seq: 1},
+            syncPoint: "10",
+            syncRows: {
+              put_entity: {
+                [POST]: [
+                  {
+                    ...post(2, 150),
+                    $revisions: {likes: 150, title: 150},
+                    title: "mine",
+                  },
+                ],
+              },
+            },
+          });
+
+        for (const [what, writes] of [
+          ["alone", [setTitle]],
+          [
+            "in the write that moves the counter",
+            [{...move(1).writes[0], new_data: {title: "mine"}}],
+          ],
+          ["beside the move", [setTitle, move(1).writes[0]]],
+        ]) {
+          it(`keeps showing the value over an older one a patch brings, set ${what}`, () => {
+            mountAndPatch(writes);
+
+            assert.equal(LocalDatabase.baseRow(POST, "p1").title, "older");
+            assert.equal(shown().title, "mine");
+            assert.equal(shown().likes, 2);
+            assert.equal(LocalDatabase.getTable(POST).p1.title, "mine");
+            assert.equal(LocalDatabase.getTable(POST).p1.likes, 2);
+
+            confirm(1);
+
+            assert.equal(LocalDatabase.baseRow(POST, "p1").title, "mine");
+            assert.equal(shown().title, "mine");
+            assert.equal(shown().likes, 2);
+          });
+        }
+
+        it("shows a newer value a patch brings", () => {
+          mountAndPatch([setTitle]);
+          patch({$revisions: {title: 160}, id: "p1", title: "newer"}, 0);
+
+          assert.equal(shown().title, "newer");
+
+          confirm(1);
+
+          assert.equal(shown().title, "newer");
+        });
+
+        it("leaves the page's row as it is", () => {
+          Batches.reset();
+          Batches.adopt([
+            {
+              ...move(1),
+              writes: [{...move(1).writes[0], new_data: {title: "mine"}}],
+            },
+          ]);
+
+          mountIncluded();
+          const row = LocalDatabase.baseRow(POST, "p1");
+
+          assert.strictEqual(shown(), row);
+          assert.strictEqual(LocalDatabase.getTable(POST).p1, row);
+
+          confirm(1);
+
+          assert.strictEqual(LocalDatabase.baseRow(POST, "p1"), row);
+        });
+      });
+
+      describe("in a batch that cancels a job", () => {
+        const JOB = "MyApp.ImportJob";
+
+        const job = (status, revision) => ({
+          $revisions: {status: revision},
+          id: "j1",
+          status,
+        });
+
+        const patchJob = (changes, appliedSeq) =>
+          SyncStream.receiveFrame("sync_deltas", {
+            applied_seq: appliedSeq,
+            cursor: null,
+            deltas: {patch_entity: {[JOB]: [{id: "j1", ...changes}]}},
+            final_seq: null,
+            log_seq: null,
+            sync_tokens_digest: null,
+          });
+
+        const shown = () => LocalDatabase.getRow(JOB, "j1").status;
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[JOB] = {
+            attributes: {id: "id", label: "string", status: "enum"},
+            enumValues: {
+              status: ["queued", "running", "done", "failed", "cancelled"],
+            },
+            relationships: {},
+            serverOnly: [],
+          };
+
+          Model.reset();
+          Batches.reset();
+
+          Batches.adopt([
+            {
+              ...move(1),
+              writes: [{entity_id: "j1", entity_type: JOB, op: "cancel"}],
+            },
+          ]);
+
+          DataLayer.ingestMountData({
+            actorKey: null,
+            syncApplied: {replicaId: "replica-1", seq: 1},
+            syncPoint: "10",
+            syncRows: {put_entity: {[JOB]: [job("cancelled", 150)]}},
+          });
+        });
+
+        it("keeps showing the job as cancelled over an older status a patch brings", () => {
+          patchJob(job("running", 140), 0);
+
+          assert.equal(LocalDatabase.baseRow(JOB, "j1").status, "running");
+          assert.equal(shown(), "cancelled");
+          assert.equal(LocalDatabase.getTable(JOB).j1.status, "cancelled");
+
+          Batches.settle(1, {
+            overridden_values: {},
+            replacement_values: {
+              0: {$revisions: {status: 150}, status: "cancelled"},
+            },
+            status: "confirmed",
+          });
+
+          assert.equal(LocalDatabase.baseRow(JOB, "j1").status, "cancelled");
+          assert.equal(shown(), "cancelled");
+        });
+
+        it("shows the job as ended when a patch says so", () => {
+          patchJob(job("done", 160), 0);
+
+          assert.equal(shown(), "done");
+        });
+      });
+
       it("shows again over a stored copy put in place of the page's", () => {
         mount(2, {replicaId: "replica-1", seq: 1});
         LocalDatabase.putStored(POST, post(1, 100), undefined);
