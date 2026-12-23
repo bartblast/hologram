@@ -57,7 +57,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Hologram matches items without a key by position, including the items of a loop with several generators or `uniq`. When two items of one loop share a key, they fall back to position and Hologram logs a warning in the browser console.
 - Escape curly braces with backslash: `\{literal\}`. Any other backslash in template text reaches the page as written, so don't double it: `"\n"` in a script stays `"\n"`.
 - Raw output (no processing): `{%raw}...{/raw}`.
-- Hologram still evaluates expressions and blocks inside an HTML comment. When you comment out template code, wrap it in a raw block: `<!-- {%raw}...{/raw} -->`.
+- Hologram still evaluates expressions and blocks inside an HTML comment. When you comment out template code, wrap it in a raw block: `<!-- {%raw}...{/raw} -->`. If that code has a raw block of its own, escape the end of the inner block: `\{/raw}`.
 - A block can't go inside an attribute or prop value. Use an expression: `class={if @active? do "active" end}`. **Not** `class="{%if @active?}active{/if}"`.
 - When an attribute expression evaluates to `nil` or `false`, the attribute is not rendered at all.
 - Spread a map or keyword list as attributes or props with `...{expr}`: `<div ...{@html_attrs}>`, `<MyComponent ...{@props} />`. **Not** HEEx's `{@rest}` - the `...` marker is required.

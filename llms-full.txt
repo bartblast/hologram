@@ -1040,6 +1040,8 @@ To keep them as text, for example when you comment out a part of a template, wra
 <!-- {%raw}Version {@version}{/raw} -->
 ```
 
+If that part has a `{%raw}` block of its own, escape the end of the inner block as `\{/raw}`. Otherwise it ends the outer block too early.
+
 ### Components
 
 Components are the building blocks of Hologram applications. They are reusable pieces of UI that can be composed together to create complex interfaces.
