@@ -49,7 +49,7 @@
 - [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, awaiting tasks inside callbacks, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
 - [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, compilation and bundle size limit, content security policy, data layer settings, environment variables
 - [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, SQL injection, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, data layer access, what the client can fake
-- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, when reflection functions and dynamic components ship
+- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, which format strings make a page larger, when reflection functions and dynamic components ship
 
 ## Reference
 
