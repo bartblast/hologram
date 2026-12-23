@@ -107,6 +107,8 @@ defmodule Hologram.Runtime.Deserializer do
   rather than version 3's "s". It also reads a PID or port written as its node and the fields the
   external term format writes for it, beside the older form that ends in an origin.
 
+  A function capture raises `Hologram.MisuseError`, in every version.
+
   This is the entry point for deserializing, which then deserializes nested structures recursively.
 
   Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 500 regexes,
@@ -239,20 +241,15 @@ defmodule Hologram.Runtime.Deserializer do
     String.to_atom(name)
   end
 
-  # The client writes an Erlang module with a leading colon, like ":lists", and an Elixir module
-  # without the "Elixir." prefix, like "Calendar.ISO". Stored text has any module as the whole atom
-  # after a colon, like ":Elixir.Calendar.ISO".
-  defp deserialize_module(":" <> name, source) do
-    deserialize_atom(name, source)
-  end
-
-  defp deserialize_module(elixir_module, {:client, _regex_counter}) do
-    Module.safe_concat([elixir_module])
+  # The module of a stored capture. Stored text has any module as the whole atom after a colon, like
+  # ":Elixir.Calendar.ISO". The form without the colon, like "Calendar.ISO", is read too.
+  defp deserialize_stored_module(":" <> name) do
+    deserialize_atom(name, :storage)
   end
 
   # The names are as many as with the atoms above.
   # sobelow_skip ["DOS.ModuleConcat"]
-  defp deserialize_module(elixir_module, :storage) do
+  defp deserialize_stored_module(elixir_module) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     Module.concat([elixir_module])
   end
@@ -363,11 +360,16 @@ defmodule Hologram.Runtime.Deserializer do
     <<full_bytes::binary, right_aligned_leftover_byte::size(leftover_bit_count)>>
   end
 
-  defp deserialize_term(version, "c" <> data, source) when version in [4, 3, 2] do
+  defp deserialize_term(version, "c" <> _data, {:client, _regex_counter})
+       when version in [4, 3, 2] do
+    ClientTerm.refuse_capture!()
+  end
+
+  defp deserialize_term(version, "c" <> data, :storage) when version in [4, 3, 2] do
     [module_str, function_str, arity_str] = String.split(data, @delimiter)
 
-    module = deserialize_module(module_str, source)
-    function = deserialize_atom(function_str, source)
+    module = deserialize_stored_module(module_str)
+    function = deserialize_atom(function_str, :storage)
     arity = IntegerUtils.parse!(arity_str)
 
     Function.capture(module, function, arity)
@@ -444,20 +446,9 @@ defmodule Hologram.Runtime.Deserializer do
     IEx.Helpers.ref(w, x, y, z)
   end
 
-  defp deserialize_term(
-         1,
-         %{
-           "type" => "anonymous_function",
-           "capturedModule" => module_str,
-           "capturedFunction" => function_str,
-           "arity" => arity
-         },
-         source
-       ) do
-    module = deserialize_module(module_str, source)
-    function = deserialize_atom(function_str, source)
-
-    Function.capture(module, function, arity)
+  # Terms were never stored in version 1, so only a client can send this one.
+  defp deserialize_term(1, %{"type" => "anonymous_function"}, _source) do
+    ClientTerm.refuse_capture!()
   end
 
   defp deserialize_term(1, "__atom__:" <> value, source) do

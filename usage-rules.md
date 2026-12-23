@@ -189,6 +189,8 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 ## Commands
 
 - Commands are server-side. Define with `def command(name, params, server)`. **Not** `handle_event` or `handle_info`.
+- Command params can't hold a function, captures like `&String.length/1` included, or a stream over something the server holds, like `%File.Stream{}`. Send an atom and choose the function for it in the command, or send the data itself.
+- Check a command param's type before relying on it, for example with `is_list/1` before going through a list.
 - Commands must return a `%Server{}` struct. Chain operations with `|>`.
 - Commands are always executed asynchronously.
 - Trigger a client action from a command: `put_action(server, :action_name)` or `put_action(server, :action_name, param: value)`.
@@ -279,7 +281,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Write: `put_cookie(server, "key", value)` or `put_cookie(server, "key", value, opts)`.
 - Delete: `delete_cookie(server, "key")`.
 - Cookies can store complex Elixir data structures (maps, lists, etc.) - Hologram handles encoding/decoding automatically.
-- `put_cookie` raises `Hologram.MisuseError` for a value holding a function, a `%Hologram.File{}` or HTML marked with `trust_html/1`, at any depth. Hologram drops a cookie that can't be decoded or holds such a value from `server.cookies` and logs a warning, so `get_cookie` returns `nil` or the default for it.
+- `put_cookie` raises `Hologram.MisuseError` for a value holding a function, a `%Hologram.File{}`, HTML marked with `trust_html/1` or a stream over something the server holds (`%File.Stream{}`, database streams), at any depth. Hologram drops a cookie that can't be decoded or holds such a value from `server.cookies` and logs a warning, so `get_cookie` returns `nil` or the default for it.
 - Default cookie options: `http_only: true`, `path: "/"`, `same_site: :lax`, `secure: true`.
 - Custom options: `http_only`, `path`, `same_site` (`:strict`, `:lax`, `:none`), `secure`, `max_age`, `domain`.
 - Use sessions for sensitive data. Use cookies when you need client-side access or specific cookie behavior.

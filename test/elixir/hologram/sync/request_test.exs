@@ -104,6 +104,12 @@ defmodule Hologram.Sync.RequestTest do
       assert decode_args(encoded_args) == nil
     end
 
+    test "nil for ones that are an improper list" do
+      encoded_args = encode_args([4, %{"t" => "il", "d" => ["i1", "i2"]}])
+
+      assert decode_args(encoded_args) == nil
+    end
+
     test "nil for ones that aren't a term's spelling" do
       Enum.each([nil, "my_args", %{}, [], [4, ["a"]], [99, "sa"]], fn spelling ->
         encoded_args = encode_args(spelling)

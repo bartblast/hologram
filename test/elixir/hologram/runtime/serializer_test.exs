@@ -318,7 +318,6 @@ defmodule Hologram.Runtime.SerializerTest do
     test "reads back as the same term through the server deserializer" do
       term = %{
         bitstrings: [<<255>>, <<5::size(3)>>],
-        capture: &Calendar.ISO.parse_date/2,
         identifiers: {pid("0.11.222"), port("0.11"), ref("0.1.2.3")},
         numbers: [1, -2.5, 1_180_591_620_717_411_303_424],
         strings: ["", "Hologram", "zażółć 🎉", ~s'say "hi"\n'],

@@ -310,7 +310,7 @@ defmodule Hologram.Controller do
   the body is over the limit, takes too much memory to decode or holds too many regexes or too many
   bytes of them, with a header that tells it from a proxy's 413 and a text that names the limit, 408
   when the body stopped arriving (unless the web server raises or closes the connection first), and
-  400 when it isn't JSON. In dev, answers 503 while the dev database isn't in step with the code (see
+  400 when it isn't JSON or doesn't spell a command the client can send. In dev, answers 503 while the dev database isn't in step with the code (see
   `Hologram.Migrator.DevNotice.paused?/0`), which takes precedence over the CSRF check and those body
   errors.
 
@@ -366,14 +366,23 @@ defmodule Hologram.Controller do
 
       # Decoded last, so that a request with no valid token costs only its bytes.
       true ->
-        case decode_command(body_or_reason) do
-          {:ok, payload} -> handle_decoded_command_request(conn, payload)
+        case read_command_payload(body_or_reason) do
+          {:ok, payload} -> handle_command_payload(conn, payload)
           {:error, reason} -> send_command_body_error(conn, reason)
         end
     end
   end
 
-  defp handle_decoded_command_request(conn, payload) do
+  # Whether the payload names a command the way the client does: by a page or component module, an
+  # atom name, a params map and the target's cid.
+  defp command_payload?(%{module: module, name: name, params: params, target: target})
+       when is_atom(name) and is_map(params) and not is_struct(params) and is_binary(target) do
+    Reflection.component?(module) || Reflection.page?(module)
+  end
+
+  defp command_payload?(_payload), do: false
+
+  defp handle_command_payload(conn, payload) do
     %{
       instance_id: instance_id,
       module: module,
@@ -422,6 +431,26 @@ defmodule Hologram.Controller do
     end
   end
 
+  # A body that spells no term, or holds a value the client can't send, is malformed, and so is a
+  # payload that doesn't have a command's shape.
+  defp read_command_payload(source) do
+    with {:ok, payload} <- decode_command(source),
+         true <- client_payload?(payload, :sub_receipts, &is_binary/1),
+         true <- command_payload?(payload) do
+      {:ok, payload}
+    else
+      {:error, reason} -> {:error, reason}
+      false -> {:error, :malformed}
+    end
+  rescue
+    error in RegexLimitError ->
+      {:error, error.reason}
+
+    exception ->
+      log_undecodable_body(exception, __STACKTRACE__)
+      {:error, :malformed}
+  end
+
   defp decode_command({:raw, body} = source) when byte_size(body) < @max_inline_body_size do
     deserialize_command(source)
   end
@@ -443,11 +472,8 @@ defmodule Hologram.Controller do
     end
   end
 
-  # JSON that spells no term raises, as a malformed term does elsewhere.
   defp deserialize_command({:parsed, parsed_json}) do
     {:ok, Deserializer.deserialize(parsed_json)}
-  rescue
-    error in RegexLimitError -> {:error, error.reason}
   end
 
   # Returns true when the registry has no entry for the `instance_id` (the
@@ -804,58 +830,60 @@ defmodule Hologram.Controller do
         |> Plug.Conn.halt()
 
       session_id ->
-        current_user_id = Session.get_user_id(conn)
-
-        payload =
-          conn.body_params
-          |> Map.get("_json")
-          |> Deserializer.deserialize()
-
-        %{instance_id: instance_id, receipts: receipts} = payload
-
-        {validated_bindings, refreshed_receipts} =
-          verify_and_refresh_receipts(receipts, instance_id, session_id, current_user_id)
-
-        handshake_id = UUID.uuid4()
-        expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
-
-        Handshake.insert(
-          handshake_id,
-          validated_bindings,
-          {instance_id, session_id, current_user_id},
-          expires_at
-        )
-
-        # Who the stream will serve, as the cookie says: the cookie can lag an identity change the
-        # tab has already heard of, or tell the tab of one it never heard of. And a replica pair for
-        # this session, as a page render mints one, for a tab whose pair a change of user dropped.
-        # A tab that shows a pair asks for one minted for that pair's owner (see
-        # maybe_mint_replica/4).
-        session_replica_id = UUID.uuid4()
-
-        response =
-          maybe_mint_replica(
-            %{
-              actorEntityId: Auth.canonical_id(current_user_id),
-              actorKey: Auth.actor_key(current_user_id),
-              handshakeId: handshake_id,
-              heartbeatIntervalMs: SSE.heartbeat_interval_ms(conn),
-              identityTag: Session.identity_tag(conn),
-              refreshedReceipts: serialize_to_fragment(refreshed_receipts),
-              sessionReplica: %{
-                id: session_replica_id,
-                token: ReplicaIdentity.issue(session_replica_id, session_id, current_user_id)
-              }
-            },
-            payload,
-            session_id,
-            current_user_id
-          )
-
-        conn
-        |> send_json(response)
-        |> Plug.Conn.halt()
+        case read_payload(conn, :receipts, &is_binary/1) do
+          {:ok, payload} -> answer_sse_handshake(conn, session_id, payload)
+          :error -> send_text(conn, 400, "Bad Request")
+        end
     end
+  end
+
+  defp answer_sse_handshake(conn, session_id, payload) do
+    current_user_id = Session.get_user_id(conn)
+
+    %{instance_id: instance_id, receipts: receipts} = payload
+
+    {validated_bindings, refreshed_receipts} =
+      verify_and_refresh_receipts(receipts, instance_id, session_id, current_user_id)
+
+    handshake_id = UUID.uuid4()
+    expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+    Handshake.insert(
+      handshake_id,
+      validated_bindings,
+      {instance_id, session_id, current_user_id},
+      expires_at
+    )
+
+    # Who the stream will serve, as the cookie says: the cookie can lag an identity change the
+    # tab has already heard of, or tell the tab of one it never heard of. And a replica pair for
+    # this session, as a page render mints one, for a tab whose pair a change of user dropped.
+    # A tab that shows a pair asks for one minted for that pair's owner (see
+    # maybe_mint_replica/4).
+    session_replica_id = UUID.uuid4()
+
+    response =
+      maybe_mint_replica(
+        %{
+          actorEntityId: Auth.canonical_id(current_user_id),
+          actorKey: Auth.actor_key(current_user_id),
+          handshakeId: handshake_id,
+          heartbeatIntervalMs: SSE.heartbeat_interval_ms(conn),
+          identityTag: Session.identity_tag(conn),
+          refreshedReceipts: serialize_to_fragment(refreshed_receipts),
+          sessionReplica: %{
+            id: session_replica_id,
+            token: ReplicaIdentity.issue(session_replica_id, session_id, current_user_id)
+          }
+        },
+        payload,
+        session_id,
+        current_user_id
+      )
+
+    conn
+    |> send_json(response)
+    |> Plug.Conn.halt()
   end
 
   @doc """
@@ -874,8 +902,15 @@ defmodule Hologram.Controller do
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
+    case read_payload(conn, :client_claimed_sub_keys, &sub_key?/1) do
+      {:ok, payload} -> handle_page_request_payload(conn, page_module, payload)
+      :error -> send_text(conn, 400, "Bad Request")
+    end
+  end
+
+  defp handle_page_request_payload(conn, page_module, payload) do
     {instance_id, client_claimed_sub_keys, client_build, prefetch?, switch_number} =
-      extract_page_request_payload(conn)
+      extract_page_request_payload(payload)
 
     if other_build?(client_build) do
       refuse_other_build_page_request(conn)
@@ -954,29 +989,32 @@ defmodule Hologram.Controller do
         |> Plug.Conn.halt()
 
       session_id ->
-        %{instance_id: instance_id, receipts: receipts} =
-          payload =
-          conn.body_params
-          |> Map.get("_json")
-          |> Deserializer.deserialize()
-
-        # A login or logout the stream hasn't recorded yet is let through, since the receipts are
-        # checked against the user the cookie names.
-        if instance_ownership(conn, instance_id) == :foreign do
-          forbid(conn, "Subscriptions request instance_id mismatch")
-        else
-          replace_subscriptions(
-            instance_id,
-            receipts,
-            session_id,
-            Session.get_user_id(conn),
-            extract_switch_number(payload)
-          )
-
-          conn
-          |> Plug.Conn.send_resp(204, "")
-          |> Plug.Conn.halt()
+        case read_payload(conn, :receipts, &is_binary/1) do
+          {:ok, payload} -> answer_subscriptions_request(conn, session_id, payload)
+          :error -> send_text(conn, 400, "Bad Request")
         end
+    end
+  end
+
+  defp answer_subscriptions_request(conn, session_id, payload) do
+    %{instance_id: instance_id, receipts: receipts} = payload
+
+    # A login or logout the stream hasn't recorded yet is let through, since the receipts are
+    # checked against the user the cookie names.
+    if instance_ownership(conn, instance_id) == :foreign do
+      forbid(conn, "Subscriptions request instance_id mismatch")
+    else
+      replace_subscriptions(
+        instance_id,
+        receipts,
+        session_id,
+        Session.get_user_id(conn),
+        extract_switch_number(payload)
+      )
+
+      conn
+      |> Plug.Conn.send_resp(204, "")
+      |> Plug.Conn.halt()
     end
   end
 
@@ -1679,6 +1717,20 @@ defmodule Hologram.Controller do
     put_terminal_page_data(conn, server_struct)
   end
 
+  # The code past the payload's reading enumerates the list under the given key and names topics by
+  # the instance ID, so a payload where either is anything else, or where an item of the list isn't
+  # valid, doesn't have the shape the client sends.
+  defp client_payload?(payload, list_key, valid_item?) do
+    case payload do
+      %{^list_key => list, instance_id: instance_id}
+      when is_list(list) and is_binary(instance_id) ->
+        not List.improper?(list) and Enum.all?(list, valid_item?)
+
+      _malformed ->
+        false
+    end
+  end
+
   # The self-echoes of a command's reply, as a list of channels and a list of actions. Self-echoes
   # reach every component on the originating instance subscribed to the
   # broadcast channel, so they are materialized against the instance-wide
@@ -1931,16 +1983,15 @@ defmodule Hologram.Controller do
     :ok
   end
 
-  # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
-  # pulls out what the page-render path needs from the client:
-  # the stable JS-context `instance_id`, the subscription keys the client claims to
-  # currently hold in its subscription receipt registry, the build the tab runs,
-  # which a tab with no data layer doesn't send, whether the page is only prefetched,
-  # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`),
-  # and the number of the subscription switch (see `extract_switch_number/1`).
-  defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
-    %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
-      payload = Deserializer.deserialize(json)
+  # Takes the payload of the body produced by `Client.fetchPage` and pulls out what the
+  # page-render path needs from the client: the stable JS-context `instance_id`, the subscription
+  # keys the client claims to currently hold in its subscription receipt registry, the build the
+  # tab runs, which a tab with no data layer doesn't send, whether the page is only prefetched,
+  # which a client sends just for a prefetch, under a string key (see
+  # `Client.buildPageRequestPayload`), and the number of the subscription switch (see
+  # `extract_switch_number/1`).
+  defp extract_page_request_payload(payload) do
+    %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} = payload
 
     client_build = %{
       data_model_digest: Map.get(payload, :data_model_digest),
@@ -2088,6 +2139,14 @@ defmodule Hologram.Controller do
     Logger.error(
       "#{message}:\n\n" <> format_exception(kind, normalized_reason, stacktrace),
       crash_reason: crash_reason
+    )
+  end
+
+  # The exception is logged, since its message tells the developer what to send instead and the
+  # response doesn't carry it.
+  defp log_undecodable_body(exception, stacktrace) do
+    Logger.error(
+      "request body can't be decoded: " <> Exception.format(:error, exception, stacktrace)
     )
   end
 
@@ -2505,6 +2564,31 @@ defmodule Hologram.Controller do
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
   end
 
+  # Reads the Hologram-serialized JSON body of a client's request that Plug.Parsers parsed. A payload
+  # of the wrong shape is an error (see client_payload?/3), and so is a body that can't be decoded or
+  # holds a value the client can't send.
+  defp read_payload(conn, list_key, valid_item?) do
+    with {:ok, payload} <- deserialize_body(conn),
+         true <- client_payload?(payload, list_key, valid_item?) do
+      {:ok, payload}
+    else
+      _malformed -> :error
+    end
+  end
+
+  defp deserialize_body(conn) do
+    payload =
+      conn.body_params
+      |> Map.get("_json")
+      |> Deserializer.deserialize()
+
+    {:ok, payload}
+  rescue
+    exception ->
+      log_undecodable_body(exception, __STACKTRACE__)
+      :error
+  end
+
   # Where the given response redirects to, nil when it isn't a redirect.
   defp redirect_target(%Server{status: status} = server) when status in 300..399 do
     server.response_headers["location"]
@@ -2748,6 +2832,8 @@ defmodule Hologram.Controller do
 
   defp send_command_body_error(conn, :invalid), do: send_text(conn, 400, "body must be JSON")
 
+  defp send_command_body_error(conn, :malformed), do: send_text(conn, 400, "Bad Request")
+
   defp send_command_body_error(conn, :timeout), do: send_text(conn, 408, "Request Timeout")
 
   # The header tells the client that the 413 is Hologram's and not a proxy's, so that it can show the
@@ -2893,6 +2979,10 @@ defmodule Hologram.Controller do
     |> Controller.text(text)
     |> Plug.Conn.halt()
   end
+
+  defp sub_key?({_channel, _cid}), do: true
+
+  defp sub_key?(_term), do: false
 
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then
   # parses the response once, and no quote inside the term is escaped on the way.

@@ -217,10 +217,9 @@ defmodule Hologram.Sync.Request do
   defp parse_seq(_spelling), do: :error
 
   defp read_args([_version, _data] = spelling) do
-    case Deserializer.deserialize(spelling) do
-      args when is_list(args) -> args
-      _not_a_list -> nil
-    end
+    args = Deserializer.deserialize(spelling)
+
+    if is_list(args) and not List.improper?(args), do: args
   end
 
   defp read_args(_spelling), do: nil
