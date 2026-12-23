@@ -2928,16 +2928,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
   # call is between them, its own module and its callers' reach that edit too, so their bundles are
   # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
-  # at protocol functions, but a protocol's dispatcher always counts as able to pause, so through a
+  # at protocol functions, but a protocol's dispatcher always counts as able to pause, also one with
+  # its only implementation hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so through a
   # protocol the set changes only as functions start or stop waiting for a task, and the bundles
   # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
   # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
-  # TODO: in #2300, check that a dispatcher whose callee Erlang hard-codes, like the one of a
-  # consolidated protocol with a single implementation, still counts as able to pause. Most
-  # dispatchers apply the implementation, which counts as pausing by itself (see
-  # Hologram.Compiler.Bytecode.PauseTargets). One with a hard-coded callee has no apply, and counts
-  # only because impl_for!/1 calls Protocol.UndefinedError.exception/1, which calls Kernel.struct!/2,
-  # and that one calls __struct__/1 of a module known only at run time.
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),

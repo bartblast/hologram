@@ -120,6 +120,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @incremental_ebin_dir Path.join(@incremental_app_dir, "ebin")
   @incremental_manifest_path Path.join([@incremental_app_dir, ".mix", "compile.elixir"])
 
+  @pausing_protocol_impl Module.concat(IncrementalBuild.PausingProtocol, Any)
+
   @waiting_protocol_impl Module.concat(
                            IncrementalBuild.WaitingProtocol,
                            IncrementalBuild.Struct1
@@ -2349,6 +2351,60 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   defp edit_waiting_protocol_impl(text_code) do
     edit_incremental_source(@waiting_protocol_impl, waiting_protocol_impl_source(text_code))
+  end
+
+  # Adds a protocol with an implementation for Any only to the fake app, consolidated, so that its
+  # dispatcher has the implementation hard-coded, and a page whose action calls it. The runtime bundle
+  # holds the protocol and the implementation, so the page's own modules have neither.
+  defp write_pausing_sources do
+    on_exit(fn ->
+      Enum.each(
+        [IncrementalBuild.PausingPage, @pausing_protocol_impl, IncrementalBuild.PausingProtocol],
+        &unload/1
+      )
+    end)
+
+    protocol = IncrementalBuild.PausingProtocol
+
+    edit_incremental_source(protocol, """
+    defprotocol Hologram.Test.IncrementalBuild.PausingProtocol do
+      @fallback_to_any true
+
+      def text(value)
+    end
+    """)
+
+    edit_pausing_protocol_impl("{value}")
+
+    {:ok, consolidated} = Protocol.consolidate(protocol, [Any])
+
+    protocol
+    |> incremental_beam_path()
+    |> File.write!(consolidated)
+
+    unload(protocol)
+
+    edit_incremental_source(
+      IncrementalBuild.BroadcastComponent,
+      broadcast_component_source("{Hologram.Test.IncrementalBuild.PausingProtocol.text(:value)}")
+    )
+
+    edit_incremental_source(
+      IncrementalBuild.PausingPage,
+      waiting_page_source(
+        "PausingPage",
+        "pausing",
+        "IncrementalBuild.PausingProtocol.text(params.value)"
+      )
+    )
+  end
+
+  defp edit_pausing_protocol_impl(text_code) do
+    edit_incremental_source(@pausing_protocol_impl, """
+    defimpl Hologram.Test.IncrementalBuild.PausingProtocol, for: Any do
+      def text(value), do: #{text_code}
+    end
+    """)
   end
 
   # Compiles the module's source into the fake app, as a Mix compile after an edit does. The module
@@ -9679,6 +9735,40 @@ defmodule Mix.Tasks.Compile.HologramTest do
         end)
 
       assert changed_bundles == [[], [], []]
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a protocol's only implementation starts or stops being able to pause",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      write_pausing_sources()
+      initial_record = build_from_scratch(opts)
+
+      protocol_mfa = {IncrementalBuild.PausingProtocol, :text, 1}
+      page = {:page, IncrementalBuild.PausingPage}
+
+      assert protocol_mfa in initial_record.mfas_by_bundle.runtime
+      refute protocol_mfa in initial_record.mfas_by_bundle[page]
+
+      impl_codes = ["value.(:text)", "{value}"]
+
+      records =
+        Enum.map(impl_codes, fn impl_code ->
+          edit_pausing_protocol_impl(impl_code)
+          build_incrementally(opts)
+        end)
+
+      changed_bundles =
+        impl_codes
+        |> Enum.zip(records)
+        |> Enum.map(fn {impl_code, record} ->
+          edit_pausing_protocol_impl(impl_code)
+          list_changed_bundles(record, build_from_scratch(opts))
+        end)
+
+      assert changed_bundles == [[], []]
     end
 
     @tag timeout: 600_000
