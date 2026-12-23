@@ -10,6 +10,7 @@ defmodule Hologram.Controller do
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.Component.Action
+  alias Hologram.Entity.Validator
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
   alias Hologram.Migration.History
@@ -698,6 +699,7 @@ defmodule Hologram.Controller do
     csp_nonce = if csp_directives, do: ContentSecurityPolicy.generate_nonce()
 
     renderer_opts = [
+      client_replica_id: client_replica_id(conn.req_cookies["hologram_replica"]),
       csp_directives: csp_directives,
       csp_nonce: csp_nonce,
       csp_nonced_elements: ContentSecurityPolicy.nonced_elements(csp_directives),
@@ -829,7 +831,7 @@ defmodule Hologram.Controller do
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    {instance_id, client_claimed_sub_keys, client_build, prefetch?} =
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id} =
       extract_page_request_payload(conn)
 
     if other_build?(client_build) do
@@ -840,7 +842,8 @@ defmodule Hologram.Controller do
         page_module,
         instance_id,
         client_claimed_sub_keys,
-        prefetch?
+        prefetch?,
+        client_replica_id
       )
     end
   end
@@ -850,7 +853,8 @@ defmodule Hologram.Controller do
          page_module,
          instance_id,
          client_claimed_sub_keys,
-         prefetch?
+         prefetch?,
+         client_replica_id
        ) do
     # The route params travel in the query string here too, since the client asks for the page by
     # its module, not by its URL.
@@ -859,7 +863,12 @@ defmodule Hologram.Controller do
       |> URI.decode_query()
       |> Page.resolve_params(page_module)
 
-    renderer_opts = [initial_page?: false, instance_id: instance_id, prefetch?: prefetch?]
+    renderer_opts = [
+      client_replica_id: client_replica_id,
+      initial_page?: false,
+      instance_id: instance_id,
+      prefetch?: prefetch?
+    ]
 
     answer_page_request(
       conn,
@@ -1193,6 +1202,13 @@ defmodule Hologram.Controller do
     end
   end
 
+  # The page's mount data says which of the browser's batches its rows include, or nil.
+  defp applied_fields(nil), do: nil
+
+  defp applied_fields(%{replica_id: replica_id, seq: seq}) do
+    %{replicaId: replica_id, seq: seq}
+  end
+
   # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
   # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
   # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
@@ -1466,6 +1482,13 @@ defmodule Hologram.Controller do
     put_terminal_page_data(conn, server_struct)
   end
 
+  # The replica the request names, or nil when it names none or by anything but the spelling the server
+  # gives its replica ids. Nobody verified that the id is the browser's own: all it's used for is to
+  # read the highest number among the replica's confirmed batches.
+  defp client_replica_id(value) do
+    if Validator.attribute_value_valid?(value, :uuid), do: value
+  end
+
   # What follows a page's render: the header checks, the live reload note, the subscription
   # transition and the self echoes, with the decorations applied to the connection. The identity
   # announce and the broadcasts wait until the response is built (see build_and_publish/4).
@@ -1680,8 +1703,10 @@ defmodule Hologram.Controller do
   # pulls out what the page-render path needs from the client:
   # the stable JS-context `instance_id`, the subscription keys the client claims to
   # currently hold in its subscription receipt registry, the build the tab runs,
-  # which a tab with no data layer doesn't send, and whether the page is only prefetched,
-  # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`).
+  # which a tab with no data layer doesn't send, whether the page is only prefetched,
+  # which a client sends just for a prefetch, and the replica whose batches the page says it
+  # includes, which a client sends just while it has some queued. The last two come under string keys
+  # (see `Client.buildPageRequestPayload`).
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
       payload = Deserializer.deserialize(json)
@@ -1691,7 +1716,10 @@ defmodule Hologram.Controller do
       protocol_version: Map.get(payload, :protocol_version)
     }
 
-    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false)}
+    prefetch? = Map.get(payload, "prefetch?", false)
+    client_replica_id = client_replica_id(payload["replica_id"])
+
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id}
   end
 
   defp forbid(conn, log_message) do
@@ -2007,10 +2035,11 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the rows the render read, the point it read them at, the digest of the sync
-  # tokens the point was worked out under, how far the log went when they were read, the digest of the
-  # rules they were judged by and the node's rebuild seq are plain JSON, which the data layer reads as
-  # it is, so they are nested as they are rather than serialized as terms.
+  # The acting user, the browser's batches the rows include, the rows the render read, the point it
+  # read them at, the digest of the sync tokens the point was worked out under, how far the log went
+  # when they were read, the digest of the rules they were judged by and the node's rebuild seq are
+  # plain JSON, which the data layer reads as it is, so they are nested as they are rather than
+  # serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -2041,6 +2070,7 @@ defmodule Hologram.Controller do
       selfEchoes: serialize_to_fragment(self_echoes),
       subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+      syncApplied: applied_fields(mount_data.sync_applied),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
       syncLazyKeys: mount_data.sync_lazy_keys,

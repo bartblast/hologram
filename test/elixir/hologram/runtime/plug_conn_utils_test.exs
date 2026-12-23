@@ -35,6 +35,17 @@ defmodule Hologram.Runtime.PlugConnUtilsTest do
       refute Map.has_key?(result, "hologram_session")
     end
 
+    test "excludes hologram_replica cookie" do
+      conn = %Plug.Conn{
+        cookies: %{
+          "theme" => "dark",
+          "hologram_replica" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
+        }
+      }
+
+      assert extract_cookies(conn) == %{"theme" => "dark"}
+    end
+
     test "decodes cookie values using Cookie.decode/1" do
       encoded_map = Cookie.encode(%{key: "value"})
 
