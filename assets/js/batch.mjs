@@ -45,6 +45,17 @@ export default class Batch {
   // is kept of a batch is filed by being kept.
   filed = null;
 
+  // The writes the page's copy of their row already includes, by their position in `writes`. The page
+  // says up to which batch its rows include (see Batches.landIncluded), and folding such a write on
+  // top would count a moved counter twice.
+  //
+  // Apart from syncedWriteIndexes, since these say something of one copy of the row and hold only
+  // while it stands: another copy, like a frame's older whole row, can lack the write (see
+  // LocalDatabase.forgetPageCopy), and so can a patch's value of a counter the write moves (see
+  // forgetIncludedMoves). Not part of `record()`: beside a stored row without the write, a stored
+  // mark would hide it.
+  includedWriteIndexes = new Set();
+
   // Which batch this is, whatever identity sends it. The number only says so under one replica
   // id, and a batch kept across a switch of identity goes out again under another one.
   //
@@ -191,8 +202,52 @@ export default class Batch {
     return batch;
   }
 
+  // Takes back what `include` marked of the given row, whose copy the page brought is gone.
+  forgetIncluded(type, id) {
+    for (const index of this.includedWriteIndexes) {
+      const write = this.writes[index];
+
+      if (write.entity_type === type && write.entity_id === id) {
+        this.includedWriteIndexes.delete(index);
+      }
+    }
+  }
+
+  // Takes back what `include` marked of the given row's writes moving any of the given fields, whose
+  // values another delivery replaced in the page's copy.
+  forgetIncludedMoves(type, id, fields) {
+    for (const index of this.includedWriteIndexes) {
+      const write = this.writes[index];
+
+      if (
+        write.entity_type === type &&
+        write.entity_id === id &&
+        fields.some((field) => Object.hasOwn(write.attribute_ops ?? {}, field))
+      ) {
+        this.includedWriteIndexes.delete(index);
+      }
+    }
+  }
+
+  // Marks every write naming one of the given rows as already in the copy of it a page brought. Not
+  // an edge write: a page's row states only the relationships its query included, so the edge can be
+  // missing from it, and one it does have folds to the same set.
+  include(rowKeys) {
+    this.writes.forEach((write, index) => {
+      if (
+        write.relationship === undefined &&
+        rowKeys.has(`${write.entity_type} ${write.entity_id}`)
+      ) {
+        this.includedWriteIndexes.add(index);
+      }
+    });
+  }
+
+  // Whether the base holds the write already, by what the server settled or by the page's copy.
   isLanded(index) {
-    return this.syncedWriteIndexes.has(index);
+    return (
+      this.syncedWriteIndexes.has(index) || this.includedWriteIndexes.has(index)
+    );
   }
 
   // Marks every write naming one of the given rows as already in the base. Called with what a

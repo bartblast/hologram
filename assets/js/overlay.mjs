@@ -115,7 +115,31 @@ export default class Overlay {
       batch.writes.length,
       batch.writes.at(-1),
       batch.syncedWriteIndexes.size,
+      batch.includedWriteIndexes.size,
     ]);
+  }
+
+  // The base lets go of every row it holds (see forgetIncluded).
+  static forgetAllIncluded() {
+    for (const batch of Overlay.#batches) {
+      batch.includedWriteIndexes.clear();
+    }
+  }
+
+  // The base lets go of the copy it holds of the given row, so a pending write that copy included
+  // folds again (see Batch.includedWriteIndexes).
+  static forgetIncluded(type, id) {
+    for (const batch of Overlay.#batches) {
+      batch.forgetIncluded(type, id);
+    }
+  }
+
+  // The base takes other values for the given fields of the copy a page brought, so a pending move of
+  // any of them folds again (see Batch.forgetIncludedMoves).
+  static forgetIncludedMoves(type, id, fields) {
+    for (const batch of Overlay.#batches) {
+      batch.forgetIncludedMoves(type, id, fields);
+    }
   }
 
   // Whether the given batch is pending and folded over the rows.

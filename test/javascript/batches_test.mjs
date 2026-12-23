@@ -3830,6 +3830,20 @@ describe("Batches", () => {
           assert.equal(titleWhileOut, "first");
         });
 
+        it("puts its row in the base once it is answered when a page named the number", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+
+          Batches.landIncluded(
+            {replicaId: "r-page", seq: 1},
+            new Set([`${TODO} t1`]),
+          );
+
+          await Batches.flush();
+
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
+        });
+
         it("takes the marks off the batches behind it too", async () => {
           Replica.keepFresh(NEXT);
           sealed(creating("t1", "first"));

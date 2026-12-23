@@ -878,6 +878,14 @@ export default class DataLayer {
         syncTokensDigest,
       });
 
+      // Before the store is read, the batches of an earlier page load aren't here to be judged, and
+      // neither is the replica they were numbered under (see #landKept).
+      if ($.isStoreRestored) {
+        Batches.landIncluded(mountData.syncApplied, filed);
+      } else {
+        LocalDatabase.keepApplied(mountData.syncApplied, filed);
+      }
+
       if (SyncStream.syncCursor === null) {
         $.#markFiledRefilled(filed);
       }
@@ -1548,8 +1556,18 @@ export default class DataLayer {
 
     $.reconnectIfFollowed();
 
-    if (resumed !== null) {
+    if (resumed === null) {
+      $.#landKept();
+    } else {
       $.#resume(resumed);
+    }
+  }
+
+  // Judges the queue by what the pages mounted before the store was read said of their rows, for those
+  // whose page's copy still stands (see LocalDatabase.keepApplied).
+  static #landKept() {
+    for (const [rowKey, syncApplied] of LocalDatabase.takeApplied()) {
+      Batches.landIncluded(syncApplied, new Set([rowKey]));
     }
   }
 
@@ -1564,6 +1582,7 @@ export default class DataLayer {
 
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
+    $.#landKept();
 
     // The rows just taken up can hold writes of a batch this tab holds unlanded, filed before the
     // move to another user's group, which promoted again would count a move twice.

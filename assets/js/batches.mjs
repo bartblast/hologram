@@ -940,6 +940,25 @@ export default class Batches {
     }
   }
 
+  // `land` for the rows a page filed, given what the page says of this browser's batches: a replica
+  // and the highest number of its batches the server had confirmed before the render read any row,
+  // or nothing. What makes the number enough is the sender too (see `land`).
+  //
+  // The marks last only while the page's copy of the row stands (see Batch.includedWriteIndexes).
+  static landIncluded(syncApplied, rowKeys) {
+    // Another replica's number counts other batches.
+    if (!syncApplied || syncApplied.replicaId !== Replica.id) {
+      return;
+    }
+
+    for (const batch of Batches.pending) {
+      // One waiting for its number has not been sent - `null <= seq` is true.
+      if (batch.seq !== null && batch.seq <= syncApplied.seq) {
+        batch.include(rowKeys);
+      }
+    }
+  }
+
   // What a type's fill marker says about the rows this client's own batches created. A batch at or
   // below the marker's number was in what the fill read of the type, so a row of it the fill did
   // not send is gone, or one its user may not read. No frame can be counted on to say so: a session
@@ -1510,8 +1529,8 @@ export default class Batches {
   }
 
   // Takes the marks off every batch this tab holds, for a pair whose numbers another load spent
-  // too: the numbers its frames and fill markers named were that load's. A batch marked by them
-  // would be off the screen, and its answer would file nothing.
+  // too: the numbers its frames, fill markers and pages named were that load's. A batch marked by
+  // them would be off the screen, and its answer would file nothing.
   //
   // One whose send under that pair did land can lose a true mark. Its answer says the record is
   // another replica's, so it isn't promoted over a row that holds it already (see settle).
@@ -1520,6 +1539,7 @@ export default class Batches {
   // brings the rows.
   static #clearLanded() {
     for (const batch of Batches.pending) {
+      batch.includedWriteIndexes.clear();
       batch.syncedWriteIndexes.clear();
     }
 

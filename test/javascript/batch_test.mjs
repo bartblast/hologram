@@ -226,6 +226,100 @@ describe("Batch", () => {
     });
   });
 
+  describe("include() and forgetIncluded()", () => {
+    const edge = {
+      entity_id: "n1",
+      entity_type: NOTE,
+      op: "add_relationship",
+      relationship: "tags",
+      target_id: "g1",
+    };
+
+    it("counts the writes naming the given rows as landed", () => {
+      const batch = new Batch("notes");
+
+      batch.append(create("n1"));
+      batch.append(create("n2"));
+      batch.append({entity_id: "n1", entity_type: TAG, op: "update"});
+
+      batch.include(new Set([`${NOTE} n1`]));
+
+      assert.isTrue(batch.isLanded(0));
+      assert.isFalse(batch.isLanded(1));
+      assert.isFalse(batch.isLanded(2));
+    });
+
+    it("passes over an edge, which the page's row may not state", () => {
+      const batch = new Batch("notes");
+
+      batch.append(edge);
+      batch.include(new Set([`${NOTE} n1`]));
+
+      assert.isFalse(batch.isLanded(0));
+    });
+
+    it("forgets the given row's writes alone", () => {
+      const batch = new Batch("notes");
+
+      batch.append(create("n1"));
+      batch.append(create("n2"));
+      batch.include(new Set([`${NOTE} n1`, `${NOTE} n2`]));
+
+      batch.forgetIncluded(NOTE, "n1");
+      batch.forgetIncluded(TAG, "n2");
+
+      assert.isFalse(batch.isLanded(0));
+      assert.isTrue(batch.isLanded(1));
+    });
+
+    it("forgets the given row's moves of the given fields alone", () => {
+      const batch = new Batch("notes");
+
+      const move = (id, counter) => ({
+        attribute_ops: {[counter]: {increment: 1}},
+        entity_id: id,
+        entity_type: NOTE,
+        op: "update",
+      });
+
+      batch.append(create("n1"));
+      batch.append(move("n1", "likes"));
+      batch.append(move("n1", "views"));
+      batch.append(move("n2", "likes"));
+      batch.include(new Set([`${NOTE} n1`, `${NOTE} n2`]));
+
+      batch.forgetIncludedMoves(NOTE, "n1", ["id", "likes", "title"]);
+      batch.forgetIncludedMoves(TAG, "n2", ["likes"]);
+
+      assert.deepStrictEqual(
+        batch.writes.map((_write, index) => batch.isLanded(index)),
+        [true, false, true, true],
+      );
+    });
+
+    it("keeps what a frame landed when the page's copy goes", () => {
+      const batch = new Batch("notes");
+
+      batch.append(create("n1"));
+      batch.include(new Set([`${NOTE} n1`]));
+      batch.land(new Set([`${NOTE} n1`]));
+
+      batch.forgetIncluded(NOTE, "n1");
+
+      assert.isTrue(batch.isLanded(0));
+    });
+
+    it("isn't kept with the batch", () => {
+      const batch = new Batch("notes");
+
+      batch.append(create("n1"));
+      batch.seal(4);
+      batch.include(new Set([`${NOTE} n1`]));
+
+      assert.deepStrictEqual(batch.record().syncedWriteIndexes, []);
+    });
+  });
+
   describe("isLanded() and land()", () => {
     it("marks the writes naming the given rows", () => {
       const batch = new Batch("notes");

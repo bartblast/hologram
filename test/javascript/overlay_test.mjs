@@ -237,6 +237,10 @@ describe("Overlay", () => {
         },
       ],
       ["a write lands", (batch) => batch.syncedWriteIndexes.add(0)],
+      [
+        "a page's row includes a write",
+        (batch) => batch.includedWriteIndexes.add(0),
+      ],
     ]) {
       it(`differs once ${what}`, () => {
         const batch = pushed(createWrite());
