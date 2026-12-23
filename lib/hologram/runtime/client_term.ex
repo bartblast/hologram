@@ -9,6 +9,18 @@ defmodule Hologram.Runtime.ClientTerm do
 
   alias Hologram.Entity.Metadata
 
+  # Structs that stand for a file, a device, a process or a database connection of the server and hold
+  # no data of their own. Named by their atoms, since an app can lack the deps some of them come from.
+  @server_resource_structs [
+    DBConnection.PrepareStream,
+    DBConnection.Stream,
+    Ecto.Adapters.SQL.Stream,
+    File.Stream,
+    GenEvent.Stream,
+    IO.Stream,
+    Postgrex.Stream
+  ]
+
   @doc """
   Raises `Hologram.MisuseError` for a function capture a browser sent.
   """
@@ -25,8 +37,9 @@ defmodule Hologram.Runtime.ClientTerm do
 
   An entity's metadata loses its claim and its stamp, so the rules judge the write it carries,
   whatever it claims. The rest of it, like recorded changes, is kept. A `%Hologram.File{}`, a
-  `%Hologram.Query{}` or a `%Hologram.Template.TrustedHTML{}` raises `Hologram.MisuseError`.
-  Anything else is returned as is.
+  `%Hologram.Query{}` or a `%Hologram.Template.TrustedHTML{}` raises `Hologram.MisuseError`, and so
+  does a stream over something the server holds, like a `%File.Stream{}`. Anything else is returned
+  as is.
   """
   @spec sanitize(map) :: map
   def sanitize(map)
@@ -60,6 +73,13 @@ defmodule Hologram.Runtime.ClientTerm do
     raise Hologram.MisuseError,
       message:
         "a %Hologram.Template.TrustedHTML{} can't be sent to the server - send the HTML as a string and mark it with trust_html/1 in the command, after sanitizing what users wrote"
+  end
+
+  # Such a struct means something only on the server that made it.
+  def sanitize(%{__struct__: module}) when module in @server_resource_structs do
+    raise Hologram.MisuseError,
+      message:
+        "a %#{inspect(module)}{} can't be sent to the server - it names something only the server can read, so send the data itself instead"
   end
 
   def sanitize(map), do: map

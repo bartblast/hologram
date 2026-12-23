@@ -296,6 +296,17 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize(4, data) == %{:x => 1, "y" => 2.34}
     end
 
+    test "map, File.Stream struct" do
+      data = %{
+        "t" => "m",
+        "d" => [["a__struct__", "aElixir.File.Stream"], ["apath", "sa.txt"]]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> deserialize(4, data) end
+    end
+
     test "map, Hologram.File struct" do
       data = %{
         "t" => "m",
@@ -862,6 +873,20 @@ defmodule Hologram.Runtime.DeserializerTest do
       }
 
       assert deserialize(1, data) == %{:a => 1, "b" => 2.34}
+    end
+
+    test "map, File.Stream struct" do
+      data = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.File.Stream"],
+          ["__atom__:path", "__binary__:a.txt"]
+        ]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> deserialize(1, data) end
     end
 
     test "map, Hologram.File struct" do
