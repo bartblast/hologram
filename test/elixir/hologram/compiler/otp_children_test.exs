@@ -100,6 +100,11 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       assert children("[label: {Task.Supervisor, :terminating}]") == []
     end
 
+    test "label that isn't the one of a log report" do
+      assert children("%{label: Supervisor.child_spec(MyServer, [])}") == [otp_vertex(MyServer)]
+      assert children("[label: fn -> [{MyServer, x}] end]") == [otp_vertex(MyServer)]
+    end
+
     test "atom that isn't an alias" do
       assert children("[:my_server, {:my_server, x}]") == []
       assert children("Supervisor.start_child(:my_supervisor, x)") == []

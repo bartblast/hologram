@@ -57,8 +57,8 @@ defmodule Hologram.Compiler.OtpChildren do
   `Hologram.Compiler.OtpBehaviours.start_functions/0`). An Elixir module in such a call isn't listed,
   since the module's own vertex leads to its OTP vertex.
 
-  Patterns and guards are skipped, since they can't give a supervisor anything, and so is the value of
-  a `:label` key, which names the module a log report is about.
+  Patterns and guards are skipped, since they can't give a supervisor anything, and so is a tuple of
+  two atoms under a `:label` key, which names the module a log report is about.
   """
   @spec list(IR.t()) :: [mfa]
   def list(ir) do
@@ -225,7 +225,11 @@ defmodule Hologram.Compiler.OtpChildren do
   # OTP's servers label their log reports with a tuple of a module and an atom, like
   # {Task.Supervisor, :terminating}, which looks like a child. Task.Supervised has that one, so taking
   # it for a child would bring the code of supervisors to each page that starts a task.
-  defp collect_option({%IR.AtomType{value: :label}, _value}, vertices), do: vertices
+  defp collect_option(
+         {%IR.AtomType{value: :label}, %IR.TupleType{data: [%IR.AtomType{}, %IR.AtomType{}]}},
+         vertices
+       ),
+       do: vertices
 
   defp collect_option({key, value}, vertices) do
     collect([key, value], add_option(vertices, key, value))
