@@ -2450,8 +2450,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2474,8 +2473,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2498,8 +2496,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2533,8 +2530,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2565,8 +2561,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2611,7 +2606,7 @@ defmodule Hologram.ControllerTest do
     test "keeps the self echo for an add refused because the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
-      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2642,7 +2637,7 @@ defmodule Hologram.ControllerTest do
     test "embeds no receipt entry for an add the page already held when the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
-      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2667,8 +2662,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) - 60_000)
 
@@ -6644,7 +6638,7 @@ defmodule Hologram.ControllerTest do
 
       # Page 2 (Module20) reuses that same layout, so the layout's binding is declared
       # again rather than dropped. Asking for it on both sides is what lets the holder
-      # skip the zero-crossing - see replace_bindings/4 for that half.
+      # skip the zero-crossing - see replace_bindings/5 for that half.
       render_page_with_instance(Module20, "test-instance-id")
 
       assert_receive {:replace_subscriptions, second_keys, nil}
@@ -9258,7 +9252,7 @@ defmodule Hologram.ControllerTest do
     test "keeps applying the changes of a command that started before the prefetch" do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
 
-      :ok = SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
+      SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
       mark_replaced_at("test-instance-id", System.system_time(:millisecond) - 60_000)
 
       started_at = System.system_time(:millisecond) - 1_000
@@ -9295,8 +9289,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("test-instance-id", session_id, user_id)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_left, "page"}], user_id)
+      SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_left, "page"}], user_id)
     end
 
     test "asks the connection to replace its bindings with the ones the receipts name", %{

@@ -1171,7 +1171,7 @@ defmodule Hologram.Realtime.SSETest do
     test "replies :stale and applies nothing when the command started before the bindings were replaced" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())
-      :ok = SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
+      SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
 
       started_at = replaced_at_of(instance_id) - 1
 
@@ -1195,7 +1195,7 @@ defmodule Hologram.Realtime.SSETest do
     test "applies a command that started after the bindings were replaced" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())
-      :ok = SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
+      SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
 
       started_at = replaced_at_of(instance_id) + 1
 
@@ -1220,7 +1220,7 @@ defmodule Hologram.Realtime.SSETest do
     test "applies the deltas ungated, even when the bindings were replaced since" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())
-      :ok = SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
+      SubscriptionRegistry.replace_bindings(instance_id, [], "test-user-id")
 
       conn = prepared_test_conn()
       waiter_ref = make_ref()
