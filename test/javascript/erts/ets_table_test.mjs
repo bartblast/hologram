@@ -1009,6 +1009,15 @@ describe("EtsTable", () => {
     });
   }
 
+  it("duplicate_bag allObjects() and lookupAll() give each copy of an object", () => {
+    const table = buildTable("duplicate_bag");
+    const copies = [tuple([a, b]), tuple([a, b]), tuple([a, b])];
+    insertAll(table, copies);
+
+    assert.deepStrictEqual(table.allObjects(), copies);
+    assert.deepStrictEqual(table.lookupAll([a]), copies);
+  });
+
   it("set replaces the object with the same key", () => {
     const table = buildTable("set");
     insertAll(table, [tuple([a, integer(1)]), tuple([a, integer(2), b])]);
