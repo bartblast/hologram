@@ -2785,7 +2785,7 @@ export default class Renderer {
       );
 
       misuseError.stacktrace = error.stacktrace;
-      misuseError.rederive(Interpreter.boxStacktrace(error));
+      misuseError.rederive();
 
       throw misuseError;
     }

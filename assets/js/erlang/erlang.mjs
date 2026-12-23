@@ -5076,7 +5076,7 @@ const Erlang = {
 
     // Message derivation may read args and error_info from the raising
     // frame, so the struct and message re-derive against the fixed trace.
-    error.rederive(Type.list(error.stacktrace.map(ERTS.callStack.boxFrame)));
+    error.rederive();
 
     throw error;
   },
@@ -8025,7 +8025,7 @@ const Erlang = {
     // struct and message re-derive against it, since they may read its top
     // frame and the message shows it.
     error.stacktrace = stacktrace;
-    error.rederive(stacktrace);
+    error.rederive();
 
     throw error;
   },

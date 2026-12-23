@@ -172,8 +172,6 @@ describe("HologramBoxedError", () => {
   });
 
   describe("stacktrace the struct derives from", () => {
-    const stacktrace = Type.list([CallStack.boxFrame(myModuleFrame)]);
-
     // Names in the message how many frames the derivation was given.
     const fakeDerivation = (_reason, stacktrace) =>
       Type.errorStruct("MyType", `frames: ${Type.listLength(stacktrace)}`);
@@ -221,7 +219,8 @@ describe("HologramBoxedError", () => {
       for (const reason of reasons) {
         it(`${title} for ${Interpreter.inspect(reason)}`, () => {
           const error = new HologramBoxedError(reason);
-          error.rederive(stacktrace);
+          error.stacktrace = [myModuleFrame];
+          error.rederive();
 
           assert.deepStrictEqual(
             error.struct,
@@ -641,7 +640,7 @@ describe("HologramBoxedError", () => {
       );
 
       error.stacktrace = [myModuleFrame];
-      error.rederive(Interpreter.boxStacktrace(error));
+      error.rederive();
 
       assert.equal(
         error.message,

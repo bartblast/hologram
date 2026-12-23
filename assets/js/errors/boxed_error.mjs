@@ -80,7 +80,7 @@ export default class HologramBoxedError extends Error {
         configurable: true,
       });
 
-      this.rederive(Type.list());
+      this.#derive(Type.list());
     } else {
       this.type = Type.atomToString(kind);
       this.text = Interpreter.inspect(value);
@@ -89,18 +89,25 @@ export default class HologramBoxedError extends Error {
   }
 
   // Re-derives the normalized struct, its blamed counterpart and the display
-  // message using the given boxed stacktrace. Both derivations may depend on
-  // the raising frame's args and error_info, which :erlang.error/3 attaches
-  // only after construction. The struct is what rescue gets, so it's given the
-  // stacktrace only for the reasons rescue passes it for. A throw or an exit has
-  // no struct, but its message shows the stacktrace, which may have been
-  // replaced since construction.
-  rederive(boxedStacktrace) {
+  // message using the stacktrace the error now carries. Both derivations may
+  // depend on the raising frame's args and error_info, which :erlang.error/3
+  // attaches only after construction. A throw or an exit has no struct, but its
+  // message shows the stacktrace, which may have been replaced since
+  // construction.
+  rederive() {
     if (Type.atomToString(this.kind) !== "error") {
       this.message = $.#report(this);
       return;
     }
 
+    this.#derive(Interpreter.boxStacktrace(this));
+  }
+
+  // Derives the normalized struct, its blamed counterpart and the display message
+  // of an error of kind error using the given boxed stacktrace. The struct is
+  // what rescue gets, so it's given the stacktrace only for the reasons rescue
+  // passes it for.
+  #derive(boxedStacktrace) {
     const derivationTrace = $.#derivationTrace(boxedStacktrace);
 
     if (HologramBoxedError.#isDeriving) {

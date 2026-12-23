@@ -425,7 +425,7 @@ export default class Interpreter {
 
     // The struct and message may read the raising frame, and the message shows
     // the stacktrace, so they re-derive against the one it now carries.
-    newError.rederive(Interpreter.boxStacktrace(newError));
+    newError.rederive();
 
     throw newError;
   }
@@ -2102,7 +2102,7 @@ export default class Interpreter {
         };
 
     error.stacktrace = [raisingFrame, ...outerFrames];
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive();
 
     throw error;
   }
@@ -2179,7 +2179,7 @@ export default class Interpreter {
 
     if (callerIndex > 0) {
       error.stacktrace = frames.slice(callerIndex);
-      error.rederive(Interpreter.boxStacktrace(error));
+      error.rederive();
     }
 
     throw error;
@@ -2193,7 +2193,7 @@ export default class Interpreter {
     const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
 
     error.stacktrace = error.stacktrace.slice(1);
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive();
 
     throw error;
   }
@@ -2384,7 +2384,7 @@ export default class Interpreter {
 
     // The UndefinedFunctionError the reason normalizes to is built from the
     // raising frame, which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
+    error.rederive();
 
     throw error;
   }
@@ -5360,7 +5360,7 @@ export default class Interpreter {
 
     // The struct the reason normalizes to is built from the raising frame,
     // which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
+    error.rederive();
 
     throw error;
   }
@@ -5401,7 +5401,7 @@ export default class Interpreter {
         };
 
         error.stacktrace = [raisingFrame, ...outerFrames];
-        error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+        error.rederive();
       }
 
       throw error;
@@ -5429,7 +5429,7 @@ export default class Interpreter {
 
     // The UndefinedFunctionError the reason normalizes to is built from the
     // raising frame, which the constructor didn't have yet.
-    error.rederive(Interpreter.boxStacktrace(error));
+    error.rederive();
 
     throw error;
   }
