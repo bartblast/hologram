@@ -5,6 +5,7 @@ defmodule Hologram.WriteBatch.Body do
   # by the host's Plug.Parsers, so that how big a batch may be is Hologram's to say and the client can
   # know it.
 
+  alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.RequestBody
 
   # How many bytes the JSON of a batch's writes may take is the app's setting (see
@@ -14,6 +15,36 @@ defmodule Hologram.WriteBatch.Body do
   # IMPORTANT: Config.batchEnvelopeSize in assets/js/config.mjs is the hand-ported twin, pinned on
   # both tiers - always update both together.
   @envelope_size 64_000
+
+  # A body smaller than this is decoded in the calling process, since even the densest JSON of its
+  # size takes only a few MB.
+  @max_inline_size 100_000
+
+  # How many bytes of memory decoding may take for each byte of the batch limit. A batch the browser
+  # can make must always fit, since a refused one loses the user's writes. The densest ones, creates of
+  # entities with hundreds of integer attributes with names of one or two letters, take up to 33, and
+  # creates of a few fields up to 17. JSON made to take the most memory, like a list of empty maps,
+  # takes 45 to 70.
+  @memory_per_byte 40
+
+  # What decoding may take at the least, however low the app set the batch limit.
+  @min_memory_limit 64_000_000
+
+  @doc """
+  Decodes the body of a write request as a JSON object.
+
+  Returns `:invalid` for a body that isn't one, and `:too_large` for one that takes more memory to
+  decode than a batch within the limit can need.
+  """
+  @spec decode(binary) :: {:ok, map} | {:error, :too_large | :invalid}
+  def decode(body) when byte_size(body) < @max_inline_size, do: decode_object(body)
+
+  def decode(body) do
+    case CappedProcess.run(fn -> decode_object(body) end, memory_limit()) do
+      {:ok, result} -> result
+      {:error, :memory_limit} -> {:error, :too_large}
+    end
+  end
 
   @doc """
   Returns how many bytes a write request may take on top of the JSON of its batch's writes.
@@ -46,28 +77,24 @@ defmodule Hologram.WriteBatch.Body do
   end
 
   @doc """
-  Reads the request's body and decodes it as a JSON object.
+  Reads the request's body, without decoding it (see `decode/1`).
 
-  Returns `:too_large` for a body over the limit, `:timeout` for one that stopped arriving, and
-  `:invalid` for one that isn't a JSON object, each with the conn to answer on. See
-  `Hologram.Runtime.RequestBody.read/2` for what else a web server can do with a body that stopped
-  arriving.
+  Returns `:too_large` for a body over the limit and `:timeout` for one that stopped arriving, each
+  with the conn to answer on. See `Hologram.Runtime.RequestBody.read/2` for what else a web server can
+  do with a body that stopped arriving.
   """
   @spec read(Plug.Conn.t()) ::
-          {:ok, map, Plug.Conn.t()} | {:error, :too_large | :timeout | :invalid, Plug.Conn.t()}
-  def read(conn) do
-    max_body_size = Hologram.max_write_batch_size() + @envelope_size
+          {:ok, binary, Plug.Conn.t()} | {:error, :too_large | :timeout, Plug.Conn.t()}
+  def read(conn), do: RequestBody.read(conn, Hologram.max_write_batch_size() + @envelope_size)
 
-    case RequestBody.read(conn, max_body_size) do
-      {:ok, body, new_conn} -> decode(body, new_conn)
-      {:error, reason, new_conn} -> {:error, reason, new_conn}
+  defp decode_object(body) do
+    case Jason.decode(body) do
+      {:ok, payload} when is_map(payload) -> {:ok, payload}
+      _fallback -> {:error, :invalid}
     end
   end
 
-  defp decode(body, conn) do
-    case Jason.decode(body) do
-      {:ok, payload} when is_map(payload) -> {:ok, payload, conn}
-      _fallback -> {:error, :invalid, conn}
-    end
+  defp memory_limit do
+    max(@min_memory_limit, @memory_per_byte * Hologram.max_write_batch_size())
   end
 end

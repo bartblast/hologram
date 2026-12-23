@@ -24,6 +24,7 @@ defmodule Hologram.ControllerWriteTest do
   alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
   alias Hologram.Test.Fixtures.WriteBatch.Module2, as: WriteBatchModule2
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
 
   defmodule LiveReloadStub do
     use GenServer
@@ -520,6 +521,18 @@ defmodule Hologram.ControllerWriteTest do
              ]
     end
 
+    test "answers a body that takes too much memory to decode as one over the limit" do
+      put_app_env(:sync, max_write_batch_size: 1_900_000)
+
+      conn = post_body(~s({"writes":[) <> String.duplicate("{},", 630_000) <> "{}]}")
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == ["1900000"]
+    end
+
     test "names no batch limit on a body that is no JSON object" do
       conn = post_body("[1]")
 
@@ -602,6 +615,22 @@ defmodule Hologram.ControllerWriteTest do
       assert conn.state == :sent
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      body =
+        [public_write(Entity.generate_id())]
+        |> envelope()
+        |> Jason.encode!()
+
+      mfa = {WriteBatchBody, :decode, 1}
+
+      assert count_calls(mfa, fn -> post_body(body) end) == 1
+
+      assert count_calls(mfa, fn ->
+               conn = post_body(body, @anonymous_session, csrf_token: nil)
+               assert conn.status == 403
+             end) == 0
     end
 
     test "refuses a batch with no CSRF token" do

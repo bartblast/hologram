@@ -901,12 +901,12 @@ defmodule Hologram.Controller do
   Handles an HTTP POST carrying a batch of client writes.
 
   Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
-  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
-  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
-  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
-  and the client sends the batch again later. The 503 comes once the body is read and the wait for
-  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
-  and those body errors.
+  unread, and decodes it only once the CSRF token checks out. Answers 413 when it's over the limit or
+  takes too much memory to decode, 408 when it stopped arriving (unless the web server raises or
+  closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503 while the dev
+  database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`), and the client
+  sends the batch again later. The 503 comes once the body is read and the wait for the data model is
+  over, so a slow upload delays it, and it takes precedence over the CSRF check and those body errors.
 
   Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
   the batch was made for the session's user and that its replica id is one the session presenting
@@ -927,7 +927,7 @@ defmodule Hologram.Controller do
     # the browser as a reset connection, and before the session is fetched, since the upload can
     # take minutes and a session kept on the server may change meanwhile. The wait for the data model
     # goes between them, since a save can come during the upload, and the wait can be long too.
-    {outcome, value, conn_after_read} = WriteBatchBody.read(initial_conn)
+    {outcome, body_or_reason, conn_after_read} = WriteBatchBody.read(initial_conn)
 
     maybe_await_model()
 
@@ -948,11 +948,15 @@ defmodule Hologram.Controller do
       not validate_csrf_token(conn) ->
         forbid(conn, "CSRF token validation failed")
 
-      outcome == :ok ->
-        handle_validated_write_request(%{conn | body_params: value})
-
       outcome == :error ->
-        send_write_body_error(conn, value)
+        send_write_body_error(conn, body_or_reason)
+
+      # Decoded last, so that a request with no valid token costs only its bytes.
+      true ->
+        case WriteBatchBody.decode(body_or_reason) do
+          {:ok, payload} -> handle_validated_write_request(%{conn | body_params: payload})
+          {:error, reason} -> send_write_body_error(conn, reason)
+        end
     end
   end
 
