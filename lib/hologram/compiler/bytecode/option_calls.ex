@@ -18,9 +18,12 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   # The one call whose result it follows is a protocol's impl_for!/1, which returns the implementation
   # that the protocol's functions then call by name.
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.FixedOptions
+  alias Hologram.NativeRecord
 
   @external_calls [:call_ext, :call_ext_last, :call_ext_only]
 
@@ -71,6 +74,13 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
     term
     |> Map.to_list()
     |> collect_literal(acc)
+  end
+
+  if NativeRecord.supported?() do
+    defp collect_literal(term, acc) when :erlang.is_record(term) do
+      {_module, _name, _exported?, pairs} = NativeRecord.to_parts(term)
+      collect_literal(pairs, acc)
+    end
   end
 
   defp collect_literal(_term, acc), do: acc

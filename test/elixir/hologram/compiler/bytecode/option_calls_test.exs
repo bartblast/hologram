@@ -3,8 +3,11 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
   import Hologram.Compiler.Bytecode.OptionCalls
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
+  require Hologram.NativeRecord
+
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.FixedOptions
+  alias Hologram.NativeRecord
 
   @caller {:my_module, :my_fun, 1}
 
@@ -275,6 +278,16 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       assert erlang_signs(~S|f() -> fun io:format/2.|) == @heavy
       assert erlang_signs(~S|f() -> {a, [#{b => fun io_lib:format/2}]}.|) == @heavy
       assert erlang_signs(~S|f() -> fun io:nl/0.|) == []
+    end
+
+    if NativeRecord.supported?() do
+      test "native record in a literal" do
+        record = NativeRecord.from_parts(:my_records, :point, true, x: [&:io.format/2], y: 1)
+        assert instruction_signs([move({:literal, record}, 0)]) == @heavy
+
+        other_record = NativeRecord.from_parts(:my_records, :point, true, x: &:io.nl/0, y: 1)
+        assert instruction_signs([move({:literal, other_record}, 0)]) == []
+      end
     end
 
     test "local fun of a guarded function" do
