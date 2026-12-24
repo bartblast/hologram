@@ -48,6 +48,20 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def capture_on_variable(module), do: &module.build/1
 
+  def front_arg_on_literal_module(schema), do: Agent.get(:agent, Module2, :build, [schema])
+
+  def front_arg_on_literal_module_with_variable_args(args),
+    do: Agent.get(:agent, Module2, :build, args)
+
+  # Each function name differs, so that each call is listed on its own.
+  def front_arg_functions_on_variable(module, schema) do
+    {
+      Agent.get(:agent, module, :get, [schema]),
+      Agent.update(:agent, module, :update, []),
+      Task.Supervisor.async_stream(:supervisor, [], module, :async_stream, [Module2])
+    }
+  end
+
   def hibernate_on_literal_module(schema), do: :erlang.hibernate(Module2, :build, [schema])
 
   def hibernate_on_literal_module_with_variable_args(args),
@@ -66,6 +80,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
   def local_call(schema), do: no_calls(schema)
 
   def make_fun_on_literal_module, do: :erlang.make_fun(Module2, :build, 1)
+
+  def make_fun_on_literal_module_with_variable_arity(arity),
+    do: :erlang.make_fun(Module2, :build, arity)
 
   def make_fun_on_variable(module), do: :erlang.make_fun(module, :build, 1)
 
@@ -138,6 +155,42 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
       :timer.apply_after(1, module, :apply_after, [schema]),
       :timer.apply_interval(1, module, :apply_interval, [schema]),
       :timer.apply_repeatedly(1, module, :apply_repeatedly, [schema])
+    }
+  end
+
+  def tuple_functions_on_literal_module(schema) do
+    {
+      Registry.dispatch(:registry, :key, {Module2, :dispatch, [schema]}),
+      :rpc.pmap({Module2, :pmap}, [schema], []),
+      :rpc.parallel_eval([{Module2, :parallel_eval, [schema]}])
+    }
+  end
+
+  def tuple_functions_on_literal_module_with_variable_args(args) do
+    {
+      Registry.dispatch(:registry, :key, {Module2, :dispatch, args}),
+      :rpc.pmap({Module2, :pmap}, args, []),
+      :rpc.parallel_eval([{Module2, :parallel_eval, args}])
+    }
+  end
+
+  # Each function name differs, so that each call is listed on its own.
+  def tuple_functions_on_variable(module, schema) do
+    {
+      Registry.dispatch(:registry, :key, {module, :dispatch, [schema]}),
+      :rpc.pmap({module, :pmap}, [schema], []),
+      :rpc.parallel_eval([
+        {module, :parallel_eval_1, [schema]},
+        {module, :parallel_eval_2, [Module2, schema]}
+      ])
+    }
+  end
+
+  def tuple_functions_with_variable_tuple(mfa, module_function, args) do
+    {
+      Registry.dispatch(:registry, :key, mfa),
+      :rpc.pmap(module_function, args, []),
+      :rpc.parallel_eval([mfa])
     }
   end
 end

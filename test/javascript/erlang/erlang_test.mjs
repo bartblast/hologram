@@ -31433,6 +31433,47 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace, stacktrace);
     });
 
+    // Client-only
+    it("cuts the given stacktrace to 8 entries, keeping equal ones", () => {
+      const entries = [1, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) =>
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([Type.tuple([Type.atom("line"), Type.integer(line)])]),
+        ]),
+      );
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), Type.list(entries));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, Type.list(entries.slice(0, 8)));
+    });
+
+    it("returns :badarg when an entry past the depth limit isn't valid", () => {
+      const entry = Type.tuple([
+        Type.atom("my_mod"),
+        Type.atom("my_fun"),
+        Type.integer(2),
+        Type.list(),
+      ]);
+
+      const stacktrace = Type.list([
+        ...new Array(100).fill(entry),
+        Type.atom("not_a_tuple"),
+      ]);
+
+      assert.deepStrictEqual(
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace),
+        Type.atom("badarg"),
+      );
+    });
+
     it("renders the message of a throw with the given stacktrace", () => {
       const stacktrace = Type.list([
         Type.tuple([

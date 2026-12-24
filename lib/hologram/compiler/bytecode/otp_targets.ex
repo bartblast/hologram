@@ -5,7 +5,7 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   # gen_server:start_link(my_server, Args, []) (see Hologram.Compiler.OtpBehaviours.start_functions/0),
   # and the start functions of child specs, along with the module when the start function is one that
   # starts a server itself, and with the function its args name when it takes the function to run, like
-  # proc_lib:start_link/3 (see Hologram.Compiler.SpawnFunctions). No code calls the callbacks of the
+  # proc_lib:start_link/3 (see Hologram.Compiler.MFARunners). No code calls the callbacks of the
   # module, the start function or the function it runs. A function that a call names, rather than a
   # child spec, is found by Hologram.Compiler.Bytecode.NamedTargets.
   #
@@ -21,8 +21,8 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.RegisterValues
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpBehaviours
-  alias Hologram.Compiler.SpawnFunctions
 
   @call_opcodes [:call_ext, :call_ext_last, :call_ext_only]
 
@@ -111,17 +111,19 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
     end
   end
 
-  # The function that a start function of a child spec runs, when its args name one.
-  defp named_function({module, function, _arity}, args, known) do
-    values = Enum.map(args, &RegisterValues.value(&1, known))
-
-    case SpawnFunctions.split(module, function, values, &match?({:atom, _atom}, &1)) do
-      {{:atom, named_module}, {:atom, named_function}, {:list, named_args}, extra_args_count,
-       _other_args} ->
-        [{named_module, named_function, extra_args_count + length(named_args)}]
-
-      _no_named_function ->
+  # The functions that a start function of a child spec runs, when its args name them.
+  defp named_functions({module, function, _arity}, args, known) do
+    case MFARunners.split(module, function, args, &RegisterValues.value(&1, known)) do
+      nil ->
         []
+
+      {named_calls, _other_args} ->
+        for {named_module, named_function, named_args, front_args} <- named_calls,
+            {:atom, module} <- [RegisterValues.value(named_module, known)],
+            {:atom, function} <- [RegisterValues.value(named_function, known)],
+            {:list, elements} <- [RegisterValues.value(named_args, known)] do
+          {module, function, front_args + length(elements)}
+        end
     end
   end
 
@@ -131,7 +133,7 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
          {:atom, function} <- RegisterValues.value(function, known),
          {:list, args} <- RegisterValues.value(args, known) do
       mfa = {module, function, length(args)}
-      [mfa | named_function(mfa, args, known) ++ started_module(mfa, args, known)]
+      [mfa | named_functions(mfa, args, known) ++ started_module(mfa, args, known)]
     else
       _unknown -> []
     end

@@ -74,10 +74,23 @@ defmodule Hologram.Compiler.Bytecode.RegisterValuesTest do
             {:update_record, {:atom, :inplace}, 3, {:x, 5}, dst, {:list, [2, {:x, 1}]}},
             {:bif, :self, {:f, 0}, [], dst},
             {:gc_bif, :length, {:f, 0}, 1, [{:x, 1}], dst},
-            {:make_fun3, {:m, :f, 0}, 0, 0, dst, {:list, []}}
+            {:make_fun3, {:m, :f, 0}, 0, 0, dst, {:list, []}},
+            {:get_tuple_element, {:x, 5}, 0, dst},
+            {:get_hd, {:x, 5}, dst},
+            {:get_tl, {:x, 5}, dst}
           ] do
         assert update(@known, instruction) == Map.delete(@known, dst)
       end
+    end
+
+    test "get_list forgets the registers of the head and the tail" do
+      assert update(@known, {:get_list, {:x, 5}, {:x, 0}, {:y, 0}}) ==
+               Map.drop(@known, [{:x, 0}, {:y, 0}])
+    end
+
+    test "get_map_elements forgets the registers of the values, not the ones of the keys" do
+      instruction = {:get_map_elements, {:f, 1}, {:x, 5}, {:list, [{:y, 0}, {:x, 0}]}}
+      assert update(@known, instruction) == Map.delete(@known, {:x, 0})
     end
 
     test "test for an exact value" do
@@ -92,9 +105,11 @@ defmodule Hologram.Compiler.Bytecode.RegisterValuesTest do
       assert update(@known, unknown_instruction) == @known
     end
 
-    test "test for a record" do
+    test "tests that write no register" do
       args = [{:x, 0}, 3, {:atom, :my_record}]
       assert update(@known, {:test, :is_tagged_tuple, {:f, 1}, args}) == @known
+
+      assert update(@known, {:test, :is_atom, {:f, 1}, [{:x, 0}]}) == @known
     end
 
     test "test for an empty list" do
@@ -123,7 +138,8 @@ defmodule Hologram.Compiler.Bytecode.RegisterValuesTest do
       for instruction <- [
             {:label, 5},
             {:call, 0, {:m, :f, 0}},
-            {:test, :is_atom, {:f, 1}, [{:x, 0}]},
+            {:test, :bs_get_utf8, {:f, 1}, [{:x, 5}, 1, {:field_flags, 0}, {:x, 0}]},
+            {:test, :bs_start_match3, {:f, 1}, 1, [{:x, 5}], {:x, 0}},
             {:unknown, {:x, 5}},
             :unknown
           ] do

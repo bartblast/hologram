@@ -3,6 +3,7 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Unicode from "./unicode.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -349,7 +350,11 @@ const Erlang_Logger = {
       }
 
       if (text !== null) {
-        console[consoleMethods[levelName]](`[${levelName}] ${text}`);
+        // A page can replace the console function with JS that reaches Elixir code, and an error
+        // raised there can go straight to the browser, so it must have its report.
+        HologramBoxedError.withoutDeferring(() =>
+          console[consoleMethods[levelName]](`[${levelName}] ${text}`),
+        );
       }
     } catch (error) {
       // Nothing may go on in a process that has ended. For any other error there is nowhere left to

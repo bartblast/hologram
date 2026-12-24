@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   import Hologram.Compiler.Bytecode.NamedTargets
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.MFARunners
 
   # The registers of spawn(m, w, [x0]), without the call.
   @setup [
@@ -13,25 +14,18 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
 
   @spawn {:call_ext, 3, {:extfunc, :erlang, :spawn, 3}}
 
-  describe "list/2" do
-    test "each external call instruction, with spawn/3, hibernate/3 and their wrappers" do
-      for {module, function} <- [
-            {:erlang, :spawn},
-            {:erlang, :hibernate},
-            {:proc_lib, :spawn},
-            {:proc_lib, :hibernate},
-            {Process, :hibernate}
-          ] do
-        mfa = {:extfunc, module, function, 3}
+  describe "list/1" do
+    test "each external call instruction" do
+      mfa = {:extfunc, :erlang, :spawn, 3}
 
-        assert list_after_setup([{:call_ext, 3, mfa}]) == [{:m, :w, 1}]
-        assert list_after_setup([{:call_ext_last, 3, mfa, 0}]) == [{:m, :w, 1}]
-        assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
-      end
+      assert list_after_setup([{:call_ext, 3, mfa}]) == [{:m, :w, 1}]
+      assert list_after_setup([{:call_ext_last, 3, mfa, 0}]) == [{:m, :w, 1}]
+      assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
     end
 
-    test "each spawn function, with the module at the index it takes it" do
+    test "functions that run the one their args name, with the module at the index they take it" do
       for {module, function, arity, index} <- [
+            {:erlang, :hibernate, 3, 0},
             {:erlang, :spawn, 3, 0},
             {:erlang, :spawn_link, 3, 0},
             {:erlang, :spawn_monitor, 3, 0},
@@ -44,9 +38,16 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
             {:erlang, :spawn_opt, 5, 1},
             {:erlang, :spawn_request, 4, 1},
             {:erlang, :spawn_request, 5, 1},
+            {:proc_lib, :hibernate, 3, 0},
+            {:proc_lib, :spawn, 3, 0},
+            {:rpc, :call, 4, 1},
+            {:rpc, :multicall, 4, 0},
+            {:rpc, :multicall, 4, 1},
             {:timer, :apply_after, 4, 1},
             {:timer, :apply_interval, 4, 1},
-            {:timer, :apply_repeatedly, 4, 1}
+            {:timer, :apply_repeatedly, 4, 1},
+            {Process, :hibernate, 3, 0},
+            {Task, :async, 3, 0}
           ] do
         instructions = [
           {:put_list, {:integer, 1}, nil, {:x, index + 2}},
@@ -55,39 +56,115 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
           {:call_ext, arity, {:extfunc, module, function, arity}}
         ]
 
-        assert list(instructions, false) == [{:m, :w, 1}]
+        assert list(instructions) == [{:m, :w, 1}]
       end
     end
 
-    test "functions of Agent, Task and proc_lib, only with pausable execution on" do
-      for {module, function, arity, index, named_arity} <- [
-            {:proc_lib, :spawn_link, 3, 0, 1},
-            {:proc_lib, :spawn_opt, 5, 1, 1},
-            {:proc_lib, :start_link, 5, 0, 1},
-            {Agent, :start_link, 4, 0, 1},
-            {Agent, :update, 4, 1, 2},
-            {Task, :async, 3, 0, 1},
-            {Task, :async_stream, 5, 1, 2},
-            {Task.Supervisor, :start_child, 5, 1, 1},
-            {Task.Supervisor, :async_stream_nolink, 6, 2, 2}
+    test "functions that put an argument in front of the args list" do
+      for {module, function, arity, index} <- [
+            {Agent, :cast, 4, 1},
+            {Agent, :get, 4, 1},
+            {Agent, :get_and_update, 5, 1},
+            {Agent, :update, 4, 1},
+            {Task, :async_stream, 5, 1},
+            {Task.Supervisor, :async_stream, 5, 2},
+            {Task.Supervisor, :async_stream_nolink, 6, 2}
           ] do
         instructions = [
           {:put_list, {:integer, 1}, nil, {:x, index + 2}},
           {:move, {:atom, :w}, {:x, index + 1}},
-          {:move, {:atom, :m}, {:x, index}}
+          {:move, {:atom, :m}, {:x, index}},
+          {:call_ext, arity, {:extfunc, module, function, arity}}
         ]
 
-        mfa = {:extfunc, module, function, arity}
-
-        for call <- [
-              {:call_ext, arity, mfa},
-              {:call_ext_last, arity, mfa, 0},
-              {:call_ext_only, arity, mfa}
-            ] do
-          assert list(Enum.concat(instructions, [call]), true) == [{:m, :w, named_arity}]
-          assert list(Enum.concat(instructions, [call]), false) == []
-        end
+        assert list(instructions) == [{:m, :w, 2}]
       end
+    end
+
+    test "functions that take a tuple, as a literal" do
+      for {module, function, arity, setup, targets} <- [
+            {Registry, :dispatch, 3, [{:move, {:literal, {:m, :w, [1]}}, {:x, 2}}],
+             [{:m, :w, 2}]},
+            {Registry, :dispatch, 4, [{:move, {:literal, {:m, :w, [1]}}, {:x, 2}}],
+             [{:m, :w, 2}]},
+            {:rpc, :pmap, 3,
+             [{:move, {:literal, [1, 2]}, {:x, 1}}, {:move, {:literal, {:m, :w}}, {:x, 0}}],
+             [{:m, :w, 3}]},
+            {:rpc, :parallel_eval, 1,
+             [{:move, {:literal, [{:m, :w, [1]}, :other, {:m, :v, []}]}, {:x, 0}}],
+             [{:m, :w, 1}, {:m, :v, 0}]}
+          ] do
+        call = {:call_ext, arity, {:extfunc, module, function, arity}}
+
+        assert list(Enum.concat(setup, [call])) == targets
+      end
+    end
+
+    test "functions that take a tuple, built from registers" do
+      args = {:put_list, {:y, 0}, nil, {:x, 3}}
+      mfa_elements = {:list, [{:atom, :m}, {:atom, :w}, {:x, 3}]}
+
+      assert list([
+               args,
+               {:put_tuple2, {:x, 2}, mfa_elements},
+               {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+             ]) == [{:m, :w, 2}]
+
+      assert list([
+               {:put_list, {:y, 0}, nil, {:x, 1}},
+               {:put_tuple2, {:x, 0}, {:list, [{:atom, :m}, {:atom, :w}]}},
+               {:call_ext, 3, {:extfunc, :rpc, :pmap, 3}}
+             ]) == [{:m, :w, 2}]
+
+      # The second tuple is a literal in the tail.
+      assert list([
+               args,
+               {:put_tuple2, {:x, 3}, mfa_elements},
+               {:put_list, {:x, 3}, {:literal, [{:m, :v, []}]}, {:x, 0}},
+               {:call_ext, 1, {:extfunc, :rpc, :parallel_eval, 1}}
+             ]) == [{:m, :w, 1}, {:m, :v, 0}]
+    end
+
+    test "parallel_eval/1 with a list built from registers, not all known" do
+      call = {:call_ext, 1, {:extfunc, :rpc, :parallel_eval, 1}}
+      tuple = {:put_tuple2, {:x, 3}, {:list, [{:atom, :m}, {:atom, :w}, nil]}}
+
+      assert list([
+               tuple,
+               {:put_list, {:x, 5}, nil, {:x, 0}},
+               {:put_list, {:x, 3}, {:x, 0}, {:x, 0}},
+               call
+             ]) == [{:m, :w, 0}]
+
+      assert list([tuple, {:put_list, {:x, 3}, {:x, 5}, {:x, 0}}, call]) == []
+    end
+
+    test "a tuple keeps what its registers held when it was built" do
+      assert list([
+               {:move, {:atom, :w}, {:x, 1}},
+               {:put_tuple2, {:x, 2}, {:list, [{:atom, :m}, {:x, 1}, nil]}},
+               {:move, {:atom, :other}, {:x, 1}},
+               {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+             ]) == [{:m, :w, 1}]
+    end
+
+    test "functions that take a tuple, with a part that isn't known" do
+      for elements <- [
+            [{:x, 5}, {:atom, :w}, nil],
+            [{:atom, :m}, {:x, 5}, nil],
+            [{:atom, :m}, {:atom, :w}, {:x, 5}],
+            [{:atom, :m}, {:atom, :w}]
+          ] do
+        assert list([
+                 {:put_tuple2, {:x, 2}, {:list, elements}},
+                 {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+               ]) == []
+      end
+
+      assert list([
+               {:move, {:literal, {:m, :w}}, {:x, 0}},
+               {:call_ext, 3, {:extfunc, :rpc, :pmap, 3}}
+             ]) == []
     end
 
     test "spawn_request/4 whose third argument is unknown" do
@@ -97,7 +174,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         {:call_ext, 4, {:extfunc, :erlang, :spawn_request, 4}}
       ]
 
-      assert list(instructions, false) == []
+      assert list(instructions) == []
     end
 
     test "spawn_opt/4 of a function that takes the options too" do
@@ -115,7 +192,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         {:call_ext, 4, {:extfunc, :erlang, :spawn_opt, 4}}
       ]
 
-      assert list(instructions, false) == [{:erts_internal, :crasher, 6}]
+      assert list(instructions) == [{:erts_internal, :crasher, 6}]
     end
 
     test "OTP's functions that spawn on another node" do
@@ -125,7 +202,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       for {name, arity} <- [spawn_monitor: 4, spawn_opt: 5] do
         function = Enum.find(functions, &(&1.name == name and &1.arity == arity))
 
-        assert {:erts_internal, :crasher, 6} in list(function.body, false)
+        assert {:erts_internal, :crasher, 6} in list(function.body)
       end
     end
 
@@ -145,7 +222,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         @spawn
       ]
 
-      assert list(instructions, false) == [{:m, :w, 1}]
+      assert list(instructions) == [{:m, :w, 1}]
     end
 
     test "literal args" do
@@ -169,10 +246,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
 
     test "a record update keeps what the other registers hold" do
       update = {:update_record, {:atom, :copy}, 3, {:x, 5}, {:x, 5}, {:list, [2, {:x, 6}]}}
-      assert list(@setup ++ [update, @spawn], false) == [{:m, :w, 1}]
+      assert list_after_setup([update, @spawn]) == [{:m, :w, 1}]
 
       overwrite = put_elem(update, 4, {:x, 0})
-      assert list(@setup ++ [overwrite, @spawn], false) == []
+      assert list_after_setup([overwrite, @spawn]) == []
     end
 
     test "registers matched with a value" do
@@ -183,7 +260,30 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         @spawn
       ]
 
-      assert list(instructions, false) == [{:m, :w, 0}]
+      assert list(instructions) == [{:m, :w, 0}]
+    end
+
+    test "a register matched with a literal tuple" do
+      instructions = [
+        {:test, :is_eq_exact, {:f, 1}, [{:x, 2}, {:literal, {:m, :w, [1]}}]},
+        {:call_ext, 3, {:extfunc, Registry, :dispatch, 3}}
+      ]
+
+      assert list(instructions) == [{:m, :w, 2}]
+    end
+
+    test "swapped registers" do
+      # The known value goes to the other register, and the unknown one replaces it.
+      assert list_after_setup([{:swap, {:x, 0}, {:x, 5}}, @spawn]) == []
+
+      assert list_after_setup([
+               {:swap, {:x, 0}, {:x, 5}},
+               {:swap, {:x, 5}, {:x, 0}},
+               @spawn
+             ]) == [{:m, :w, 1}]
+
+      assert list_after_setup([{:swap, {:x, 0}, {:x, 1}}, @spawn]) == [{:w, :m, 1}]
+      assert list_after_setup([{:swap, {:x, 5}, {:x, 6}}, @spawn]) == [{:m, :w, 1}]
     end
 
     test "a register matched with an unknown value keeps what's known" do
@@ -198,6 +298,55 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
             {:move, {:integer, 1}, {:x, 1}},
             {:put_list, {:x, 0}, {:x, 5}, {:x, 2}},
             {:put_tuple2, {:x, 2}, {:list, [{:x, 0}]}}
+          ] do
+        assert list_after_setup([instruction, @spawn]) == []
+      end
+    end
+
+    test "instructions that write only their destination" do
+      # Each writes the register given to it.
+      for instruction <- [
+            &{:get_tuple_element, {:x, 7}, 1, &1},
+            &{:get_hd, {:x, 7}, &1},
+            &{:get_tl, {:x, 7}, &1},
+            &{:get_list, {:x, 7}, &1, {:x, 6}},
+            &{:get_list, {:x, 7}, {:x, 6}, &1},
+            &{:get_map_elements, {:f, 1}, {:x, 7},
+             {:list, [{:atom, :a}, &1, {:atom, :b}, {:x, 6}]}},
+            &{:get_map_elements, {:f, 1}, {:x, 7},
+             {:list, [{:atom, :a}, {:x, 6}, {:atom, :b}, &1]}},
+            &{:bif, :hd, {:f, 0}, [{:x, 7}], &1},
+            &{:gc_bif, :length, {:f, 0}, 3, [{:x, 7}], &1}
+          ] do
+        assert list_after_setup([instruction.({:x, 5}), @spawn]) == [{:m, :w, 1}]
+
+        for index <- 0..2 do
+          assert list_after_setup([instruction.({:x, index}), @spawn]) == []
+        end
+      end
+    end
+
+    test "a register read from a map by a key in another register" do
+      # The key is the args list, which stays.
+      instruction = {:get_map_elements, {:f, 1}, {:x, 7}, {:list, [{:x, 2}, {:x, 5}]}}
+
+      assert list_after_setup([instruction, @spawn]) == [{:m, :w, 1}]
+    end
+
+    test "tests that write no register keep what's known" do
+      for instruction <- [
+            {:test, :is_tuple, {:f, 1}, [{:x, 0}]},
+            {:test, :test_arity, {:f, 1}, [{:x, 0}, 2]},
+            {:test, :is_lt, {:f, 1}, [{:x, 0}, {:x, 1}]}
+          ] do
+        assert list_after_setup([instruction, @spawn]) == [{:m, :w, 1}]
+      end
+    end
+
+    test "everything is forgotten at a test that writes a register" do
+      for instruction <- [
+            {:test, :bs_get_utf8, {:f, 1}, [{:x, 7}, 3, {:field_flags, 0}, {:x, 0}]},
+            {:test, :bs_start_match3, {:f, 1}, 3, [{:x, 7}], {:x, 0}}
           ] do
         assert list_after_setup([instruction, @spawn]) == []
       end
@@ -222,69 +371,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
-    defp list_after_setup(instructions), do: list(@setup ++ instructions, false)
+    defp list_after_setup(instructions), do: list(@setup ++ instructions)
   end
 
   test "naming_mfas/0" do
-    assert naming_mfas() == [
-             {Agent, :cast, 4},
-             {Agent, :get, 4},
-             {Agent, :get, 5},
-             {Agent, :get_and_update, 4},
-             {Agent, :get_and_update, 5},
-             {Agent, :start, 3},
-             {Agent, :start, 4},
-             {Agent, :start_link, 3},
-             {Agent, :start_link, 4},
-             {Agent, :update, 4},
-             {Agent, :update, 5},
-             {Process, :hibernate, 3},
-             {Task, :async, 3},
-             {Task, :async_stream, 4},
-             {Task, :async_stream, 5},
-             {Task, :start, 3},
-             {Task, :start_link, 3},
-             {Task.Supervisor, :async, 4},
-             {Task.Supervisor, :async, 5},
-             {Task.Supervisor, :async_nolink, 4},
-             {Task.Supervisor, :async_nolink, 5},
-             {Task.Supervisor, :async_stream, 5},
-             {Task.Supervisor, :async_stream, 6},
-             {Task.Supervisor, :async_stream_nolink, 5},
-             {Task.Supervisor, :async_stream_nolink, 6},
-             {Task.Supervisor, :start_child, 4},
-             {Task.Supervisor, :start_child, 5},
-             {:erlang, :hibernate, 3},
-             {:erlang, :spawn, 3},
-             {:erlang, :spawn, 4},
-             {:erlang, :spawn_link, 3},
-             {:erlang, :spawn_link, 4},
-             {:erlang, :spawn_monitor, 3},
-             {:erlang, :spawn_monitor, 4},
-             {:erlang, :spawn_opt, 4},
-             {:erlang, :spawn_opt, 5},
-             {:erlang, :spawn_request, 3},
-             {:erlang, :spawn_request, 4},
-             {:erlang, :spawn_request, 5},
-             {:proc_lib, :hibernate, 3},
-             {:proc_lib, :spawn, 3},
-             {:proc_lib, :spawn, 4},
-             {:proc_lib, :spawn_link, 3},
-             {:proc_lib, :spawn_link, 4},
-             {:proc_lib, :spawn_opt, 4},
-             {:proc_lib, :spawn_opt, 5},
-             {:proc_lib, :start, 3},
-             {:proc_lib, :start, 4},
-             {:proc_lib, :start, 5},
-             {:proc_lib, :start_link, 3},
-             {:proc_lib, :start_link, 4},
-             {:proc_lib, :start_link, 5},
-             {:proc_lib, :start_monitor, 3},
-             {:proc_lib, :start_monitor, 4},
-             {:proc_lib, :start_monitor, 5},
-             {:timer, :apply_after, 4},
-             {:timer, :apply_interval, 4},
-             {:timer, :apply_repeatedly, 4}
-           ]
+    assert naming_mfas() == MFARunners.functions()
   end
 end

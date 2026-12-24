@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertConsoleErrorReported,
   buildCantWaitErrorMsg,
   defineRuntimeGlobals,
   sinon,
@@ -1872,6 +1873,12 @@ describe("Scheduler", () => {
         assertReturned(process);
         assertIgnoredExitLogged(process, ":my_reason");
         assertRootLives();
+      });
+
+      it("build the report of an error raised in a replaced console", () => {
+        assertConsoleErrorReported(consoleErrorStub, () =>
+          runInProcess(() => exit(root, reason)),
+        );
       });
 
       it("from a PID of another creation are logged with the PID as a non-local one", () => {
@@ -5520,6 +5527,267 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result.caught, error);
       assert.isFalse(skipped.called);
+    });
+  });
+
+  describe("error reports", () => {
+    const frame = {...buildFrame("my_fun"), file: "lib/my_module.ex", line: 11};
+    const struct = Type.errorStruct("MyError", "my message");
+
+    const report =
+      "** (MyError) my message\n    lib/my_module.ex:11: MyModule.my_fun/0\n";
+
+    const message = `\n\n${report}\nJavaScript stacktrace:`;
+
+    // Raises the way compiled code does, in a function with a frame of its own.
+    const raiser = Scheduler.tracedEntry(frame, () => {
+      throw new HologramBoxedError(struct);
+    });
+
+    const hasMessage = (error) => Object.hasOwn(error, "message");
+
+    // Returns a continuation that throws the error it catches again.
+    function buildRethrower() {
+      const rethrower = (_stack, _label, thrown) => {
+        throw thrown;
+      };
+
+      rethrower.catches = true;
+
+      return rethrower;
+    }
+
+    function thrownBy(fun) {
+      try {
+        fun();
+      } catch (error) {
+        return error;
+      }
+
+      return assert.fail("nothing was thrown");
+    }
+
+    beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+
+      const {deferring} = HologramBoxedError;
+      HologramBoxedError.deferring = false;
+      assert.isFalse(deferring);
+    });
+
+    for (const kind of ["error", "throw", "exit"]) {
+      it(`aren't built for an error a continuation catches, ${kind} kind`, () => {
+        const blameError = sinon.spy(Interpreter, "blameError");
+        const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+
+        const thrower = () => {
+          throw new HologramBoxedError(struct, Type.atom(kind));
+        };
+
+        const inner = buildCaller(thrower, buildRethrower());
+        const process = Scheduler.spawn(buildCaller(inner, buildCatcher()), []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(process.result.caught.value, struct);
+        assert.isFalse(hasMessage(process.result.caught));
+        sinon.assert.notCalled(blameError);
+        sinon.assert.notCalled(formatBoxedError);
+      });
+    }
+
+    it("are built for an error that leaves a call from JS", () => {
+      const error = thrownBy(() => Scheduler.callEntry(raiser, []));
+
+      assert.isTrue(hasMessage(error));
+      assert.strictEqual(error.message, message);
+    });
+
+    it("are built for an error a continuation throws again out of a call from JS", () => {
+      const caller = buildCaller(raiser, buildRethrower());
+      const error = thrownBy(() => Scheduler.callEntry(caller, []));
+
+      assert.isTrue(hasMessage(error));
+      assert.strictEqual(error.message, message);
+    });
+
+    it("aren't built for an error that leaves a call from JS made in a block", () => {
+      let error;
+
+      const process = Scheduler.spawn((stack) => {
+        error = thrownBy(() => Scheduler.callEntry(raiser, []));
+        x[0] = HologramBoxedError.deferring;
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.isFalse(hasMessage(error));
+
+      // The flag of the outer blocks is still on after the call.
+      assert.isTrue(process.result);
+    });
+
+    it("are built for an error that fails a process, with the same exit reason and crash report", () => {
+      const process = Scheduler.spawn(
+        buildCaller(raiser, buildRethrower()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.isTrue(hasMessage(process.error));
+      assert.strictEqual(process.error.message, message);
+
+      assert.deepStrictEqual(
+        process.exitReason,
+        Type.tuple([struct, Type.list([CallStack.boxFrame(frame)])]),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        consoleErrorStub,
+        `Process #PID<0.3.0> raised an exception\n${report}`,
+      );
+    });
+
+    for (const [kind, reason, banner] of [
+      ["error", struct, "** (MyError) my message"],
+      [
+        "throw",
+        Type.tuple([Type.atom("nocatch"), struct]),
+        "** (ErlangError) Erlang error: {:nocatch, ",
+      ],
+    ]) {
+      it(`list all the frames in the crash report, but not in the exit reason, ${kind} kind`, () => {
+        const frames = [1, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) => ({
+          ...frame,
+          line,
+        }));
+
+        const process = Scheduler.spawn(() => {
+          const error = new HologramBoxedError(struct, Type.atom(kind));
+          error.stacktrace = frames;
+
+          throw error;
+        }, []);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            reason,
+            Type.list(
+              [1, 2, 3, 4, 5, 6, 7, 8].map((line) =>
+                CallStack.boxFrame({...frame, line}),
+              ),
+            ),
+          ]),
+        );
+
+        sinon.assert.calledOnce(consoleErrorStub);
+        const crashReport = consoleErrorStub.firstCall.args[0];
+
+        assert.include(crashReport, banner);
+
+        assert.deepStrictEqual(
+          crashReport.match(/(?<=lib\/my_module\.ex:)\d+/g).map(Number),
+          [1, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        );
+      });
+    }
+
+    it("give a process whose error can't be inspected the error the inspecting raised", () => {
+      const value = Type.atom("my_value");
+      const inspect = Interpreter.inspect;
+
+      sinon.stub(Interpreter, "inspect").callsFake((term, ...rest) => {
+        if (term === value) {
+          throw new HologramBoxedError(struct);
+        }
+
+        return inspect.call(Interpreter, term, ...rest);
+      });
+
+      const process = Scheduler.spawn(() => {
+        throw new HologramBoxedError(value, Type.atom("throw"));
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.strictEqual(process.error.value, struct);
+      sinon.assert.calledOnce(consoleErrorStub);
+
+      assert.include(
+        consoleErrorStub.firstCall.args[0],
+        "Process #PID<0.3.0> raised an exception\n** (MyError) ",
+      );
+    });
+
+    describe("the deferring flag", () => {
+      const endings = [
+        ["a return", identity],
+        ["a boxed error", raiser],
+        ["a JS error", buildThrower(new TypeError("my fault"))],
+        [
+          "a ProcessExit",
+          buildThrower(new ProcessExit(Type.atom("my_reason"))),
+        ],
+      ];
+
+      for (const [name, block] of endings) {
+        it(`is on while blocks run, and off after ${name}`, () => {
+          const flags = [];
+
+          const entry = () => {
+            flags.push(HologramBoxedError.deferring);
+            return block;
+          };
+
+          try {
+            Scheduler.callEntry(entry, []);
+          } catch {
+            // Only the flag matters here.
+          }
+
+          flags.push(HologramBoxedError.deferring);
+
+          Scheduler.spawn(entry, []);
+          Scheduler.run();
+          flags.push(HologramBoxedError.deferring);
+
+          assert.deepStrictEqual(flags, [true, false, true, false]);
+        });
+      }
+
+      it("is off after a process pauses", () => {
+        const process = Scheduler.spawn(pauser, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+
+      it("is off after the unwinding throws", () => {
+        const overflow = new RangeError("Maximum call stack size exceeded");
+        const popStub = sinon.stub(CallStack, "pop").throws(overflow);
+        const error = thrownBy(() => Scheduler.callEntry(raiser, []));
+        popStub.restore();
+
+        assert.strictEqual(error, overflow);
+        assert.isFalse(HologramBoxedError.deferring);
+      });
     });
   });
 

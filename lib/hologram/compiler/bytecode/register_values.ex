@@ -27,6 +27,9 @@ defmodule Hologram.Compiler.Bytecode.RegisterValues do
     :test_heap
   ]
 
+  # The tests that hold the register they write among their args.
+  @utf_reads [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32]
+
   # What the registers are known to hold. A register that isn't there can hold anything.
   @type t :: %{{:x | :y, non_neg_integer} => value}
 
@@ -87,6 +90,24 @@ defmodule Hologram.Compiler.Bytecode.RegisterValues do
 
   def update(known, {:gc_bif, _name, _fail, _live, _args, dst}), do: put(known, dst, nil)
 
+  # They read another arg of the call, like the node, out of a tuple, a list or a map, and can come
+  # after a value is built.
+  def update(known, {:get_tuple_element, _src, _index, dst}), do: put(known, dst, nil)
+
+  def update(known, {opcode, _src, dst}) when opcode in [:get_hd, :get_tl],
+    do: put(known, dst, nil)
+
+  def update(known, {:get_list, _src, head, tail}), do: Map.drop(known, [head, tail])
+
+  def update(known, {:get_map_elements, _fail, _src, {:list, keys_dsts}}) do
+    dsts =
+      keys_dsts
+      |> Enum.drop(1)
+      |> Enum.take_every(2)
+
+    Map.drop(known, dsts)
+  end
+
   def update(known, {:make_fun3, _function, _index, _old_uniq, dst, _env}),
     do: put(known, dst, nil)
 
@@ -98,9 +119,8 @@ defmodule Hologram.Compiler.Bytecode.RegisterValues do
   def update(known, {:test, :is_nil, _fail, [operand]}),
     do: put_matched(known, operand, {:list, []})
 
-  # erlc puts it before the update of a record that the function hasn't matched yet. It writes no
-  # register.
-  def update(known, {:test, :is_tagged_tuple, _fail, _args}), do: known
+  # Any other test with a destination has more elements.
+  def update(known, {:test, name, _fail, _args}) when name not in @utf_reads, do: known
 
   # They write the y register that marks the block, and can come after a value is built.
   def update(known, {opcode, dst, _fail}) when opcode in [:catch, :try], do: put(known, dst, nil)

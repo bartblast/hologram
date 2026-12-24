@@ -343,21 +343,29 @@ export default class Interpreter {
     );
   }
 
-  // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
-  // is stored already boxed, while a captured one is an array of frame objects.
-  // The frames an error carries, boxed. An error raised through
-  // :erlang.raise/3 already carries them boxed, one raised any other way
-  // carries the shadow call stack's own frames.
-  static boxStacktrace(error) {
+  // All the frames an error carries, boxed, for the reports a developer reads.
+  // Code gets the ones of boxStacktrace() instead.
+  static boxFullStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
   }
 
-  // Takes the error a compiled function's catch block caught, before its handler runs. The error's
-  // trace shares the call stack's frames, and the catching function's frame is still live: the
-  // calls its handler makes move the frame's line, which would change the trace a rethrow or
-  // build_stacktrace gives. So that frame is replaced in the trace by a copy of it as it is now.
+  // The stacktrace an error carries, boxed, as code gets it on the BEAM, which
+  // limits its depth (see CallStack.boxFrames()). An error raised through
+  // :erlang.raise/3 already carries a boxed and limited one, one raised any
+  // other way carries the shadow call stack's own frames.
+  static boxStacktrace(error) {
+    return Type.isList(error.stacktrace)
+      ? error.stacktrace
+      : CallStack.boxFrames(error.stacktrace);
+  }
+
+  // Takes the error a compiled function's catch block or an interpreted try caught, before its
+  // handler runs. The error's trace shares the call stack's frames, and the catching function's
+  // frame is still live: the calls its handler makes move the frame's line, which would change the
+  // trace a rethrow, build_stacktrace or __STACKTRACE__ gives, and the error's report. So that
+  // frame is replaced in the trace by a copy of it as it is now.
   // A trace given to :erlang.raise/3 is already boxed and stays as it is. Returns the error.
   static catchError(error) {
     const stacktrace = error.stacktrace;
@@ -425,7 +433,7 @@ export default class Interpreter {
 
     // The struct and message may read the raising frame, and the message shows
     // the stacktrace, so they derive against the one it now carries.
-    newError.rederive(Interpreter.boxStacktrace(newError));
+    newError.rederive();
 
     throw newError;
   }
@@ -1535,8 +1543,8 @@ export default class Interpreter {
   // Renders a boxed error the way the server renders an uncaught one: the
   // banner naming the exception and what it says about itself, then the stacktrace, which
   // the ported Exception.format_stacktrace/1 renders so the frames read as
-  // they do on the server. Both trace shapes an error can carry render the
-  // same. A frameless error is its banner alone, as Exception.format/3 leaves
+  // they do on the server, but with no limit on their number. Both trace
+  // shapes an error can carry render the same. A frameless error is its banner alone, as Exception.format/3 leaves
   // the section off for an empty stacktrace.
   // Deps: [Exception.format_stacktrace/1]
   static formatBoxedError(error) {
@@ -1545,7 +1553,7 @@ export default class Interpreter {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const errorText = error.text;
     const banner = `** (${errorType}) ${errorText}`;
-    const boxedStacktrace = $.boxStacktrace(error);
+    const boxedStacktrace = $.boxFullStacktrace(error);
 
     if (Type.isEmptyList(boxedStacktrace)) {
       return banner;
@@ -2104,7 +2112,7 @@ export default class Interpreter {
         };
 
     error.stacktrace = [raisingFrame, ...outerFrames];
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive();
 
     throw error;
   }
@@ -2181,7 +2189,7 @@ export default class Interpreter {
 
     if (callerIndex > 0) {
       error.stacktrace = frames.slice(callerIndex);
-      error.rederive(Interpreter.boxStacktrace(error));
+      error.rederive();
     }
 
     throw error;
@@ -2197,7 +2205,7 @@ export default class Interpreter {
     );
 
     error.stacktrace = error.stacktrace.slice(1);
-    error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+    error.rederive();
 
     throw error;
   }
@@ -2388,7 +2396,7 @@ export default class Interpreter {
 
     // The UndefinedFunctionError the reason normalizes to is built from the
     // raising frame, so it's derived only now that the stacktrace has it.
-    error.rederive(Interpreter.boxStacktrace(error));
+    error.rederive();
 
     throw error;
   }
@@ -2570,6 +2578,8 @@ export default class Interpreter {
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncTry().
+  // Only this one turns the deferring flag on (see HologramBoxedError), so that an error caught here
+  // doesn't build its report. asyncTry() can't, as the flag must never stay on across an await.
   static try(
     body,
     rescueClauses,
@@ -2578,71 +2588,89 @@ export default class Interpreter {
     afterBlock,
     context,
   ) {
-    let isProcessEnding = false;
+    const previousDeferring = HologramBoxedError.deferring;
+    HologramBoxedError.deferring = true;
 
     try {
-      let bodyResult;
+      let isProcessEnding = false;
 
       try {
-        bodyResult = body(Interpreter.cloneContext(context));
-      } catch (error) {
-        // Only boxed Elixir failures participate in rescue/catch matching;
-        // native JS errors and HologramInterpreterError re-propagate.
-        if (!(error instanceof HologramBoxedError)) {
+        let bodyResult;
+
+        try {
+          bodyResult = body(Interpreter.cloneContext(context));
+        } catch (error) {
+          // Only boxed Elixir failures participate in rescue/catch matching;
+          // native JS errors and HologramInterpreterError re-propagate.
+          if (!(error instanceof HologramBoxedError)) {
+            throw error;
+          }
+
+          Interpreter.catchError(error);
+
+          const rescued = Interpreter.#evaluateRescueClauses(
+            rescueClauses,
+            error,
+            context,
+          );
+
+          if (rescued !== NO_MATCH) {
+            return rescued;
+          }
+
+          const caught = Interpreter.#evaluateCatchClauses(
+            catchClauses,
+            error,
+            context,
+          );
+
+          if (caught !== NO_MATCH) {
+            return caught;
+          }
+
+          // No clause matched - re-propagate the original failure.
           throw error;
         }
 
-        const rescued = Interpreter.#evaluateRescueClauses(
-          rescueClauses,
-          error,
-          context,
-        );
-
-        if (rescued !== NO_MATCH) {
-          return rescued;
+        if (elseClauses.length === 0) {
+          return bodyResult;
         }
 
-        const caught = Interpreter.#evaluateCatchClauses(
-          catchClauses,
-          error,
+        // The do block succeeded - match its result against the else clauses,
+        // raising TryClauseError if none match. Evaluated outside the inner catch,
+        // so a failure here is not re-caught by this try (but after still runs).
+        return Interpreter.#evaluateMatchingClause(
+          bodyResult,
+          elseClauses,
           context,
+          Interpreter.raiseTryClauseError,
         );
+      } catch (error) {
+        isProcessEnding = ProcessExit.is(error);
 
-        if (caught !== NO_MATCH) {
-          return caught;
+        // The error may come from a clause, and the after block moves the line of the live frame too.
+        if (HologramBoxedError.is(error)) {
+          Interpreter.catchError(error);
         }
 
-        // No clause matched - re-propagate the original failure.
         throw error;
+      } finally {
+        // The after block always runs (on success, handled failure, or
+        // re-propagated failure) and never changes the return value. Only an
+        // exit signal that ends the process skips it, as on the BEAM.
+        if (afterBlock !== null && !isProcessEnding) {
+          afterBlock(Interpreter.cloneContext(context));
+        }
       }
-
-      if (elseClauses.length === 0) {
-        return bodyResult;
-      }
-
-      // The do block succeeded - match its result against the else clauses,
-      // raising TryClauseError if none match. Evaluated outside the inner catch,
-      // so a failure here is not re-caught by this try (but after still runs).
-      return Interpreter.#evaluateMatchingClause(
-        bodyResult,
-        elseClauses,
-        context,
-        Interpreter.raiseTryClauseError,
-      );
     } catch (error) {
-      isProcessEnding = ProcessExit.is(error);
-      throw error;
+      throw HologramBoxedError.settle(error, previousDeferring);
     } finally {
-      // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value. Only an
-      // exit signal that ends the process skips it, as on the BEAM.
-      if (afterBlock !== null && !isProcessEnding) {
-        afterBlock(Interpreter.cloneContext(context));
-      }
+      HologramBoxedError.deferring = previousDeferring;
     }
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update try().
+  // Unlike try(), this one leaves the deferring flag alone, as it must never stay on across an await.
   static async asyncTry(
     body,
     rescueClauses,
@@ -2664,6 +2692,8 @@ export default class Interpreter {
         if (!(error instanceof HologramBoxedError)) {
           throw error;
         }
+
+        Interpreter.catchError(error);
 
         const rescued = await Interpreter.#asyncEvaluateRescueClauses(
           rescueClauses,
@@ -2704,6 +2734,12 @@ export default class Interpreter {
       );
     } catch (error) {
       isProcessEnding = ProcessExit.is(error);
+
+      // The error may come from a clause, and the after block moves the line of the live frame too.
+      if (HologramBoxedError.is(error)) {
+        Interpreter.catchError(error);
+      }
+
       throw error;
     } finally {
       // The after block always runs (on success, handled failure, or
@@ -3594,9 +3630,15 @@ export default class Interpreter {
               // Interpreter.#logFunctionResult(mfa, result);
 
               if (globalThis.Hologram.isProfilingEnabled) {
-                console.log(
-                  `Hologram: function ${mfa} executed in`,
-                  PerformanceTimer.diff(startTime),
+                const duration = PerformanceTimer.diff(startTime);
+
+                // A page can replace console.log with JS that reaches Elixir code, and an error
+                // raised there can go straight to the browser, so it must have its report.
+                HologramBoxedError.withoutDeferring(() =>
+                  console.log(
+                    `Hologram: function ${mfa} executed in`,
+                    duration,
+                  ),
                 );
               }
 
@@ -5364,7 +5406,7 @@ export default class Interpreter {
 
     // The struct the reason normalizes to is built from the raising frame, so
     // it's derived only now that the stacktrace has it.
-    error.rederive(Interpreter.boxStacktrace(error));
+    error.rederive();
 
     throw error;
   }
@@ -5405,7 +5447,7 @@ export default class Interpreter {
         };
 
         error.stacktrace = [raisingFrame, ...outerFrames];
-        error.rederive(Type.list(error.stacktrace.map(CallStack.boxFrame)));
+        error.rederive();
       }
 
       throw error;
@@ -5433,7 +5475,7 @@ export default class Interpreter {
 
     // The UndefinedFunctionError the reason normalizes to is built from the
     // raising frame, so it's derived only now that the stacktrace has it.
-    error.rederive(Interpreter.boxStacktrace(error));
+    error.rederive();
 
     throw error;
   }

@@ -33,6 +33,23 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
 
   def dot_with_schema_name(module), do: module.__schema__
 
+  def front_arg_functions_with_function_name(module) do
+    {
+      Agent.get(:agent, module, :__schema__, []),
+      Task.async_stream([:type], module, :__schema__, [:field])
+    }
+  end
+
+  # The state in front of the args makes these call __changeset__/1 and __schema__/3.
+  def front_arg_functions_with_other_arity(module) do
+    {
+      Agent.get(:agent, module, :__changeset__, []),
+      Agent.get(:agent, module, :__schema__, [:type, :field])
+    }
+  end
+
+  def hibernate_with_function_name(module), do: :erlang.hibernate(module, :__schema__, [:fields])
+
   def make_fun_with_variable_function_name(module, function),
     do: :erlang.make_fun(module, function, 0)
 
@@ -63,6 +80,16 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
       :timer.apply_after(1, module, :__schema__, [:fields]),
       :timer.apply_interval(1, module, :__schema__, [:type, :field]),
       :timer.apply_repeatedly(1, module, :__changeset__, [])
+    }
+  end
+
+  # The entries and the element in front of the args make the first two call __schema__/1 and
+  # __schema__/2.
+  def tuple_functions_with_function_name(module) do
+    {
+      Registry.dispatch(:registry, :key, {module, :__schema__, []}),
+      :rpc.pmap({module, :__schema__}, [:field], [:type]),
+      :rpc.parallel_eval([{module, :__changeset__, []}])
     }
   end
 end

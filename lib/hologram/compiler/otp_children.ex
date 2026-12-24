@@ -15,8 +15,8 @@ defmodule Hologram.Compiler.OtpChildren do
 
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpBehaviours
-  alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
 
   # The functions that take a child, or a module that OTP calls, as an argument of its own, each with
@@ -50,7 +50,7 @@ defmodule Hologram.Compiler.OtpChildren do
   arity is the one of the args in the spec: args that the supervisor adds or changes, like with the
   `:extra_arguments` of a DynamicSupervisor, aren't counted. When the start function is one that takes
   the module, the function and the args list to run, like `:proc_lib.start_link/3`, the function it
-  names is listed too (see `Hologram.Compiler.SpawnFunctions`).
+  names is listed too (see `Hologram.Compiler.MFARunners`).
 
   A server written in Erlang is the OTP vertex of the Erlang module that a function like
   `GenServer.start_link/3` takes, in a call or as the start function of a child spec (see
@@ -81,15 +81,20 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp add_module(vertices, _ir), do: vertices
 
-  # The function that a start function of a child spec runs, when its args name one.
-  defp add_named_function(vertices, {module, function, _arity}, args) do
-    case SpawnFunctions.split(module, function, args, &match?(%IR.AtomType{}, &1)) do
-      {%IR.AtomType{value: named_module}, %IR.AtomType{value: named_function},
-       %IR.ListType{data: named_args}, extra_args_count, _other_args} ->
-        [{named_module, named_function, extra_args_count + length(named_args)} | vertices]
+  defp add_named_call(
+         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+          front_args},
+         vertices
+       ),
+       do: [{module, function, front_args + length(args)} | vertices]
 
-      _no_named_function ->
-        vertices
+  defp add_named_call(_not_written_out, vertices), do: vertices
+
+  # The functions that a start function of a child spec runs, when its args name them.
+  defp add_named_functions(vertices, {module, function, _arity}, args) do
+    case MFARunners.split_ir(module, function, args) do
+      nil -> vertices
+      {named_calls, _other_args} -> Enum.reduce(named_calls, vertices, &add_named_call/2)
     end
   end
 
@@ -131,7 +136,7 @@ defmodule Hologram.Compiler.OtpChildren do
     mfa = {module, function, length(args)}
 
     [mfa | vertices]
-    |> add_named_function(mfa, args)
+    |> add_named_functions(mfa, args)
     |> add_servers(mfa, args)
   end
 
