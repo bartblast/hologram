@@ -1977,21 +1977,6 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the sorted list of the struct types the client code of the given page names: the code
-  reachable from the page's entry MFAs and the client code of the components its templatables'
-  server callbacks reference. That code can build a struct of such a type on the client, where
-  nothing announces it. A type only the server callbacks name is not among them.
-
-  The graph and `analyses` are taken as list_page_mfas/5 takes them.
-  """
-  # TODO: remove it once the bundles take the types from list_page_reach/5.
-  @spec list_page_chunk_types(Digraph.t(), module, PLT.t(), PLT.t() | nil) :: [module]
-  def list_page_chunk_types(graph, page_module, analyses, module_info_plt) do
-    {state, _templatables} = page_client_state(graph, page_module, analyses, module_info_plt)
-    chunk_types(state)
-  end
-
-  @doc """
   Lists the entry MFAs {module, function, arity} for a given page module.
 
   This function returns a list of MFAs that are considered entry points for a page,
@@ -2067,29 +2052,6 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the modules of what the given gate reads for the given page beyond the page's own reach:
-  the implementations for the struct types the page can hold, the `message/1` of the exceptions
-  among those types when the page asks for it, and what those reach, the protocols they call
-  included. An edit of one of these modules can open or close a reflection function on the page (see
-  list_page_mfas/5), though none of them needs to be in the page's bundle. With no gate there are
-  none.
-
-  The graph and `analyses` are taken as list_page_mfas/5 takes them.
-  """
-  @spec list_page_impl_modules(
-          Digraph.t(),
-          module,
-          PLT.t(),
-          PLT.t() | nil,
-          DynamicCallGate.t() | nil
-        ) :: MapSet.t(module)
-  def list_page_impl_modules(graph, page_module, analyses, module_info_plt, gate) do
-    graph
-    |> walk_page_with_gate(page_module, analyses, module_info_plt, gate)
-    |> gate_impl_modules()
-  end
-
-  @doc """
   Returns the sorted list of MFAs that are reachable by the given page.
   Server dispatch types and server-referenced components of
   the page's templatables come from their server callback analyses (see
@@ -2101,7 +2063,7 @@ defmodule Hologram.Compiler.CallGraph do
   can share one graph (see with_shared_graph/2) instead of each copying it out of the call graph.
 
   The protocol implementations for the built-in types are listed, those for struct types are not,
-  whichever code names the type: they ship in chunks of their own (see list_page_chunk_types/4).
+  whichever code names the type: they ship in chunks of their own (see list_page_reach/5).
 
   A struct type's `__struct__/0,1` are not listed either, whichever code reaches them: they ship in
   the type's chunks too (see list_chunk_entries/2), which the page preloads for the types its
@@ -2135,15 +2097,23 @@ defmodule Hologram.Compiler.CallGraph do
   Lists what the given page reaches, in one walk of the page:
 
     * `:mfas` - what `list_page_mfas/5` lists.
-    * `:types` - what `list_page_chunk_types/4` lists.
-    * `:impl_modules` - what `list_page_impl_modules/5` lists.
+    * `:types` - the struct types the client code of the page names, sorted: the code reachable from
+      the page's entry MFAs and the client code of the components its templatables' server callbacks
+      reference. That code can build a struct of such a type on the client, where nothing announces
+      it. A type only the server callbacks name is not among them.
+    * `:impl_modules` - the modules of what the gate reads for the page beyond the page's own reach:
+      the implementations for the struct types the page can hold, the `message/1` of the exceptions
+      among those types when the page asks for it, and what those reach, the protocols they call
+      included. An edit of one of these modules can open or close a reflection function on the page
+      (see `list_page_mfas/5`), though none of them needs to be in the page's bundle. With no gate
+      there are none.
     * `:impl_mfas` - what `list_page_impl_mfas/5` lists. Only there with the `:impl_seeds` opt.
 
   The graph and `analyses` are taken as `list_page_mfas/5` takes them.
 
   ## Options
 
-    * `:gate` - the gate `list_page_mfas/5` and `list_page_impl_modules/5` take.
+    * `:gate` - the gate `list_page_mfas/5` takes. It says what `:impl_modules` holds too.
     * `:impl_seeds` - the seeds `list_page_impl_mfas/5` takes. Give them only with the graph that
       function asks for.
   """
@@ -3280,7 +3250,7 @@ defmodule Hologram.Compiler.CallGraph do
   defp calls_callback?(_ir, _dynamic_remote_call?), do: false
 
   # The struct types a page's client code names, from the state of its walk (see
-  # list_page_chunk_types/4).
+  # list_page_reach/5).
   defp chunk_types(client_state) do
     client_state.types
     |> MapSet.difference(MapSet.new(@built_in_protocol_types))
@@ -3798,7 +3768,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The modules of what the gate's walk reached beyond the page's own reach (see
-  # list_page_impl_modules/5).
+  # list_page_reach/5).
   defp gate_impl_modules(%{gate_reach: gate_reach, page_state: page_state}) do
     gate_reach.reached_vertices
     |> MapSet.difference(page_state.reached_vertices)
@@ -4076,7 +4046,7 @@ defmodule Hologram.Compiler.CallGraph do
     # struct types (see list_page_impl_mfas/5), so the pages an edited implementation affects are
     # found by that intersection rather than through the dispatch edges. The reflection functions an
     # edited implementation opens or closes are found by one too, with the modules the page state
-    # holds of the gate's walk (see list_page_impl_modules/5). What an implementation changes in its
+    # holds of the gate's walk (see list_page_reach/5). What an implementation changes in its
     # protocol's callers, which functions wait for a task and which waiting copies a page holds, is
     # found apart from this walk (see async_changed_modules/3 in the compile task and
     # Hologram.Compiler.partition_pages_to_rebuild/3). Editing a protocol module itself still reaches

@@ -761,7 +761,7 @@ defmodule Hologram.Compiler do
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
-  `CallGraph.list_page_chunk_types/4`) and the types every page needs: the struct types the
+  `CallGraph.list_page_reach/5`) and the types every page needs: the struct types the
   runtime's code names (see `CallGraph.runtime_analysis/1`), the ones whose implementations run
   on synced rows (see `merge_held_chunks/2`) and the regex scripts every page needs (see
   `list_shared_regex_scripts/3`). The types whose chunks make regex patterns are the
@@ -1849,7 +1849,8 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Creates the page bundle entry files, given each page's reachable MFAs (see `list_mfas_by_page/5`).
+  Creates the page bundle entry files, given each page's reachable MFAs (see
+  `list_bundle_reach_by_page/5`).
   The functions of all the given pages are encoded into the encode PLT first, with one IR read per
   module (`encode_reachable_functions/6`), and then each page is rendered from that cache, so a
   module's IR is read once for all the pages of one call. The compile task calls it once per batch;
@@ -2545,6 +2546,58 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Lists, for each page, what its bundle and its kept state are built from (see
+  `CallGraph.list_page_reach/5`): the MFAs reachable from it, the struct types its client code names,
+  and the modules the gate reads beyond the page's own reach. Each page is walked once, sharing the
+  call graph's graph with the page tasks (see `CallGraph.with_shared_graph/2`) and the server callback
+  analyses they compute, for this call. The compile task lists its batches with
+  `list_bundle_reach_by_page/5` against a graph and analyses it shares for the whole compile; this is
+  for a caller that lists once. With no page, the graph is not read: a graph still being rebuilt is
+  not waited for. A caller with no graph to give (see the compile task's pages graph) passes nil with
+  no page. The opts are passed on to `CallGraph.list_page_reach/5` (the `:gate` opt says which
+  reflection functions the pages can call).
+  """
+  @spec list_bundle_reach_by_page([module], CallGraph.t() | nil, T.opts()) ::
+          [{module, CallGraph.page_reach()}]
+  def list_bundle_reach_by_page(page_modules, call_graph, opts \\ [])
+
+  def list_bundle_reach_by_page([], _call_graph, _opts), do: []
+
+  def list_bundle_reach_by_page(page_modules, call_graph, opts) do
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+
+    with_shared_page_walks(
+      call_graph,
+      &list_bundle_reach_by_page(page_modules, &1, &2, module_info_plt, opts)
+    )
+  end
+
+  @doc """
+  Lists, for each page, what its bundle and its kept state are built from (see
+  `CallGraph.list_page_reach/5`), one task per page, through the reader of a shared graph (see
+  `CallGraph.with_shared_graph/2`) and the PLT of server callback analyses, which the pages fill as
+  they go: a caller listing pages in rounds, as the compile task does with its batches, computes each
+  templatable's analysis once for all of them. The opts are passed on to `CallGraph.list_page_reach/5`.
+  """
+  @spec list_bundle_reach_by_page(
+          [module],
+          (-> Digraph.t()),
+          PLT.t(),
+          PLT.t() | nil,
+          T.opts()
+        ) :: [{module, CallGraph.page_reach()}]
+  def list_bundle_reach_by_page(page_modules, read_graph, analyses, module_info_plt, opts \\ []) do
+    # The tasks get the reader, which captures only the shared graph's key: a closure that
+    # captured the graph itself would copy it into every task it starts.
+    TaskUtils.map_concurrently(page_modules, fn page_module ->
+      reach =
+        CallGraph.list_page_reach(read_graph.(), page_module, analyses, module_info_plt, opts)
+
+      {page_module, reach}
+    end)
+  end
+
+  @doc """
   Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
   entry any more (see `CompiledErlang.digest/3`), sorted: the edited ones, the ones whose BEAM file
   is gone, and the ones that have one now and had none.
@@ -2654,30 +2707,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Lists, for each page, the MFAs reachable from it (see `CallGraph.list_page_mfas/5`), sharing the call
-  graph's graph with the page tasks (see `CallGraph.with_shared_graph/2`) and the server callback
-  analyses they compute, for this call. The compile task lists its batches with `list_mfas_by_page/5`
-  against a graph and analyses it shares for the whole compile; this is for a caller that lists once.
-  With no page, the graph is not read: a graph still being rebuilt is not waited for. A caller
-  with no graph to give (see the compile task's pages graph) passes nil with no page. The opts are
-  passed on to `CallGraph.list_page_mfas/5` (the `:gate` opt says which reflection functions the
-  pages can call).
-  """
-  @spec list_mfas_by_page([module], CallGraph.t() | nil, T.opts()) :: [{module, [mfa]}]
-  def list_mfas_by_page(page_modules, call_graph, opts \\ [])
-
-  def list_mfas_by_page([], _call_graph, _opts), do: []
-
-  def list_mfas_by_page(page_modules, call_graph, opts) do
-    module_info_plt = CallGraph.module_info_plt(call_graph)
-
-    with_shared_page_walks(
-      call_graph,
-      &list_mfas_by_page(page_modules, &1, &2, module_info_plt, opts)
-    )
-  end
-
-  @doc """
   Lists, for each page, what its client code reaches: the MFAs reachable from it and the struct
   types it names, which the MFAs do not show, since a type's struct functions ship in its chunks
   rather than in the page's bundle. Each page is walked once (see `CallGraph.list_page_reach/5`), one
@@ -2717,25 +2746,6 @@ defmodule Hologram.Compiler do
 
         {page_module, reach}
       end)
-    end)
-  end
-
-  @doc """
-  Lists, for each page, the MFAs reachable from it (see `CallGraph.list_page_mfas/5`), one task per
-  page, through the reader of a shared graph (see `CallGraph.with_shared_graph/2`) and the PLT of
-  server callback analyses, which the pages fill as they go: a caller listing pages in rounds, as the
-  compile task does with its batches, computes each templatable's analysis once for all of them. The
-  opts are passed on to `CallGraph.list_page_mfas/5`.
-  """
-  @spec list_mfas_by_page([module], (-> Digraph.t()), PLT.t(), PLT.t() | nil, T.opts()) ::
-          [{module, [mfa]}]
-  def list_mfas_by_page(page_modules, read_graph, analyses, module_info_plt, opts \\ []) do
-    # The tasks get the reader, which captures only the shared graph's key: a closure that
-    # captured the graph itself would copy it into every task it starts. Listing a page's MFAs is
-    # a cheap graph walk.
-    TaskUtils.map_concurrently(page_modules, fn page_module ->
-      mfas = CallGraph.list_page_mfas(read_graph.(), page_module, analyses, module_info_plt, opts)
-      {page_module, mfas}
     end)
   end
 
@@ -3323,8 +3333,8 @@ defmodule Hologram.Compiler do
 
   @doc """
   Returns `{pages_to_rebuild, kept_pages}`: the pages this compile must rebuild, which it lists with
-  their batches (see `list_mfas_by_page/5`), and the pages whose kept bundle it can reuse, each with
-  its state.
+  their batches (see `list_bundle_reach_by_page/5`), and the pages whose kept bundle it can reuse,
+  each with its state.
 
   Options:
 
@@ -3336,7 +3346,7 @@ defmodule Hologram.Compiler do
       bundle holds, though the page's own code doesn't reach it: the ones that reach the changed
       ones, and the protocols of the new implementations. An otherwise kept page is listed again when
       its own modules or the ones the gate read for it beyond them meet these (see
-      `CallGraph.list_page_impl_modules/5`), or when what the gate starts that reading from isn't
+      `CallGraph.list_page_reach/5`), or when what the gate starts that reading from isn't
       what its state recorded (see `impl_inputs_digest/1`). With `:relist_all?` every kept page is
       checked. A page is rebuilt when its reflection functions differ from the ones its state
       recorded. Otherwise it's kept, and its state in the result has the modules and the digest of
@@ -3395,7 +3405,7 @@ defmodule Hologram.Compiler do
         )
       end
 
-    {moved_pages, unmoved_pages, mfas_by_page} =
+    {moved_pages, unmoved_pages, reach_by_page} =
       if opts[:relist_all?] do
         relist_kept_pages(kept_pages, call_graph, opts[:page_mfas_plt], opts[:gate])
       else
@@ -3408,7 +3418,7 @@ defmodule Hologram.Compiler do
         call_graph,
         opts[:gate],
         Keyword.get(opts, :impl_reaching_modules, MapSet.new()),
-        mfas_by_page
+        reach_by_page
       )
 
     {copy_changed_pages, unchanged_pages} =
@@ -4517,43 +4527,25 @@ defmodule Hologram.Compiler do
     Enum.map(entries, fn {_entry_name, entry_file_path} -> "chunk=#{entry_file_path}" end)
   end
 
-  # Lists the given kept pages with the gate, or takes their MFAs from the given ones, and returns by
-  # page the impl modules of now (see CallGraph.list_page_impl_modules/5), or :moved when the page's
-  # reflection functions aren't the ones its state recorded. With no page the graph isn't read.
-  defp check_reflection_mfas([], _call_graph, _gate, _mfas_by_page), do: %{}
+  # Takes what the given kept pages reach from the given reach by page, or lists it with the gate for a
+  # page not there, and returns by page the impl modules of now (see CallGraph.list_page_reach/5), or
+  # :moved when the page's reflection functions aren't the ones its state recorded. With no page to
+  # list the graph isn't read.
+  defp check_reflection_mfas(kept_pages, call_graph, gate, reach_by_page) do
+    newly_listed_reach_by_page =
+      kept_pages
+      |> Enum.map(fn {page_module, _page_state} -> page_module end)
+      |> Enum.reject(&is_map_key(reach_by_page, &1))
+      |> list_bundle_reach_by_page(call_graph, gate: gate)
+      |> Map.new()
 
-  defp check_reflection_mfas(kept_pages, call_graph, gate, mfas_by_page) do
-    module_info_plt = CallGraph.module_info_plt(call_graph)
-    analyses = PLT.start()
+    Map.new(kept_pages, fn {page_module, page_state} ->
+      reach = reach_by_page[page_module] || newly_listed_reach_by_page[page_module]
 
-    # The tasks get what they read of the state and the lists, which each would copy.
-    recorded_pages =
-      Enum.map(kept_pages, fn {page_module, page_state} ->
-        {page_module, page_state.reflection_mfas, mfas_by_page[page_module]}
-      end)
-
-    try do
-      CallGraph.with_shared_graph(call_graph, fn read_graph ->
-        recorded_pages
-        |> TaskUtils.map_concurrently(fn {page_module, reflection_mfas, listed_mfas} ->
-          graph = read_graph.()
-
-          mfas =
-            listed_mfas ||
-              CallGraph.list_page_mfas(graph, page_module, analyses, module_info_plt, gate: gate)
-
-          if list_reflection_mfas(mfas) == reflection_mfas do
-            {page_module,
-             CallGraph.list_page_impl_modules(graph, page_module, analyses, module_info_plt, gate)}
-          else
-            {page_module, :moved}
-          end
-        end)
-        |> Map.new()
-      end)
-    after
-      PLT.stop(analyses)
-    end
+      if list_reflection_mfas(reach.mfas) == page_state.reflection_mfas,
+        do: {page_module, reach.impl_modules},
+        else: {page_module, :moved}
+    end)
   end
 
   # Whether the client's model holds a format of the given entity type's attributes (see
@@ -6148,9 +6140,9 @@ defmodule Hologram.Compiler do
 
   # The kept pages whose reflection functions aren't the ones their state recorded, and the rest with
   # their states, which take the impl modules and the digest of now when the page was checked. A page
-  # listed already, in the given MFAs by page, isn't listed again. See the `:impl_reaching_modules`
+  # listed already, in the given reach by page, isn't listed again. See the `:impl_reaching_modules`
   # option of partition_pages_to_rebuild/3 for which pages are checked.
-  defp partition_reflection_changed_pages(kept_pages, call_graph, gate, _modules, _mfas_by_page)
+  defp partition_reflection_changed_pages(kept_pages, call_graph, gate, _modules, _reach_by_page)
        when call_graph == nil or gate == nil do
     {[], kept_pages}
   end
@@ -6160,7 +6152,7 @@ defmodule Hologram.Compiler do
          call_graph,
          gate,
          impl_reaching_modules,
-         mfas_by_page
+         reach_by_page
        ) do
     digest = impl_inputs_digest(gate)
 
@@ -6169,14 +6161,14 @@ defmodule Hologram.Compiler do
     # then, so every page listed already is checked.
     checked_pages =
       Enum.filter(kept_pages, fn {page_module, page_state} ->
-        is_map_key(mfas_by_page, page_module) or
+        is_map_key(reach_by_page, page_module) or
           page_state.impl_inputs_digest != digest or
           not MapSet.disjoint?(page_state.modules, impl_reaching_modules) or
           not MapSet.disjoint?(page_state.impl_modules, impl_reaching_modules)
       end)
 
     impl_modules_by_page =
-      check_reflection_mfas(checked_pages, call_graph, gate, mfas_by_page)
+      check_reflection_mfas(checked_pages, call_graph, gate, reach_by_page)
 
     {changed_pages, unchanged_pages} =
       Enum.split_with(kept_pages, fn {page_module, _page_state} ->
@@ -6671,26 +6663,26 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The kept pages whose MFAs moved, the ones whose MFAs are unchanged, with their states, and the
-  # MFAs of every kept page as listed now. A page's MFAs as its bundle was built from them are read
+  # The kept pages whose MFAs moved, the ones whose MFAs are unchanged, with their states, and what
+  # every kept page reaches as listed now. A page's MFAs as its bundle was built from them are read
   # from the page MFAs PLT. A page with no list there counts as moved: its state was loaded from the
   # compile state dump, which does not hold the lists (see
   # Hologram.Compiler.Cache.dump_compile_state/2).
   defp relist_kept_pages(kept_pages, call_graph, page_mfas_plt, gate) do
-    mfas_by_kept_page =
+    reach_by_kept_page =
       kept_pages
       |> Enum.map(fn {page_module, _page_state} -> page_module end)
-      |> list_mfas_by_page(call_graph, gate: gate)
+      |> list_bundle_reach_by_page(call_graph, gate: gate)
       |> Map.new()
 
     {changed_pages, unchanged_pages} =
       Enum.split_with(kept_pages, fn {page_module, _page_state} ->
-        PLT.get(page_mfas_plt, page_module) != {:ok, mfas_by_kept_page[page_module]}
+        PLT.get(page_mfas_plt, page_module) != {:ok, reach_by_kept_page[page_module].mfas}
       end)
 
     moved_pages = Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
 
-    {moved_pages, unchanged_pages, mfas_by_kept_page}
+    {moved_pages, unchanged_pages, reach_by_kept_page}
   end
 
   # TODO: Drop the umbrella? param and resolve the beam path with :code.which/1

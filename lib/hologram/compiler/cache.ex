@@ -104,7 +104,7 @@ defmodule Hologram.Compiler.Cache do
   # they reached in the waiting graph the page was built with (see
   # Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the ones the dynamic call gate
   # read for the page beyond its own reach (see
-  # Hologram.Compiler.CallGraph.list_page_impl_modules/5), the impl inputs digest tells what else that
+  # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
   # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are the
   # reflection functions among the page's MFAs, which an edit of those modules can change. All these
   # are kept here because the page's MFA list isn't dumped: the first edit in a new VM checks them

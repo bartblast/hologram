@@ -612,8 +612,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   defp count_page_walks(fun) do
     count_calls(
       [
-        {CallGraph, :list_page_chunk_types, 4},
-        {CallGraph, :list_page_impl_modules, 5},
         {CallGraph, :list_page_mfas, 5},
         {CallGraph, :list_page_reach, 5},
         {CallGraph, :page_reaches_any?, 5}
@@ -3715,16 +3713,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_page_walks(fn -> run(opts) end) == 0
     end
 
-    # Twice for the data layer, on the runtime's copy and on the unsplit graph, and three times for the
-    # page's bundle.
-    test "an edit of a page walks it five times", %{opts: opts} do
+    # Twice for the data layer, on the runtime's copy and on the unsplit graph, and once for the page's
+    # bundle.
+    test "an edit of a page walks it three times", %{opts: opts} do
       run(opts)
 
       assert count_pages_holding(Module1) == 1
 
       fake_edit(Module1)
 
-      assert count_page_walks(fn -> run(opts) end) == 5
+      assert count_page_walks(fn -> run(opts) end) == 3
     end
 
     # The page holds no type through rows, so nothing walks its implementations a second time.
@@ -3742,7 +3740,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(LayoutFixture)
 
       assert num_pages > 1
-      assert count_page_walks(fn -> run(opts) end) == 5 * num_pages
+      assert count_page_walks(fn -> run(opts) end) == 3 * num_pages
     end
 
     test "the kept page reach after an edit is the one a cold compile lists", %{opts: opts} do
@@ -3753,8 +3751,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert_data_layer_pages_match_cold(opts)
     end
 
-    # Four times per page holding the module: twice for the data layer, on the runtime's copy and on
-    # the unsplit graph, and twice to check the page's reflection functions. A struct's implementation
+    # Three times per page holding the module: twice for the data layer, on the runtime's copy and on
+    # the unsplit graph, and once to check the page's reflection functions. A struct's implementation
     # is in no page's bundle, so no bundle is rebuilt for it.
     test "an edit of an implementation lists the pages that can dispatch to it", %{opts: opts} do
       run(opts)
@@ -3764,7 +3762,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(impl)
 
-      assert count_page_walks(fn -> run(opts) end) == 4
+      assert count_page_walks(fn -> run(opts) end) == 3
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -3777,7 +3775,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(ImplHelper)
 
-      assert count_page_walks(fn -> run(opts) end) == 4
+      assert count_page_walks(fn -> run(opts) end) == 3
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -4085,8 +4083,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(PageModule18)
 
-      # Twice per page for the data layer, and three times for the bundle of the edited page.
-      assert count_page_walks(fn -> run(opts) end) == 2 * @num_pages + 3
+      # Twice per page for the data layer, and once for the bundle of the edited page.
+      assert count_page_walks(fn -> run(opts) end) == 2 * @num_pages + 1
     end
 
     test "a change of what the implementation walks start with lists every page", %{opts: opts} do
@@ -4098,8 +4096,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(PageModule18)
 
-      # Twice per page for the data layer, and three times for the bundle of the edited page.
-      assert count_page_walks(fn -> run(opts) end) == 2 * @num_pages + 3
+      # Twice per page for the data layer, and once for the bundle of the edited page.
+      assert count_page_walks(fn -> run(opts) end) == 2 * @num_pages + 1
     end
 
     test "a removed page is forgotten from the kept page reach", %{opts: opts} do
@@ -6338,11 +6336,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_page_bundles(fresh_build_dir_opts)
     end
 
-    test "lists a page's MFAs when its batch is built", %{opts: opts} do
+    test "lists what a page reaches when its batch is built", %{opts: opts} do
       run(opts)
       put_pending_kept_pages(3)
 
-      mfa = {CallGraph, :list_page_mfas, 5}
+      mfa = {CallGraph, :list_page_reach, 5}
       {record_count, recorded_counts} = record_calls()
 
       # The pages listed so far, read as each batch is asked for.
@@ -6375,7 +6373,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       count =
         count_page_walks(fn -> run(Keyword.put(opts, :next_batch, next_batch)) end)
 
-      assert count == 3
+      assert count == 1
     end
 
     test "shares the graph with the batches once", %{opts: opts} do
@@ -6398,13 +6396,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({CallGraph, :with_shared_graph, 2}, fn -> run(opts) end) == 0
     end
 
-    # Three times for its bundle, beside the data layer's two walks of every page, whose reach no
-    # compile has kept.
-    test "a run with no page states walks each page three times for its bundle", %{opts: opts} do
+    # Five steps before the batches share a graph once each: the check for permission-checking pages,
+    # the data layer's reach of the pages, its held implementations, the chunks' MFAs and the bundle
+    # reach of the pages. Sharing it with the batches would make it six.
+    test "a run with no page states shares no graph with the batches", %{opts: opts} do
       run(opts)
       start_cold(opts)
 
-      assert count_page_walks(fn -> run(opts) end) == 5 * @num_pages
+      assert count_calls({CallGraph, :with_shared_graph, 2}, fn -> run(opts) end) == 5
+      test_page_bundles(opts)
+    end
+
+    # Beside the data layer's two walks of every page, whose reach no compile has kept.
+    test "a run with no page states walks each page once for its bundle", %{opts: opts} do
+      run(opts)
+      start_cold(opts)
+
+      assert count_page_walks(fn -> run(opts) end) == 3 * @num_pages
       test_page_bundles(opts)
     end
 

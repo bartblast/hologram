@@ -123,7 +123,6 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
-  alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
@@ -887,13 +886,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # A page to rebuild that no compile has built has no state to take its modules from, which is
       # every page on a build into an empty build dir or on the first compile in a VM, so it is
-      # listed here, before the prune, and its own MFA list stands in for one; its batch reuses the
+      # listed here, before the prune, and what it reaches stands in for one; its batch reuses the
       # list. The pages with a state, every page a live-reload save rebuilds, are listed with their
       # batches.
-      unrecorded_mfas_by_page =
+      unrecorded_reach_by_page =
         pages_to_rebuild
         |> Enum.reject(&MapSet.member?(recorded_pages, &1))
-        |> Compiler.list_mfas_by_page(call_graph_for_pages, gate: gate)
+        |> Compiler.list_bundle_reach_by_page(call_graph_for_pages, gate: gate)
 
       # The modules each page reaches: as its last built state recorded them, or as this compile
       # lists them for a page that has no state.
@@ -901,8 +900,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         Enum.map(kept_pages ++ old_page_states, fn {page_module, page_state} ->
           {page_module, page_state.modules}
         end) ++
-          Enum.map(unrecorded_mfas_by_page, fn {page_module, mfas} ->
-            {page_module, page_state_modules(mfas)}
+          Enum.map(unrecorded_reach_by_page, fn {page_module, reach} ->
+            {page_module, page_state_modules(reach.mfas)}
           end)
 
       # What an earlier compile kept that no page or the runtime reaches any more is dropped in two
@@ -1186,7 +1185,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         kept_chunk_bundles_info: kept_chunk_bundles_info,
         left_mfas_plt: left_mfas_plt,
         links: links,
-        listed_mfas_by_page: Map.new(unrecorded_mfas_by_page),
+        listed_reach_by_page: Map.new(unrecorded_reach_by_page),
         mfa_sets: mfa_sets,
         module_info_plt: new_module_info_plt,
         opts: opts,
@@ -1325,12 +1324,11 @@ defmodule Mix.Tasks.Compile.Hologram do
     ]
   end
 
-  # The pages graph is shared with the batches once, and only when a page is left to build: the
-  # runtime and the chunks alone read no page's reach. A page listed before the batches has its
-  # MFAs already, but the struct types it names are listed with its batch. So a compile with no
-  # page to rebuild neither waits for the pages graph nor copies it.
+  # The pages graph is shared with the batches once, and only when a page is left to list: the
+  # runtime and the chunks alone read no page's reach, and a page listed before the batches has its
+  # reach already. So a compile with no page to list neither waits for the pages graph nor copies it.
   defp build_batches(remaining_pages, shared, bundles, context) do
-    if MapSet.size(remaining_pages) == 0 do
+    if Enum.all?(remaining_pages, &Map.has_key?(context.listed_reach_by_page, &1)) do
       build_page_batches(remaining_pages, shared, bundles, context)
     else
       CallGraph.with_shared_graph(context.call_graph, fn read_graph ->
@@ -1589,10 +1587,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   defp bundle_batch(page_modules, shared, bundles, context) do
-    batch_mfas_by_page = list_batch_mfas(page_modules, context)
+    batch_reach_by_page = list_batch_reach(page_modules, context)
 
     page_entry_files_info =
-      batch_mfas_by_page
+      batch_reach_by_page
+      |> Enum.map(fn {page_module, reach} -> {page_module, reach.mfas} end)
       |> Compiler.create_page_entry_files(
         context.ir_plt,
         context.encode_plt,
@@ -1609,12 +1608,14 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     built_chunk_bundles_info = built_chunk_bundles_info(built_bundles_info, context)
 
-    mfas_by_page = Map.new(batch_mfas_by_page)
-
     batch = %{
-      chunk_types_by_page: list_batch_chunk_types(page_modules, mfas_by_page, context),
-      impl_modules_by_page: list_batch_impl_modules(page_modules, context),
-      mfas_by_page: mfas_by_page
+      chunk_types_by_page: list_batch_chunk_types(batch_reach_by_page, context),
+      impl_modules_by_page:
+        Map.new(batch_reach_by_page, fn {page_module, reach} ->
+          {page_module, reach.impl_modules}
+        end),
+      mfas_by_page:
+        Map.new(batch_reach_by_page, fn {page_module, reach} -> {page_module, reach.mfas} end)
     }
 
     new_bundles =
@@ -3005,85 +3006,46 @@ defmodule Mix.Tasks.Compile.Hologram do
       else: MapSet.new()
   end
 
+  # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
+  # client code names, with the regex scripts its functions need (see
+  # Hologram.Compiler.list_regex_scripts/2).
+  defp list_batch_chunk_types(batch_reach_by_page, context) do
+    Map.new(batch_reach_by_page, fn {page_module, reach} ->
+      regex_scripts = Compiler.list_regex_scripts(reach.mfas, context.pattern_makers)
+      {page_module, Enum.sort(regex_scripts ++ reach.types)}
+    end)
+  end
+
   # A batch's pages are listed here rather than before the first batch, so the open tab's page is
   # bundled as soon as its own list is done; a page listed before the batches, one with no state,
   # reuses that list. The IR the pages' entry files read is built right after, what an earlier
   # compile kept being there already. A batch of the runtime alone lists nothing.
-  defp list_batch_mfas([], _context), do: []
+  defp list_batch_reach([], _context), do: []
 
-  defp list_batch_mfas(page_modules, context) do
+  defp list_batch_reach(page_modules, context) do
     {listed_pages, unlisted_pages} =
-      Enum.split_with(page_modules, &Map.has_key?(context.listed_mfas_by_page, &1))
+      Enum.split_with(page_modules, &Map.has_key?(context.listed_reach_by_page, &1))
 
-    listed_mfas_by_page = Enum.map(listed_pages, &{&1, context.listed_mfas_by_page[&1]})
+    listed_reach_by_page = Enum.map(listed_pages, &{&1, context.listed_reach_by_page[&1]})
 
-    mfas_by_page =
+    reach_by_page =
       unlisted_pages
-      |> Compiler.list_mfas_by_page(context.read_graph, context.analyses, context.module_info_plt,
+      |> Compiler.list_bundle_reach_by_page(
+        context.read_graph,
+        context.analyses,
+        context.module_info_plt,
         gate: context.gate
       )
-      |> Enum.concat(listed_mfas_by_page)
+      |> Enum.concat(listed_reach_by_page)
 
     ir_modules =
-      mfas_by_page
-      |> Enum.flat_map(fn {_page_module, mfas} -> mfas end)
+      reach_by_page
+      |> Enum.flat_map(fn {_page_module, reach} -> reach.mfas end)
       |> Compiler.list_ir_modules(context.module_info_plt)
 
     Compiler.build_missing_ir!(context.ir_plt, ir_modules)
 
-    mfas_by_page
-  end
-
-  # The struct types each of the batch's pages names in its client code (see
-  # Hologram.Compiler.CallGraph.list_page_chunk_types/4), which decide the chunks the page preloads,
-  # with the regex scripts the page's functions need (see Hologram.Compiler.list_regex_scripts/2).
-  # Listed on the graph the pages' MFAs are, with the same analyses.
-  defp list_batch_chunk_types([], _mfas_by_page, _context), do: %{}
-
-  defp list_batch_chunk_types(page_modules, mfas_by_page, context) do
-    # The tasks get the reader and the PLTs, not the context, which each would copy.
-    %{analyses: analyses, module_info_plt: module_info_plt, read_graph: read_graph} = context
-
-    page_modules
-    |> TaskUtils.map_concurrently(fn page_module ->
-      chunk_types =
-        CallGraph.list_page_chunk_types(read_graph.(), page_module, analyses, module_info_plt)
-
-      {page_module, chunk_types}
-    end)
-    |> Map.new(fn {page_module, chunk_types} ->
-      regex_scripts =
-        Compiler.list_regex_scripts(mfas_by_page[page_module], context.pattern_makers)
-
-      {page_module, Enum.sort(regex_scripts ++ chunk_types)}
-    end)
-  end
-
-  # The modules the dynamic call gate reads for each of the batch's pages beyond the page's own reach
-  # (see Hologram.Compiler.CallGraph.list_page_impl_modules/5), which tell the next compiles when to
-  # check the page's reflection functions again. Listed on the graph the pages' MFAs are, with the
-  # same analyses.
-  defp list_batch_impl_modules([], _context), do: %{}
-
-  defp list_batch_impl_modules(page_modules, context) do
-    # The tasks get what they read, not the context, which each would copy.
-    %{analyses: analyses, gate: gate, module_info_plt: module_info_plt, read_graph: read_graph} =
-      context
-
-    page_modules
-    |> TaskUtils.map_concurrently(fn page_module ->
-      impl_modules =
-        CallGraph.list_page_impl_modules(
-          read_graph.(),
-          page_module,
-          analyses,
-          module_info_plt,
-          gate
-        )
-
-      {page_module, impl_modules}
-    end)
-    |> Map.new()
+    reach_by_page
   end
 
   # The functions the kept chunks hold and no chunk holds now. A compile that kept the chunk analysis
