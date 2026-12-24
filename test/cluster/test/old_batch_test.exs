@@ -482,6 +482,30 @@ defmodule HologramClusterTests.OldBatchTest do
     assert stored_contact(peer, id).full_name == "Beth Moss"
   end
 
+  test "an old create gets a value made from its related row's names the migration deleted" do
+    plant_contact_model()
+    manager_id = plant_contact()
+
+    peer = start_migration_peer(1)
+    id = Entity.generate_id()
+
+    create = %{
+      "op" => "create",
+      "entity_type" => inspect(Contact),
+      "entity_id" => id,
+      "new_data" => %{"first_name" => "Beth", "last_name" => "Moss", "manager_id" => manager_id},
+      "stamp" => minutes_ago(30)
+    }
+
+    assert post_old_batch(peer, [create], @contact_version) == %{
+             "status" => "confirmed",
+             "overridden_values" => %{},
+             "replacement_values" => %{}
+           }
+
+    assert %Contact{full_name: "Beth Moss", manager_name: "Ann Lee"} = stored_contact(peer, id)
+  end
+
   # The manager's edit makes the name the migration gives the contact newer than the delete.
   test "an old delete lands when only the migration changed the row after it" do
     plant_contact_model()
