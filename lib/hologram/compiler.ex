@@ -538,60 +538,30 @@ defmodule Hologram.Compiler do
   rows, or a grant verb, which asks the same gate locally before it writes. The pages keep the order
   they are given in. With no page, the graph is not read.
 
-  Takes the call graph BEFORE manually ported MFAs are removed: every one of those MFAs is ported,
-  so the graph the bundles are derived from no longer holds the vertex to ask about. Reachability is
-  read through the same page walk the bundles use, so what syncs the grant rows is what actually
-  ships - a `can?` reached only from command handlers, which run on the server, does not. A permission
-  MFA counts when the page reaches it, whether the call graph's module info PLT knows its module or
-  not.
+  Takes each page's reach as `list_reach_by_page/3` lists it, on the graph without the manually ported
+  functions. A page listed with the `:impls?` opt also counts for a check that only a protocol
+  implementation for a struct type makes. The lists follow what the bundles ship, so a `can?` reached
+  only from command handlers, which run on the server, does not count.
+
+  Every permission MFA is manually ported, so the lists don't name one. The given call graph, the one
+  BEFORE manually ported MFAs are removed, says which of the listed MFAs call one. No walk of that
+  graph is needed, and one would also follow the Elixir bodies of the ported functions, which don't
+  run on the client.
 
   Whether the app has a grant store at all is not asked here: a data model with no user entity
   type has none - the framework's grant entity joins the data model only with one - and what syncs
   the grant rows checks that where it reads this list (see `build_sync_constants/3`).
   """
-  @spec pages_checking_permissions([module], CallGraph.t()) :: [module]
+  @spec pages_checking_permissions([{module, page_reach}], CallGraph.t()) :: [module]
   def pages_checking_permissions([], _call_graph), do: []
 
-  def pages_checking_permissions(page_modules, call_graph) do
-    module_info_plt = CallGraph.module_info_plt(call_graph)
-
-    with_shared_page_walks(call_graph, fn read_graph, analyses ->
-      page_modules
-      |> TaskUtils.map_concurrently(fn page_module ->
-        checks_permissions? =
-          CallGraph.page_reaches_any?(
-            read_graph.(),
-            page_module,
-            analyses,
-            module_info_plt,
-            @permission_mfas
-          )
-
-        {page_module, checks_permissions?}
-      end)
-      |> Enum.filter(fn {_page_module, checks_permissions?} -> checks_permissions? end)
-      |> Enum.map(fn {page_module, _checks_permissions?} -> page_module end)
-    end)
-  end
-
-  @doc """
-  Returns the pages whose client code reaches a permission check only through a protocol
-  implementation for a struct type, from each page's reach with its implementation MFAs, as
-  `list_reach_by_page/3` lists them with the `:impls?` opt.
-
-  Those MFAs are listed on the graph without the manually ported functions, which every permission
-  MFA is one of, so the given call graph, which still holds them, says which of the MFAs call one.
-  Asked this way because a walk of the implementations on that graph would follow the Elixir bodies
-  of the ported functions, which don't run on the client.
-  """
-  @spec pages_checking_permissions_in_impls([{module, page_reach}], CallGraph.t()) :: [module]
-  def pages_checking_permissions_in_impls(reach_by_page, call_graph) do
+  def pages_checking_permissions(reach_by_page, call_graph) do
     callers = CallGraph.list_callers(call_graph, @permission_mfas)
 
     for {page_module, reach} <- reach_by_page,
-        reach
-        |> Map.get(:impl_mfas, [])
-        |> Enum.any?(&MapSet.member?(callers, &1)) do
+        impl_mfas = Map.get(reach, :impl_mfas, []),
+        Enum.any?(reach.mfas, &MapSet.member?(callers, &1)) or
+          Enum.any?(impl_mfas, &MapSet.member?(callers, &1)) do
       page_module
     end
   end
@@ -975,8 +945,7 @@ defmodule Hologram.Compiler do
   layer keeps of it (see `kept_page_reach`), keyed by page module. A page reads the session user when
   one of the components among the reached modules, told by the given module info PLT, or the page
   itself declares a prop taking it from the context (`from_context: {Hologram, :user}`).
-  The pages checking permissions are given as `pages_checking_permissions/2` lists them, on the
-  call graph BEFORE manually ported MFAs are removed.
+  The pages checking permissions are given as `pages_checking_permissions/2` lists them.
 
   The atoms are every atom literal in the IR of the functions a page's client code reaches, read
   from the given IR PLT, which the modules it lacks are built into first. They name what the page's
@@ -1064,7 +1033,7 @@ defmodule Hologram.Compiler do
   implementation's own type, plus the roots of the queries they write in one piece.
 
   Give it the call graph BEFORE manually ported MFAs are removed, which says which of the MFAs call
-  a permission function (see `pages_checking_permissions_in_impls/2`).
+  a permission function (see `pages_checking_permissions/2`).
   """
   @spec read_impl_mfas(%{key => [mfa]}, CallGraph.t(), PLT.t()) :: %{key => impl_read}
         when key: term

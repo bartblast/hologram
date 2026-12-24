@@ -1946,10 +1946,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     # Asked of the UNSPLIT graph on purpose: can?/3 is manually ported, so the graph the
     # bundles are derived from no longer holds the vertex to ask about - while the question is
     # exactly whether the bundles reach it.
-    permission_checking_pages =
-      pages_to_list
-      |> Compiler.pages_checking_permissions(call_graph)
-      |> Enum.concat(Compiler.pages_checking_permissions_in_impls(listed_reach, call_graph))
+    permission_checking_pages = Compiler.pages_checking_permissions(listed_reach, call_graph)
 
     base_reach_by_page =
       listed_reach

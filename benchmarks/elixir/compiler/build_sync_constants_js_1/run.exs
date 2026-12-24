@@ -23,19 +23,26 @@ Benchee.run(
     module_info_plt = CallGraph.module_info_plt(call_graph)
     page_modules = Reflection.list_pages()
 
-    # Asked before remove_manually_ported_mfas/1: the permission checks are manually ported, so
-    # the graph the reach below is listed on no longer holds the vertices to ask about.
-    permission_checking_pages =
-      Compiler.pages_checking_permissions(page_modules, call_graph)
+    # Kept for the permission checks: they are manually ported, so the graph the reach below is
+    # listed on no longer holds the vertices to ask about.
+    unsplit_call_graph = CallGraph.clone(call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)
 
     # Listed with the runtime's MFAs still in the graph, as the compile task lists it: a
     # component reached through a runtime MFA is still one the page can reach.
+    listed_reach = Compiler.list_reach_by_page(page_modules, call_graph)
+
+    permission_checking_pages =
+      Compiler.pages_checking_permissions(listed_reach, unsplit_call_graph)
+
     reach_by_page =
-      page_modules
-      |> Compiler.list_reach_by_page(call_graph)
-      |> Compiler.build_kept_page_reach(permission_checking_pages, module_info_plt, ir_plt)
+      Compiler.build_kept_page_reach(
+        listed_reach,
+        permission_checking_pages,
+        module_info_plt,
+        ir_plt
+      )
 
     # The suite declares no migration.
     Compiler.build_sync_constants(reach_by_page, module_info_plt, [])

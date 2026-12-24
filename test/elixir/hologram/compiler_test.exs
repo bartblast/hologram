@@ -323,17 +323,8 @@ defmodule Hologram.CompilerTest do
   # the compile task derives it: listed on the graph without the manually ported functions, with
   # the permission checks asked of the unsplit one.
   defp derive_impl_reach(pages, call_graph, module_info_plt) do
-    split_graph =
-      call_graph
-      |> CallGraph.clone()
-      |> CallGraph.remove_manually_ported_mfas()
-
-    listed_reach = list_reach_by_page(pages, split_graph, impls?: true)
-
-    checking_pages =
-      pages
-      |> pages_checking_permissions(call_graph)
-      |> Enum.concat(pages_checking_permissions_in_impls(listed_reach, call_graph))
+    listed_reach = list_reach_by_page(pages, without_ported_mfas(call_graph), impls?: true)
+    checking_pages = pages_checking_permissions(listed_reach, call_graph)
 
     build_kept_page_reach(listed_reach, checking_pages, module_info_plt, PLT.start())
   end
@@ -343,6 +334,14 @@ defmodule Hologram.CompilerTest do
       derive_kept_reach(pages, call_graph, module_info_plt, permission_checking_pages)
 
     build_sync_constants(reach_by_page, module_info_plt, [])
+  end
+
+  # Names the pages checking permissions as the compile task does, with the reach through protocol
+  # implementations listed.
+  defp list_checking_pages(page_modules, call_graph) do
+    page_modules
+    |> list_reach_by_page(without_ported_mfas(call_graph), impls?: true)
+    |> pages_checking_permissions(call_graph)
   end
 
   # What the data layer keeps of one page whose client code names only the given modules and
@@ -358,6 +357,13 @@ defmodule Hologram.CompilerTest do
         reads_session_user?: reads_session_user?
       }
     }
+  end
+
+  # A copy of the graph as the bundles are derived from it.
+  defp without_ported_mfas(call_graph) do
+    call_graph
+    |> CallGraph.clone()
+    |> CallGraph.remove_manually_ported_mfas()
   end
 
   # A copy of the given module info PLT in which no entity type is the user entity type: a data model
@@ -1936,53 +1942,60 @@ defmodule Hologram.CompilerTest do
 
   describe "pages_checking_permissions/2" do
     test "names a page whose template checks permissions", %{call_graph: call_graph} do
-      pages = pages_checking_permissions(Reflection.list_pages(), call_graph)
-
-      assert PageModule10 in pages
+      assert list_checking_pages([PageModule10], call_graph) == [PageModule10]
     end
 
     test "passes over a page that checks permissions only in a command handler", %{
       call_graph: call_graph
     } do
-      pages = pages_checking_permissions(Reflection.list_pages(), call_graph)
-
-      refute PageModule11 in pages
+      assert list_checking_pages([PageModule11], call_graph) == []
     end
 
     test "passes over a page that checks nothing", %{call_graph: call_graph} do
-      pages = pages_checking_permissions(Reflection.list_pages(), call_graph)
-
-      refute PageModule7 in pages
+      assert list_checking_pages([PageModule7], call_graph) == []
     end
 
-    # No fixture page calls the grant verbs in its client code, deliberately: until the verbs are
-    # registered as ported, a page reaching one would have its server call tree transpiled into
-    # its bundle. The edge is added to a clone instead - a page's template is client code - and
-    # can?/3 is taken OUT of that clone first: the verbs call it, so in the real graph a page
-    # reaching a verb reaches can? too and would qualify under the old rule alone. Once the verbs
-    # are ported their subtree is pruned from every build, which is the state this pins.
+    test "names a page whose only permission check is in a protocol implementation", %{
+      call_graph: call_graph
+    } do
+      assert list_checking_pages([ImplPage1, ImplPage2], call_graph) == [ImplPage2]
+    end
+
+    test "passes over a check in a protocol implementation when the reach is listed without them",
+         %{call_graph: call_graph} do
+      reach_by_page = list_reach_by_page([ImplPage2], without_ported_mfas(call_graph))
+
+      assert pages_checking_permissions(reach_by_page, call_graph) == []
+    end
+
+    # No fixture page calls the grant verbs or the role checks in its client code, so the edge is
+    # added to a clone - a page's template is client code.
     test "names a page whose client code grants a role", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 3})
 
-      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "names a page whose client code grants a role with options", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 4})
 
-      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
+    end
+
+    test "names a page whose client code revokes a role", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 3})
+
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "names a page whose client code revokes a role with options", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 4})
 
-      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     # The two-argument verbs only ever refuse in a browser, so they have no grant rows to sync.
@@ -1993,16 +2006,14 @@ defmodule Hologram.CompilerTest do
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 2})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 2})
 
-      refute PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+      assert list_checking_pages([PageModule7], graph) == []
     end
 
-    # A role check reads grant rows without going through the permission check, so nothing is
-    # taken out of the clone.
     test "names a page whose client code asks about a global role", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 2})
 
-      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "names a page whose client code asks about a role on an entity", %{
@@ -2011,30 +2022,33 @@ defmodule Hologram.CompilerTest do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 3})
 
-      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
-    end
-
-    test "names a page whose client code revokes a role", %{call_graph: call_graph} do
-      graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
-      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 3})
-
-      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "keeps the order the pages are given in", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :can?, 3})
 
-      assert pages_checking_permissions([PageModule7, PageModule11, PageModule10], graph) ==
+      assert list_checking_pages([PageModule7, PageModule11, PageModule10], graph) ==
                [PageModule7, PageModule10]
 
-      assert pages_checking_permissions([PageModule10, PageModule11, PageModule7], graph) ==
+      assert list_checking_pages([PageModule10, PageModule11, PageModule7], graph) ==
                [PageModule10, PageModule7]
     end
 
     test "reads no graph for no page" do
       assert pages_checking_permissions([], nil) == []
+    end
+
+    # The pages' reach stops at a manually ported function, so a check that one other than the
+    # permission functions makes would go unseen. Only direct calls are told here.
+    test "no other manually ported function calls a permission function directly", %{
+      call_graph: call_graph
+    } do
+      callers = CallGraph.list_callers(call_graph, permission_mfas())
+      other_ported_mfas = CallGraph.manually_ported_elixir_mfas() -- permission_mfas()
+
+      assert Enum.filter(other_ported_mfas, &MapSet.member?(callers, &1)) == []
     end
   end
 
@@ -2662,30 +2676,6 @@ defmodule Hologram.CompilerTest do
                ParentPolicyEntity,
                DelegationPolicyEntity
              ]
-    end
-  end
-
-  describe "pages_checking_permissions_in_impls/2" do
-    setup %{call_graph: call_graph} do
-      split_graph =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_manually_ported_mfas()
-
-      listed_reach = list_reach_by_page([ImplPage1, ImplPage2], split_graph, impls?: true)
-
-      [listed_reach: listed_reach]
-    end
-
-    test "names a page whose only permission check is in an implementation", %{
-      call_graph: call_graph,
-      listed_reach: listed_reach
-    } do
-      assert pages_checking_permissions_in_impls(listed_reach, call_graph) == [ImplPage2]
-    end
-
-    test "the page's own code doesn't reach that check", %{call_graph: call_graph} do
-      assert pages_checking_permissions([ImplPage2], call_graph) == []
     end
   end
 

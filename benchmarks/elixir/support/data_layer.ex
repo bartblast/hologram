@@ -18,11 +18,8 @@ defmodule Hologram.Benchmarks.DataLayer do
     module_info_plt = CallGraph.module_info_plt(call_graph)
     page_modules = Reflection.list_pages()
 
-    # Asked before remove_manually_ported_mfas/1: the permission checks are manually ported, so
-    # the graph the reach below is listed on no longer holds the vertices to ask about.
-    permission_checking_pages =
-      Compiler.pages_checking_permissions(page_modules, call_graph)
-
+    # Kept for the permission checks: they are manually ported, so the graph the reach below is
+    # listed on no longer holds the vertices to ask about.
     unsplit_call_graph = CallGraph.clone(call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)
@@ -32,13 +29,13 @@ defmodule Hologram.Benchmarks.DataLayer do
     listed_reach =
       Compiler.list_reach_by_page(page_modules, call_graph, impls?: true)
 
-    impl_checking_pages =
-      Compiler.pages_checking_permissions_in_impls(listed_reach, unsplit_call_graph)
+    permission_checking_pages =
+      Compiler.pages_checking_permissions(listed_reach, unsplit_call_graph)
 
     reach_by_page =
       Compiler.build_kept_page_reach(
         listed_reach,
-        permission_checking_pages ++ impl_checking_pages,
+        permission_checking_pages,
         module_info_plt,
         ir_plt
       )

@@ -2430,25 +2430,6 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns true if the given page's own code reaches any of the given MFAs, or false otherwise.
-
-  It's the reach `list_page_mfas/5` lists the page's MFAs from, so an MFA only a server callback
-  calls doesn't count. The reach is asked before any MFA is left out of that list, so an MFA of a
-  module the module info PLT doesn't know counts too.
-
-  The graph and `analyses` are taken as `list_page_mfas/5` takes them.
-  """
-  @spec page_reaches_any?(Digraph.t(), module, PLT.t(), PLT.t() | nil, [mfa]) :: boolean
-  def page_reaches_any?(graph, page_module, analyses, module_info_plt, mfas) do
-    {client_state, templatables} =
-      page_client_state(graph, page_module, analyses, module_info_plt)
-
-    state = page_state(graph, client_state, templatables, analyses, module_info_plt)
-
-    Enum.any?(mfas, &MapSet.member?(state.reached_vertices, &1))
-  end
-
-  @doc """
   Given a diff of changes, updates the call graph
   by deleting the graph paths of modules that have been removed,
   rebuilding the graph paths of modules that have been edited,

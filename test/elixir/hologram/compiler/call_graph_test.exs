@@ -8022,53 +8022,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "page_reaches_any?/5" do
-    setup do
-      modules =
-        Map.merge(reach_modules(), %{
-          ReachTest.ServerHelper => {%{}, [{:fun, 0, []}]},
-          ReachTest.UnreachedHelper => {%{}, [{:fun, 0, []}]}
-        })
-
-      call_graph =
-        modules
-        |> reach_full()
-        |> add_edge({ReachTest.Page, :command, 3}, {ReachTest.ServerHelper, :fun, 0})
-
-      [
-        graph: CallGraph.get_graph(call_graph),
-        module_info_plt: CallGraph.module_info_plt(call_graph)
-      ]
-    end
-
-    test "is true when the page's client code reaches one of the MFAs", %{
-      graph: graph,
-      module_info_plt: module_info_plt
-    } do
-      mfas = [{ReachTest.UnreachedHelper, :fun, 0}, {ReachTest.Proto, :fun, 1}]
-
-      assert page_reaches_any?(graph, ReachTest.Page, PLT.start(), module_info_plt, mfas)
-    end
-
-    test "is false when the page reaches none of the MFAs", %{
-      graph: graph,
-      module_info_plt: module_info_plt
-    } do
-      mfas = [{ReachTest.UnreachedHelper, :fun, 0}]
-
-      refute page_reaches_any?(graph, ReachTest.Page, PLT.start(), module_info_plt, mfas)
-    end
-
-    test "is false when only a server callback of the page reaches one of the MFAs", %{
-      graph: graph,
-      module_info_plt: module_info_plt
-    } do
-      mfas = [{ReachTest.ServerHelper, :fun, 0}]
-
-      refute page_reaches_any?(graph, ReachTest.Page, PLT.start(), module_info_plt, mfas)
-    end
-  end
-
   describe "patch/3" do
     test "adds modules", %{empty_call_graph: call_graph_1} do
       module_9_ir = IR.for_module(Module9)
