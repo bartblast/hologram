@@ -934,11 +934,11 @@ defmodule Hologram.Framework do
   end
 
   # An Erlang function vertex: an MFA of a module without the Elixir prefix, built from its BEAM file
-  # like in the compiler, that is neither a records vertex nor the callback call vertex. A module with
-  # no BEAM file counts too: none of its functions can run on the client.
+  # like in the compiler, that is neither a records vertex, the callback call vertex nor an option
+  # vertex. A module with no BEAM file counts too: none of its functions can run on the client.
   defp erlang_fun_vertex?({module, _fun, _arity} = mfa) do
     mfa != CallGraph.callback_call_vertex() and not Reflection.alias?(module) and
-      not CallGraph.records_vertex?(mfa)
+      not CallGraph.records_vertex?(mfa) and not CallGraph.option_vertex?(mfa)
   end
 
   defp erlang_fun_vertex?(_vertex), do: false
