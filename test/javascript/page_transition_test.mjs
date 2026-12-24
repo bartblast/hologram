@@ -623,8 +623,9 @@ describe("PageTransition", () => {
     });
 
     // The widest window a dispatch can outlive its page in is the one its own delay gives it -
-    // the timer survives the navigation and only meets the settle rule once the delay is up.
-    it("drops an action whose delay outlives the page that armed it", async () => {
+    // the timer survives the navigation, and once the delay is up the action waits for its page to be
+    // restored (see PendingActions).
+    it("doesn't run an action whose delay outlives the page that armed it", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
       const executeActionStub = sinon
@@ -651,7 +652,7 @@ describe("PageTransition", () => {
         clock.tick(5000);
 
         sinon.assert.notCalled(executeActionStub);
-        sinon.assert.calledOnce(warnStub);
+        sinon.assert.notCalled(warnStub);
       } finally {
         clock.restore();
         executeActionStub.restore();
@@ -659,9 +660,9 @@ describe("PageTransition", () => {
       }
     });
 
-    // Nothing about the rule is per-action: everything the page being left had in flight goes,
-    // whatever delay each was given.
-    it("drops every action the page being left had pending", async () => {
+    // Nothing about the rule is per-action: nothing the page being left had in flight runs, whatever
+    // delay each was given.
+    it("doesn't run any action the page being left had pending", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
       const executeActionStub = sinon
@@ -688,7 +689,7 @@ describe("PageTransition", () => {
         clock.tick(1000);
 
         sinon.assert.notCalled(executeActionStub);
-        sinon.assert.calledThrice(warnStub);
+        sinon.assert.notCalled(warnStub);
       } finally {
         clock.restore();
         executeActionStub.restore();

@@ -24,6 +24,7 @@ import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -885,6 +886,11 @@ export default class BackForward {
       pageDigest: LiveReload.heldPageDigest(pageModule),
       pageModule: pageModule,
       pageParams: pageParams,
+      // The scheduled actions the page still waits for. Those of the page whose components the
+      // registry holds, since a restore waiting for its page has moved the registry's epoch on. By
+      // reference, like the registry's entries: actions still run between the save and the moment
+      // the page is left.
+      pendingActions: PendingActions.list(PageEpochs.componentsEpoch),
       requestedPage: requestedPage,
       runtimeDigest: PageCode.runtimeDigest(),
       // A restored page is scrolled to its own position in the frame of its first render. Until

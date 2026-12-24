@@ -8,6 +8,7 @@ import JsInterop from "./js_interop.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
 
@@ -42,13 +43,13 @@ export default class ActionScheduler {
     $.pendingJsInteropActions = [];
   }
 
-  // Puts an action on the queue and runs the queue: a DOM event's dispatch, a timer schedule set,
-  // a command's reply, a server push. A mount and a render put their own actions on the queue
-  // directly, through enqueueAfterDelay, since they run it themselves once they are done. An action
-  // carries the epoch of the page it was reasoning about when it was created, and how many times
-  // the logged-in user had changed by then, and ActionRunner.run compares both against where the
-  // client has got to by the time the action reaches the head of the queue. A pushed action is
-  // marked as such (see schedulePushed).
+  // Puts an action on the queue and runs the queue, as for a DOM event's dispatch. A scheduled
+  // action goes on it once its timer fires (see schedule). A mount and a render put their own
+  // actions on the queue directly, through enqueueAfterDelay, since they run it themselves once
+  // they are done. An action carries the epoch of the page it was reasoning about when it was
+  // created, and how many times the logged-in user had changed by then, and ActionRunner.run
+  // compares both against where the client has got to by the time the action reaches the head of the
+  // queue. A pushed action is marked as such (see schedulePushed).
   static enqueue(
     action,
     epoch = PageEpochs.registryEpoch,
@@ -78,6 +79,39 @@ export default class ActionScheduler {
       ActionQueue.enqueue(action, epoch, actorKeyChanges);
     } else {
       $.schedule(action, epoch, actorKeyChanges);
+    }
+  }
+
+  // Takes up the actions a restored page was still waiting for when it was left. The delay kept
+  // running while the page was away: an action whose time has passed goes on the queue, in the order
+  // they were due, and the others get a timer for what is left. That is never longer than the
+  // action's own delay, in case the clock went back.
+  //
+  // The timer set before the page was left can still be running. Whichever of the two comes second
+  // finds the action gone from the list (see #enqueuePending and ActionRunner.run).
+  //
+  // The count of changes of the logged-in user must be exactly the count of now. The queue's own
+  // check allows for a change the page's mount made (see PageUser.isCurrent), and the mount it would
+  // go by here is the restore's, not the one these actions were scheduled under.
+  static queuePendingActions(epoch) {
+    const now = Date.now();
+
+    const entries = [...PendingActions.list(epoch)].sort(
+      (entry1, entry2) => entry1.dueAt - entry2.dueAt,
+    );
+
+    for (const entry of entries) {
+      if (entry.actorKeyChanges !== PageUser.actorKeyChanges()) {
+        PendingActions.remove(epoch, entry);
+        ActionRunner.warnUserChanged(entry.action);
+      } else if (entry.dueAt <= now) {
+        $.#queuePending(entry, epoch);
+      } else {
+        $.#setTimer(
+          entry,
+          Math.min(entry.dueAt - now, $.#delayOf(entry.action)),
+        );
+      }
     }
   }
 
@@ -145,8 +179,14 @@ export default class ActionScheduler {
   }
 
   // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
-  // can paint before the action runs, with no delay too.
-  // Deps: [:maps.get/3]
+  // can paint before the action runs, with no delay too. Until it runs, the action is on the list of
+  // what its page waits for, so when the page is left first, the action runs once Back or Forward
+  // restores the page (see queuePendingActions), and never on another page.
+  //
+  // An action of a page that has already been left, like a delayed click on the markup a history
+  // restore is about to replace, or whose navigation failed, is not put on any list, and the queue
+  // drops it.
+  //
   // The stamp is the page the action belongs to, which every caller knows better than this
   // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
   // and a pushed action the page it was sent to (see schedulePushed). The count of changes of the
@@ -159,15 +199,25 @@ export default class ActionScheduler {
     actorKeyChanges = PageUser.actorKeyChanges(),
     isPushed = false,
   ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
+    const delay = $.#delayOf(action);
+
+    if (PageEpochs.isLeft(epoch)) {
+      setTimeout(() => {
+        $.enqueue(action, epoch, actorKeyChanges, isPushed);
+      }, delay);
+
+      return;
+    }
+
+    const entry = PendingActions.add(
+      epoch,
       action,
-      Type.integer(0),
+      actorKeyChanges,
+      delay,
+      isPushed,
     );
 
-    setTimeout(() => {
-      $.enqueue(action, epoch, actorKeyChanges, isPushed);
-    }, Number(delay.value));
+    $.#setTimer(entry, delay);
   }
 
   // Schedules an action the server pushed: a command reply's next action or self echo, or an action
@@ -227,6 +277,45 @@ export default class ActionScheduler {
   static takeOverShim() {
     $.pendingJsInteropActions = globalThis.Hologram._pendingJsInteropActions;
     delete globalThis.Hologram._pendingJsInteropActions;
+  }
+
+  // The action's delay in milliseconds.
+  // Deps: [:maps.get/3]
+  static #delayOf(action) {
+    const delay = Erlang_Maps["get/3"](
+      Type.atom("delay"),
+      action,
+      Type.integer(0),
+    );
+
+    return Number(delay.value);
+  }
+
+  // Runs a pending action whose timer fired, when the page that waits for it is the latest one. The
+  // list tells that rather than the epoch it was scheduled under, since a page that was restored
+  // since has a new epoch and the same list. An action of a page that is away stays on its list, and
+  // one that has run or been dropped already isn't on it.
+  static #enqueuePending(entry) {
+    const epoch = PageEpochs.latest();
+
+    if (PendingActions.has(epoch, entry)) {
+      $.#queuePending(entry, epoch);
+      ActionRunner.run();
+    }
+  }
+
+  static #queuePending(entry, epoch) {
+    ActionQueue.enqueue(
+      entry.action,
+      epoch,
+      entry.actorKeyChanges,
+      entry.isPushed,
+      entry,
+    );
+  }
+
+  static #setTimer(entry, delay) {
+    setTimeout(() => $.#enqueuePending(entry), delay);
   }
 }
 

@@ -47,8 +47,10 @@ import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
+import PendingActions from "../../assets/js/pending_actions.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
@@ -1029,6 +1031,7 @@ describe("PageMount", () => {
                 epoch: PageEpochs.registryEpoch,
                 actorKeyChanges: 0,
                 isPushed: true,
+                pendingEntry: PendingActions.list(PageEpochs.registryEpoch)[0],
               },
             ]);
           } finally {
@@ -1866,6 +1869,424 @@ describe("PageMount", () => {
       runFrame();
 
       assert.isNull(overlay());
+    });
+  });
+
+  describe("the scheduled actions a page waits for", () => {
+    // Modules of each test's own: the mount registers them, and a page whose module is registered
+    // doesn't wait for its bundle.
+    const pagePayload = (name) => ({
+      ...payloadFor(`pending-actions-${testCount}-${name}`),
+      identityPeriod: IdentityTracker.period,
+      pageModule: serialized(
+        Type.atom(
+          `Elixir.Hologram.Test.Fixtures.PendingActions${testCount}.${name}`,
+        ),
+      ),
+    });
+
+    const runFrame = () => {
+      const callbacks = frames;
+      frames = [];
+      callbacks.forEach((callback) => callback());
+    };
+
+    // All the pages stand under one URL, since nothing moves the address bar back in a test.
+    const mountPage = async (name) => {
+      const payload = pagePayload(name);
+
+      await Navigation.loadNewPage("/target", payload);
+      runFrame();
+
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: payload.pageDigest},
+      ];
+
+      ScriptRegistry.defineLoaded({});
+      MountGate.settle();
+      runFrame();
+
+      return BackForward.historyId;
+    };
+
+    // The restored page's first render waits for the next frame.
+    const goTo = (historyId) =>
+      BackForward.handlePopstateEvent({state: historyId});
+
+    const goToAndRender = async (historyId) => {
+      await goTo(historyId);
+      runFrame();
+    };
+
+    const actionNamed = (name, delay = 0) =>
+      Type.actionStruct({
+        name: Type.atom(name),
+        params: Type.map(),
+        target: Type.bitstring("page"),
+        delay: Type.integer(delay),
+      });
+
+    const schedule = (name, delay) =>
+      ActionScheduler.schedule(actionNamed(name, delay));
+
+    // The names of the actions that ran, each with the page it ran on.
+    let ran;
+
+    let assetPathEntries,
+      clock,
+      executeStub,
+      frames,
+      instanceId,
+      originalHistoryId,
+      originalPagePath,
+      warnStub;
+
+    let testCount = 0;
+
+    const nameOf = (action) =>
+      Erlang_Maps["get/2"](Type.atom("name"), action).value;
+
+    const pageName = () => MountedPage.module().value.split(".").at(-1);
+
+    beforeEach(() => {
+      IdentityTracker.init("tag-1");
+
+      testCount += 1;
+
+      assetPathEntries = AssetPathRegistry.entries;
+      frames = [];
+      instanceId = App.instanceId;
+      originalHistoryId = BackForward.historyId;
+      originalPagePath = BackForward.pagePath;
+      ran = [];
+
+      globalThis.Hologram.assetManifest = {};
+      window.requestAnimationFrame = (callback) => frames.push(callback);
+
+      clock = sinon.useFakeTimers({
+        now: 1_000_000,
+        toFake: ["Date", "clearTimeout", "setTimeout"],
+      });
+
+      executeStub = sinon.stub(ActionRunner, "execute").callsFake((action) => {
+        ran.push(`${nameOf(action)} on ${pageName()}`);
+      });
+
+      warnStub = sinon.stub(console, "warn");
+      sinon.stub(PageRender, "render");
+      sinon.stub(window, "scrollTo");
+      sinon.stub(Sse, "start");
+      seedCurrentPage();
+    });
+
+    afterEach(() => {
+      clock.restore();
+      executeStub.restore();
+      warnStub.restore();
+      PageRender.render.restore();
+      window.scrollTo.restore();
+      Sse.start.restore();
+
+      delete window.requestAnimationFrame;
+      delete globalThis.Hologram.assetManifest;
+
+      ActionRunner.forgetAwaiting();
+      clearIdentityTracker();
+      App.instanceId = instanceId;
+      AssetPathRegistry.entries = assetPathEntries;
+      BackForward.historyId = originalHistoryId;
+      BackForward.pagePath = originalPagePath;
+      PageUser.identityPeriod = null;
+      PageRender.virtualDocument = null;
+      LiveReload.pageBundleDigests.clear();
+      removeBundleScripts();
+      sessionStorage.clear();
+      ComponentRegistry.clear();
+      MountData.drop();
+    });
+
+    it("run on time when the page stays", async () => {
+      await mountPage("PageA");
+      schedule("my_action", 100);
+
+      clock.tick(99);
+      assert.deepStrictEqual(ran, []);
+
+      clock.tick(1);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+    });
+
+    it("never run on the page the visitor went to", async () => {
+      await mountPage("PageA");
+      schedule("my_action", 100);
+      await mountPage("PageB");
+
+      clock.tick(1000);
+
+      assert.deepStrictEqual(ran, []);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("run after what was left of their delay when Back comes before it ran out", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+      clock.tick(30);
+      await mountPage("PageB");
+      clock.tick(30);
+
+      await goToAndRender(historyId);
+
+      clock.tick(39);
+      assert.deepStrictEqual(ran, []);
+
+      clock.tick(1);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+      clock.tick(1000);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+    });
+
+    it("run after the restored page's first render when Back comes after their delay ran out", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+      await mountPage("PageB");
+      clock.tick(1000);
+
+      await goTo(historyId);
+      assert.deepStrictEqual(ran, []);
+
+      runFrame();
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+      clock.tick(1000);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("run once when the page is restored twice", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+      const otherHistoryId = await mountPage("PageB");
+
+      await goToAndRender(historyId);
+      await goToAndRender(otherHistoryId);
+      clock.tick(1000);
+      assert.deepStrictEqual(ran, []);
+
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+      await goToAndRender(otherHistoryId);
+      await goToAndRender(historyId);
+      clock.tick(1000);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+    });
+
+    it("are kept when the restored page is left before its first render", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+      const otherHistoryId = await mountPage("PageB");
+      clock.tick(1000);
+
+      // The action is on the queue, waiting for the first render.
+      await goTo(historyId);
+      assert.equal(ActionQueue.entries.length, 1);
+
+      await goToAndRender(otherHistoryId);
+      assert.deepStrictEqual(ran, []);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("are kept when their delay ran out while another action held the component", async () => {
+      const historyId = await mountPage("PageA");
+
+      let settle;
+
+      executeStub.onFirstCall().returns(
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      );
+
+      ActionScheduler.enqueue(actionNamed("awaiting_action"));
+      schedule("my_action", 100);
+      clock.tick(100);
+      assert.equal(ActionQueue.entries.length, 1);
+
+      await mountPage("PageB");
+      settle();
+      await clock.tickAsync(0);
+      assert.deepStrictEqual(ran, []);
+
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    // The restore is decided on, so the registry's epoch is already the next page's, while the
+    // registry still holds the left page.
+    it("are saved with a page that is left while a restore waits for its page", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+      PageEpochs.beginInRegistry();
+      await BackForward.savePageSnapshot();
+
+      const saveStub = sinon.stub(BackForward, "savePageSnapshot").resolves();
+
+      try {
+        await mountPage("PageB");
+      } finally {
+        saveStub.restore();
+      }
+
+      clock.tick(1000);
+      await goToAndRender(historyId);
+
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+    });
+
+    it("run in the order they were due when several delays ran out", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("third_action", 300);
+      schedule("first_action", 100);
+      schedule("second_action", 200);
+      schedule("later_action", 5000);
+      await mountPage("PageB");
+      clock.tick(1000);
+
+      await goToAndRender(historyId);
+
+      assert.deepStrictEqual(ran, [
+        "first_action on PageA",
+        "second_action on PageA",
+        "third_action on PageA",
+      ]);
+
+      clock.tick(4000);
+      assert.equal(ran.at(-1), "later_action on PageA");
+    });
+
+    it("stay marked as pushed by the server", async () => {
+      const historyId = await mountPage("PageA");
+
+      ActionScheduler.schedule(
+        actionNamed("my_action", 100),
+        PageEpochs.registryEpoch,
+        PageUser.actorKeyChanges(),
+        true,
+      );
+
+      await mountPage("PageB");
+      clock.tick(1000);
+      await goTo(historyId);
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map((entry) => entry.isPushed),
+        [true],
+      );
+    });
+
+    // The snapshot is saved a frame before the page is left, and its actions still run meanwhile.
+    it("don't run again when they ran between the save and the moment the page was left", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+      await BackForward.savePageSnapshot();
+
+      const saveStub = sinon.stub(BackForward, "savePageSnapshot").resolves();
+
+      try {
+        clock.tick(100);
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+        await mountPage("PageB");
+      } finally {
+        saveStub.restore();
+      }
+
+      await goToAndRender(historyId);
+      clock.tick(1000);
+
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+    });
+
+    it("are dropped with a warning when the logged-in user changed since", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("overdue_action", 100);
+      schedule("later_action", 5000);
+      await mountPage("PageB");
+      clock.tick(1000);
+
+      const changes = PageUser.actorKeyChanges();
+
+      const changesStub = sinon
+        .stub(PageUser, "actorKeyChanges")
+        .returns(changes + 1);
+
+      try {
+        await goToAndRender(historyId);
+        clock.tick(10_000);
+      } finally {
+        changesStub.restore();
+      }
+
+      assert.deepStrictEqual(ran, []);
+
+      assert.deepStrictEqual(
+        warnStub.getCalls().map((call) => call.args),
+        [":overdue_action", ":later_action"].map((name) => [
+          "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+          name,
+        ]),
+      );
+    });
+
+    it("are taken up only from a snapshot of this document", async () => {
+      const historyId = await mountPage("PageA");
+      schedule("my_action", 100);
+
+      const epoch = PageEpochs.registryEpoch;
+      const list = PendingActions.list(epoch);
+      await BackForward.savePageSnapshot();
+      const snapshot = await PageSnapshots.get(historyId, BackForward.pageUrl);
+
+      PageEpochs.beginInRegistry();
+
+      PageMount.restorePageState(
+        {...snapshot, identityPeriod: "another-document-period"},
+        IdentityTracker.period,
+      );
+
+      assert.deepStrictEqual(PendingActions.list(epoch + 1), []);
+
+      PageEpochs.beginInRegistry();
+      PageMount.restorePageState(snapshot, IdentityTracker.period);
+
+      assert.strictEqual(PendingActions.list(epoch + 2), list);
+    });
+
+    // A click on the left page's markup, which stays up until the restored page's first render.
+    it("leave out an action of a page that has already been left", async () => {
+      const historyId = await mountPage("PageA");
+      await mountPage("PageB");
+      const leftEpoch = PageEpochs.domEpoch;
+
+      await goTo(historyId);
+      ActionScheduler.schedule(actionNamed("my_action", 100), leftEpoch);
+      runFrame();
+      clock.tick(1000);
+
+      assert.deepStrictEqual(ran, []);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action dispatched on a page that has been left:",
+        ":my_action",
+      );
     });
   });
 });

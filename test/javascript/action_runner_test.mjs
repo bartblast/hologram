@@ -31,6 +31,7 @@ import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PendingActions from "../../assets/js/pending_actions.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -1776,6 +1777,7 @@ describe("ActionRunner", () => {
             epoch: 7,
             actorKeyChanges: 0,
             isPushed: false,
+            pendingEntry: null,
           },
         ]);
       });
@@ -2373,7 +2375,13 @@ describe("ActionRunner", () => {
       ]);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action2, epoch: 0, actorKeyChanges: 0, isPushed: false},
+        {
+          action: action2,
+          epoch: 0,
+          actorKeyChanges: 0,
+          isPushed: false,
+          pendingEntry: null,
+        },
       ]);
     });
 
@@ -2396,6 +2404,58 @@ describe("ActionRunner", () => {
         executeActionStub.getCalls().map((call) => call.args[0]),
         [action1, action2, action3],
       );
+    });
+
+    it("takes a scheduled action off its page's list before running it", () => {
+      let list;
+
+      executeActionStub.callsFake(() => {
+        list = [...PendingActions.list(0)];
+      });
+
+      ActionScheduler.schedule(action1, 0);
+      assert.equal(PendingActions.list(0).length, 1);
+
+      clock.tick(0);
+
+      assert.deepStrictEqual(list, []);
+    });
+
+    it("takes a scheduled action off its page's list when it drops it for a change of user", () => {
+      ActionScheduler.schedule(action1, 0, 1);
+      clock.tick(0);
+
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.calledOnce(warnStub);
+      assert.deepStrictEqual(PendingActions.list(0), []);
+    });
+
+    it("passes over a scheduled action that has run already", () => {
+      const entry = PendingActions.add(0, action1, 0, 0, false);
+
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+
+      ActionRunner.run();
+
+      sinon.assert.calledOnce(executeActionStub);
+      sinon.assert.notCalled(warnStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    it("keeps a scheduled action on its page's list when the page has been left", () => {
+      const entry = PendingActions.add(0, action1, 0, 0, false);
+
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+
+      ActionRunner.run();
+
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.notCalled(warnStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.isTrue(PendingActions.has(0, entry));
     });
 
     // The settle of an action awaited on a page that has been left finds the epochs moved on. It
@@ -2603,5 +2663,27 @@ describe("ActionRunner", () => {
         }
       });
     });
+  });
+
+  it("warnUserChanged()", () => {
+    const warnStub = sinon.stub(console, "warn");
+
+    try {
+      ActionRunner.warnUserChanged(
+        Type.actionStruct({
+          name: Type.atom("my_action"),
+          params: Type.map(),
+          target: cid1,
+        }),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        ":my_action",
+      );
+    } finally {
+      warnStub.restore();
+    }
   });
 });
