@@ -4596,7 +4596,7 @@ end
 
 ##### Subscription Lifecycle
 
-A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
+A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page had. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
 
 Because cleanup is automatic, `delete_subscription` is only needed when you want to remove a subscription mid-page.
 
@@ -4794,6 +4794,10 @@ Hologram.Realtime.unsubscribe_all({:user, 7}, {:room, 42})
 ```
 
 These calls act on the instances that are connected right now.
+
+A subscription made with `subscribe` while a tab is moving to another page carries over to that page, also when the move goes through a redirect. One that had already reached the tab when it started moving goes away with the page it was on, unless the next page declares it too.
+
+The `"page"` cid means whichever page the tab shows, so a subscription that carries over sends its broadcasts to the next page. Give every page that can be the next one an action for them.
 
 ##### Example: Notifying a User Across Their Tabs
 

@@ -793,6 +793,23 @@ describe("PageMount", () => {
         assert.deepStrictEqual(assignedUrls, []);
       });
 
+      it("goes on with the claim of the page that waits", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await showPage("stale-13", {claimedSubReceipts: claim});
+
+          IdentityTracker.observe("2.tag-2");
+          bundleArrives("stale-13");
+
+          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+
+          assert.strictEqual(previousClaim, claim);
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
       // An error page has no address of its own, and the user who signed in may get the page.
       it("asks for the requested page when the one that waits is an error page", async () => {
         const deniedPageModule = Type.alias(
@@ -1320,6 +1337,10 @@ describe("PageMount", () => {
     const addedReceipt = receipt("added", Type.bitstring("token-added"));
     const grantedReceipt = receipt("granted", Type.bitstring("token-granted"));
     const revokedReceipt = receipt("revoked", Type.bitstring("token-revoked"));
+    const regrantedReceipt = receipt(
+      "regranted",
+      Type.bitstring("token-regranted"),
+    );
     const staleReceipt = receipt("refreshed", Type.bitstring("token-stale"));
     const freshReceipt = receipt("refreshed", Type.bitstring("token-fresh"));
 
@@ -1365,7 +1386,13 @@ describe("PageMount", () => {
       App.subscriptionReceiptRegistry.entries.clear();
 
       App.subscriptionReceiptRegistry.merge(
-        Type.list([keptReceipt, droppedReceipt, revokedReceipt, staleReceipt]),
+        Type.list([
+          keptReceipt,
+          droppedReceipt,
+          revokedReceipt,
+          receipt("regranted", Type.bitstring("token-claimed")),
+          staleReceipt,
+        ]),
         Type.list(),
       );
 
@@ -1386,6 +1413,13 @@ describe("PageMount", () => {
         ]),
       );
 
+      // A grant of a key the page drops, which its answer was worked out before.
+      App.subscriptionReceiptRegistry.mergeStreamed(
+        Type.list([regrantedReceipt]),
+        Type.list(),
+        7,
+      );
+
       await mountPage(
         receiptsPagePayload({
           claimedSubReceipts: claimedSubReceipts,
@@ -1393,6 +1427,7 @@ describe("PageMount", () => {
           subReceiptDrops: serialized(
             Type.list([
               Type.tuple([Type.atom("dropped"), Type.bitstring("layout")]),
+              Type.tuple([Type.atom("regranted"), Type.bitstring("layout")]),
             ]),
           ),
         }),
@@ -1430,6 +1465,13 @@ describe("PageMount", () => {
     it("leave out a claimed receipt the page drops", () => {
       assert.isFalse(
         App.subscriptionReceiptRegistry.entries.has(key("dropped")),
+      );
+    });
+
+    it("hold a receipt the page drops that the live connection granted after the request", () => {
+      assert.deepStrictEqual(
+        App.subscriptionReceiptRegistry.entries.get(key("regranted")),
+        regrantedReceipt,
       );
     });
 
@@ -1510,6 +1552,7 @@ describe("PageMount", () => {
           key("kept"),
           key("late"),
           key("refreshed"),
+          key("regranted"),
         ]);
       });
 

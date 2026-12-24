@@ -71,6 +71,7 @@ export default class PageMount {
           },
           PageEpochs.latest(),
           navigation,
+          MountData.held?.claimedSubReceipts ?? null,
         );
 
         return;
@@ -271,11 +272,8 @@ export default class PageMount {
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
       // one made after a prefetch - and the page mounted now holds none of it.
-      if (mountData.claimedSubReceipts) {
-        App.subscriptionReceiptRegistry.populate(mountData.claimedSubReceipts);
-      }
-
-      App.subscriptionReceiptRegistry.merge(
+      App.subscriptionReceiptRegistry.mount(
+        mountData.claimedSubReceipts,
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
       );

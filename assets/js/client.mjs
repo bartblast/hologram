@@ -199,11 +199,16 @@ export default class Client {
   // build without a data model sends neither, having no rows to file.
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
-  // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
+  // Any other request carries the number of the switch it makes (see #nextSwitchNumber), and the last
+  // grant the tab had heard of (see SubscriptionReceiptRegistry.lastGrant).
   //
   // The replica is named while writes of it are queued, so that the page says which of them its rows
   // include (see DataLayer.queuedReplicaId).
-  static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
+  static buildPageRequestPayload(
+    isPrefetch = false,
+    switchNumber = null,
+    lastGrant = null,
+  ) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -239,6 +244,8 @@ export default class Client {
         Type.bitstring("switch_number"),
         Type.integer(switchNumber),
       ]);
+
+      entries.push(...$.#lastGrantEntries(lastGrant));
     }
 
     return Type.map(entries);
@@ -331,11 +338,14 @@ export default class Client {
   // doesn't wait. A navigation another one took over from during the wait, as isTakenOver tells,
   // isn't sent: its request would bind the tab to a page that is never shown. It ends in onNotPage,
   // where the caller lets go of what it holds for the page, as for any late answer.
+  //
+  // A request that goes on with the navigation of an earlier one gives the claim of that one, which
+  // is let go of here (see SubscriptionReceiptRegistry.claim).
   static async fetchPage(
     toParam,
     onSuccess,
     onNotPage,
-    {isPrefetch = false, isTakenOver = () => false} = {},
+    {isPrefetch = false, isTakenOver = () => false, previousClaim = null} = {},
   ) {
     let claimedSubReceipts, pageModule, queryString;
 
@@ -354,6 +364,7 @@ export default class Client {
       }
 
       if (isTakenOver()) {
+        App.subscriptionReceiptRegistry.releaseClaim(previousClaim);
         return onNotPage();
       }
     }
@@ -364,7 +375,7 @@ export default class Client {
 
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
       // together with the payload, so that the two hold the same entries.
-      claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
+      claimedSubReceipts = App.subscriptionReceiptRegistry.claim(previousClaim);
 
       // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
       // switches nothing.
@@ -374,7 +385,11 @@ export default class Client {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: Serializer.serialize(
-          $.buildPageRequestPayload(isPrefetch, switchNumber),
+          $.buildPageRequestPayload(
+            isPrefetch,
+            switchNumber,
+            App.subscriptionReceiptRegistry.lastGrantOf(claimedSubReceipts),
+          ),
           "server",
         ),
         redirect: "manual",
@@ -842,6 +857,19 @@ export default class Client {
     await $.#recovery;
   }
 
+  // The payload entries of the last grant the tab had heard of. Before its first stream opens they
+  // name no stream, which tells the server that the tab has heard of none. String keys, as for the
+  // switch number in buildPageRequestPayload.
+  static #lastGrantEntries(lastGrant) {
+    return [
+      [Type.bitstring("last_grant_id"), Type.integer(lastGrant?.id ?? 0)],
+      [
+        Type.bitstring("stream_handshake_id"),
+        Type.bitstring(lastGrant?.handshakeId ?? ""),
+      ],
+    ];
+  }
+
   // Numbers a request that switches the tab's subscriptions. The server can handle such requests out
   // of order, and refuses a switch with a lower number than the last one it applied. Always higher
   // than the number before, also when the clock stands still or goes back.
@@ -871,6 +899,7 @@ export default class Client {
         [Type.atom("receipts"), Type.list(receipts)],
         // A string key, as in buildPageRequestPayload.
         [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
+        ...$.#lastGrantEntries(App.subscriptionReceiptRegistry.lastGrant()),
       ]);
 
       const response = await fetch("/hologram/subscriptions", {

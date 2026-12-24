@@ -1308,9 +1308,11 @@ describe("Navigation", () => {
           }),
         );
 
+        const claim = App.subscriptionReceiptRegistry.claim();
+
         const loading = Navigation.loadNewPage(
           "/target",
-          staleTo(payloadFor("stale-9")),
+          staleTo({...payloadFor("stale-9"), claimedSubReceipts: claim}),
         );
 
         Navigation.count += 1;
@@ -1319,6 +1321,7 @@ describe("Navigation", () => {
         await loading;
 
         sinon.assert.notCalled(fetchPageStub);
+        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
       });
 
       // The identity can change while the page being left is saved or the frame is awaited.
@@ -1559,7 +1562,8 @@ describe("Navigation", () => {
         }
       });
 
-      it("lets go of the claim of a redirect once its target is asked for", async () => {
+      // The request for the target takes it over (see Client.fetchPage).
+      it("gives the claim of a redirect to the request for its target", async () => {
         fetchPageStub.callsFake(() => null);
 
         const claim = App.subscriptionReceiptRegistry.claim();
@@ -1570,6 +1574,48 @@ describe("Navigation", () => {
             claimedSubReceipts: claim,
           });
 
+          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+
+          assert.strictEqual(previousClaim, claim);
+          assert.isTrue(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect out of the app", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Navigation.loadNewPage("/clicked", {
+            claimedSubReceipts: claim,
+            to: "/outside",
+            type: "redirect",
+          });
+
+          sinon.assert.notCalled(fetchPageStub);
+          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect past the hop limit", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+        let thrownError;
+
+        try {
+          await Navigation.loadNewPage(
+            "/clicked",
+            {...redirectTo("/target"), claimedSubReceipts: claim},
+            100,
+          );
+        } catch (error) {
+          thrownError = error;
+        }
+
+        try {
+          assert.match(thrownError?.message ?? "", /Too many redirects/);
           assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
         } finally {
           App.subscriptionReceiptRegistry.releaseClaims();
