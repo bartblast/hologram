@@ -1210,6 +1210,30 @@ describe("Interpreter", () => {
         buildArgumentErrorMsg(1, "not a nonempty list"),
       );
     });
+
+    it("raises CaseClauseError when a generator guard is not a boolean", async () => {
+      // for x when x <- [nil], do: x
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [(context) => context.vars.x],
+        body: async (_context) => Type.list([Type.nil()]),
+      };
+
+      await assertBoxedErrorAsync(
+        () =>
+          Interpreter.asyncComprehension(
+            [generator],
+            Type.list(),
+            false,
+            async (context) => context.vars.x,
+            context,
+          ),
+        "CaseClauseError",
+        buildCaseClauseErrorMsg(Type.nil()),
+      );
+    });
   });
 
   describe("asyncComprehensionReduce()", () => {
@@ -5146,6 +5170,108 @@ describe("Interpreter", () => {
           "ArgumentError",
           "my message",
         );
+      });
+
+      it("raises CaseClauseError when a single guard is not a boolean", () => {
+        // for x when x <- [nil], do: x
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [(context) => context.vars.x],
+          body: (_context) => Type.list([Type.nil()]),
+        };
+
+        assertBoxedError(
+          () =>
+            Interpreter.comprehension(
+              [generator],
+              Type.list(),
+              false,
+              (context) => context.vars.x,
+              context,
+            ),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(Type.nil()),
+        );
+      });
+
+      it("raises ArgumentError when a guard followed by another one is not a boolean", () => {
+        // for x when x when is_atom(x) <- [nil], do: x
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [
+            (context) => context.vars.x,
+            (context) => Erlang["is_atom/1"](context.vars.x),
+          ],
+          body: (_context) => Type.list([Type.nil()]),
+        };
+
+        assertBoxedError(
+          () =>
+            Interpreter.comprehension(
+              [generator],
+              Type.list(),
+              false,
+              (context) => context.vars.x,
+              context,
+            ),
+          "ArgumentError",
+          "argument error: nil",
+        );
+      });
+
+      it("raises CaseClauseError when the last of multiple guards is not a boolean", () => {
+        // for x when is_integer(x) when x <- [nil], do: x
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [
+            (context) => Erlang["is_integer/1"](context.vars.x),
+            (context) => context.vars.x,
+          ],
+          body: (_context) => Type.list([Type.nil()]),
+        };
+
+        assertBoxedError(
+          () =>
+            Interpreter.comprehension(
+              [generator],
+              Type.list(),
+              false,
+              (context) => context.vars.x,
+              context,
+            ),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(Type.nil()),
+        );
+      });
+
+      it("doesn't evaluate the guards after one that holds", () => {
+        // for x when is_atom(x) when hd(x) <- [nil], do: x
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [
+            (context) => Erlang["is_atom/1"](context.vars.x),
+            (context) => Erlang["hd/1"](context.vars.x),
+          ],
+          body: (_context) => Type.list([Type.nil()]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          Type.list(),
+          false,
+          (context) => context.vars.x,
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.list([Type.nil()]));
       });
     });
 

@@ -2735,19 +2735,31 @@ export default class Interpreter {
   }
 
   // The guards of a comprehension generator. Unlike in a clause's guards (see
-  // #evaluateGuards()), on the BEAM a raise in one of these reaches the caller.
+  // #evaluateGuards()), on the BEAM a raise in one of these reaches the caller,
+  // and so does a value that isn't a boolean. There the guards are one `orelse`
+  // chain inside a `case` on true and false, so such a value is a badarg from
+  // `orelse` when another guard follows, and matches no clause of the `case`
+  // when it comes from the last one.
   static #evaluateGeneratorGuards(guards, context) {
     if (guards.length === 0) {
       return true;
     }
 
-    for (const guard of guards) {
-      if (Type.isTrue(guard(context))) {
+    const lastIndex = guards.length - 1;
+
+    for (let i = 0; i < lastIndex; i++) {
+      if (Interpreter.toBoolean(guards[i](context))) {
         return true;
       }
     }
 
-    return false;
+    const lastValue = guards[lastIndex](context);
+
+    if (!Type.isBoolean(lastValue)) {
+      Interpreter.raiseCaseClauseError(lastValue);
+    }
+
+    return Type.isTrue(lastValue);
   }
 
   // The guards of a clause. As on the BEAM, a guard that raises is one that
