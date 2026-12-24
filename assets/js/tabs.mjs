@@ -1423,7 +1423,9 @@ export default class Tabs {
           // place taken up is the store's, so the rows held at it have to be the store's - the
           // server sends again only what changed after it, and an older value the page rendered
           // would stay for good. The sets a record names are the store's too; a set it says
-          // nothing about is left as the page filed it, which is what a restore does.
+          // nothing about is left as the page filed it, which is what a restore does, but for one of
+          // an inverse. Once every record is filed, that one is worked out from the pairs held, or only
+          // gains them when it holds rows of a lazy type.
           // How far their numbers are final is the store's too, written down with them.
           LocalDatabase.takeStoredFinal(base.finalSeq);
 
@@ -1455,6 +1457,8 @@ export default class Tabs {
 
             LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
           }
+
+          LocalDatabase.workOutRecordInverses(base.records);
 
           // Ahead of the place taken up, which it's told from.
           Tabs.#noteRebuildOf(base.cursor);

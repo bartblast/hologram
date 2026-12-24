@@ -2446,6 +2446,33 @@ describe("Model", () => {
       });
     });
 
+    it("answers the inverses of a to-many the entries added", () => {
+      const inverse = (forward, reference) => ({
+        forward,
+        reference,
+        sort: [],
+        toMany: true,
+        type: TASK,
+      });
+
+      const entry = {
+        derived: {},
+        inverses: {
+          holders: inverse("docs", false),
+          kept_notes: inverse("doc", true),
+          other_notes: inverse("other_doc", true),
+        },
+        operations: [],
+        policy: {},
+      };
+
+      assert.deepStrictEqual(Model.replaceRules({[DOC]: entry}), [
+        {name: "holders", type: DOC},
+      ]);
+
+      assert.deepStrictEqual(Model.replaceRules({[DOC]: entry}), []);
+    });
+
     it("answers from the replaced entries from then on", () => {
       Model.entry(DOC);
 

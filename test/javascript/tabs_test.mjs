@@ -3008,6 +3008,73 @@ describe("Tabs", () => {
         }
       });
 
+      it("works out an inverse set the store's row names another way", async () => {
+        const model = globalThis.Hologram.sync.model;
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {holders: ["t1"]},
+                id: "g1",
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              // As stored while the set waited for the marker.
+              {facts: {}, id: "g2", row: {id: "g2"}, type: "MyApp.Tag"},
+              {...record("t-carried", "stored"), facts: {tags: []}},
+              {...record("t1", "stored"), facts: {tags: ["g1", "g2"]}},
+            ],
+          });
+
+          // As a page left it, with a member neither the source's old nor new set names.
+          LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t-carried"]);
+
+          await follow();
+
+          Tabs.receive(state("place-3"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"),
+            new Set(["t1"]),
+          );
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g2"),
+            new Set(["t1"]),
+          );
+        } finally {
+          globalThis.Hologram.sync.model = model;
+          Model.reset();
+        }
+      });
+
       it("takes up the store when the group's state names another place", async () => {
         const reading = sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",

@@ -208,6 +208,12 @@ export default class LocalDatabase {
   // #addToInverses), each keyed "<type> <id>", for this tab to store (see takeMovedInverseKeys).
   static #movedInverseKeys = new Set();
 
+  // The sets not stated with a row the server put or confirmed, or with a stored one that went over a
+  // page's (see restore), each waiting for the marker of its source type to be worked out:
+  // "<type> <name>" -> {ids, name, type}, the row's type and the inverse's name there. A record leaves
+  // such a set out (see records).
+  static #unstatedInverses = new Map();
+
   // The numbers the server counted for the lazy count queries this tab subscribes to, by key. Each
   // is kept current over the stream, so it comes before one a page's render carried (syncCounts).
   static #liveCounts = new Map();
@@ -362,6 +368,7 @@ export default class LocalDatabase {
     LocalDatabase.#dropTypeFinals();
     LocalDatabase.#syncedAll = false;
     LocalDatabase.#syncedTypes = new Set();
+    LocalDatabase.#unstatedInverses = new Map();
   }
 
   // Files the counts a page visit carried beside the ones earlier visits did. A number for a query
@@ -1102,6 +1109,29 @@ export default class LocalDatabase {
     LocalDatabase.noteLogSeq(type, id, isWhole ? logSeq : mixedLogSeq);
   }
 
+  // Keeps the given seq with a row the stream just put. The sets of its inverses the put doesn't state
+  // are worked out from the other side (see workOutPutInverses), which forgets the seq when it changes
+  // one, so they count as stated. Not for a row an answer changed since: its set can hold the answer's
+  // pair, which the seq needn't cover.
+  static notePutLogSeq(type, logSeq, row) {
+    const unstated = LocalDatabase.#isAnswered(type, row.id)
+      ? []
+      : LocalDatabase.#workableInverses(type).filter(
+          ({isLazy, name}) => !isLazy && !Object.hasOwn(row, name),
+        );
+
+    const stated =
+      unstated.length === 0
+        ? row
+        : Object.assign(
+            {},
+            row,
+            Object.fromEntries(unstated.map(({name}) => [name, true])),
+          );
+
+    LocalDatabase.noteFiledLogSeq(type, row.id, logSeq, stated);
+  }
+
   // Keeps the seq the session read the given row at when it found the row readable, or none when it
   // named none. A higher one held stays, since a page rendered after that read can have brought the row
   // back. A row an answer changed since is left as it is: the read can be from before the change
@@ -1414,6 +1444,8 @@ export default class LocalDatabase {
     for (const [type, ids] of swept) {
       LocalDatabase.deleteFactsNaming(type, ids, {writeHolders: false});
     }
+
+    LocalDatabase.#workOutWaiting();
   }
 
   // A type's marker says the same of that type's rows: the fill sends every row of a type the
@@ -1463,6 +1495,8 @@ export default class LocalDatabase {
       }
     }
 
+    LocalDatabase.#workOutWaiting();
+
     return written;
   }
 
@@ -1504,6 +1538,10 @@ export default class LocalDatabase {
   // The numbers a row waits for ride beside it as `waiting`, so the next page load holds them back
   // the way this one does (see `restore`). So does how far the log went when what the row holds was
   // read, as `logSeq`, when it's known (see #logSeqs).
+  //
+  // A set waiting for the marker of its source type is left out: it can be wrong until then, and the tab
+  // can close before. Whoever takes the record works the set out, and the marker has the row stored again
+  // (see #workOutWaiting).
   static records(rowKeys) {
     return Array.from(rowKeys, (rowKey) => {
       const separator = rowKey.indexOf(" ");
@@ -1747,7 +1785,8 @@ export default class LocalDatabase {
   // So a tab that leads from the stored place starts from the stored record of a held row when the
   // store is past the page: the place's seq, which leads the cursor (see Hologram.Sync.Cursor), is
   // above the lowest noted point, or can't be read. Any other tab always does. The record's sets and
-  // verdicts go over the page's, and one the record has none of stays as the page filed it.
+  // verdicts go over the page's, and one the record has none of stays as the page filed it, but for
+  // the inverse sets worked out from the other side (see below).
   //
   // The record can be older than the page's row too, when the render saw saves the store doesn't
   // hold yet. When its `logSeq` is known and not above the lowest noted point, the page's row has
@@ -1813,6 +1852,14 @@ export default class LocalDatabase {
   // A row that is the stored record whole keeps the record's `logSeq`. One holding anything of a
   // page's gets the higher of the record's and the page's, which covers what both read, and none when
   // either isn't known or the copies don't compare (see #logSeqs).
+  //
+  // A set of an inverse that neither the record nor a page's row states is worked out from the other
+  // side (see #workOutInverses): another build's bundle of the same model can have written the store,
+  // naming the inverse another way, or the set can have waited for a marker (see records). So is one a
+  // page's row states when the stored row goes over it, but for a set of rows of a lazy type, which a
+  // record of this build can lack too. The store can hold a part of the rows such a set is worked out
+  // from, as after a deploy that started to sync their type, so the page's set stays until the marker
+  // of that type.
   static restore(
     records,
     finalSeq = null,
@@ -1838,6 +1885,9 @@ export default class LocalDatabase {
     LocalDatabase.#carriedSyncTokensDigest = null;
     LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
     LocalDatabase.raiseFinal(finalSeq);
+
+    // The rows of a page a stored one goes over, each keyed "<type> <id>".
+    const replaced = new Set();
 
     for (const record of records) {
       // A snapshot of a gone row is never written down, and the shape allows one, so it is passed
@@ -1881,6 +1931,7 @@ export default class LocalDatabase {
         }
 
         LocalDatabase.unmarkCarried(type, id);
+        replaced.add(`${type} ${id}`);
 
         for (const [relationship, targetIds] of Object.entries(facts)) {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
@@ -1926,6 +1977,25 @@ export default class LocalDatabase {
         mixedLogSeq,
       );
     }
+
+    const unstated = LocalDatabase.#unstatedOf(
+      records,
+      (type, {name}, id) => !LocalDatabase.hasFacts(type, name, id),
+    );
+
+    const overPages = LocalDatabase.#unstatedOf(
+      records,
+      (type, {isLazy, name}, id) =>
+        !isLazy &&
+        replaced.has(`${type} ${id}`) &&
+        LocalDatabase.hasFacts(type, name, id),
+    );
+
+    for (const {ids, name, type} of overPages.values()) {
+      LocalDatabase.#noteUntilSynced(unstated, type, name, ids);
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
 
     if (rebuiltSince) {
       LocalDatabase.markCarriedRefilled();
@@ -2095,6 +2165,99 @@ export default class LocalDatabase {
     LocalDatabase.#fileFinal();
   }
 
+  // Works out the sets of the given inverses, each as `{name, type}`, for every held row: the ones new
+  // rules brought (see Model.replaceRules), which nothing filed a set under before. They aren't
+  // stored, since the next frame starts by dropping what was noted to be, and the next page load's
+  // `restore` works them out again.
+  static workOutAddedInverses(inverses) {
+    const unstated = new Map();
+
+    for (const {name, type} of inverses) {
+      if (
+        LocalDatabase.#workableInverses(type).some(
+          (inverse) => inverse.name === name,
+        )
+      ) {
+        LocalDatabase.#noteUnstated(
+          unstated,
+          type,
+          name,
+          Object.keys(LocalDatabase.baseTable(type)),
+        );
+      }
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
+  }
+
+  // Works out the sets the rows the stream just put, given as type -> rows, don't state, which a server
+  // of another build names another way (see addFact). Until the marker of an inverse's source type the
+  // rows held of it can be a part of them, so the set stays as it was and the marker works it out.
+  //
+  // Not a set of rows of a lazy type: a fill leaves it out under any name, so its absence says nothing
+  // of another build. Its pairs start it instead (see #addToInverses).
+  static workOutPutInverses(rowsByType) {
+    const unstated = new Map();
+
+    for (const [type, rows] of Object.entries(rowsByType)) {
+      for (const inverse of LocalDatabase.#workableInverses(type)) {
+        if (inverse.isLazy) {
+          continue;
+        }
+
+        const waiting = LocalDatabase.#unstatedInverses.get(
+          `${type} ${inverse.name}`,
+        );
+
+        // A set put before without being stated can be stated by now, as by a node of this build.
+        for (const {id} of rows) {
+          waiting?.ids.delete(id);
+        }
+
+        LocalDatabase.#noteUntilSynced(
+          unstated,
+          type,
+          inverse.name,
+          rows
+            .filter((row) => !Object.hasOwn(row, inverse.name))
+            .map(({id}) => id),
+        );
+      }
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
+  }
+
+  // Works out the sets under the given rows, as type -> ids, once the session confirmed them, the filed
+  // ones too. It tells such a row's sets alone, so one a server of another build names another way is
+  // lost, and a page can have filed a member no pair names. The session confirms rows only past the
+  // marker of the whole pot, but a tab that follows can hear them before it learns what is complete
+  // (see Tabs.ready), so there a set waits for its source type like one of a put row.
+  //
+  // Not a set of rows of a lazy type, which the links told with the rows start.
+  static workOutConfirmedInverses(idsByType) {
+    const unstated = new Map();
+
+    for (const [type, ids] of Object.entries(idsByType)) {
+      for (const inverse of LocalDatabase.#workableInverses(type)) {
+        if (inverse.isLazy) {
+          continue;
+        }
+
+        LocalDatabase.#noteUntilSynced(unstated, type, inverse.name, ids);
+      }
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
+  }
+
+  // Works out the sets the given records don't state, once all of them are filed: a tab of another
+  // build that wrote them can name an inverse another way, and one of this build leaves out a set
+  // waiting for a marker (see records).
+  static workOutRecordInverses(records) {
+    LocalDatabase.#workOutInverses(LocalDatabase.#unstatedOf(records));
+  }
+
   // The overlay is deliberately NOT reset here. This runs on a resync, which replaces what the
   // SERVER said - and what this client has written and not yet sent is not the server's to take
   // away. Overlay.reset() exists for the callers that do mean it.
@@ -2127,6 +2290,7 @@ export default class LocalDatabase {
     LocalDatabase.#syncedTypes = new Set();
     LocalDatabase.#tables = {};
     LocalDatabase.#typeFinalSeqs = {};
+    LocalDatabase.#unstatedInverses = new Map();
     LocalDatabase.#waiting = {};
   }
 
@@ -2198,6 +2362,220 @@ export default class LocalDatabase {
       ) {
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
       }
+    }
+  }
+
+  // Adds the given rows to the ones the given inverse's set isn't stated for, in the form
+  // #workOutInverses takes.
+  static #noteUnstated(unstated, type, name, ids) {
+    if (ids.length === 0) {
+      return;
+    }
+
+    const key = `${type} ${name}`;
+    let noted = unstated.get(key);
+
+    if (noted === undefined) {
+      noted = {ids: new Set(), name, type};
+      unstated.set(key, noted);
+    }
+
+    for (const id of ids) {
+      noted.ids.add(id);
+    }
+  }
+
+  // Notes the given sets as unstated in the given map, or as waiting for the marker of their source
+  // type until it is synced (see #workOutWaiting).
+  static #noteUntilSynced(unstated, type, name, ids) {
+    const sourceType = Model.inverses(type)[name].type;
+
+    LocalDatabase.#noteUnstated(
+      LocalDatabase.isTypeSynced(sourceType)
+        ? unstated
+        : LocalDatabase.#unstatedInverses,
+      type,
+      name,
+      ids,
+    );
+  }
+
+  // The sets the given records don't state, in the form #workOutInverses takes, less the ones the given
+  // test turns down.
+  static #unstatedOf(records, picks = () => true) {
+    const inversesByType = new Map();
+    const unstated = new Map();
+
+    for (const {facts, id, row, type} of records) {
+      if (row === null) {
+        continue;
+      }
+
+      if (!inversesByType.has(type)) {
+        inversesByType.set(type, LocalDatabase.#workableInverses(type));
+      }
+
+      for (const inverse of inversesByType.get(type)) {
+        if (!Object.hasOwn(facts, inverse.name) && picks(type, inverse, id)) {
+          LocalDatabase.#noteUnstated(unstated, type, inverse.name, [id]);
+        }
+      }
+    }
+
+    return unstated;
+  }
+
+  // The inverses of a to-many the given type has whose sets can be worked out from the other side, each
+  // with its name, the to-many it reverses, the type of the rows in the set and whether that one is
+  // lazy. Not one over a type the server doesn't send: it states no such set, and what is held of the
+  // type says nothing of the whole.
+  static #workableInverses(type) {
+    if (!Model.isEntityType(type)) {
+      return [];
+    }
+
+    const served = globalThis.Hologram.sync?.syncedTypes;
+
+    return Object.entries(Model.inverses(type))
+      .filter(([_name, inverse]) => !inverse.reference)
+      .map(([name, inverse]) => ({
+        forward: inverse.forward,
+        isLazy: LocalDatabase.isLazyType(inverse.type),
+        name,
+        sourceType: inverse.type,
+      }))
+      .filter(
+        ({isLazy, sourceType}) =>
+          isLazy || !Array.isArray(served) || served.includes(sourceType),
+      );
+  }
+
+  // Works out the sets of the given inverses under the given rows, as "<type> <name>" -> {ids, name,
+  // type}, from the to-many each reverses, in one walk over the held rows of each source type. The
+  // to-many's name is in the model digest, so every build files its pairs under it (see addFact).
+  //
+  // Only a part of a lazy type is held, and the to-many of a held row can be partly known: an answer
+  // starts it from one pair, and the server leaves out the targets this client doesn't hold. So a source
+  // that doesn't name the row proves nothing, and the set of such a type only gains members.
+  static #workOutInverses(unstated) {
+    const setsBySource = new Map();
+
+    for (const {ids, name, type} of unstated.values()) {
+      const {forward, type: sourceType} = Model.inverses(type)[name];
+
+      const held = Array.from(ids).filter(
+        (id) => LocalDatabase.baseRow(type, id) !== null,
+      );
+
+      if (held.length === 0) {
+        continue;
+      }
+
+      if (!setsBySource.has(sourceType)) {
+        setsBySource.set(sourceType, []);
+      }
+
+      setsBySource.get(sourceType).push({
+        forward,
+        name,
+        sourcesById: new Map(held.map((id) => [id, new Set()])),
+        type,
+      });
+    }
+
+    for (const [sourceType, sets] of setsBySource) {
+      for (const sourceId of Object.keys(LocalDatabase.baseTable(sourceType))) {
+        for (const {forward, sourcesById} of sets) {
+          for (const targetId of LocalDatabase.baseTargetIds(
+            sourceType,
+            forward,
+            sourceId,
+          )) {
+            sourcesById.get(targetId)?.add(sourceId);
+          }
+        }
+      }
+
+      for (const {name, sourcesById, type} of sets) {
+        for (const [id, sources] of sourcesById) {
+          LocalDatabase.#replaceInverse(type, name, id, sources, sourceType);
+        }
+      }
+    }
+  }
+
+  // Works out the sets waiting for the marker of their source type (see workOutPutInverses), for the
+  // types marked by now. Their rows are noted to be stored, also when the set turned out as it was, since
+  // the records stored meanwhile lack it (see records).
+  static #workOutWaiting() {
+    const due = new Map();
+
+    for (const [key, unstated] of LocalDatabase.#unstatedInverses) {
+      const sourceType = Model.inverses(unstated.type)[unstated.name].type;
+
+      if (LocalDatabase.isTypeSynced(sourceType)) {
+        due.set(key, unstated);
+        LocalDatabase.#unstatedInverses.delete(key);
+      }
+    }
+
+    LocalDatabase.#workOutInverses(due);
+
+    for (const {ids, type} of due.values()) {
+      for (const id of ids) {
+        LocalDatabase.#movedInverseKeys.add(`${type} ${id}`);
+      }
+    }
+  }
+
+  // Makes the given sources the whole set of the given inverse under the given row. A member the set
+  // had besides them goes, since a page can have filed it without its pair, but for one of a lazy type
+  // (see #workOutInverses). What it does to the row's log seq and to what is stored is what a moved pair
+  // does (see #addToInverses).
+  //
+  // An empty set of an eager type is filed too, since only a filed one gains the pairs told later. It
+  // holds nothing the row's seq doesn't cover. One of a lazy type is left to the first of its pairs.
+  static #replaceInverse(type, name, id, sources, sourceType) {
+    const isFiled = LocalDatabase.hasFacts(type, name, id);
+    const isLazy = LocalDatabase.isLazyType(sourceType);
+
+    if (!isFiled && sources.size === 0 && isLazy) {
+      return;
+    }
+
+    const held = LocalDatabase.#targetIds(type, name, id);
+    const added = Array.from(sources).filter((source) => !held.has(source));
+
+    const lost = isLazy
+      ? []
+      : Array.from(held).filter((source) => !sources.has(source));
+
+    delete LocalDatabase.#storedOnlyFacts[type]?.[name]?.[id];
+
+    for (const source of added) {
+      held.add(source);
+    }
+
+    for (const source of lost) {
+      held.delete(source);
+    }
+
+    if (added.length > 0) {
+      LocalDatabase.#filings += 1;
+    }
+
+    if (lost.length > 0) {
+      LocalDatabase.#removals += 1;
+    }
+
+    const isChanged = added.length > 0 || lost.length > 0;
+
+    if (isChanged) {
+      LocalDatabase.#forgetLogSeq(type, id);
+    }
+
+    if (isChanged || LocalDatabase.#isAnswered(type, id)) {
+      LocalDatabase.#movedInverseKeys.add(`${type} ${id}`);
     }
   }
 
@@ -2957,6 +3335,8 @@ export default class LocalDatabase {
   // has said" into "the server said none" - an assertion nobody made, which `restore` would then
   // act on by filing it. The two are told apart by `hasFacts`, and the whole point of that
   // distinction is lost if the snapshot flattens it.
+  //
+  // So is a set waiting to be worked out (see records).
   static #toManyFacts(type, id) {
     const facts = {};
 
@@ -2970,7 +3350,11 @@ export default class LocalDatabase {
       .map(([name]) => name);
 
     for (const name of factNames) {
-      if (LocalDatabase.hasFacts(type, name, id)) {
+      const isWaiting =
+        LocalDatabase.#unstatedInverses.get(`${type} ${name}`)?.ids.has(id) ??
+        false;
+
+      if (!isWaiting && LocalDatabase.hasFacts(type, name, id)) {
         facts[name] = Array.from(LocalDatabase.baseTargetIds(type, name, id));
       }
     }

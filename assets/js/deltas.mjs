@@ -101,7 +101,7 @@ export default class Deltas {
 
           if (id !== null) {
             if (op !== "unsync_entity") {
-              Deltas.#noteLogSeq(op, type, item, heldLogSeq, opts.logSeq);
+              Deltas.#noteLogSeq(op, type, item, heldLogSeq, opts);
             }
 
             written.add(`${type} ${id}`);
@@ -120,6 +120,12 @@ export default class Deltas {
     // older than its stored record. Only the pair leaves the stored set.
     for (const [type, ids] of dropped) {
       LocalDatabase.deleteFactsNaming(type, ids, {writeHolders: false});
+    }
+
+    // Once the whole frame is filed, since a row can come ahead of the ones its sets are worked out
+    // from. Not for a page's rows, whose copies aren't of one moment with the held ones.
+    if (!opts.insertOnly) {
+      LocalDatabase.workOutPutInverses(deltas.put_entity ?? {});
     }
 
     return written;
@@ -347,9 +353,10 @@ export default class Deltas {
   // Keeps the log seq of the frame or the page with the row the given item just wrote, or the one held
   // before when that's higher. Without one held before, nothing says how far what the item doesn't
   // state goes, so the row gets the given one only from a put, and only when it has no set the put
-  // leaves out. A drop later in the frame that takes a pair out of the row forgets the seq again.
-  // Never called for a dropped row, whose item is its id.
-  static #noteLogSeq(op, type, item, heldLogSeq, logSeq) {
+  // leaves out, but for one worked out from the other side (see LocalDatabase.notePutLogSeq). A drop
+  // later in the frame that takes a pair out of the row forgets the seq again. Never called for a
+  // dropped row, whose item is its id.
+  static #noteLogSeq(op, type, item, heldLogSeq, {insertOnly, logSeq}) {
     const held = heldLogSeq ?? null;
 
     if (logSeq === null || logSeq === undefined) {
@@ -360,6 +367,8 @@ export default class Deltas {
         item.id,
         LocalDatabase.higherLogSeq(held, logSeq),
       );
+    } else if (op === "put_entity" && !insertOnly) {
+      LocalDatabase.notePutLogSeq(type, logSeq, item);
     } else if (op === "put_entity") {
       LocalDatabase.noteFiledLogSeq(type, item.id, logSeq, item);
     } else {

@@ -643,7 +643,7 @@ export default class SyncStream {
       case "sync_rules":
         $.rules = frame;
 
-        Model.replaceRules(frame.rules);
+        LocalDatabase.workOutAddedInverses(Model.replaceRules(frame.rules));
 
         // Rules can bring a type this bundle never carried, whose rows can arrive with them.
         defineStructFunctions();
@@ -731,6 +731,9 @@ export default class SyncStream {
     $.#relink(idsByType, links);
 
     LazyQueries.takeHeldRecords(records);
+
+    // The records are of the rows another tab lacks alone, and this one holds the others.
+    LocalDatabase.workOutConfirmedInverses(idsByType);
 
     // This tab stores nothing (see LocalDatabase.discardUnstored).
     LocalDatabase.discardUnstored();
@@ -951,6 +954,8 @@ export default class SyncStream {
     }
 
     $.#relink(idsByType, links);
+
+    LocalDatabase.workOutConfirmedInverses(idsByType);
 
     const told = [];
     const written = [];

@@ -1824,6 +1824,203 @@ describe("Deltas", () => {
     });
   });
 
+  // A server of another build puts a row without the sets of the inverses it names another way.
+  describe("apply() - an inverse set a put row doesn't state", () => {
+    const owners = (id) =>
+      Array.from(LocalDatabase.baseTargetIds(TASK, "owners", id));
+
+    const hasOwners = (id) => LocalDatabase.hasFacts(TASK, "owners", id);
+
+    const put = (rows, opts) => Deltas.apply({put_entity: rows}, opts);
+
+    it("is worked out from the pairs held, once the source type is synced", () => {
+      LocalDatabase.markTypesSynced([PROJECT]);
+      put({[PROJECT]: [{id: "p1", tasks: ["t1"]}, {id: "p2"}]});
+      put({[TASK]: [{holders: ["p1"], id: "t1"}, {id: "t2"}]});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+      assert.deepStrictEqual(owners("t2"), []);
+      assert.isTrue(hasOwners("t2"));
+    });
+
+    it("is worked out from the pairs the frame puts too", () => {
+      LocalDatabase.markAllSynced();
+
+      put({
+        [TASK]: [{id: "t1"}],
+        [PROJECT]: [{id: "p1", tasks: ["t1"]}],
+      });
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("gains the pairs told later when it was worked out empty", () => {
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1"}]});
+      put({[PROJECT]: [{id: "p1", tasks: ["t1"]}]});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    for (const [title, mark] of [
+      ["the type's marker", () => LocalDatabase.markTypesSynced([PROJECT])],
+      ["the whole pot's marker", () => LocalDatabase.markAllSynced()],
+    ]) {
+      it(`stays as it was until ${title}`, () => {
+        LocalDatabase.replaceFacts(TASK, "owners", "t1", ["p9"]);
+
+        put({[TASK]: [{id: "t1"}, {id: "t2"}]});
+        put({[PROJECT]: [{id: "p1", tasks: ["t2"]}]});
+
+        assert.deepStrictEqual(owners("t1"), ["p9"]);
+        assert.isFalse(hasOwners("t2"));
+
+        mark();
+
+        assert.deepStrictEqual(owners("t1"), []);
+        assert.deepStrictEqual(owners("t2"), ["p1"]);
+      });
+    }
+
+    it("is left out of the row's record until the marker", () => {
+      const facts = () => LocalDatabase.records([`${TASK} t1`])[0].facts;
+
+      LocalDatabase.replaceFacts(TASK, "owners", "t1", ["p1"]);
+      put({[PROJECT]: [{id: "p1", tasks: ["t1"]}]});
+      put({[TASK]: [{id: "t1"}]});
+      assert.notProperty(facts(), "owners");
+
+      LocalDatabase.markAllSynced();
+      assert.deepStrictEqual(facts().owners, ["p1"]);
+    });
+
+    it("stays as it was at the marker of another type", () => {
+      put({[TASK]: [{id: "t1"}]});
+      LocalDatabase.markTypesSynced([TASK]);
+
+      assert.isFalse(hasOwners("t1"));
+    });
+
+    it("isn't worked out at the marker once a later put states it", () => {
+      put({[TASK]: [{id: "t1"}]});
+      put({[TASK]: [{id: "t1", owners: ["p1"]}]});
+      LocalDatabase.markAllSynced();
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("isn't worked out at the marker for a row gone by then", () => {
+      put({[TASK]: [{id: "t1"}]});
+      Deltas.apply({unsync_entity: {[TASK]: ["t1"]}});
+      LocalDatabase.markAllSynced();
+
+      assert.isFalse(hasOwners("t1"));
+    });
+
+    for (const [title, forget] of [
+      ["a refill", () => LocalDatabase.beginRefill()],
+      ["a reset", () => LocalDatabase.reset()],
+    ]) {
+      it(`isn't worked out at the marker after ${title}`, () => {
+        put({[TASK]: [{id: "t1"}]});
+        forget();
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markAllSynced();
+
+        assert.isFalse(hasOwners("t1"));
+      });
+    }
+
+    // A page can file the set without the pair, so neither the old nor the new set of the source
+    // names the row.
+    it("loses a member no pair names", () => {
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1", owners: ["p1"]}]}, {insertOnly: true});
+
+      put({[PROJECT]: [{id: "p1", tasks: []}]});
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+
+      put({[TASK]: [{id: "t1"}]});
+      assert.deepStrictEqual(owners("t1"), []);
+    });
+
+    it("isn't touched when the put states it", () => {
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1", owners: ["p1"]}]});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("isn't touched by a patch", () => {
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1", owners: ["p1"]}]});
+      Deltas.apply({patch_entity: {[TASK]: [{id: "t1", title: "a"}]}});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("isn't worked out for a page's row", () => {
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1"}]}, {insertOnly: true});
+
+      assert.isFalse(hasOwners("t1"));
+    });
+
+    it("isn't worked out when the source type is lazy", () => {
+      globalThis.Hologram.sync.lazyTypes = [PROJECT];
+      LocalDatabase.markAllSynced();
+      LocalDatabase.replaceFacts(TASK, "owners", "t1", ["p1"]);
+      put({[TASK]: [{id: "t1"}]});
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("isn't worked out when the source type isn't served", () => {
+      globalThis.Hologram.sync.syncedTypes = [TASK];
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1"}]});
+
+      assert.isFalse(hasOwners("t1"));
+    });
+
+    it("walks no table when every set is stated", () => {
+      LocalDatabase.markAllSynced();
+      const reading = sinon.spy(LocalDatabase, "baseTable");
+
+      try {
+        put({[TASK]: [{id: "t1", owners: ["p1"]}]});
+        sinon.assert.notCalled(reading);
+
+        put({[TASK]: [{id: "t1"}, {id: "t2"}]});
+        sinon.assert.calledOnceWithExactly(reading, PROJECT);
+      } finally {
+        reading.restore();
+      }
+    });
+
+    it("leaves the frame's log seq with the row unless it changed", () => {
+      LocalDatabase.markAllSynced();
+      put({[PROJECT]: [{id: "p1", tasks: ["t1"]}]});
+      put({[TASK]: [{id: "t1"}, {id: "t2"}]}, {logSeq: 5});
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+      assert.equal(LocalDatabase.logSeq(TASK, "t2"), 5);
+
+      put({[TASK]: [{id: "t1"}]}, {logSeq: 8});
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+    });
+
+    it("leaves no log seq with a row an answer changed", () => {
+      LocalDatabase.markAllSynced();
+      put({[TASK]: [{id: "t1"}]});
+      LocalDatabase.markAnswered(TASK, "t1");
+      put({[TASK]: [{id: "t1"}]}, {logSeq: 5});
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+  });
+
   describe("apply() - how far the log went when the rows were read", () => {
     const apply = (deltas, logSeq) => Deltas.apply(deltas, {logSeq});
     const logSeqs = (type, ...ids) =>

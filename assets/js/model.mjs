@@ -689,8 +689,22 @@ export default class Model {
   // serialized, since a frame carries JSON where the bundle spells their terms as JavaScript, and
   // are taken in as the bundle would have baked them. Every other part of a held entry stays the
   // bundle's - the model is the same, which is what the handshake checked before sending these.
+  //
+  // Answers the inverses of a to-many the entries added, each as the type of the row holding it and
+  // its name there. Held rows have no sets filed under them yet (see
+  // LocalDatabase.workOutAddedInverses).
   static replaceRules(entries) {
     const model = globalThis.Hologram.sync.model;
+
+    const added = Object.entries(entries).flatMap(([type, {inverses}]) =>
+      Object.entries(inverses ?? {})
+        .filter(
+          ([name, inverse]) =>
+            !inverse.reference &&
+            !Object.hasOwn(model[type]?.inverses ?? {}, name),
+        )
+        .map(([name]) => ({name, type})),
+    );
 
     for (const [type, held] of Object.entries(model)) {
       const entry = entries[type];
@@ -722,6 +736,8 @@ export default class Model {
     }
 
     Model.reset();
+
+    return added;
   }
 
   // How many times the model's entries have been read afresh: a value worked out from the model is
