@@ -19534,6 +19534,110 @@ describe("Erlang", () => {
     });
   });
 
+  describe("iolist_to_iovec/1", () => {
+    const iolist_to_iovec = Erlang["iolist_to_iovec/1"];
+
+    const nonBinary = Type.bitstring([
+      Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(1),
+      }),
+    ]);
+
+    const assertNotIodata = (term) => {
+      assertBoxedError(
+        () => iolist_to_iovec(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    };
+
+    it("nested iolist", () => {
+      const iolist = Type.improperList([
+        Type.integer(1),
+        Type.list([
+          Type.bitstring("ab"),
+          Type.list([Type.integer(2), Type.bitstring("c")]),
+        ]),
+        Type.bitstring("d"),
+      ]);
+
+      assertBoxedStrictEqual(
+        iolist_to_iovec(iolist),
+        Type.list([Bitstring.fromBytes([1, 97, 98, 2, 99, 100])]),
+      );
+    });
+
+    it("binary", () => {
+      const binary = Type.bitstring("abc");
+
+      assertBoxedStrictEqual(iolist_to_iovec(binary), Type.list([binary]));
+    });
+
+    it("empty binary", () => {
+      assertBoxedStrictEqual(iolist_to_iovec(Type.bitstring("")), Type.list());
+    });
+
+    it("empty list", () => {
+      assertBoxedStrictEqual(iolist_to_iovec(Type.list()), Type.list());
+    });
+
+    it("list with only empty items", () => {
+      const iolist = Type.list([Type.list(), Type.bitstring("")]);
+
+      assertBoxedStrictEqual(iolist_to_iovec(iolist), Type.list());
+    });
+
+    it("raises ArgumentError for an atom", () => {
+      assertNotIodata(Type.atom("abc"));
+    });
+
+    it("raises ArgumentError for an integer", () => {
+      assertNotIodata(Type.integer(123));
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertNotIodata(nonBinary);
+    });
+
+    it("raises ArgumentError for a nested non-binary bitstring", () => {
+      assertNotIodata(Type.list([nonBinary]));
+    });
+
+    it("raises ArgumentError for an integer above 255", () => {
+      assertNotIodata(Type.list([Type.integer(256)]));
+    });
+
+    it("raises ArgumentError for an integer improper tail", () => {
+      assertNotIodata(Type.improperList([Type.integer(1), Type.integer(2)]));
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = Type.list([Type.atom("abc")]);
+
+      assert.deepStrictEqual(
+        catchError(() => iolist_to_iovec(Type.atom("abc"))).stacktrace,
+        [ertsErrorFrame("iolist_to_iovec", args)],
+      );
+    });
+
+    describe("client-only behaviour", () => {
+      it("passes on a JavaScript failure", () => {
+        const failure = new RangeError("Array buffer allocation failed");
+        const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+        try {
+          assert.strictEqual(
+            catchError(() => iolist_to_iovec(Type.list([Type.integer(1)]))),
+            failure,
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+    });
+  });
+
   describe("is_alive/0", () => {
     it("returns false", () => {
       assertBoxedFalse(Erlang["is_alive/0"]());

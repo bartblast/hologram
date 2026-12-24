@@ -10746,6 +10746,84 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "iolist_to_iovec/1" do
+    test "nested iolist" do
+      assert :erlang.iolist_to_iovec([1, ["ab", [2, "c"]] | "d"]) == [<<1, "ab", 2, "cd">>]
+    end
+
+    test "binary" do
+      assert :erlang.iolist_to_iovec("abc") == ["abc"]
+    end
+
+    test "empty binary" do
+      assert :erlang.iolist_to_iovec("") == []
+    end
+
+    test "empty list" do
+      assert :erlang.iolist_to_iovec([]) == []
+    end
+
+    test "list with only empty items" do
+      assert :erlang.iolist_to_iovec([[], ""]) == []
+    end
+
+    test "raises ArgumentError for an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [:abc]}
+    end
+
+    test "raises ArgumentError for an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [123]}
+    end
+
+    test "raises ArgumentError for a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [<<1::1>>]}
+    end
+
+    test "raises ArgumentError for a nested non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [[<<1::1>>]]}
+    end
+
+    # Called directly here and in the next test, because when the BEAM calls the function through
+    # apply/3 with a name known only at runtime, the error for a list names the internal
+    # erts_internal:iolist_to_iovec_continue/1 and has no details.
+    test "raises ArgumentError for an integer above 255" do
+      iolist = wrap_term([256])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :erlang.iolist_to_iovec(iolist) end
+    end
+
+    test "raises ArgumentError for an integer improper tail" do
+      iolist = wrap_term([1 | 2])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :erlang.iolist_to_iovec(iolist) end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.iolist_to_iovec(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :iolist_to_iovec, [:abc], @erts_info}
+    end
+  end
+
   describe "is_alive/0" do
     test "returns false" do
       assert :erlang.is_alive() == false

@@ -1337,6 +1337,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
     end
 
+    test "erlang iolist_to_iovec: not an iodata term" do
+      stacktrace = [{:erlang, :iolist_to_iovec, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
     test "erlang make_fun: bad args" do
       stacktrace = [{:erlang, :make_fun, [1, 2, -1], @error_info}]
 

@@ -6120,6 +6120,31 @@ const Erlang = {
   // End iolist_to_binary/1
   // Deps: [:erlang.list_to_binary/1]
 
+  // The BEAM splits the bytes into several binaries to avoid copying the large ones. How it splits
+  // them isn't part of its docs' promise, so here it's always one binary, or none for no bytes.
+  // Start iolist_to_iovec/1
+  "iolist_to_iovec/1": (ioListOrBinary) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](ioListOrBinary);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "erlang", "iolist_to_iovec", [
+          ioListOrBinary,
+        ]);
+      }
+
+      throw error;
+    }
+
+    return Type.list(Bitstring.isEmpty(binary) ? [] : [binary]);
+  },
+  // End iolist_to_iovec/1
+  // Deps: [:erlang.iolist_to_binary/1]
+
   // OTP's version is Erlang code that gives the same when compiled, but it reaches
   // erts_internal:dynamic_node_name/0 and persistent_term, which a constant answer doesn't need.
   // Start is_alive/0

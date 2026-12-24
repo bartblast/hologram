@@ -2899,6 +2899,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang iolist_to_iovec: not an iodata term", () => {
+      const stacktrace = erlangStacktrace(
+        "iolist_to_iovec",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
     it("erlang make_fun: bad args", () => {
       const stacktrace = erlangStacktrace(
         "make_fun",

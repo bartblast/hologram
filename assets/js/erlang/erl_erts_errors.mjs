@@ -704,6 +704,7 @@ const Erlang_Erl_Erts_Errors = {
 
       case "iolist_size":
       case "iolist_to_binary":
+      case "iolist_to_iovec":
         return ["not_iodata"];
 
       case "float_to_binary":
