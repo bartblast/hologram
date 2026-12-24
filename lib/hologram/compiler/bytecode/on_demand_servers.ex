@@ -4,6 +4,9 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
   # Tells which of the servers that the client starts on demand a compiled function names. The client
   # starts such a server the first time something asks for its name (see lib/hologram/kernel.ex), so
   # code that names it needs the function that starts it, which no code calls.
+  #
+  # elixir_config isn't among them, since code also names it to read settings without the server. The
+  # call graph has edges from the functions that call it instead (see Hologram.Compiler.CallGraph).
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
@@ -13,8 +16,8 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
   }
 
   @doc """
-  Returns the function that starts the server with the given name on the client, or nil when the
-  client starts no such server on demand.
+  Returns the function that starts the server with the given name on the client, or nil when naming
+  it isn't enough to need one: the client starts no such server on demand, or it's elixir_config.
   """
   @spec starter(atom) :: mfa | nil
   def starter(name), do: @starters[name]

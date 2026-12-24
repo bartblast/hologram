@@ -3437,7 +3437,7 @@ describe("Scheduler", () => {
     });
   });
 
-  for (const nameText of ["erl_signal_server", "kernel_sup"]) {
+  for (const nameText of ["elixir_config", "erl_signal_server", "kernel_sup"]) {
     describe(`${nameText}, started on demand`, () => {
       const deviceNames = StandardDevices.registeredNames();
       const name = Type.atom(nameText);
@@ -3584,7 +3584,7 @@ describe("Scheduler", () => {
   }
 
   it("each server started on demand starts while the others live", () => {
-    const names = ["erl_signal_server", "kernel_sup"];
+    const names = ["elixir_config", "erl_signal_server", "kernel_sup"];
 
     for (const nameText of names) {
       Interpreter.definePausableFunction(
@@ -3600,9 +3600,8 @@ describe("Scheduler", () => {
         Scheduler.lookupName(Type.atom(nameText)),
       );
 
-      assert.isNotNull(processes[0]);
-      assert.isNotNull(processes[1]);
-      assert.notStrictEqual(processes[0], processes[1]);
+      assert.notInclude(processes, null);
+      assert.strictEqual(new Set(processes).size, names.length);
 
       assert.deepStrictEqual(
         names.map((nameText) => Scheduler.lookupName(Type.atom(nameText))),

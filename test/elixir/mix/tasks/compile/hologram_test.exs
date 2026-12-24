@@ -7099,6 +7099,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
 
         assert {bundle, server_mfas} == {bundle, []}
+
+        # Not in the list, since the module's other functions need no server.
+        refute {:elixir_config, :handle_call, 3} in mfas
       end
     end
 

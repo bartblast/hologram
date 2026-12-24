@@ -1000,6 +1000,15 @@ defmodule Hologram.Compiler.CallGraphTest do
             ],
             do: {from, {module, name, arity}}
 
+      # elixir_config starts with the first call of one of these.
+      elixir_config_edges =
+        for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
+            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 1}}
+
+      signal_handler_edges =
+        for {name, arity} <- [handle_call: 2, handle_event: 2, handle_info: 2, init: 1],
+            do: {{System, :trap_signal, 3}, {System.SignalHandler, name, arity}}
+
       other_edges = [
         {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
         {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
@@ -1008,12 +1017,22 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
         {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
         {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
-      edges = supervisor_edges ++ server_edges ++ gen_server_edges ++ system_edges ++ other_edges
+      edges =
+        supervisor_edges ++
+          server_edges ++
+          gen_server_edges ++
+          system_edges ++
+          elixir_config_edges ++
+          signal_handler_edges ++
+          other_edges
 
       for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)
@@ -1035,6 +1054,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
     end
 
+    test "elixir_config is reached only from the functions that call it", %{
+      empty_call_graph: call_graph
+    } do
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+      add_non_discoverable_edges(pausable_call_graph)
+
+      info = CompiledErlang.info(:elixir_config, @erlang_js_dir)
+      build_beam_module(pausable_call_graph, :elixir_config, info, nil)
+
+      reaches_server? = fn function, arity ->
+        call_graph
+        |> get_graph()
+        |> Digraph.reachable([{:elixir_config, function, arity}])
+        |> Enum.any?(fn {module, _function, _arity} ->
+          module in [:gen_server, :hologram_kernel]
+        end)
+      end
+
+      for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2] do
+        assert reaches_server?.(name, arity)
+      end
+
+      for {name, arity} <- [get: 1, get: 2, identifier_tokenizer: 0, is_bootstrap: 0] do
+        assert has_vertex?(call_graph, {:elixir_config, name, arity})
+        refute reaches_server?.(name, arity)
+      end
+    end
+
     test "adds no edges only pausable execution needs when it's off", %{
       empty_call_graph: call_graph
     } do
@@ -1051,7 +1098,9 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert from_modules == [
                GenServer,
+               System,
                :auth,
+               :elixir_config,
                :erl_distribution,
                :gen_event,
                :gen_server,

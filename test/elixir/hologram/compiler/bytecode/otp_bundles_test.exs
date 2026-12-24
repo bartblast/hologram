@@ -163,6 +163,105 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals
+  # are untrapped at the end of each function, so the test VM stays as it was.
+  describe "System.trap_signal/2,3 and System.untrap_signal/2" do
+    @describetag :skip_on_windows
+
+    defp run_signals_on_reached_like_beam(source, calls, mfas, tmp_dir) do
+      binary = compile_erlang(source)
+      other_modules = reached_modules(mfas, elixir_modules: [Enum, System, System.SignalHandler])
+
+      js_results = run_js(binary, calls, tmp_dir, other_modules: other_modules, pausable: :all)
+
+      assert js_results == run_beam(binary, calls)
+
+      js_results
+    end
+
+    # Elixir's own "vm signals" test, also on a signal the BEAM doesn't handle by itself, which is put
+    # back to its default once its last function is untrapped.
+    test "trap and untrap a signal", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_signals).
+      -export([f/1]).
+      f(Signal) ->
+        Fun = fun() -> ok end,
+        First = 'Elixir.System':trap_signal(Signal, example, Fun),
+        Again = 'Elixir.System':trap_signal(Signal, example, Fun),
+        {ok, Ref} = 'Elixir.System':trap_signal(Signal, Fun),
+        Untrapped = 'Elixir.System':untrap_signal(Signal, example),
+        Retrapped = 'Elixir.System':trap_signal(Signal, example, Fun),
+        SameRef = 'Elixir.System':trap_signal(Signal, Ref, Fun),
+        Untraps = [
+          'Elixir.System':untrap_signal(sigusr1, example),
+          'Elixir.System':untrap_signal(Signal, example),
+          'Elixir.System':untrap_signal(Signal, example),
+          'Elixir.System':untrap_signal(Signal, Ref),
+          'Elixir.System':untrap_signal(Signal, Ref)
+        ],
+        {First, Again, is_reference(Ref), Untrapped, Retrapped, SameRef, Untraps}.
+      """
+
+      trapped = {:ok, :example}
+      registered = {:error, :already_registered}
+      not_found = {:error, :not_found}
+
+      expected =
+        {:ok,
+         {trapped, registered, true, :ok, trapped, registered,
+          [not_found, :ok, not_found, :ok, not_found]}}
+
+      mfas = [{System, :trap_signal, 2}, {System, :trap_signal, 3}, {System, :untrap_signal, 2}]
+
+      assert run_signals_on_reached_like_beam(
+               source,
+               [f: [:sigquit], f: [:sighup]],
+               mfas,
+               tmp_dir
+             ) == [expected, expected]
+    end
+
+    # Notifies erl_signal_server like the BEAM does when a signal comes, since a browser can't send one.
+    # OTP's own handler ignores both signals.
+    test "run the function when its signal comes, and not when another one does", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(otp_bundles_test_signal_comes).
+      -export([f/0]).
+      f() ->
+        Self = self(),
+        Fun = fun() -> Self ! {called, self() =:= whereis(erl_signal_server)}, ok end,
+        {ok, example} = 'Elixir.System':trap_signal(sighup, example, Fun),
+        ok = gen_event:sync_notify(erl_signal_server, sigusr2),
+        Other = received(),
+        ok = gen_event:sync_notify(erl_signal_server, sighup),
+        Own = received(),
+        ok = 'Elixir.System':untrap_signal(sighup, example),
+        ok = gen_event:sync_notify(erl_signal_server, sighup),
+        {Other, Own, received()}.
+      received() -> receive Msg -> Msg after 0 -> none end.
+      """
+
+      mfas = [
+        {System, :trap_signal, 3},
+        {System, :untrap_signal, 2},
+        {:gen_event, :sync_notify, 2}
+      ]
+
+      assert run_signals_on_reached_like_beam(source, [f: []], mfas, tmp_dir) ==
+               [ok: {:none, {:called, true}, :none}]
+    end
+
+    # A run has every port, so it doesn't show whether they're reached.
+    test "reach the port that sets a signal" do
+      for mfa <- [{System, :trap_signal, 3}, {System, :untrap_signal, 2}] do
+        assert {:os, :set_signal, 2} in reached_mfas([mfa], elixir_modules: [System])
+      end
+    end
+  end
+
   # timer_server runs under kernel_sup, which starts with the first timer.
   describe "timers of timer_server" do
     # Each source ends with these. stopped/1 waits until no message comes, since one can still be on

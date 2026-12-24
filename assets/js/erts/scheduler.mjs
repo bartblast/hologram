@@ -184,13 +184,14 @@ import Type from "../type.mjs";
 // BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
 // a message. The sender of a message timer's message is the root process here.
 //
-// Some of OTP's servers, the ones in ON_DEMAND_SERVERS, start when something first asks for their
-// name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the page. Every
-// use of a name but registeredNames() and unregister() goes through lookupName(), so each of them
-// starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server that's
-// because the BEAM stops the whole node then, which a page can't do. While a server lives without its
-// name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM its
-// output doesn't go to the asker's group leader either.
+// Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
+// for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
+// page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
+// of them starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server
+// that's because the BEAM stops the whole node then, which a page can't do. For elixir_config it's
+// because its supervisor on the BEAM starts a new one. While a server lives without its name, nothing
+// starts another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't
+// go to the asker's group leader either.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -242,6 +243,7 @@ const FIRST_SPAWNED_NUMBER = 3;
 // The servers that start when something asks for their name (see the header): the key of the
 // function in the hologram_kernel module that starts each, by the name's string.
 const ON_DEMAND_SERVERS = new Map([
+  ["elixir_config", "start_elixir_config/1"],
   ["erl_signal_server", "start_erl_signal_server/1"],
   ["kernel_sup", "start_kernel_sup/1"],
 ]);

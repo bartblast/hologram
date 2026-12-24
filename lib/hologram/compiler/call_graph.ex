@@ -251,21 +251,33 @@ defmodule Hologram.Compiler.CallGraph do
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkd, 1}}
   ]
 
-  # Edges for the dynamic calls of OTP's servers. They are added only with pausable
-  # execution on, since no server can run without it.
+  # Edges for the dynamic calls of OTP's servers and Elixir's elixir_config. They are
+  # added only with pausable execution on, since no server can run without it.
   # The callbacks of a server are listed on the functions that start one, and the
   # ones sys calls on gen_server and gen_event are listed on the function that hands
   # it the message. Some of them are called only if they exist, so a missing edge can
   # go without an error. The functions of the two for code upgrades and for
   # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
+  # The client starts elixir_config on demand, and its start function is listed on the
+  # functions that call the server. Naming it isn't enough, as for the other servers
+  # started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
+  # elixir_config is also the key of the settings other functions read without it.
   @otp_server_edges [
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
     {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
+    {{System, :trap_signal, 3}, {System.SignalHandler, :handle_call, 2}},
+    {{System, :trap_signal, 3}, {System.SignalHandler, :handle_event, 2}},
+    {{System, :trap_signal, 3}, {System.SignalHandler, :handle_info, 2}},
+    {{System, :trap_signal, 3}, {System.SignalHandler, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :handle_call, 3}},
     {{:auth, :start_link, 0}, {:auth, :handle_cast, 2}},
     {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
     {{:auth, :start_link, 0}, {:auth, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
+    {{:elixir_config, :get_and_put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :serial, 1}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :update, 2}, {:hologram_kernel, :start_elixir_config, 1}},
     {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
@@ -290,6 +302,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
     {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
     {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},

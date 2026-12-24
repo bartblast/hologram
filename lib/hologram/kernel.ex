@@ -8,14 +8,16 @@ defmodule :hologram_kernel do
   # in its mailbox (see Scheduler.lookupName()). That's why none is started with a function like
   # :supervisor.start_link/3, which registers the name itself and fails when the name is taken. Each
   # server has its own start function, so a page ships only the ones it can reach (see
-  # Hologram.Compiler.Bytecode.OnDemandServers).
+  # Hologram.Compiler.Bytecode.OnDemandServers and, for elixir_config, Hologram.Compiler.CallGraph).
   #
   # kernel_sup is OTP's top supervisor of the kernel application. erl_signal_server is the event
   # manager that tells its handlers about Unix signals. It has none at first, not even OTP's
   # erl_signal_handler, since no signal reaches a browser and that handler only halts or stops the VM.
   # OTP runs it under kernel_sup, the client on its own, so a page can have it without the supervisor.
+  # elixir_config is Elixir's server that runs changes of its settings one at a time, and the functions
+  # that trap signals. Elixir runs it under a supervisor of its own, the client without one.
   #
-  # Only the client runs them. The server has OTP's own.
+  # Only the client runs them. The server has OTP's and Elixir's own.
 
   @behaviour :supervisor
 
@@ -38,6 +40,18 @@ defmodule :hologram_kernel do
     {:ok, state, action} = :supervisor.init({name, :hologram_kernel, []})
 
     :gen_server.enter_loop(:supervisor, [], state, name, action)
+  end
+
+  @doc """
+  The first function of the elixir_config process: runs Elixir's config server as a process that
+  proc_lib started from the given parent.
+  """
+  @spec start_elixir_config(pid) :: no_return
+  def start_elixir_config(parent) do
+    # The state is the one :elixir_config.init/1 gives, which does nothing else.
+    args = [:elixir_config, [], [], {:local, :elixir_config}]
+
+    :proc_lib.init_p(parent, [], :gen_server, :enter_loop, args)
   end
 
   @doc """
