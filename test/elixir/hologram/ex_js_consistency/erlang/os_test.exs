@@ -208,9 +208,39 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
     end
   end
 
-  # The JS test file also has a client-only test: a valid signal raises ArgumentError on the client,
-  # which answers like a BEAM without signals, while the BEAM on macOS and Linux returns :ok.
   describe "set_signal/2" do
+    # The test VM already handles these, so they stay on :handle.
+    for signal <- [:sigchld, :sigcont, :sigquit, :sigterm, :sigusr1, :sigwinch] do
+      @tag :skip_on_windows
+      test "returns :ok for #{signal}" do
+        assert :os.set_signal(unquote(signal), :handle) == :ok
+      end
+    end
+
+    for signal <- [:sigabrt, :sigalrm, :sighup, :sigstop, :sigtstp, :sigusr2] do
+      @tag :skip_on_windows
+      test "returns :ok for #{signal}" do
+        on_exit(fn -> :os.set_signal(unquote(signal), :default) end)
+
+        assert :os.set_signal(unquote(signal), :handle) == :ok
+      end
+    end
+
+    for option <- [:default, :handle, :ignore] do
+      @tag :skip_on_windows
+      test "returns :ok for the #{option} option" do
+        on_exit(fn -> :os.set_signal(:sigusr2, :default) end)
+
+        assert :os.set_signal(:sigusr2, unquote(option)) == :ok
+      end
+    end
+
+    test "raises ArgumentError when the signal can't be set" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid signal name"),
+                   {:os, :set_signal, [:sigkill, :handle]}
+    end
+
     test "raises ArgumentError when the signal is an unknown atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid signal name"),
