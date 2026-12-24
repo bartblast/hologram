@@ -3,6 +3,7 @@
 import {
   DEEP_NESTING,
   assert,
+  collectGarbage,
   defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
@@ -13,6 +14,29 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("JsInterop", () => {
+  describe("box()", () => {
+    it("releases the native objects whose terms are no longer in memory", async () => {
+      ERTS.nativeObjectRegistry.clear();
+
+      const heldDate = new Date();
+      const heldTerm = JsInterop.box(heldDate);
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          JsInterop.box(new Date());
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.nativeObjectRegistry.size, 1);
+
+      const ref = Type.mapGet(heldTerm, Type.atom("value"));
+
+      assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), heldDate);
+    });
+  });
+
   describe("boxActionParam()", () => {
     describe("delegates to box() for leaf values", () => {
       it("null -> nil", () => {
@@ -506,11 +530,11 @@ describe("JsInterop", () => {
             promise,
             deepValue("mix", DEEP_NESTING, promise),
           ];
-          const before = ERTS.promiseRegistry.promises.size;
+          const before = ERTS.promiseRegistry.size;
 
           const items = Type.listToArray(fun(value));
 
-          assert.equal(ERTS.promiseRegistry.promises.size, before + 3);
+          assert.equal(ERTS.promiseRegistry.size, before + 3);
 
           let leaf = items[2];
 
@@ -543,11 +567,11 @@ describe("JsInterop", () => {
             ...Array(count).fill(promise),
             deepValue("mix", DEEP_NESTING, 1),
           ];
-          const before = ERTS.promiseRegistry.promises.size;
+          const before = ERTS.promiseRegistry.size;
 
           fun(value);
 
-          assert.equal(ERTS.promiseRegistry.promises.size, before + count);
+          assert.equal(ERTS.promiseRegistry.size, before + count);
         });
 
         // The walk gives the result of a container at every 100th level by the container, so a
@@ -556,11 +580,11 @@ describe("JsInterop", () => {
           const promise = Promise.resolve(1);
           const shared = deepValue("array", 60, promise);
           const value = deepValue("array", 150, [shared, shared]);
-          const before = ERTS.promiseRegistry.promises.size;
+          const before = ERTS.promiseRegistry.size;
 
           let pair = fun(value);
 
-          assert.equal(ERTS.promiseRegistry.promises.size, before + 2);
+          assert.equal(ERTS.promiseRegistry.size, before + 2);
 
           for (let i = 0; i < 150; ++i) {
             pair = Type.listHead(pair);
@@ -595,23 +619,23 @@ describe("JsInterop", () => {
           });
 
           const value = [withGetter(), deepValue("array", 150, withGetter())];
-          const before = ERTS.promiseRegistry.promises.size;
+          const before = ERTS.promiseRegistry.size;
 
           fun(value);
 
           assert.equal(reads, 2);
-          assert.equal(ERTS.promiseRegistry.promises.size, before + 2);
+          assert.equal(ERTS.promiseRegistry.size, before + 2);
         });
 
         it("registers each native object once", () => {
           class MyClass {}
           const object = new MyClass();
           const value = [object, deepValue("array", DEEP_NESTING, object)];
-          const before = ERTS.nativeObjectRegistry.objects.size;
+          const before = ERTS.nativeObjectRegistry.size;
 
           const items = Type.listToArray(fun(value));
 
-          assert.equal(ERTS.nativeObjectRegistry.objects.size, before + 2);
+          assert.equal(ERTS.nativeObjectRegistry.size, before + 2);
 
           let leaf = items[1];
 

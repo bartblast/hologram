@@ -28,7 +28,7 @@
 - [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types, client-side validation, CSRF protection
 - [DOM](https://hologram.page/docs/dom): Focus control with $focused, autofocus on navigation and insertion, focus events, element refs with $ref and JS.element/1, JS interop changes kept across re-renders, nodes other tools add
 - [Context](https://hologram.page/docs/context): Sharing data between components without prop drilling
-- [Middleware](https://hologram.page/docs/middleware): Reusable server-side logic running before a page renders or a command executes, composition, dispatch and scoping, request params, terminal responses
+- [Middleware](https://hologram.page/docs/middleware): Reusable server-side logic running before a page renders or a command executes, composition, dispatch and scoping, request params, terminal responses, logging in before a page renders
 - [Error Pages](https://hologram.page/docs/error-pages): Custom pages for error statuses, defining one with Hologram.ErrorPage, the statuses it covers, differences from other pages, what carries over from the requested page, exceptions
 - [Session](https://hologram.page/docs/session): Secure server-side storage persisting across page visits
 - [Cookies](https://hologram.page/docs/cookies): Client-side persistent storage managed through server-side functions

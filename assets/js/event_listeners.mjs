@@ -63,12 +63,14 @@ export default class EventListeners {
   // container's up-to-four reach bindings reconcile independently. Scroll events and the resize
   // recompute are passive and coalesced to one check per frame. Firing is edge-triggered - a
   // per-edge in/out flag dispatches on the transition into the within distance - and
-  // content-change-gated - it also dispatches while still within range when the scrollable size has
-  // grown since the last fire, which drives mount-fill and auto-fill. A ResizeObserver watches the
-  // container and its children, so a viewport change or an item resizing (a late-loading image)
-  // rechecks. recheckScrollEdges, run after each patch, re-syncs the watched children to the
-  // patched DOM and recomputes, catching content a render added. Every fire dispatches a {target}
-  // carrying the container, as a scroll event has no per-binding target of its own.
+  // content-growth-gated - it also dispatches while still within range when the content has grown
+  // past the most it had at any fire since the edge came within range, which drives mount-fill and
+  // auto-fill. Growth is a larger scrollable size or, while the content does not overflow and so
+  // leaves that size unchanged, more elements. A ResizeObserver watches the container and its
+  // children, so a viewport change or an item resizing (a late-loading image) rechecks.
+  // recheckScrollEdges, run after each patch, re-syncs the watched children to the patched DOM and
+  // recomputes, catching content a render added. Every fire dispatches a {target} carrying the
+  // container, as a scroll event has no per-binding target of its own.
   //
   // TODO: $reach_top / $reach_left do not preserve scroll position when content is prepended above
   // the viewport (the "load older content" pattern) - the view jumps. Native overflow-anchor would
@@ -82,24 +84,52 @@ export default class EventListeners {
       key: `scroll-edge:${edge}:${within ?? "100%"}`,
       attach: (dispatcher) => {
         let wasWithin = false;
-        let lastFiredSize = 0;
+        let maxFiredSize = 0;
+        let maxFiredCount = 0;
         let frame = null;
         let observed = new Set();
 
-        const scrollSize = () =>
-          edge === "top" || edge === "bottom"
-            ? element.scrollHeight
-            : element.scrollWidth;
+        const contentMetrics = () => {
+          const vertical = edge === "top" || edge === "bottom";
+          const size = vertical ? element.scrollHeight : element.scrollWidth;
+          const clientSize = vertical
+            ? element.clientHeight
+            : element.clientWidth;
+
+          return {
+            count: element.getElementsByTagName("*").length,
+            overflows: size > clientSize,
+            size,
+          };
+        };
 
         const check = () => {
           frame = null;
 
           const isWithin = $.#isWithinEdge(element, edge, within);
-          const size = scrollSize();
 
-          if (isWithin && (!wasWithin || size > lastFiredSize)) {
-            dispatcher({target: element});
-            lastFiredSize = size;
+          if (isWithin) {
+            if (!wasWithin) {
+              maxFiredSize = 0;
+              maxFiredCount = 0;
+            }
+
+            // Read before dispatching, as the dispatch can render synchronously.
+            const {count, overflows, size} = contentMetrics();
+
+            if (
+              !wasWithin ||
+              size > maxFiredSize ||
+              (!overflows && count > maxFiredCount)
+            ) {
+              // The records never go down while the edge stays within range. Otherwise a list and a
+              // loading view replacing each other, one larger and the other with more elements,
+              // would each count as growth and fire forever.
+              maxFiredSize = Math.max(maxFiredSize, size);
+              maxFiredCount = Math.max(maxFiredCount, count);
+
+              dispatcher({target: element});
+            }
           }
 
           wasWithin = isWithin;

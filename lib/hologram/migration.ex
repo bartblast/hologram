@@ -67,7 +67,8 @@ defmodule Hologram.Migration do
   store. A migration that changes the user entity type to another one or removes it must
   carry it, because grants reference that type's rows and cannot follow to another type's.
   Requiring the line rather than deleting the grants silently keeps the destruction in the
-  file, where a reviewer sees it.
+  file, where a reviewer sees it. `delete_role` and `delete_entity_type` change both: the role
+  or the entity type leaves the model, and its grants are deleted.
 
   An op's options are the ones its declaration takes, with two additions:
   `old_clients_get:`, described at the end, and `backfill:`, what the rows that predate the
@@ -669,6 +670,9 @@ defmodule Hologram.Migration do
 
   @doc """
   Records that the given entity type was deleted, its table dropped with its data.
+
+  The grants held on the entity type are deleted too, of every role, both those on one entity and
+  those on the whole entity type. Global grants stay.
   """
   defmacro delete_entity_type(entity_type) do
     validate_placement!(__CALLER__)
@@ -706,7 +710,11 @@ defmodule Hologram.Migration do
   end
 
   @doc """
-  Records that the given global role module was deleted, its grants dying with it.
+  Records that the given global role module was deleted, every grant of it deleted too.
+
+  A role of an entity type is deleted with `delete_role` inside an entity type block, which
+  deletes the grants of the role held on that entity type. Grants of a role another entity type
+  declares under the same name stay.
   """
   defmacro delete_role(role) do
     validate_placement!(__CALLER__)

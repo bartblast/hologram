@@ -284,6 +284,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       # credo:disable-for-next-line Credo.Check.Warning.MixEnv
       env: Mix.env(),
       esbuild_dir: Reflection.esbuild_dir(),
+      # The modules the build takes no notice of. Here so this project's own test suite can leave
+      # modules out, like with :component_modules and :page_modules.
+      ignored_modules: MapSet.new(),
       index_needs_ready: fn -> :ok end,
       js_dir: Path.join([Reflection.hologram_dep_dir(), "assets", "js"]),
       # TODO: Remove together with the removal in compile/1.
@@ -377,7 +380,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Listed with the scan, so that the modules kept as editable and the module infos kept with
       # them describe the same moment.
-      editable_beams = Reflection.list_editable_beams()
+      ignored_modules = opts[:ignored_modules]
+      editable_beams = list_editable_beams(ignored_modules)
       editable_modules = MapSet.new(editable_beams, fn {module, _beam_path} -> module end)
 
       # Read on a cold compile too, so that the modules its full scan covers are forgotten.
@@ -393,6 +397,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           before_dumped_at,
           editable_beams,
           compiled_modules,
+          ignored_modules,
           sup
         )
 
@@ -516,7 +521,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         )
 
       # The walk below starts from the pages and reads each page's layout.
-      page_modules = Compiler.list_pages(new_module_info_plt)
+      page_modules = list_page_modules(new_module_info_plt, opts)
       Compiler.validate_page_modules(page_modules, new_module_info_plt)
 
       component_modules = list_component_modules(new_module_info_plt, opts)
@@ -1353,9 +1358,15 @@ defmodule Mix.Tasks.Compile.Hologram do
          dumped_at,
          _editable_beams,
          _compiled_modules,
+         ignored_modules,
          sup
        ) do
-    new_plt = Compiler.build_module_info_plt!(old_plt, dumped_at, supervisor: sup)
+    new_plt =
+      Compiler.build_module_info_plt!(old_plt, dumped_at,
+        ignored_modules: ignored_modules,
+        supervisor: sup
+      )
+
     module_digests_diff = Compiler.diff_module_info_plts(old_plt, new_plt)
     new_infos = PLT.get_all(new_plt)
 
@@ -1366,7 +1377,16 @@ defmodule Mix.Tasks.Compile.Hologram do
     {cache.module_info_plt, module_digests_diff, new_infos != PLT.get_all(old_plt), %{}}
   end
 
-  defp build_module_info_plt(cache, _old_plt, dumped_at, editable_beams, compiled_modules, _sup) do
+  # The editable beams come without the ignored modules (see list_editable_beams/1).
+  defp build_module_info_plt(
+         cache,
+         _old_plt,
+         dumped_at,
+         editable_beams,
+         compiled_modules,
+         _ignored_modules,
+         _sup
+       ) do
     {module_digests_diff, infos_changed?, previous_infos} =
       Compiler.patch_module_info_plt!(
         cache.module_info_plt,
@@ -2576,6 +2596,19 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sweep.
   defp list_component_modules(module_info_plt, opts) do
     opts[:component_modules] || Compiler.list_components(module_info_plt)
+  end
+
+  # The beams a save can rewrite, without the ignored modules' (see the :ignored_modules option).
+  defp list_editable_beams(ignored_modules) do
+    Enum.reject(Reflection.list_editable_beams(), fn {module, _beam_path} ->
+      MapSet.member?(ignored_modules, module)
+    end)
+  end
+
+  # The pages of the build. Overridable so this project's own test suite can choose them. Defaulted
+  # here rather than in build_default_opts/0 so a run that skips compilation does not pay the sweep.
+  defp list_page_modules(module_info_plt, opts) do
+    opts[:page_modules] || Compiler.list_pages(module_info_plt)
   end
 
   # The shapes of the queries server code writes, by module (see Hologram.Query.Shape): the ones the

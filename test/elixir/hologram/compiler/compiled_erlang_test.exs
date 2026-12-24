@@ -2,7 +2,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   # Not async, since a test takes the consolidated protocols dir off the code path.
   use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.CompiledErlang
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_js: 3]
 
   require Hologram.NativeRecord
 
@@ -225,6 +225,100 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                elem(original_identities[{:"-pick/0-fun-1-", 0}], 0)
 
       assert fun_identities(result) == Map.delete(original_identities, {:"-pick/0-fun-0-", 0})
+    end
+
+    test "keeps the server's fun identities when it hides a copy of an attribute's options" do
+      module = :compiled_erlang_test_beam_file_opts
+
+      source = """
+      defmodule #{inspect(module)} do
+        @compile :debug_info
+
+        def funs(x) do
+          {
+            fn -> x end,
+            [default: "token-default", max: 1, server_only: true],
+            [default: 1, max: fn -> 2 end, server_only: true],
+            fn -> 3 end
+          }
+        end
+      end
+      """
+
+      [{^module, binary}] = Code.compile_string(source)
+
+      :code.purge(module)
+      :code.delete(module)
+
+      original_identities =
+        binary
+        |> BeamFile.read()
+        |> fun_identities()
+
+      result = beam_file(binary)
+
+      refute spells?(result, "token-default")
+      assert map_size(original_identities) == 3
+      assert fun_identities(result) == original_identities
+    end
+
+    @tag :tmp_dir
+    test "gives a lambda the server's module lacks an index past the server's ones", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_beam_file_own_lambda
+
+      # The Erlang compiler works out which clause of pick/0 matches and drops the other one, and
+      # without max that's the other clause.
+      source = """
+      defmodule #{inspect(module)} do
+        @compile :debug_info
+
+        @opts [max: 1, server_only: true]
+
+        def call_keep(x), do: keep(x).()
+
+        def call_pick, do: pick().()
+
+        def keep(x), do: fn -> x end
+
+        def pick do
+          case @opts do
+            [{:max, max} | _opts] -> fn -> max end
+            _opts -> fn -> :no_max end
+          end
+        end
+      end
+      """
+
+      [{^module, binary}] = Code.compile_string(source)
+
+      :code.purge(module)
+      :code.delete(module)
+
+      original_identities =
+        binary
+        |> BeamFile.read()
+        |> fun_identities()
+
+      assert %{{:"-keep/1-fun-0-", 1} => keep_identity, {:"-pick/0-fun-0-", 0} => _pick_identity} =
+               original_identities
+
+      assert map_size(original_identities) == 2
+
+      result = beam_file(binary)
+
+      assert %{
+               {:"-keep/1-fun-0-", 1} => ^keep_identity,
+               {:"-pick/0-fun-1-", 0} => {own_index, _old_uniq}
+             } = fun_identities(result)
+
+      assert own_index >= 2
+
+      assert run_js(result, [{:call_pick, []}, {:call_keep, [5]}], tmp_dir) == [
+               {:ok, :no_max},
+               {:ok, 5}
+             ]
     end
 
     test "reads a protocol's BEAM with the dropped implementations pruned" do

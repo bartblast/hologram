@@ -4,6 +4,9 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
 
   alias HologramFeatureTests.Entities.Voucher
 
+  # Evaluated when the page compiles, so the page's own code holds a copy of the list.
+  @copied_attributes Voucher.__attributes__()
+
   route "/server-only-defaults"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -21,7 +24,10 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
       <button $click="build_with_literal"> Build with a literal </button>
       <button $click="build_with_new"> Build with new </button>
       <button $click="build_in_erlang_named_module"> Build in an Erlang-named module </button>
+      <button $click="build_with_same_date"> Build with the same date </button>
       <button $click="create_voucher"> Create a voucher </button>
+      <button $click="read_attribute_list"> Read the attribute list </button>
+      <button $click="read_copied_list"> Read a copied list </button>
     </p>
     <p>
       Result: <strong id="result"><code>{@result}</code></strong>
@@ -30,7 +36,7 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
   end
 
   # Every action runs in the BROWSER, where a struct never holds the default the type declares for
-  # its code.
+  # its server-only fields.
   def action(:build_with_literal, _params, component) do
     put_state(component, :result, "literal_#{kinds(%Voucher{name: "alpha"})}")
   end
@@ -47,6 +53,13 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
     put_state(component, :result, "new_#{kinds(voucher)}")
   end
 
+  # The date is the default the type declares, written again in the page's own code.
+  def action(:build_with_same_date, _params, component) do
+    voucher = %Voucher{expires_on: ~D[2031-02-03], name: "alpha"}
+
+    put_state(component, :result, "date_#{kind(voucher.expires_on)}")
+  end
+
   def action(:create_voucher, _params, component) do
     voucher =
       Voucher
@@ -54,6 +67,20 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
       |> DB.create!()
 
     put_state(component, :result, "created_#{kinds(voucher)}")
+  end
+
+  def action(:read_attribute_list, _params, component) do
+    put_state(component, :result, "list_#{code_default_kind(Voucher.__attributes__())}")
+  end
+
+  def action(:read_copied_list, _params, component) do
+    put_state(component, :result, "copy_#{code_default_kind(@copied_attributes)}")
+  end
+
+  defp code_default_kind(attributes) do
+    {:code, _type, opts} = List.keyfind(attributes, :code, 0)
+
+    kind(opts[:default])
   end
 
   defp kind(value) do

@@ -49,6 +49,35 @@ defmodule Hologram.Sync.OutboxTest do
     end
   end
 
+  describe "note_log_seq/2" do
+    test "notes the first seq" do
+      outbox = new(self(), [])
+
+      assert outbox.log_seq == nil
+      assert note_log_seq(outbox, 0).log_seq == 0
+    end
+
+    test "notes a higher seq in place of a lower one" do
+      outbox =
+        self()
+        |> new([])
+        |> note_log_seq(7)
+        |> note_log_seq(9)
+
+      assert outbox.log_seq == 9
+    end
+
+    test "keeps a higher seq over a lower one" do
+      outbox =
+        self()
+        |> new([])
+        |> note_log_seq(9)
+        |> note_log_seq(7)
+
+      assert outbox.log_seq == 9
+    end
+  end
+
   describe "put/2" do
     test "sends a deltas message as the chunk the frame encodes, beside the session sending it" do
       deltas = [Frame.unsync_entity("abc", Module2)]
@@ -62,7 +91,7 @@ defmodule Hologram.Sync.OutboxTest do
       assert_receive {:sync_frame, ^session, chunk}
 
       id = event_id(chunk)
-      assert chunk == Frame.encode_deltas_envelope(id, @cursor, deltas, 7, 9, nil)
+      assert chunk == Frame.encode_deltas_envelope(id, @cursor, deltas, 7, 9, nil, nil)
     end
 
     test "sends a query message as the chunk the frame encodes, beside the session sending it" do
@@ -75,7 +104,7 @@ defmodule Hologram.Sync.OutboxTest do
       assert_receive {:sync_frame, ^session, chunk}
 
       id = event_id(chunk)
-      assert chunk == Frame.encode_query_envelope(id, {:ready, "my_key", ["my_id"], 7})
+      assert chunk == Frame.encode_query_envelope(id, {:ready, "my_key", ["my_id"], 7}, nil)
     end
 
     test "sends a session message as the chunk the frame encodes, beside the session sending it" do
@@ -117,10 +146,37 @@ defmodule Hologram.Sync.OutboxTest do
       synced_id = event_id(synced_chunk)
 
       assert deltas_chunk ==
-               Frame.encode_deltas_envelope(deltas_id, @cursor, [], 7, 9, @sync_tokens_digest)
+               Frame.encode_deltas_envelope(
+                 deltas_id,
+                 @cursor,
+                 [],
+                 7,
+                 9,
+                 @sync_tokens_digest,
+                 nil
+               )
 
       assert synced_chunk ==
                Frame.encode_synced_envelope(synced_id, :all, @cursor, 9, @sync_tokens_digest)
+    end
+
+    test "names how far the log went, as noted, in the deltas and held chunks it sends" do
+      outbox =
+        self()
+        |> new([])
+        |> note_log_seq(11)
+
+      {:ok, once} = put(outbox, {:sync_deltas, @cursor, [], 7, 9})
+      assert_receive {:sync_frame, _session, deltas_chunk}
+
+      {:ok, _twice} = put(once, {:sync_query, {:held, %{}, []}})
+      assert_receive {:sync_frame, _session, held_chunk}
+
+      deltas_id = event_id(deltas_chunk)
+      held_id = event_id(held_chunk)
+
+      assert deltas_chunk == Frame.encode_deltas_envelope(deltas_id, @cursor, [], 7, 9, nil, 11)
+      assert held_chunk == Frame.encode_query_envelope(held_id, {:held, %{}, []}, 11)
     end
 
     test "sends the message as the term it is when raw" do
