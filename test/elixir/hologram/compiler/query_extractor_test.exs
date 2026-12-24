@@ -5,12 +5,15 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   import Hologram.Compiler.QueryExtractor
 
   alias Hologram.Commons.PLT
+  alias Hologram.Commons.TestUtils
   alias Hologram.Query
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module142
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module146
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module147
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module148
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module54
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module55
@@ -513,6 +516,57 @@ defmodule Hologram.Compiler.QueryExtractorTest do
         derived_definition(Module146, :closures_from_one_fn, ir_plt)
 
       assert query.take == 1
+    end
+
+    test "gives equal remote captures made on two lines", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :captures_on_two_lines, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a capture of a computed module equal to one naming the module", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :computed_module, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a remote capture equal to one a helper the build runs made", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :made_by_helper, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a remote capture made in the field's own clause equal to one in a query builder",
+         %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :made_in_own_clause, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "refuses a capture of an undefined function where it's made", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "&module.not_a_function/1")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :undefined in .+ calls undefined function String\.not_a_function\/1/,
+                   fn -> derived_definition(Module152, :undefined, ir_plt) end
+    end
+
+    test "refuses a capture of a computed module that is no module", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "&module.not_a_module_fun/1")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :not_a_module in .+ captures not_a_module_fun\/1 of "x", which is not a module/,
+                   fn -> derived_definition(Module152, :not_a_module, ir_plt) end
+    end
+
+    test "reports the module of a captured function nothing calls", %{ir_plt: ir_plt} do
+      {_definition, read_modules} = derived_definition(Module152, :read_module, ir_plt)
+
+      assert read_modules == [TestUtils, Module151]
     end
 
     test "reads a value holding an improper list", %{ir_plt: ir_plt} do

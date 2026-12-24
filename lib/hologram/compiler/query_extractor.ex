@@ -17,8 +17,8 @@ defmodule Hologram.Compiler.QueryExtractor do
   # internals, and they never count among the modules whose edits can change a definition.
   @elixir_apps [:eex, :elixir, :ex_unit, :iex, :logger, :mix]
 
-  # The modules a derived field's walk followed calls into or ran functions of, gathered across the
-  # closures it runs, which start from states of their own.
+  # The modules a derived field's walk followed calls into, or ran or captured functions of, gathered
+  # across the closures it runs, which start from states of their own.
   @derived_reads_key {__MODULE__, :derived_reads}
 
   # The expressions a derived field's walk built from the row: strings joined, a value a condition
@@ -51,8 +51,9 @@ defmodule Hologram.Compiler.QueryExtractor do
   anything but a query stage, `Hologram.Entity.Derived` or a query builder, when a builder the body
   calls returns no query term or is no module of the project, when a known value matches no clause,
   when an update names a key the map doesn't have or updates what is no map, when a call is
-  recursive or undefined, when a query stage or `Hologram.Entity.Derived` refuses what it is given,
-  and when the body uses a construct the walk doesn't cover yet.
+  recursive or undefined, when a captured function is undefined, when a query stage or
+  `Hologram.Entity.Derived` refuses what it is given, and when the body uses a construct the walk
+  doesn't cover yet.
   """
   @spec derived_definition(module, atom, PLT.t()) :: {Derived.definition(), list(module)}
   def derived_definition(entity_type, name, ir_plt) do
@@ -231,6 +232,34 @@ defmodule Hologram.Compiler.QueryExtractor do
     end)
   end
 
+  # A remote capture is the function itself, as in Elixir, so it compares and sorts right against any
+  # other. Only native code calls it, with values the build knows. A capture of a query stage or of
+  # Hologram.Entity.Derived stays a closure, since the walk handles those calls itself.
+  defp capture!(module, function, arity, clause, state, context) do
+    if not is_atom(module) do
+      compile_error!(
+        "#{context.subject} captures #{function}/#{arity} of #{inspect(module)}, which is not a module",
+        context
+      )
+    end
+
+    # Refused where it's captured, since native code calling it would raise without the location.
+    if not (Code.ensure_loaded?(module) and function_exported?(module, function, arity)) do
+      compile_error!(
+        undefined_function_message(context.subject, module, function, arity),
+        context
+      )
+    end
+
+    if module in [Derived, Query, Stage] do
+      closure!(arity, clause, state, context)
+    else
+      record_derived_read(module)
+
+      Function.capture(module, function, arity)
+    end
+  end
+
   defp case_clause_env!(
          %IR.Variable{name: name, version: version},
          condition_value,
@@ -307,6 +336,14 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
   end
 
+  # A closure keeps only the variables its clause names, as an Elixir function captures them - so
+  # what it holds tells whether it depends on the row (see stand_in?/1).
+  defp closure!(arity, clause, state, context) do
+    closure_env = Map.take(state.env, ir_variables(clause))
+
+    anonymous_closure!(arity, clause, closure_env, context)
+  end
+
   # Every refusal here is raised while sweeping modules that are ALREADY COMPILED, so the BEAM
   # stacktrace names this module rather than the code the developer wrote. The location travels in
   # the exception instead - the file of the module being walked, and the line last reached in it.
@@ -361,12 +398,19 @@ defmodule Hologram.Compiler.QueryExtractor do
   # Whether the walk stands in the derived field's own clause, where a builder is called from.
   defp derived_level?(context), do: context.derived.at_field?
 
-  # A closure keeps only the variables its clause names, as an Elixir function captures them - so
-  # what it holds tells whether it depends on the row (see stand_in?/1).
-  defp evaluate!(%IR.AnonymousFunctionType{arity: arity, clauses: [clause]}, state, context) do
-    closure_env = Map.take(state.env, ir_variables(clause))
+  defp evaluate!(%IR.AnonymousFunctionType{arity: arity, clauses: [clause]} = ir, state, context) do
+    case remote_capture_call(ir) do
+      %IR.RemoteFunctionCall{module: module_ir, function: function, line: line} ->
+        context = with_line(context, line)
 
-    {anonymous_closure!(arity, clause, closure_env, context), state}
+        {module, state_after_module} = evaluate!(module_ir, state, context)
+
+        {capture!(module, function, arity, clause, state_after_module, context),
+         state_after_module}
+
+      nil ->
+        {closure!(arity, clause, state, context), state}
+    end
   end
 
   defp evaluate!(%IR.AnonymousFunctionType{}, _state, context) do
@@ -1042,8 +1086,8 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
   end
 
-  # A project module whose function a derived field's walk follows or runs is one whose edit can
-  # change the definition - Elixir's own modules never change between compiles of an app.
+  # A project module whose function a derived field's walk follows, runs or captures is one whose edit
+  # can change the definition - Elixir's own modules never change between compiles of an app.
   defp record_derived_read(module) do
     reads = Process.get(@derived_reads_key)
 
@@ -1077,6 +1121,42 @@ defmodule Hologram.Compiler.QueryExtractor do
       context
     )
   end
+
+  # The call a remote capture stands for, or nil for any other function. One naming its module is
+  # marked as a capture. One of a computed module (&module.fun/1) isn't, and is told by its shape:
+  # the call is on a variable and takes the capture's own params, which carry no version, in order.
+  # Elixir makes a fn of any other shape. It also makes one when a macro expands to this shape, as in
+  # &(&1 |> module.fun()), and the IR doesn't tell that one from a capture.
+  #
+  # With no params nothing tells &module.fun/0 from fn -> module.fun() end, so both are taken for a
+  # fn, which is refused for its arity.
+  defp remote_capture_call(%IR.AnonymousFunctionType{
+         captured_function: function,
+         clauses: [
+           %IR.FunctionClause{body: %IR.Block{expressions: [%IR.RemoteFunctionCall{} = call]}}
+         ]
+       })
+       when function != nil,
+       do: call
+
+  defp remote_capture_call(%IR.AnonymousFunctionType{
+         clauses: [
+           %IR.FunctionClause{
+             params: [%IR.Variable{version: nil} | _rest] = params,
+             guards: [],
+             body: %IR.Block{
+               expressions: [
+                 %IR.RemoteFunctionCall{module: %IR.Variable{version: version}, args: params} =
+                   call
+               ]
+             }
+           }
+         ]
+       })
+       when version != nil,
+       do: call
+
+  defp remote_capture_call(_ir), do: nil
 
   # A module compiled in memory - a fixture defined inside a test file, or anything built at run
   # time - records "nofile" as its source, which locates nothing. The name arrives absolutized
