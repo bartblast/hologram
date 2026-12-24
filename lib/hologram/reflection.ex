@@ -289,7 +289,7 @@ defmodule Hologram.Reflection do
   Returns the given module's BEAM code in a form accepted by BeamFile - the beam
   file path in the common case, or the module's object code found in the code
   path when the module was loaded from a consolidated protocol beam that no
-  longer exists. Returns nil when the BEAM code can't be located at all.
+  longer exists, or was compiled in memory. Returns nil when the BEAM code can't be located at all.
 
   The fallback matters during dev-time recompiles: Phoenix's code reloader purges
   stale consolidated protocol beams while the modules stay loaded, with
@@ -302,7 +302,7 @@ defmodule Hologram.Reflection do
     beam_path = :code.which(module)
 
     cond do
-      not is_list(beam_path) ->
+      not is_list(beam_path) or beam_path == [] ->
         object_code(module)
 
       consolidated_beam_removed?(beam_path) ->

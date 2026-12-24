@@ -18,10 +18,9 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   # Local calls aren't scanned. The timer module passes its own apply_after/4 a send/2 that doesn't
   # exist and that it handles itself, so an edge to it would lead nowhere.
   #
-  # TODO: in #2299, when Elixir app modules compile from bytecode, take the targets such calls in
-  # Elixir code name from the IR, since this scan can miss them.
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1 skips a call with everything written out
-  # because of the edge its target gives the call graph, so a target missed here is seen by neither.
+  # An Elixir module built with its IR gets the targets its IR shows too (see
+  # Hologram.Compiler.DynamicCallSites.list_named_targets/1), so a target missed here is lost only
+  # when the IR doesn't have it written out either. An Erlang module has this scan alone.
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 

@@ -1,22 +1,15 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# A supervisor with a child in each form: a module, a {module, arg} tuple and a child spec map.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module61 do
-  use Supervisor
+  use GenServer
 
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module60
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module62
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module4
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
 
-  @impl Supervisor
-  def init(arg) do
-    children = [
-      Module60,
-      Module65,
-      {Module62, arg},
-      %{id: :my_child, start: {Module63, :start, [arg, 1]}}
-    ]
+  def my_fun, do: :ok
 
-    Supervisor.init(children, strategy: :one_for_one)
-  end
+  @impl GenServer
+  def init(_arg), do: {:ok, %Struct1{}}
+
+  @impl GenServer
+  def handle_call(task, _from, state), do: {:reply, {Task.await(task), Module4}, state}
 end

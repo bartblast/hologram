@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module2
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module5
 
   @target {Module3, :target, 2}
 
@@ -32,6 +33,12 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     function
     |> clause(Module4)
     |> list_indirect_calls()
+  end
+
+  defp named_targets(function) do
+    function
+    |> clause(Module5)
+    |> list_named_targets()
   end
 
   describe "call_args/3" do
@@ -534,6 +541,105 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "functions that take a tuple, with a variable in its place" do
       assert indirect_calls(:tuple_functions_with_variable_tuple) == []
+    end
+  end
+
+  describe "list_named_targets/1" do
+    test "apply/3 with everything written out" do
+      assert named_targets(:apply_call) == []
+    end
+
+    test "call in an anonymous function" do
+      assert named_targets(:call_in_anonymous_function) == [{Module2, :build, 1}]
+    end
+
+    test "call in an argument of another call" do
+      assert named_targets(:calls_nested) == [{Module2, :inner, 0}, {Module2, :outer, 1}]
+    end
+
+    test "calls repeated" do
+      assert named_targets(:calls_repeated) == [{Module2, :build, 1}]
+    end
+
+    test "each hibernate/3 function and :proc_lib.spawn/3" do
+      assert named_targets(:erlang_hibernate) == [{Module2, :build, 2}]
+      assert named_targets(:proc_lib_hibernate) == [{Module2, :build, 2}]
+      assert named_targets(:proc_lib_spawn) == [{Module2, :build, 2}]
+    end
+
+    test "call in an argument that isn't part of the named call" do
+      assert named_targets(:runner_in_other_arg) == [{Module2, :inner, 1}, {Module2, :outer, 1}]
+    end
+
+    test "functions that put an argument in front of the argument list" do
+      assert named_targets(:front_arg_functions) == [
+               {Module2, :agent_get, 2},
+               {Module2, :registry_dispatch, 2},
+               {Module2, :rpc_pmap, 2},
+               {Module2, :task_async_stream, 2}
+             ]
+    end
+
+    test "function that names several calls, one of them not written out" do
+      assert named_targets(:parallel_eval) == [{Module2, :eval_1, 1}, {Module2, :eval_2, 0}]
+    end
+
+    # Elixir inlines Process.hibernate/3 to :erlang.hibernate/3 in the debug info.
+    test "Process.hibernate/3" do
+      call = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Process},
+        function: :hibernate,
+        args: [
+          %IR.AtomType{value: Module2},
+          %IR.AtomType{value: :build},
+          %IR.ListType{data: [%IR.AtomType{value: :a}]}
+        ]
+      }
+
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{expressions: [call]}
+      }
+
+      assert list_named_targets(clause) == [{Module2, :build, 1}]
+    end
+
+    test "each spawn function" do
+      assert named_targets(:spawn_functions) == [
+               {Module2, :spawn_3, 1},
+               {Module2, :spawn_4, 1},
+               {Module2, :spawn_link_3, 1},
+               {Module2, :spawn_link_4, 1},
+               {Module2, :spawn_monitor_3, 1},
+               {Module2, :spawn_monitor_4, 1},
+               {Module2, :spawn_opt_4, 1},
+               {Module2, :spawn_opt_5, 1},
+               {Module2, :spawn_request_3, 1},
+               {Module2, :spawn_request_4, 1},
+               {Module2, :spawn_request_4_node, 1},
+               {Module2, :spawn_request_5, 1}
+             ]
+    end
+
+    test "each timer function" do
+      assert named_targets(:timer_functions) == [
+               {Module2, :apply_after, 1},
+               {Module2, :apply_interval, 1},
+               {Module2, :apply_repeatedly, 1}
+             ]
+    end
+
+    test "argument list not written out" do
+      assert named_targets(:variable_args) == []
+    end
+
+    test "function name not written out" do
+      assert named_targets(:variable_function_name) == []
+    end
+
+    test "module not written out" do
+      assert named_targets(:variable_module) == []
     end
   end
 end

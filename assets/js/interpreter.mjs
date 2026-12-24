@@ -490,28 +490,12 @@ export default class Interpreter {
       },
     ];
 
-    const moduleStr = Type.atomToString(module);
-
-    // A name like Elixir.:foo keeps its full spelling, since :foo would mean the atom :foo.
-    const capturedModule =
-      moduleStr.startsWith("Elixir.") && !moduleStr.startsWith("Elixir.:")
-        ? Interpreter.moduleExName(module)
-        : `:${moduleStr}`;
-
     return Type.functionCapture(
-      capturedModule,
+      Type.capturedModuleName(module),
       Type.atomToString(functionName),
       arity,
       clauses,
       Interpreter.buildContext(),
-    );
-  }
-
-  // Hologram-specific, no server-side equivalent.
-  static buildTooBigOutputErrorMsg(mfa) {
-    return (
-      `${mfa} can't be transpiled automatically to JavaScript, because its output is too big.\n` +
-      "See what to do here: https://www.hologram.page/TODO"
     );
   }
 

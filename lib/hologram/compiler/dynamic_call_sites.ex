@@ -16,6 +16,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # It also finds the indirect calls: calls that name their function but give the call graph no edge
   # to it, such as `mod.build(x)` (see list_indirect_calls/1). Such a call can pass a value to a
   # function whose callers the graph knows only in part.
+  #
+  # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
+  # like a spawn, with everything written out, which the call graph of a module built from its BEAM
+  # file has edges to (see list_named_targets/1).
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
@@ -112,10 +116,23 @@ defmodule Hologram.Compiler.DynamicCallSites do
     |> Enum.sort()
   end
 
+  @doc """
+  Lists the functions named by the calls in the given function clause that run the function their
+  args name (see `Hologram.Compiler.MFARunners`), for the calls with the module, the function and the
+  argument list written out, each once, sorted. The arity counts the arguments put in front of the
+  list, like the state in `Agent.get/4`. A call in an anonymous function counts too.
+  """
+  @spec list_named_targets(IR.FunctionClause.t()) :: [mfa]
+  def list_named_targets(%IR.FunctionClause{body: body}) do
+    body
+    |> collect_named_targets([])
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
   # The call graph has an edge to the function an apply or a call of a function in
   # Hologram.Compiler.MFARunners with everything written out names. In a module built from its BEAM
-  # file, the latter's comes from a scan that can miss it (see the TODO in
-  # Hologram.Compiler.Bytecode.NamedTargets).
+  # file, the latter's comes from list_named_targets/1.
   defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
 
   defp add_indirect_apply(calls, module, function, args, params) do
@@ -408,6 +425,56 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   defp collect_indirect_calls(_ir, _params, calls), do: calls
+
+  defp collect_named_targets(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: caller_module},
+           function: caller,
+           args: caller_args
+         },
+         targets
+       )
+       when is_mfa_runner(caller_module, caller, length(caller_args)) do
+    {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
+
+    new_targets =
+      Enum.reduce(named_calls, targets, fn
+        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+         front_args},
+        acc ->
+          [{module, function, front_args + length(args)} | acc]
+
+        _not_written_out, acc ->
+          acc
+      end)
+
+    collect_named_targets(caller_args, new_targets)
+  end
+
+  defp collect_named_targets(%_struct{} = ir, targets) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> collect_named_targets(targets)
+  end
+
+  defp collect_named_targets(list, targets) when is_list(list) do
+    Enum.reduce(list, targets, &collect_named_targets/2)
+  end
+
+  defp collect_named_targets(map, targets) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> collect_named_targets(targets)
+  end
+
+  defp collect_named_targets(tuple, targets) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> collect_named_targets(targets)
+  end
+
+  defp collect_named_targets(_ir, targets), do: targets
 
   defp collect_sites(
          %IR.DotOperator{left: left, right: %IR.AtomType{value: function}},

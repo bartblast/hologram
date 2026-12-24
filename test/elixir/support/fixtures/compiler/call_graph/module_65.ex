@@ -1,7 +1,17 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Like Module62, for a child listed as a bare module.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module65 do
-  use Task
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
 
-  def start_link(arg), do: Task.start_link(fn -> arg end)
+  @compile {:inline, my_fun_2: 1}
+
+  def my_fun_1(arg) do
+    arg
+    |> my_fun_2()
+    |> Supervisor.start_link(strategy: :one_for_one)
+  end
+
+  defp my_fun_2(arg) do
+    [{Module63, arg}, %{id: :my_child, start: {Module64, :start, [arg, 1]}}]
+  end
 end

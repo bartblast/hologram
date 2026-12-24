@@ -60,7 +60,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # implementation that any page can hold whatever its own code names. The page's reach is walked with
   # them (see Hologram.Compiler.CallGraph.list_page_mfas/5).
   @type t :: %{
-          beam_elixir_modules: MapSet.t(module),
+          beam_elixir_modules: CallGraph.beam_elixir_modules(),
           held_types: MapSet.t(module),
           ir_plt: PLT.t(),
           runtime: CallGraph.runtime_dynamic_calls()
@@ -160,7 +160,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:page_callers` - the callers of each exposed function that are not runtime MFAs, taken
       here because the pages graph has the runtime's MFAs and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), MapSet.t(module)) ::
+  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), CallGraph.beam_elixir_modules()) ::
           runtime_calls
   def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, beam_elixir_modules) do
     runtime = MapSet.new(runtime_mfas)
@@ -257,7 +257,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
         caller
       end
 
-    if MapSet.member?(context.beam_elixir_modules, module) do
+    if CallGraph.beam_elixir_module?(context.beam_elixir_modules, module) do
       new_state = put_beam_module(state, module, context)
       ir_callers = Map.get(new_state.beam_modules[module].callers, function, [])
 
@@ -285,7 +285,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # BEAM file that is the caller, or the function an anonymous function or a comprehension was
   # written in, with every function inlined into it. In any other module it's the caller alone.
   defp code_functions({module, _name, _arity} = caller, context, state) do
-    if MapSet.member?(context.beam_elixir_modules, module) do
+    if CallGraph.beam_elixir_module?(context.beam_elixir_modules, module) do
       new_state = put_beam_module(state, module, context)
 
       %{clauses: clauses, inlined: inlined} = new_state.beam_modules[module]

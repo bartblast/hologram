@@ -5,6 +5,8 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol2
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol3
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -139,6 +141,22 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       refute MapSet.member?(result, {:orddict, :new, 0})
       # A hand port.
       refute MapSet.member?(result, {:lists, :map, 2})
+    end
+
+    test "dispatcher of a consolidated protocol whose only implementation can't pause, and its caller" do
+      # Protocol2 has an implementation for Any only.
+      for {protocol, impl} <- [{Protocol2, Protocol2.Any}, {Protocol3, Protocol3.Integer}] do
+        caller_info = %{pause_targets: %{{:a, 1} => MapSet.new([{protocol, :run, 1}])}}
+        infos = for module <- [protocol, impl], do: {module, info(module, @erlang_js_dir)}
+
+        plt = PLT.start(items: [{:m, caller_info} | infos])
+        result = list(plt, MapSet.new())
+        PLT.stop(plt)
+
+        assert MapSet.member?(result, {protocol, :run, 1})
+        assert MapSet.member?(result, {:m, :a, 1})
+        refute MapSet.member?(result, {impl, :run, 1})
+      end
     end
 
     test "empty PLT" do

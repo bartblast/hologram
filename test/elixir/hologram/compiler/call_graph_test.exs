@@ -71,6 +71,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module66
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
@@ -335,10 +336,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     end)
   end
 
-  # A call graph with pausable execution on, in which only the GenServer Module60 is built.
+  # A call graph with pausable execution on, in which only the GenServer Module61 is built.
   defp otp_call_graph_fixture do
     call_graph = %{start(module_info_plt: module_info_plt_fixture()) | pausable_execution?: true}
-    build(call_graph, IR.for_module(Module60))
+    build(call_graph, IR.for_module(Module61))
   end
 
   # The functions of a page whose action/3 calls the given functions, with pausable execution on and
@@ -1254,6 +1255,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.vertices(graph) == [:vertex_3]
   end
 
+  describe "beam_elixir_module?/2" do
+    test "every Elixir module and no Erlang one, for :all" do
+      assert beam_elixir_module?(:all, Module9)
+      assert beam_elixir_module?(:all, Enum)
+      refute beam_elixir_module?(:all, :lists)
+    end
+
+    test "the members, for a set" do
+      beam_elixir_modules = MapSet.new([Module9])
+
+      assert beam_elixir_module?(beam_elixir_modules, Module9)
+      refute beam_elixir_module?(beam_elixir_modules, Enum)
+    end
+  end
+
   describe "broadcast_caller_analysis/2" do
     test "collects component modules referenced in broadcast caller code" do
       graph =
@@ -1364,7 +1380,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         otp_call_graph_fixture()
         |> add_edge({Module5, :my_fun, 0}, {Realtime, :broadcast_action, 2})
         |> add_edge({Module5, :my_fun, 0}, Module15)
-        |> add_edge({Module5, :my_fun, 0}, Module60)
+        |> add_edge({Module5, :my_fun, 0}, Module61)
         |> get_graph()
         |> broadcast_caller_analysis(module_info_plt_fixture())
 
@@ -3563,26 +3579,26 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "module with an OTP behaviour, with pausable execution on" do
-      otp_vertex = otp_vertex(Module60)
+      otp_vertex = otp_vertex(Module61)
 
-      assert otp_edges(otp_call_graph_fixture(), Module60) == [
-               {Module60, otp_vertex},
-               {otp_vertex, {Module60, :child_spec, 1}},
-               {otp_vertex, {Module60, :handle_call, 3}},
-               {otp_vertex, {Module60, :handle_cast, 2}},
-               {otp_vertex, {Module60, :handle_info, 2}},
-               {otp_vertex, {Module60, :init, 1}},
-               {otp_vertex, {Module60, :terminate, 2}}
+      assert otp_edges(otp_call_graph_fixture(), Module61) == [
+               {Module61, otp_vertex},
+               {otp_vertex, {Module61, :child_spec, 1}},
+               {otp_vertex, {Module61, :handle_call, 3}},
+               {otp_vertex, {Module61, :handle_cast, 2}},
+               {otp_vertex, {Module61, :handle_info, 2}},
+               {otp_vertex, {Module61, :init, 1}},
+               {otp_vertex, {Module61, :terminate, 2}}
              ]
     end
 
     test "module with an OTP behaviour, with pausable execution off", %{
       empty_call_graph: call_graph
     } do
-      build(call_graph, IR.for_module(Module60))
+      build(call_graph, IR.for_module(Module61))
 
-      assert otp_edges(call_graph, Module60) == []
-      refute has_vertex?(call_graph, otp_vertex(Module60))
+      assert otp_edges(call_graph, Module61) == []
+      refute has_vertex?(call_graph, otp_vertex(Module61))
     end
 
     test "module with child_spec/1 and no OTP behaviour, with pausable execution on", %{
@@ -3605,19 +3621,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       module_info_plt: module_info_plt
     } do
       child_edges = [
-        {{Module61, :init, 1}, otp_vertex(Module60)},
-        {{Module61, :init, 1}, otp_vertex(Module62)},
-        {{Module61, :init, 1}, otp_vertex(Module65)},
-        {{Module61, :init, 1}, {Module63, :start, 2}}
+        {{Module62, :init, 1}, otp_vertex(Module61)},
+        {{Module62, :init, 1}, otp_vertex(Module63)},
+        {{Module62, :init, 1}, otp_vertex(Module66)},
+        {{Module62, :init, 1}, {Module64, :start, 2}}
       ]
 
       pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
-      build(pausable_call_graph, IR.for_module(Module61))
+      build(pausable_call_graph, IR.for_module(Module62))
 
       assert child_edges -- edges(pausable_call_graph) == []
 
       plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
-      build(plain_call_graph, IR.for_module(Module61))
+      build(plain_call_graph, IR.for_module(Module62))
 
       assert child_edges -- edges(plain_call_graph) == child_edges
     end
@@ -3657,7 +3673,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         params: [],
         guards: [],
         body: %IR.Block{
-          expressions: [%IR.ListType{data: [%IR.AtomType{value: Module62}]}]
+          expressions: [%IR.ListType{data: [%IR.AtomType{value: Module63}]}]
         }
       }
 
@@ -3668,8 +3684,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         build(pausable_call_graph, function_def, Protocol1)
       end
 
-      assert otp_edges(call_graph, Module62) == [
-               {{Protocol1, :my_fun, 1}, otp_vertex(Module62)}
+      assert otp_edges(call_graph, Module63) == [
+               {{Protocol1, :my_fun, 1}, otp_vertex(Module63)}
              ]
     end
   end
@@ -4512,24 +4528,58 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "puts the children a function erlc inlined away gives a supervisor on its callers, only with pausable execution on",
          %{module_info_plt: module_info_plt} do
-      info = CompiledErlang.info(Module64, @erlang_js_dir)
+      info = CompiledErlang.info(Module65, @erlang_js_dir)
       refute Map.has_key?(info.compiled, {:my_fun_2, 1})
 
       child_edges = [
-        {{Module64, :my_fun_1, 1}, otp_vertex(Module62)},
-        {{Module64, :my_fun_1, 1}, {Module63, :start, 2}}
+        {{Module65, :my_fun_1, 1}, otp_vertex(Module63)},
+        {{Module65, :my_fun_1, 1}, {Module64, :start, 2}}
       ]
 
       pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
-      build_beam_module(pausable_call_graph, Module64, info, IR.for_module(Module64))
+      build_beam_module(pausable_call_graph, Module65, info, IR.for_module(Module65))
 
       assert child_edges -- edges(pausable_call_graph) == []
-      refute has_vertex?(pausable_call_graph, {Module64, :my_fun_2, 1})
+      refute has_vertex?(pausable_call_graph, {Module65, :my_fun_2, 1})
 
       plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module64, info, IR.for_module(Module64))
+      build_beam_module(plain_call_graph, Module65, info, IR.for_module(Module65))
 
       assert child_edges -- edges(plain_call_graph) == child_edges
+    end
+
+    test "adds edges to the functions a spawn and a hibernate/3 name that the info misses",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module60, @erlang_js_dir)
+      refute MapSet.member?(info.compiled[{:my_fun_1, 1}], {Module60, :target_1, 2})
+      refute MapSet.member?(info.compiled[{:my_fun_2, 1}], {Module60, :target_2, 2})
+
+      build_beam_module(call_graph, Module60, info, IR.for_module(Module60))
+
+      assert has_edge?(call_graph, {Module60, :my_fun_1, 1}, {Module60, :target_1, 2})
+      assert has_edge?(call_graph, {Module60, :my_fun_2, 1}, {Module60, :target_2, 2})
+    end
+
+    test "puts the edge to the function a spawn names on the callers of a function erlc inlined away",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module60, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_4, 1})
+      refute MapSet.member?(info.compiled[{:my_fun_3, 1}], {Module60, :target_3, 2})
+
+      build_beam_module(call_graph, Module60, info, IR.for_module(Module60))
+
+      assert has_edge?(call_graph, {Module60, :my_fun_3, 1}, {Module60, :target_3, 2})
+      refute has_vertex?(call_graph, {Module60, :my_fun_4, 1})
+    end
+
+    test "adds no edge to the function a spawn names in a function that isn't compiled",
+         %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:my_fun_2, 1} => []}, skipped: [my_fun_1: 1])
+
+      build_beam_module(call_graph, Module60, info, IR.for_module(Module60))
+
+      assert has_edge?(call_graph, {Module60, :my_fun_2, 1}, {Module60, :target_2, 2})
+      refute has_vertex?(call_graph, {Module60, :target_1, 2})
     end
 
     test "adds no indirect calls of a protocol's functions", %{empty_call_graph: call_graph} do
@@ -4545,24 +4595,24 @@ defmodule Hologram.Compiler.CallGraphTest do
          %{module_info_plt: module_info_plt} do
       start_call_graph = fn ->
         start(
-          beam_elixir_modules: MapSet.new([Module60]),
+          beam_elixir_modules: MapSet.new([Module61]),
           erlang_info_plt: PLT.start(),
           module_info_plt: module_info_plt
         )
       end
 
-      info = CompiledErlang.info(Module60, @erlang_js_dir)
+      info = CompiledErlang.info(Module61, @erlang_js_dir)
 
       pausable_call_graph = %{start_call_graph.() | pausable_execution?: true}
-      build_beam_module(pausable_call_graph, Module60, info, nil)
+      build_beam_module(pausable_call_graph, Module61, info, nil)
 
-      ir_edges = otp_edges(otp_call_graph_fixture(), Module60)
-      assert otp_edges(pausable_call_graph, Module60) == ir_edges
+      ir_edges = otp_edges(otp_call_graph_fixture(), Module61)
+      assert otp_edges(pausable_call_graph, Module61) == ir_edges
 
       plain_call_graph = %{start_call_graph.() | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module60, info, nil)
+      build_beam_module(plain_call_graph, Module61, info, nil)
 
-      assert otp_edges(plain_call_graph, Module60) == []
+      assert otp_edges(plain_call_graph, Module61) == []
     end
   end
 
@@ -5425,7 +5475,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "leads through gated calls" do
       from = {OtherModule, :gate, 1}
-      to = {OtherModule, :gated, 1}
+      to = {GatedModule, :gated, 1}
       gated_call = gated_call_vertex(:pretty_print, from, to)
 
       call_graph =
@@ -6316,21 +6366,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "does not mark MFAs as async when they only name a module whose OTP callback awaits" do
       result =
         otp_call_graph_fixture()
-        |> add_edge({MyModule, :start, 0}, Module60)
-        |> add_edge({OtherModule, :start, 0}, otp_vertex(Module60))
+        |> add_edge({MyModule, :start, 0}, Module61)
+        |> add_edge({OtherModule, :start, 0}, otp_vertex(Module61))
         |> list_async_mfas()
 
-      assert result == MapSet.new([{Module60, :handle_call, 3}, {Task, :await, 1}])
+      assert result == MapSet.new([{Module61, :handle_call, 3}, {Task, :await, 1}])
     end
 
     test "does not mark a supervisor as async when a callback of its child awaits" do
       call_graph = otp_call_graph_fixture()
-      build(call_graph, IR.for_module(Module61))
+      build(call_graph, IR.for_module(Module62))
 
-      assert has_edge?(call_graph, {Module61, :init, 1}, otp_vertex(Module60))
+      assert has_edge?(call_graph, {Module62, :init, 1}, otp_vertex(Module61))
 
       assert list_async_mfas(call_graph) ==
-               MapSet.new([{Module60, :handle_call, 3}, {Task, :await, 1}])
+               MapSet.new([{Module61, :handle_call, 3}, {Task, :await, 1}])
     end
   end
 
@@ -8280,18 +8330,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = otp_call_graph_fixture()
       build(call_graph, IR.for_module(Module14))
       build(call_graph, IR.for_module(Module15))
-      add_edge(call_graph, {Module14, :action, 3}, Module60)
+      add_edge(call_graph, {Module14, :action, 3}, Module61)
 
       result = list_page_mfas_with_analysis(call_graph, Module14)
 
-      assert Enum.filter(result, &(elem(&1, 0) == Module60)) == [
-               {Module60, :child_spec, 1},
-               {Module60, :handle_call, 3},
-               {Module60, :handle_cast, 2},
-               {Module60, :handle_info, 2},
-               {Module60, :init, 1},
-               {Module60, :start_link, 1},
-               {Module60, :terminate, 2}
+      assert Enum.filter(result, &(elem(&1, 0) == Module61)) == [
+               {Module61, :child_spec, 1},
+               {Module61, :handle_call, 3},
+               {Module61, :handle_cast, 2},
+               {Module61, :handle_info, 2},
+               {Module61, :init, 1},
+               {Module61, :start_link, 1},
+               {Module61, :terminate, 2}
              ]
     end
 
@@ -8327,12 +8377,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "includes what a DynamicSupervisor started with a module runs", %{ir_plt: ir_plt} do
-      result = otp_page_mfas([{DynamicSupervisor, :start_link, 3}, Module60], ir_plt)
+      result = otp_page_mfas([{DynamicSupervisor, :start_link, 3}, Module61], ir_plt)
 
       for mfa <- [
             {DynamicSupervisor, :handle_call, 3},
             {DynamicSupervisor, :init, 1},
-            {Module60, :init, 1}
+            {Module61, :init, 1}
           ] do
         assert mfa in result
       end
@@ -8380,18 +8430,18 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "includes the children of a supervisor, one in each form", %{ir_plt: ir_plt} do
-      result = otp_page_mfas([Module61], ir_plt)
+      result = otp_page_mfas([Module62], ir_plt)
 
       for mfa <- [
-            {Module60, :child_spec, 1},
-            {Module60, :handle_call, 3},
-            {Module60, :init, 1},
+            {Module61, :child_spec, 1},
+            {Module61, :handle_call, 3},
             {Module61, :init, 1},
-            {Module62, :child_spec, 1},
-            {Module62, :start_link, 1},
-            {Module63, :start, 2},
-            {Module65, :child_spec, 1},
-            {Module65, :start_link, 1},
+            {Module62, :init, 1},
+            {Module63, :child_spec, 1},
+            {Module63, :start_link, 1},
+            {Module64, :start, 2},
+            {Module66, :child_spec, 1},
+            {Module66, :start_link, 1},
             {Agent.Server, :init, 1}
           ] do
         assert mfa in result
@@ -8405,7 +8455,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       build(call_graph, IR.for_module(Module15))
       result_before = list_page_mfas_with_analysis(call_graph, Module14)
 
-      add_edge(call_graph, {Module14, :command, 3}, Module60)
+      add_edge(call_graph, {Module14, :command, 3}, Module61)
 
       assert list_page_mfas_with_analysis(call_graph, Module14) == result_before
     end
@@ -9428,6 +9478,30 @@ defmodule Hologram.Compiler.CallGraphTest do
                Enum.sort([Module10, Module11])
     end
 
+    test "returns a module whose IR calls an entity type's __struct__/1 and whose only edge is to the type",
+         %{empty_call_graph: call_graph} do
+      call_ir = fn type ->
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: type},
+          function: :__struct__,
+          args: [%IR.ListType{data: []}]
+        }
+      end
+
+      ir_plt =
+        PLT.start()
+        |> PLT.put(Module9, call_ir.(ReadersReport))
+        |> PLT.put(Module10, call_ir.(Struct1))
+
+      for module <- [Module9, Module10] do
+        build(call_graph, IR.for_module(module))
+        add_edge(call_graph, {module, :fun_1, 0}, ReadersReport)
+      end
+
+      assert list_struct_dependents(call_graph, ir_plt, [ReadersReport], [ReadersReport]).callers ==
+               [Module9]
+    end
+
     test "returns the Inspect implementation of an entity type", %{empty_call_graph: call_graph} do
       impl = Module.safe_concat(Inspect, InspectedEntity)
       build(call_graph, IR.for_module(impl))
@@ -9537,6 +9611,34 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert load(call_graph, dump_path) == :ok
       assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
+    test "loads a dump with every Elixir module BEAM-built", %{dump_path: dump_path} do
+      opts = [erlang_info_plt: PLT.start(), beam_elixir_modules: :all]
+
+      opts
+      |> start()
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph = start(opts)
+
+      assert load(call_graph, dump_path) == :ok
+      assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
+    test "does not load a dump made with a set when every Elixir module is BEAM-built", %{
+      dump_path: dump_path
+    } do
+      [erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([Module45])]
+      |> start()
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph = start(erlang_info_plt: PLT.start(), beam_elixir_modules: :all)
+
+      assert load(call_graph, dump_path) == :error
+      assert get_graph(call_graph) == Digraph.new()
     end
 
     test "does not load a dump with pausable execution set the other way", %{
@@ -10975,9 +11077,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       result =
         otp_call_graph_fixture()
         |> get_graph()
-        |> reachable_mfas([Module60], MapSet.new(), module_info_plt_fixture())
+        |> reachable_mfas([Module61], MapSet.new(), module_info_plt_fixture())
 
-      assert {Module60, :init, 1} in result
+      assert {Module61, :init, 1} in result
       refute Enum.any?(result, &otp_vertex?/1)
     end
 
@@ -12071,11 +12173,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "doesn't traverse through OTP vertices" do
       result =
         otp_call_graph_fixture()
-        |> add_edge({Module2, :command, 3}, Module60)
+        |> add_edge({Module2, :command, 3}, Module61)
         |> get_graph()
         |> server_callback_analysis_by_templatable([Module2], module_info_plt_fixture())
 
-      # Module4 and Struct1 are used only by Module60's callbacks.
+      # Module4 and Struct1 are used only by Module61's callbacks.
       assert result[Module2].server_referenced_components == []
       refute Struct1 in result[Module2].dispatch_types
     end
@@ -12127,6 +12229,17 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert %CallGraph{beam_elixir_modules: ^beam_elixir_modules} =
                start(erlang_info_plt: PLT.start(), beam_elixir_modules: beam_elixir_modules)
+    end
+
+    test "beam_elixir_modules opt set to :all" do
+      assert %CallGraph{beam_elixir_modules: :all} =
+               start(erlang_info_plt: PLT.start(), beam_elixir_modules: :all)
+    end
+
+    test "beam_elixir_modules opt set to :all without an Erlang info PLT" do
+      assert_raise ArgumentError, "BEAM-built Elixir modules need an Erlang info PLT", fn ->
+        start(beam_elixir_modules: :all)
+      end
     end
 
     test "beam_elixir_modules opt specified without an Erlang info PLT" do
