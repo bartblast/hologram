@@ -210,7 +210,7 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
 
   describe "set_signal/2" do
     # The test VM already handles these, so they stay on :handle.
-    for signal <- [:sigchld, :sigcont, :sigquit, :sigterm, :sigusr1, :sigwinch] do
+    for signal <- [:sigcont, :sigquit, :sigterm, :sigusr1, :sigwinch] do
       @tag :skip_on_windows
       test "returns :ok for #{signal}" do
         assert :os.set_signal(unquote(signal), :handle) == :ok
@@ -224,6 +224,14 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
 
         assert :os.set_signal(unquote(signal), :handle) == :ok
       end
+    end
+
+    # The VM starts with this one ignored, so it goes back to :ignore instead of :default.
+    @tag :skip_on_windows
+    test "returns :ok for sigchld" do
+      on_exit(fn -> :os.set_signal(:sigchld, :ignore) end)
+
+      assert :os.set_signal(:sigchld, :handle) == :ok
     end
 
     for option <- [:default, :handle, :ignore] do
