@@ -420,6 +420,92 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # In the next three the server's build names the inverse differently from the bundle the tab runs,
+  # as after a deploy that renames it.
+  feature "adds a message to a label's inverse the server renamed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    rows.bye
+    |> add_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> assert_text(css("#label_messages"), ~r/^urgent: bye, hi, there$/)
+    |> await_renamed_label_messages("put_relationship")
+    |> assert_same_page_load()
+  end
+
+  feature "removes a message from a label's inverse the server renamed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    rows.there
+    |> delete_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi$/)
+    |> await_renamed_label_messages("unsync_relationship")
+    |> assert_same_page_load()
+  end
+
+  # Later is deleted and made again, so the tab gets it as a whole row, with its messages.
+  feature "reads the messages of a new label whose inverse the server renamed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    DB.transaction(fn ->
+      Enum.each([rows.bye, rows.hi], fn message ->
+        message
+        |> delete_relationship(:labels, rows.later.id)
+        |> DB.update!()
+      end)
+
+      DB.delete!(Label, rows.later.id)
+
+      later =
+        %{name: "later"}
+        |> Label.new()
+        |> DB.create!()
+
+      rows.hi
+      |> add_relationship(:labels, later.id)
+      |> DB.update!()
+
+      :ok
+    end)
+
+    session
+    |> await_renamed_label_messages("put_entity")
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; hi"
+    )
+    |> assert_same_page_load()
+  end
+
   # Chatty is general (there at 3), quiet is the empty channel, and early is later (bye at 2, hi
   # at 1) but not urgent (there at 3). The lists are read once the browser's rows have landed -
   # urgent and the other channels' messages arrive only with the fill - on the same page load, and
@@ -765,6 +851,42 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # Waits until the server has told label messages under the new name with the given op, so a test
+  # can't pass because nothing was renamed.
+  defp await_renamed_label_messages(session, op) do
+    await_script(session, ~s|return globalThis.__renamedOps.has("#{op}");|)
+  end
+
+  # From here on, what the server tells this page of a label's messages comes under a name the
+  # page's bundle doesn't know, both as a set in the label's row and as edges.
+  defp rename_label_messages(session) do
+    execute_script(session, """
+    const originalParse = JSON.parse;
+    const renamedOps = new Set();
+
+    globalThis.__renamedOps = renamedOps;
+
+    JSON.parse = (...args) => {
+      const parsed = originalParse(...args);
+
+      for (const [op, byType] of Object.entries(parsed?.deltas ?? {})) {
+        for (const item of byType["#{inspect(Label)}"] ?? []) {
+          if (item.relationship === "messages") {
+            item.relationship = "renamed_messages";
+            renamedOps.add(op);
+          } else if (item.messages) {
+            item.renamed_messages = item.messages;
+            delete item.messages;
+            renamedOps.add(op);
+          }
+        }
+      }
+
+      return parsed;
+    };
+    """)
+  end
+
   # Two products so the parent's ordering picks a definite one to pass down, and reviews split
   # across both so a query filtering by the passed product reads fewer rows than one that does not.
   defp seed_products_and_reviews do
@@ -846,7 +968,15 @@ defmodule HologramFeatureTests.QueriesTest do
       |> DB.update!()
     end)
 
-    %{bye: bye, general: general, hi: hi, random: random, there: there, urgent: urgent}
+    %{
+      bye: bye,
+      general: general,
+      hi: hi,
+      later: later,
+      random: random,
+      there: there,
+      urgent: urgent
+    }
   end
 
   # The channels, messages and labels the inverse features seed, a channel with no messages, and
