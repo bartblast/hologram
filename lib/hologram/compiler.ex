@@ -2574,7 +2574,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists, for each page, what its bundle and its kept state are built from (see
-  `CallGraph.list_page_reach/5`), one task per page, through the reader of a shared graph (see
+  `CallGraph.list_page_reach/5`), in concurrent tasks, through the reader of a shared graph (see
   `CallGraph.with_shared_graph/2`) and the PLT of server callback analyses, which the pages fill as
   they go: a caller listing pages in rounds, as the compile task does with its batches, computes each
   templatable's analysis once for all of them. The opts are passed on to `CallGraph.list_page_reach/5`.
@@ -2709,8 +2709,8 @@ defmodule Hologram.Compiler do
   @doc """
   Lists, for each page, what its client code reaches: the MFAs reachable from it and the struct
   types it names, which the MFAs do not show, since a type's struct functions ship in its chunks
-  rather than in the page's bundle. Each page is walked once (see `CallGraph.list_page_reach/5`), one
-  task per page, through the reader of a graph shared with the page tasks (see
+  rather than in the page's bundle. Each page is walked once (see `CallGraph.list_page_reach/5`), in
+  concurrent tasks, through the reader of a graph shared with those tasks (see
   `CallGraph.with_shared_graph/2`) and the server callback analyses they compute, for this call.
   With no page, the graph is not read.
 

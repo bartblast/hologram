@@ -15,11 +15,43 @@ defmodule Hologram.Commons.TaskUtilsTest do
       assert map_concurrently([1], &{&1, self()}) == [{1, self()}]
     end
 
-    test "runs a list of more elements in tasks" do
-      pids = map_concurrently([1, 2], fn _elem -> self() end)
+    test "returns an empty list for an empty enumerable that's not a list" do
+      assert map_concurrently(1..0//1, fn _elem -> raise "called" end) == []
+    end
+
+    test "runs a list of more elements in tasks, concurrently" do
+      started = :counters.new(1, [:atomics])
+
+      pids =
+        map_concurrently(
+          [1, 2],
+          fn _elem ->
+            :counters.add(started, 1, 1)
+            wait_until(fn -> :counters.get(started, 1) == 2 end)
+            self()
+          end,
+          max_concurrency: 2
+        )
 
       refute self() in pids
       assert length(Enum.uniq(pids)) == 2
+    end
+
+    test "starts no more than max_concurrency tasks, however many elements there are" do
+      pids = map_concurrently(1..20, fn _elem -> self() end, max_concurrency: 3)
+
+      assert length(pids) == 20
+      assert length(Enum.uniq(pids)) <= 3
+    end
+
+    test "leaves no table behind when it returns or fails" do
+      owned_tables = fn -> Enum.filter(:ets.all(), &(:ets.info(&1, :owner) == self())) end
+      tables_before = owned_tables.()
+
+      map_concurrently([1, 2], & &1)
+      catch_throw(map_concurrently([1, 2], fn _elem -> throw(:boom) end))
+
+      assert owned_tables.() == tables_before
     end
 
     test "runs at most max_concurrency tasks at once" do

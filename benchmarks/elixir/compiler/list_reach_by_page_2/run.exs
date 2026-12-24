@@ -3,7 +3,7 @@ alias Hologram.Compiler.CallGraph
 alias Hologram.Reflection
 
 # What the compile task pays to list what every page's client code reaches, the MFAs and the
-# struct types, which is what the data layer is derived from: one task per page through a shared
+# struct types, which is what the data layer is derived from: in concurrent tasks through a shared
 # graph, with the server callback analyses computed for the call.
 #
 # A compile that derives the data layer lists it on the runtime's copy of the graph, which is the
