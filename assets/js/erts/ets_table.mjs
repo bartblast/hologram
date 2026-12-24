@@ -95,6 +95,17 @@ export default class EtsTable {
     return this.isNamed ? this.name : this.reference;
   }
 
+  // Returns a new JS array of all objects, in the order a walk with first and next gives them.
+  allObjects() {
+    if (this.type === "ordered_set") {
+      return this.chunks.flat();
+    }
+
+    const entries = HashMap.values(this.objects);
+
+    return this.type === "set" ? entries : entries.flat();
+  }
+
   // Deletes all objects with the given key.
   delete(key) {
     if (this.type === "ordered_set") {
@@ -218,6 +229,18 @@ export default class EtsTable {
     }
 
     return this.#entryObjects(entry);
+  }
+
+  // Returns a new JS array of the objects with any of the keys in the given JS array, each object once
+  // also when its key is repeated. An ordered_set gives them in key order, and the other types in the
+  // order of the given keys.
+  lookupAll(keys) {
+    const uniqueKeys =
+      this.type === "ordered_set"
+        ? this.#uniqueOrderedKeys(keys)
+        : this.#uniqueHashedKeys(keys);
+
+    return uniqueKeys.flatMap((key) => this.lookup(key));
   }
 
   // Works as first, but for the first key after the given one, which doesn't have to be in the table.
@@ -530,6 +553,30 @@ export default class EtsTable {
   // Takes an object of an ordered_set, or undefined.
   #orderedStep(object) {
     return object ? {key: this.keyOf(object), objects: [object]} : null;
+  }
+
+  // Returns the given keys without the ones that are =:= to an earlier one.
+  #uniqueHashedKeys(keys) {
+    let seen = HashMap.EMPTY;
+
+    return keys.filter((key) => {
+      if (HashMap.has(seen, key)) {
+        return false;
+      }
+
+      seen = HashMap.put(seen, key, true);
+
+      return true;
+    });
+  }
+
+  // Returns the given keys in the term order, with one of those that are == to each other.
+  #uniqueOrderedKeys(keys) {
+    const sorted = keys.toSorted(Interpreter.compareTerms);
+
+    return sorted.filter(
+      (key, i) => i === 0 || Interpreter.compareTerms(sorted[i - 1], key) !== 0,
+    );
   }
 }
 

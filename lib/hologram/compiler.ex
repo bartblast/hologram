@@ -11,6 +11,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -44,26 +45,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
-
-  # The options a write is judged against, which is why they are the ones baked into the client's
-  # model, bar those of a server-only attribute, which stay on the server. They are baked as the
-  # validator applies them, defaults included, such as a text attribute's min_length of 1. What is
-  # missing from the list is missing on purpose: :values already travels as the entry's enum values,
-  # :default as its defaults, and :server_only as the names a client is told it may not have.
-  #
-  # They are also the options left out of a server-only attribute's options in the code the client
-  # gets, see hide_server_only_defaults/2, since a pattern or a bound can spell the default.
-  @baked_constraint_opts [
-    :format,
-    :in,
-    :length,
-    :max,
-    :max_length,
-    :min,
-    :min_length,
-    :optional,
-    :unique
-  ]
 
   # The MFAs whose presence in a page's client code makes the page a permission checker - one
   # that reads grant rows in the browser. The grant verbs join can?/3 because each asks the gate
@@ -1239,20 +1220,22 @@ defmodule Hologram.Compiler do
   was loaded from, in posix seconds), reuses that entry without reading the BEAM. Pass nil as `dumped_at` to
   read every BEAM. A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is
   read from it, whatever beam the VM loaded the module from, and whether or not the consolidated directory is
-  on the code path yet.
+  on the code path yet. The modules in the `:ignored_modules` option, a `MapSet`, get no entry.
   """
   @spec build_module_info_plt!(PLT.t(), non_neg_integer | nil, T.opts()) :: PLT.t()
   def build_module_info_plt!(old_plt, dumped_at, opts \\ []) do
     new_plt = PLT.start(opts)
     consolidated_beams = Reflection.list_consolidated_beams()
+    ignored_modules = opts[:ignored_modules] || MapSet.new()
 
     # TODO: Remove this flag and the argument it feeds to
     # rebuild_module_info_plt_entry!/6 when resolve_beam_source/2 goes (see
     # the removal note there).
     umbrella? = Reflection.umbrella?()
 
-    TaskUtils.map_concurrently(
-      Reflection.list_candidate_modules(),
+    Reflection.list_candidate_modules()
+    |> Enum.reject(&MapSet.member?(ignored_modules, &1))
+    |> TaskUtils.map_concurrently(
       &rebuild_module_info_plt_entry!(
         &1,
         old_plt,
@@ -2496,8 +2479,6 @@ defmodule Hologram.Compiler do
 
     * the struct an entity type's `__struct__/0` and `__struct__/1` build holds `%ServerOnly{}` in
       each server-only attribute.
-    * the attribute list an entity type's `__attributes__/0` returns holds `%ServerOnly{}` as the
-      `:default` of each server-only attribute that declares one.
     * the defaults that an `Inspect` implementation derived with `optional:` for an entity type
       compares the fields with hold it too. A hand-written implementation that looks a default up
       with the same code counts as derived.
@@ -2515,7 +2496,8 @@ defmodule Hologram.Compiler do
       `:default`, when it has one, and is left without the validation options. An app's own options can't
       be told apart from a copy, so they are changed too, also when their values are calls, since a copy
       can hold calls. Options that hold a variable, a pin or `_` are no copy, so they stay as they are, in
-      code and in patterns.
+      code and in patterns. So do options that hold an anonymous function, a comprehension, a `with`, a
+      `try` or `__STACKTRACE__`, since a copied value can't hold any of them.
     * a function clause changed in its head or its guards loses its blame, whose texts spell the
       defaults.
 
@@ -5270,15 +5252,15 @@ defmodule Hologram.Compiler do
   # The given items of a literal list, or a map literal's pairs as such items (see
   # hide_attribute_opts_map/1), as the client may have them. The options of a server-only attribute
   # get the sentinel with the given meta as their default, when they declare one, and lose the
-  # validation options. Any other items stay as they are, and so do options that hold a variable, a pin or
-  # a placeholder: options copied from a declaration never do, so the developer wrote them.
+  # validation options. Any other items stay as they are, and so do options that aren't literal, see
+  # literal?/1: options copied from a declaration always are, so the developer wrote them.
   defp hide_attribute_opts(items, sentinel_meta) do
     if server_only_opts?(items) and literal?(items) do
       sentinel = IR.for_term!(%ServerOnly{__meta__: sentinel_meta})
 
       items
       |> Enum.reject(fn %IR.TupleType{data: [key, _value]} ->
-        key.value in @baked_constraint_opts
+        key.value in ServerOnlyDefaults.validation_opts()
       end)
       |> Enum.map(fn
         %IR.TupleType{data: [%IR.AtomType{value: :default} = key, _value]} ->
@@ -5327,9 +5309,6 @@ defmodule Hologram.Compiler do
       Enum.map(module_def.body.expressions, fn
         %IR.FunctionDefinition{name: :__struct__, arity: arity} = fun_def when arity in [0, 1] ->
           put_struct_values(fun_def, module, sentinels)
-
-        %IR.FunctionDefinition{name: :__attributes__, arity: 0} = fun_def ->
-          put_attribute_defaults(fun_def, sentinels)
 
         expression ->
           expression
@@ -5927,14 +5906,27 @@ defmodule Hologram.Compiler do
     |> Enum.uniq()
   end
 
-  # Whether the given IR holds no variable, pin or placeholder. Any call counts as a literal: a copied
-  # date or regex can be one, and a kind of call missed here would give the client a default. So does a
-  # named function capture, whose IR holds variables that no code spells.
-  defp literal?(%IR.AnonymousFunctionType{captured_function: name}) when name != nil,
-    do: true
+  # Whether the given IR holds only what a copied value can: no variable, pin, placeholder, anonymous
+  # function, comprehension, with, try or __STACKTRACE__. Any call counts as a literal: a copied date or
+  # regex can be one, and a kind of call missed here would give the client a default. So does a named
+  # function capture, whose IR holds variables that no code spells.
+  #
+  # The Erlang compiler makes funs of anonymous functions, comprehensions and some with and try
+  # expressions, and numbers them within a function. Dropping an option that holds one would rename the
+  # other funs of the function on bytecode, where they are matched with the server's by name, and both
+  # compilers have to hide the same options.
+  defp literal?(%IR.AnonymousFunctionType{captured_function: name}), do: name != nil
 
   defp literal?(%struct{})
-       when struct in [IR.MatchPlaceholder, IR.PinOperator, IR.Variable] do
+       when struct in [
+              IR.Comprehension,
+              IR.MatchPlaceholder,
+              IR.PinOperator,
+              IR.Stacktrace,
+              IR.Try,
+              IR.Variable,
+              IR.With
+            ] do
     false
   end
 
@@ -6265,45 +6257,6 @@ defmodule Hologram.Compiler do
   defp policy_digest([]), do: nil
 
   defp policy_digest(entity_types), do: Policy.digest(entity_types)
-
-  # The attribute list of an entity type's __attributes__/0 with the default of each server-only
-  # attribute replaced by its sentinel. An attribute without a declared default has no default to hide.
-  defp put_attribute_defaults(
-         %IR.TupleType{
-           data: [%IR.AtomType{value: name} = name_ir, type_ir, %IR.ListType{} = opts_ir]
-         } =
-           tuple,
-         sentinels
-       )
-       when is_map_key(sentinels, name) do
-    new_opts =
-      Enum.map(opts_ir.data, fn
-        %IR.TupleType{data: [%IR.AtomType{value: :default} = key, _value]} = opt ->
-          %{opt | data: [key, Map.fetch!(sentinels, name)]}
-
-        opt ->
-          opt
-      end)
-
-    %{tuple | data: [name_ir, type_ir, %{opts_ir | data: new_opts}]}
-  end
-
-  defp put_attribute_defaults(list, sentinels) when is_list(list) do
-    Enum.map(list, &put_attribute_defaults(&1, sentinels))
-  end
-
-  defp put_attribute_defaults(map, sentinels) when is_map(map) do
-    :maps.map(fn _key, value -> put_attribute_defaults(value, sentinels) end, map)
-  end
-
-  defp put_attribute_defaults(tuple, sentinels) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> put_attribute_defaults(sentinels)
-    |> List.to_tuple()
-  end
-
-  defp put_attribute_defaults(ir, _sentinels), do: ir
 
   # The grant store, when the given entity types of a data model hold it - which they do exactly
   # when it designates a user entity type.
@@ -6828,6 +6781,10 @@ defmodule Hologram.Compiler do
   # Validator.effective_opts/2). A server-only attribute is left out whatever it declares: the
   # client is sent no value of it to judge.
   #
+  # The options are those of ServerOnlyDefaults.validation_opts/0. What is missing from them is
+  # missing on purpose: :values already travels as the entry's enum values, :default as its
+  # defaults, and :server_only as the names a client is told it may not have.
+  #
   # The inner keys are the option names as Elixir spells them (min_length, not minLength) rather
   # than in the camelCase of their neighbours, because they are also the words a violation is
   # reported in - one spelling, written by the build and read back in the answer.
@@ -6843,7 +6800,7 @@ defmodule Hologram.Compiler do
     |> Enum.filter(fn {name, _type, opts} ->
       name not in server_only_names and
         (Map.has_key?(max_bytes, name) or
-           Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1)))
+           Enum.any?(ServerOnlyDefaults.validation_opts(), &Keyword.has_key?(opts, &1)))
     end)
     |> Enum.map(fn {name, _type, opts} ->
       {Atom.to_string(name),
@@ -6857,7 +6814,7 @@ defmodule Hologram.Compiler do
   # one index entry among its fields - so the client is handed the answer, not the rule.
   defp render_attribute_constraints(opts, max_bytes, encode_term) do
     opts_entries =
-      Enum.flat_map(@baked_constraint_opts, fn key ->
+      Enum.flat_map(ServerOnlyDefaults.validation_opts(), fn key ->
         case Keyword.fetch(opts, key) do
           {:ok, value} ->
             [{Atom.to_string(key), render_constraint_value(key, value, encode_term)}]
