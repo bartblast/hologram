@@ -32,7 +32,7 @@ defmodule Hologram.Conformance.ERTS.MapSuiteTest do
            [:t_guard_receive, :t_guard_receive_large, :t_map_compare]},
           {"traces calls, which the client can't do yet (#2329)", [:t_tracing]}
         ] ++
-          from_otp(29, [
+          from_otp("28.5.0.9", [
             {"starts another node, which the browser can't do", [:t_erts_internal_order]}
           ]),
       not_run: [

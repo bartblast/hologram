@@ -42,7 +42,9 @@ defmodule Hologram.Conformance.ERTS.HashSuiteTest do
            [:test_phash2_4GB_plus_bin]}
         ] ++
           from_otp(29, [
-            {"hashes 512 MB and 4 GB, which takes longer than a case may run", [:md5_large]},
+            {"hashes 512 MB and 4 GB, which takes longer than a case may run", [:md5_large]}
+          ]) ++
+          from_otp("28.5.0.6", [
             {"skips itself without memsup, which the client doesn't have", [:test_iovblockhash]}
           ])
     )
