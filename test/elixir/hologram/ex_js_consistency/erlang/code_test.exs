@@ -57,11 +57,18 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
       assert :code.ensure_modules_loaded([String.Chars, :lists]) == :ok
     end
 
-    test "gives each non-existing module once, in descending order" do
+    test "gives each non-existing module once" do
       modules = [MyModule2, :lists, MyModule1, MyModule3, MyModule1]
 
-      assert :code.ensure_modules_loaded(modules) ==
-               {:error, [{MyModule3, :nofile}, {MyModule2, :nofile}, {MyModule1, :nofile}]}
+      assert {:error, errors} = :code.ensure_modules_loaded(modules)
+
+      # OTP looks for each module in a process of its own and lists the missing ones as those finish,
+      # so their order can change from run to run.
+      assert Enum.sort(errors) == [
+               {MyModule1, :nofile},
+               {MyModule2, :nofile},
+               {MyModule3, :nofile}
+             ]
     end
 
     test "raises FunctionClauseError if the argument is not a list" do
