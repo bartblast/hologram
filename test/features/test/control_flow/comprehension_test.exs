@@ -10,7 +10,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # Always update all three together.
   #
   # The mirroring is not complete yet - this file covers only the dependent-generator,
-  # position-sensitive-filter, bitstring generator, and reducer tests.
+  # position-sensitive-filter, bitstring generator, option match, and reducer tests.
 
   # TODO: mirror the remaining behavioral tests from the comprehension()
   # and comprehensionReduce() sections of test/javascript/interpreter_test.mjs:
@@ -186,6 +186,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
     end
   end
 
+  describe "mapper" do
+    feature "can access variables bound in the into: option", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Match in into option"))
+      |> assert_text(css("#result"), "[{1, []}, {2, []}]")
+    end
+  end
+
   describe "reducer" do
     feature "accumulates over a single enumerable generator", %{session: session} do
       session
@@ -268,6 +277,15 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Reducer with outer scope access"))
       |> assert_text(css("#result"), "32")
+    end
+
+    feature "reducer clauses can access variables bound in the reduce: option", %{
+      session: session
+    } do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Match in reduce option"))
+      |> assert_text(css("#result"), "3")
     end
 
     feature "raises CaseClauseError when no clause matches the accumulator", %{session: session} do

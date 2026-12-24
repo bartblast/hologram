@@ -7,8 +7,8 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
   Always update all three together.
 
   The mirroring is not complete yet - this file covers only the dependent-generator,
-  position-sensitive-filter, bitstring generator, and reducer tests. See the TODO below
-  for the remaining JavaScript tests that still need Elixir mirrors.
+  position-sensitive-filter, bitstring generator, option match, and reducer tests.
+  See the TODO below for the remaining JavaScript tests that still need Elixir mirrors.
   """
   use Hologram.Test.BasicCase, async: true
 
@@ -262,6 +262,14 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
     end
   end
 
+  describe "mapper" do
+    test "can access variables bound in the into: option" do
+      result = for x <- [1, 2], into: y = [], do: {x, y}
+
+      assert result == [{1, []}, {2, []}]
+    end
+  end
+
   describe "reducer" do
     test "accumulates over a single enumerable generator" do
       result =
@@ -375,6 +383,15 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
         end
 
       assert result == 32
+    end
+
+    test "reducer clauses can access variables bound in the reduce: option" do
+      result =
+        for x <- [1, 2], reduce: y = 0 do
+          acc -> acc + x + y
+        end
+
+      assert result == 3
     end
 
     test "raises CaseClauseError when no clause matches the accumulator" do
