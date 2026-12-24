@@ -235,7 +235,7 @@ defmodule Hologram.ControllerWriteTest do
       user = create_user("conflict-tag@example.com")
 
       :ok = SubscriptionRegistry.register_connection(@instance_id, self())
-      :ok = SubscriptionRegistry.update_identity(@instance_id, @hologram_session_id, nil)
+      :ok = SubscriptionRegistry.update_identity(@instance_id, self(), @hologram_session_id, nil)
 
       conn = post_batch(envelope([public_write(Entity.generate_id())]), session_of(user.id))
 
@@ -630,7 +630,7 @@ defmodule Hologram.ControllerWriteTest do
 
     test "refuses a batch from an instance the session does not own" do
       :ok = SubscriptionRegistry.register_connection(@instance_id, self())
-      :ok = SubscriptionRegistry.update_identity(@instance_id, "other-session-id", nil)
+      :ok = SubscriptionRegistry.update_identity(@instance_id, self(), "other-session-id", nil)
 
       conn = post_batch(envelope([public_write(Entity.generate_id())]))
 
@@ -646,7 +646,7 @@ defmodule Hologram.ControllerWriteTest do
       id = Entity.generate_id()
 
       :ok = SubscriptionRegistry.register_connection(@instance_id, self())
-      :ok = SubscriptionRegistry.update_identity(@instance_id, @hologram_session_id, nil)
+      :ok = SubscriptionRegistry.update_identity(@instance_id, self(), @hologram_session_id, nil)
 
       conn = post_batch(envelope([public_write(id)]), session_of(user.id))
 
@@ -659,7 +659,7 @@ defmodule Hologram.ControllerWriteTest do
       id = Entity.generate_id()
 
       :ok = SubscriptionRegistry.register_connection(@instance_id, self())
-      :ok = SubscriptionRegistry.update_identity(@instance_id, @hologram_session_id, 7)
+      :ok = SubscriptionRegistry.update_identity(@instance_id, self(), @hologram_session_id, 7)
 
       conn = post_batch(envelope([public_write(id)]))
 

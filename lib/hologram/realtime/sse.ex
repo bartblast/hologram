@@ -53,6 +53,11 @@ defmodule Hologram.Realtime.SSE do
 
   @receipts_refresh_interval_ms 12 * 60 * 60 * 1000
 
+  # How long a superseded stream keeps delivering broadcasts. The stream that replaced it
+  # subscribes to the channels right after its attach, so this only has to outlast those
+  # subscribes and a publisher that read the subscribers just before them.
+  @superseded_drain_ms 250
+
   @doc """
   Returns the name of the cookie carrying the test-only attach delay.
 
@@ -318,12 +323,49 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # One step of the loop a superseded stream ends with (see drain/4). It only delivers
+  # broadcasts. The registry entry is now the one of the stream that replaced it, which joined the
+  # announce topics before it attached, so a message acted on here could take its effect from that
+  # stream.
+  #
+  # The bindings are the entry's, so a subscription removed or withheld since is not delivered to.
+  # The client may have become somebody else with the new stream, so a broadcast is left out for the
+  # entry's identities as well as for this stream's.
+  #
+  # Public so tests can step the loop one message at a time.
+  @doc false
+  @spec process_drain_message(Plug.Conn.t(), term | nil, term | nil, keyword) ::
+          {:cont, Plug.Conn.t()} | {:halt, Plug.Conn.t()}
+  def process_drain_message(conn, session_id, user_id, opts \\ []) do
+    adapter = Keyword.get(opts, :adapter, Adapters.Passive)
+
+    receive do
+      {:broadcast_action, channel, action_name, params, excluded_identities} ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        instance_id = conn.query_params["instance_id"]
+
+        identities =
+          own_identities(instance_id, session_id, user_id) ++ entry_identities(instance_id)
+
+        deliver_broadcast(conn, identities, channel, action_name, params, excluded_identities)
+
+      # A message rather than a time to compare with, so that every broadcast that arrived before
+      # it is delivered, however slow the client is, and a steady run of them can't put the end off.
+      :superseded_drain_over ->
+        {:halt, conn}
+
+      message ->
+        handle_adapter_message(conn, adapter, message)
+    end
+  end
+
   # Public so tests can step the pump one message at a time without spawning
   # the blocking loop.
   @doc false
   @spec process_message(Plug.Conn.t(), term | nil, term | nil, keyword) ::
           {:cont, Plug.Conn.t()}
           | {:cont, Plug.Conn.t(), term | nil, term | nil, pid | {:held, boolean} | nil}
+          | {:drain, Plug.Conn.t()}
           | {:halt, Plug.Conn.t()}
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def process_message(conn, session_id, user_id, opts \\ []) do
@@ -481,40 +523,17 @@ defmodule Hologram.Realtime.SSE do
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
 
-        if has_excluded_identity?(instance_id, session_id, user_id, excluded_identities) do
-          {:cont, conn}
-        else
-          bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
+        identities = own_identities(instance_id, session_id, user_id)
 
-          # One event per authorizing user, as each event names one owner.
-          cids_by_authorizing_user_id =
-            bindings
-            |> Enum.filter(fn {{ch, _cid}, _user_id} -> ch == channel end)
-            |> Enum.group_by(
-              fn {_sub_key, authorizing_user_id} -> authorizing_user_id end,
-              fn {{_channel, cid}, _user_id} -> cid end
-            )
+        deliver_broadcast(conn, identities, channel, action_name, params, excluded_identities)
 
-          broadcast_id = broadcast_id(excluded_identities)
+      # Another stream of the same tab attached. This one still delivers broadcasts for a moment,
+      # as the new one isn't subscribed to the channels yet (see drain/4). It syncs no more: the new
+      # stream has a sync session of its own.
+      {:close, :superseded} ->
+        if is_pid(sync_session), do: stop_sync_session(sync_session)
 
-          Enum.reduce_while(
-            cids_by_authorizing_user_id,
-            {:cont, conn},
-            fn {authorizing_user_id, cids}, {:cont, acc_conn} ->
-              result =
-                dispatch_broadcast_to_cids(
-                  acc_conn,
-                  broadcast_id,
-                  authorizing_user_id,
-                  action_name,
-                  params,
-                  cids
-                )
-
-              {elem(result, 0), result}
-            end
-          )
-        end
+        {:drain, conn}
 
       {:close, _reason} ->
         {:halt, conn}
@@ -640,7 +659,7 @@ defmodule Hologram.Realtime.SSE do
 
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
-        SubscriptionRegistry.update_identity(instance_id, new_session_id, new_user_id)
+        SubscriptionRegistry.update_identity(instance_id, self(), new_session_id, new_user_id)
 
         with {:cont, conn} <-
                maybe_drop_identity_change_bindings(conn, instance_id, user_id, new_user_id),
@@ -729,10 +748,7 @@ defmodule Hologram.Realtime.SSE do
       # Whatever the pump doesn't recognise goes to the server's adapter, which is the only
       # part that knows how a departed client shows up here.
       message ->
-        case adapter.handle_message(message) do
-          :closed -> {:halt, conn}
-          :ignore -> {:cont, conn}
-        end
+        handle_adapter_message(conn, adapter, message)
     end
   end
 
@@ -987,6 +1003,9 @@ defmodule Hologram.Realtime.SSE do
     * `:heartbeat_interval_ms` - milliseconds between heartbeat events. A proxy
       keep-alive on the server side, and the client's proof that the stream is
       alive. Defaults to `15_000`.
+
+    * `:superseded_drain_ms` - milliseconds a stream keeps delivering broadcasts
+      after another stream of the same tab replaced it. Defaults to `250`.
   """
   @spec stream(Plug.Conn.t(), keyword) :: Plug.Conn.t()
   def stream(conn, opts \\ []) do
@@ -1016,7 +1035,8 @@ defmodule Hologram.Realtime.SSE do
         message_pump_opts = [
           adapter: adapter,
           heartbeat_interval_ms: heartbeat_interval_ms,
-          receipts_refresh_interval_ms: receipts_refresh_interval_ms
+          receipts_refresh_interval_ms: receipts_refresh_interval_ms,
+          superseded_drain_ms: Keyword.get(opts, :superseded_drain_ms, @superseded_drain_ms)
         ]
 
         {_instance_id, session_id, user_id} = claimed
@@ -1233,6 +1253,45 @@ defmodule Hologram.Realtime.SSE do
     }
   end
 
+  # Writes a broadcast for the bindings of its channel, the withheld ones left out, unless it
+  # excludes one of the given identities.
+  defp deliver_broadcast(conn, identities, channel, action_name, params, excluded_identities) do
+    if Enum.any?(identities, &(&1 in excluded_identities)) do
+      {:cont, conn}
+    else
+      bindings = SubscriptionRegistry.deliverable_bindings_of(conn.query_params["instance_id"])
+
+      # One event per authorizing user, as each event names one owner.
+      cids_by_authorizing_user_id =
+        bindings
+        |> Enum.filter(fn {{ch, _cid}, _user_id} -> ch == channel end)
+        |> Enum.group_by(
+          fn {_sub_key, authorizing_user_id} -> authorizing_user_id end,
+          fn {{_channel, cid}, _user_id} -> cid end
+        )
+
+      broadcast_id = broadcast_id(excluded_identities)
+
+      Enum.reduce_while(
+        cids_by_authorizing_user_id,
+        {:cont, conn},
+        fn {authorizing_user_id, cids}, {:cont, acc_conn} ->
+          result =
+            dispatch_broadcast_to_cids(
+              acc_conn,
+              broadcast_id,
+              authorizing_user_id,
+              action_name,
+              params,
+              cids
+            )
+
+          {elem(result, 0), result}
+        end
+      )
+    end
+  end
+
   defp dispatch_broadcast_to_cids(
          conn,
          broadcast_id,
@@ -1270,6 +1329,15 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # The loop a superseded stream ends with, until `:superseded_drain_over` arrives or the client
+  # goes (see process_drain_message/4).
+  defp drain(conn, session_id, user_id, opts) do
+    case process_drain_message(conn, session_id, user_id, opts) do
+      {:cont, conn} -> drain(conn, session_id, user_id, opts)
+      {:halt, conn} -> conn
+    end
+  end
+
   defp drop_keys_and_emit(conn, _instance_id, []), do: {:cont, conn}
 
   defp drop_keys_and_emit(conn, instance_id, keys) do
@@ -1290,6 +1358,13 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  defp entry_identities(instance_id) do
+    case SubscriptionRegistry.identity_of(instance_id) do
+      {session_id, user_id} -> own_identities(instance_id, session_id, user_id)
+      nil -> []
+    end
+  end
+
   # A session runs what its client asks only once the fill or the catch-up ended, and one request
   # after another, so a client sending faster than that would pile them up in its session for as
   # long as it liked. A stream whose session has too much to run ends, and the session with it.
@@ -1306,10 +1381,11 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  defp has_excluded_identity?(instance_id, session_id, user_id, excluded_identities) do
-    instance_id
-    |> own_identities(session_id, user_id)
-    |> Enum.any?(&(&1 in excluded_identities))
+  defp handle_adapter_message(conn, adapter, message) do
+    case adapter.handle_message(message) do
+      :closed -> {:halt, conn}
+      :ignore -> {:cont, conn}
+    end
   end
 
   # Test-only seam. Holds the stream open before it attaches, so a test can put a
@@ -1360,7 +1436,7 @@ defmodule Hologram.Realtime.SSE do
 
   defp maybe_drop_identity_change_bindings(conn, instance_id, _old_user_id, new_user_id) do
     {dropped_keys, zero_crossing_channels} =
-      SubscriptionRegistry.drop_for_identity_change(instance_id, new_user_id)
+      SubscriptionRegistry.drop_for_identity_change(instance_id, self(), new_user_id)
 
     Enum.each(zero_crossing_channels, fn channel ->
       topic = Realtime.channel_topic(channel)
@@ -1438,6 +1514,11 @@ defmodule Hologram.Realtime.SSE do
         opts = Keyword.put(opts, :sync_session, new_sync_session)
 
         message_pump(conn, new_session_id, new_user_id, opts)
+
+      {:drain, conn} ->
+        Process.send_after(self(), :superseded_drain_over, opts[:superseded_drain_ms])
+
+        drain(conn, session_id, user_id, opts)
 
       {:halt, conn} ->
         conn

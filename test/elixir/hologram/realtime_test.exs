@@ -820,14 +820,14 @@ defmodule Hologram.RealtimeTest do
       subscribe({:user, 999}, :notifications, "c1")
 
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      SubscriptionRegistry.update_identity("instance-1", "session-1", 999)
+      SubscriptionRegistry.update_identity("instance-1", self(), "session-1", 999)
 
       assert SubscriptionRegistry.bindings_of("instance-1") == %{}
     end
 
     test "gossips both binding-level and channel-wide purges on the tombstone topic for connected targets" do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      SubscriptionRegistry.update_identity("instance-1", "session-1", 7)
+      SubscriptionRegistry.update_identity("instance-1", self(), "session-1", 7)
       :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
 
       subscribe({:user, 7}, :notifications, "c1")

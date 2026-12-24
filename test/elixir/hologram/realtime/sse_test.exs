@@ -111,6 +111,12 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  # Attaches a stream of the given user, in a process of its own unless one is given.
+  defp attach_stream(instance_id, user_id, pid \\ nil) do
+    stream_pid = pid || spawn(fn -> Process.sleep(:infinity) end)
+    SubscriptionRegistry.attach_connection(instance_id, nil, user_id, stream_pid, [])
+  end
+
   # Plug.Test.Adapter sends `{:plug_conn, :sent}` to the owner on send_chunked.
   # Consume it so tests that drive process_message/2 directly see only the
   # messages they sent themselves.
@@ -734,6 +740,106 @@ defmodule Hologram.Realtime.SSETest do
 
       assert result.state == :chunked
       assert result.status == 200
+    end
+  end
+
+  describe "process_drain_message/4" do
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      # The entry is the new stream's.
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(new_pid, :kill) end)
+
+      SubscriptionRegistry.attach_connection(instance_id, "new-session", "new-user", new_pid, [
+        {{{:room, 1}, "chat"}, nil}
+      ])
+
+      [conn: conn, instance_id: instance_id]
+    end
+
+    test "delivers a broadcast on the bindings the entry holds", %{conn: conn} do
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [{:broadcast, "my-id"}]})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+
+      assert {"broadcast", _id, %{"id" => "my-id", "owner" => nil}} =
+               decode_envelope(updated_conn.resp_body)
+    end
+
+    test "doesn't deliver on a binding dropped since", %{conn: conn, instance_id: instance_id} do
+      SubscriptionRegistry.drop_keys(instance_id, [{{:room, 1}, "chat"}])
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "doesn't deliver once the entry is gone", %{conn: conn, instance_id: instance_id} do
+      :ets.delete(SubscriptionRegistry.ets_table_name(), instance_id)
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "doesn't deliver on a withheld binding", %{conn: conn, instance_id: instance_id} do
+      SubscriptionRegistry.apply_deltas(instance_id, [{{:room, 2}, "chat"}], [], "new-user")
+      attach_stream(instance_id, nil)
+
+      send(self(), {:broadcast_action, {:room, 2}, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", "new-user")
+      assert updated_conn.resp_body == ""
+    end
+
+    test "honors an exclusion of either stream's identities", %{conn: conn} do
+      for excluded_identity <- [
+            {:session, "old-session"},
+            {:user, "old-user"},
+            {:session, "new-session"},
+            {:user, "new-user"}
+          ] do
+        send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [excluded_identity]})
+
+        assert {:cont, updated_conn} = process_drain_message(conn, "old-session", "old-user")
+        assert updated_conn.resp_body == ""
+      end
+    end
+
+    test "leaves the entry alone on messages that change it", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+
+      for message <- [
+            {:identity_changed, "other-session", "other-user", "my-tag"},
+            {:add_subscription, {:room, 2}, "chat"},
+            {:drop_channel, {:room, 1}},
+            {:replace_subscriptions, [], "other-user"}
+          ] do
+        send(self(), message)
+
+        assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+        assert updated_conn.resp_body == ""
+      end
+
+      assert :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) ==
+               [{instance_id, entry}]
+    end
+
+    test "halts on a message the adapter closes on", %{conn: conn} do
+      send(self(), :goodbye)
+
+      assert {:halt, ^conn} = process_drain_message(conn, "old-session", nil, adapter: Module1)
+    end
+
+    test "halts when the drain is over", %{conn: conn} do
+      send(self(), :superseded_drain_over)
+
+      assert {:halt, ^conn} = process_drain_message(conn, "old-session", nil)
     end
   end
 
@@ -1543,12 +1649,119 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 with withheld bindings" do
+    # The test process is a stream attached as nobody onto an entry where Bob has a binding.
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      channel = {:room, 1}
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      attach_stream(instance_id, nil)
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], "bob")
+      attach_stream(instance_id, nil, self())
+
+      [channel: channel, conn: conn, instance_id: instance_id]
+    end
+
+    test "doesn't deliver a broadcast on them", %{channel: channel, conn: conn} do
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "delivers once the stream is told of the login that bound them", %{
+      channel: channel,
+      conn: conn
+    } do
+      send(self(), {:identity_changed, "my-session", "bob", "1.tag"})
+
+      assert {:cont, told_conn, "my-session", "bob", nil} = process_message(conn, nil, nil)
+      refute told_conn.resp_body =~ "event: drop_sub_receipts"
+
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(told_conn, "my-session", "bob")
+      assert updated_conn.resp_body =~ "event: broadcast\n"
+    end
+
+    test "still doesn't deliver once the stream is told of a logout", %{
+      channel: channel,
+      conn: conn
+    } do
+      send(self(), {:identity_changed, "my-session", nil, "1.tag"})
+
+      assert {:cont, told_conn, "my-session", nil, nil} = process_message(conn, nil, nil)
+
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(told_conn, "my-session", nil)
+      refute updated_conn.resp_body =~ "event: broadcast\n"
+    end
+
+    test "delivers on one that is subscribed again", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], nil)
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert {"broadcast", _id, %{"owner" => nil}} = decode_envelope(updated_conn.resp_body)
+    end
+
+    test "drops them on {:drop_channel, ...}", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      send(self(), {:drop_channel, channel})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body =~ "event: drop_sub_receipts\n"
+
+      [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+      assert entry.bindings == %{}
+      assert entry.withheld == MapSet.new()
+    end
+  end
+
   describe "process_message/4 on {:close, ...}" do
     test "halts" do
       conn = prepared_test_conn()
-      send(self(), {:close, :superseded})
+      send(self(), {:close, :lease_ended})
 
       assert {:halt, ^conn} = process_message(conn, nil, nil)
+    end
+
+    test "drains when another stream superseded this one" do
+      conn = prepared_test_conn()
+      send(self(), {:close, :superseded})
+
+      assert {:drain, ^conn} = process_message(conn, nil, nil)
+    end
+
+    test "stops the sync session of a superseded stream" do
+      conn = prepared_test_conn()
+      session = held_sync_session_stub()
+      send(self(), {:close, :superseded})
+
+      assert {:drain, ^conn} = process_message(conn, nil, nil, sync_session: session)
+      assert_receive {:sync_stop_received, ^session}
+
+      {:links, links} = Process.info(self(), :links)
+      refute session in links
+
+      send(session, :go)
+    end
+
+    test "drains a superseded stream whose sync waits for a held data model" do
+      conn = prepared_test_conn()
+      send(self(), {:close, :superseded})
+
+      assert {:drain, ^conn} = process_message(conn, nil, nil, sync_session: {:held, true})
     end
   end
 
@@ -2271,6 +2484,51 @@ defmodule Hologram.Realtime.SSETest do
       Phoenix.PubSub.broadcast(Hologram.PubSub, topic, :hello)
 
       refute_receive :hello
+    end
+
+    # Both messages can wait ahead of the {:close, :superseded} the stream has yet to read.
+    test "leaves another user's bindings withheld when a superseded stream reads a late login" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      attach_stream(instance_id, nil, self())
+      SubscriptionRegistry.apply_deltas(instance_id, [{:notifications, "c1"}], [], "bob")
+      assert_received {:sub, :notifications}
+
+      send(self(), {:identity_changed, "session-1", "bob", "1.tag"})
+      attach_stream(instance_id, nil)
+
+      assert {:cont, _conn, "session-1", "bob", nil} = process_message(conn, "session-1", nil)
+
+      assert SubscriptionRegistry.identity_of(instance_id) == {nil, nil}
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:notifications, "c1"} => "bob"}
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{}
+    end
+
+    test "drops nothing when a superseded stream reads a late logout" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      topic = Realtime.channel_topic(:notifications)
+
+      attach_stream(instance_id, "bob", self())
+      SubscriptionRegistry.apply_deltas(instance_id, [{:notifications, "c1"}], [], "bob")
+      assert_received {:sub, :notifications}
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      send(self(), {:identity_changed, "session-1", nil, "1.tag"})
+      attach_stream(instance_id, "bob")
+
+      assert {:cont, updated_conn, "session-1", nil, nil} =
+               process_message(conn, "session-1", "bob")
+
+      assert SubscriptionRegistry.identity_of(instance_id) == {nil, "bob"}
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) ==
+               %{{:notifications, "c1"} => "bob"}
+
+      # Nor does it act as if it had: the client keeps its receipt, and the stream its topic.
+      refute updated_conn.resp_body =~ "event: drop_sub_receipts"
+      assert subscriber?(topic, self())
     end
   end
 
@@ -3080,15 +3338,52 @@ defmodule Hologram.Realtime.SSETest do
       Process.exit(pid, :kill)
     end
 
-    test "exits cleanly on {:close, reason}" do
-      conn = conn_with_instance_id()
-      pid = spawn(fn -> stream(conn) end)
+    test "ends at once on a close other than a supersede" do
+      conn = Plug.Conn.fetch_query_params(conn_with_instance_id())
+      instance_id = conn.query_params["instance_id"]
+      {pid, ref} = spawn_monitor(fn -> stream(conn, superseded_drain_ms: 60_000) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
 
-      Process.sleep(50)
-      send(pid, {:close, :superseded})
-      Process.sleep(50)
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end)
+      send(pid, {:close, :lease_ended})
 
-      refute Process.alive?(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+    end
+
+    test "delivers a broadcast sent after another stream superseded it, then ends" do
+      conn = Plug.Conn.fetch_query_params(conn_with_instance_id())
+      instance_id = conn.query_params["instance_id"]
+      channel = {:room, 1}
+      test_pid = self()
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          result = stream(conn, superseded_drain_ms: 500)
+          send(test_pid, {:resp_body, result.resp_body})
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end)
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], nil)
+
+      topic = Realtime.channel_topic(channel)
+      wait_until(fn -> subscriber?(topic, pid) end)
+
+      # Attached, but subscribed to no channel yet.
+      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [])
+
+      message = {:broadcast_action, channel, :my_action, %{}, [{:broadcast, "my-id"}]}
+      Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
+
+      assert_receive {:resp_body, resp_body}, 3_000
+      assert resp_body =~ "event: broadcast\n"
+      assert resp_body =~ "my-id"
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+
+      # The new stream's entry outlives it.
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{channel, "chat"} => nil}
     end
 
     test "configures the SSE process's max_heap_size flag" do
