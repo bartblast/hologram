@@ -19,6 +19,7 @@ import Model from "../../assets/js/model.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -1396,12 +1397,12 @@ describe("SyncStream", () => {
 
       const rendering = sinon.stub(PageRender, "render");
 
-      Hologram.isMounting = true;
+      PageMount.isMounting = true;
 
       try {
         SyncStream.scheduleRender();
       } finally {
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
       }
 
       sinon.assert.notCalled(rendering);

@@ -13,6 +13,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageTransition from "./page_transition.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
@@ -484,7 +485,7 @@ export default class Sse {
           JSON.parse(event.data),
           MountedPage.module(),
           MountedPage.requestedPageModule(),
-          Hologram.loadingPageModule,
+          PageTransition.loadingPageModule,
         );
       });
 
