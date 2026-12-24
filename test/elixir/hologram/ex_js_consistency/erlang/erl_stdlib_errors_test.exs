@@ -995,6 +995,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets select: a bad match spec, or only the table for a table cause" do
+      args = [:my_table, :a]
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {args_or_arity, error_info, expected} <- [
+            {args, @error_info, %{2 => "not a valid match specification"}},
+            {args, ets_error_info(:id), %{1 => id_message}},
+            {2, @error_info, %{}},
+            {[:my_table | :a], @error_info, %{}}
+          ],
+          reason <- [:badarg, :system_limit] do
+        stacktrace = [{:ets, :select, args_or_arity, error_info}]
+
+        assert :erl_stdlib_errors.format_error(reason, stacktrace) == expected
+      end
+    end
+
     test "ets update_counter: the table's cause, a bad operation and a bad default" do
       counter_message = "the value in the given position, in the object, is not an integer"
       id_message = "the table identifier does not refer to an existing ETS table"
