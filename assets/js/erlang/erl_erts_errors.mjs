@@ -598,6 +598,7 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "fun_info_mfa":
+      case "fun_to_list":
         return args?.length === 1 ? ["not_fun"] : [];
 
       case "function_exported":

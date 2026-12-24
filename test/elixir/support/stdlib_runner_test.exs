@@ -188,6 +188,16 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert statuses == [passes: :passed]
     end
 
+    test "runs the cases of a suite that uses the BEAM's debug switch", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/internal_state_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [gets_other_state: :passed, gets_switch: :passed, sets_state: :passed]
+    end
+
     test "skips all cases when init_per_suite skips", %{tmp_dir: tmp_dir} do
       # A call to end_per_suite would fail.
       page = %{open: "{init: #{@skip_js}}", close: "{end: #{@ok_result_js}}"}
