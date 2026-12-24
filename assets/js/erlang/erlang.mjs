@@ -3502,7 +3502,16 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const text = Bitstring.toText(binary);
+    const bytes = Bitstring.toBytes(binary);
+    const nulIndex = bytes.indexOf(0);
+
+    // The BEAM reads the text only up to the first NUL. The bytes are cut before they're decoded, since the ones after
+    // the NUL don't have to be valid UTF-8.
+    const text = Bitstring.toText(
+      nulIndex === -1
+        ? binary
+        : Bitstring.fromBytes(bytes.subarray(0, nulIndex)),
+    );
 
     const floatRegex = /^[+-]?\d+\.\d+([eE][+-]?\d+)?$/;
 
@@ -6507,10 +6516,22 @@ const Erlang = {
         raiseBadarg();
       }
 
-      codes.push(Type.integerToNumber(code));
+      const codeNumber = Type.integerToNumber(code);
+
+      if (codeNumber < 0 || codeNumber > 255) {
+        raiseBadarg();
+      }
+
+      codes.push(codeNumber);
     }
 
-    const text = String.fromCharCode(...codes);
+    // The BEAM reads the text only up to the first NUL, but checks the codes after it too.
+    const nulIndex = codes.indexOf(0);
+
+    const text = String.fromCharCode(
+      ...(nulIndex === -1 ? codes : codes.slice(0, nulIndex)),
+    );
+
     const floatRegex = /^[+-]?\d+\.\d+([eE][+-]?\d+)?$/;
 
     if (!floatRegex.test(text)) {

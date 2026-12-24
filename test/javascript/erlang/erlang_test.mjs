@@ -7353,6 +7353,49 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
+    it("with trailing NUL", () => {
+      const input = Type.bitstring("1.5e3\0");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with text after a NUL", () => {
+      const input = Type.bitstring("1.5\0x");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with invalid UTF-8 after a NUL", () => {
+      const input = Bitstring.fromBytes([49, 46, 53, 0, 255]);
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    // Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    it("with leading NUL", () => {
+      const input = Bitstring.fromBytes([0, 49, 46, 53]);
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    it("with a NUL inside the float", () => {
+      const input = Bitstring.fromBytes([49, 0, 46, 53]);
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -22024,6 +22067,126 @@ describe("Erlang", () => {
       const result = list_to_float(input);
 
       assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
+    it("with trailing NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(101),
+        Type.integer(51),
+        Type.integer(0),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with text after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(120),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with the highest byte after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(255),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    // Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    it("with leading NUL", () => {
+      const input = Type.list([
+        Type.integer(0),
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    it("with a NUL inside the float", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(0),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    it("with a code above 255 after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(256),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    it("with a negative code after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(-1),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with a code that wraps around to a digit in 16 bits", () => {
+      const input = Type.list([
+        Type.integer(65585),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
     });
 
     it("error frame carries args and error_info", () => {

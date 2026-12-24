@@ -3613,6 +3613,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_float("1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
 
+    test "with trailing NUL" do
+      assert :erlang.binary_to_float("1.5e3\0") == 1500.0
+    end
+
+    test "with text after a NUL" do
+      assert :erlang.binary_to_float("1.5\0x") == 1.5
+    end
+
+    test "with invalid UTF-8 after a NUL" do
+      assert :erlang.binary_to_float(<<"1.5", 0, 255>>) == 1.5
+    end
+
+    # Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    test "with leading NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, [<<0, "1.5">>]}
+    end
+
+    # Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    test "with a NUL inside the float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, [<<"1", 0, ".5">>]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -12282,6 +12308,52 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
     test "float that rounds to the max float" do
       assert :erlang.list_to_float(~c"1.7976931348623158e308") == 1.797_693_134_862_315_7e308
+    end
+
+    test "with trailing NUL" do
+      assert :erlang.list_to_float([49, 46, 53, 101, 51, 0]) == 1500.0
+    end
+
+    test "with text after a NUL" do
+      assert :erlang.list_to_float([49, 46, 53, 0, 120]) == 1.5
+    end
+
+    test "with the highest byte after a NUL" do
+      assert :erlang.list_to_float([49, 46, 53, 0, 255]) == 1.5
+    end
+
+    # Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    test "with leading NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[0, 49, 46, 53]]}
+    end
+
+    # Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    test "with a NUL inside the float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[49, 0, 46, 53]]}
+    end
+
+    # Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    test "with a code above 255 after a NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[49, 46, 53, 0, 256]]}
+    end
+
+    # Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    test "with a negative code after a NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[49, 46, 53, 0, -1]]}
+    end
+
+    test "with a code that wraps around to a digit in 16 bits" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[65_585, 46, 53]]}
     end
 
     test "error frame carries args and error_info" do
