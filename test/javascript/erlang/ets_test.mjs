@@ -9,6 +9,7 @@ import {
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
@@ -48,6 +49,7 @@ describe("Erlang_Ets", () => {
   const ets_next = Erlang_Ets["next/2"];
   const ets_rename = Erlang_Ets["rename/2"];
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
+  const ets_select = Erlang_Ets["select/2"];
   const ets_setopts = Erlang_Ets["setopts/2"];
   const ets_slot = Erlang_Ets["slot/2"];
   const ets_take = Erlang_Ets["take/2"];
@@ -982,6 +984,24 @@ describe("Erlang_Ets", () => {
 
       end(process);
       assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
+    });
+
+    // Client-only, since on the BEAM the device is the test VM's own.
+    it("a standard output device as the new owner or the heir", () => {
+      const devicePid = ERTS.standardDevices.userPid;
+      const table1 = newTable();
+
+      assertBoxedTrue(ets_give_away(table1, devicePid, gift));
+      assert.deepStrictEqual(info(table1, "owner"), devicePid);
+
+      const {process, result: table2} = runInProcess(() =>
+        newTable([tuple([atom("heir"), devicePid, gift])]),
+      );
+
+      end(process);
+
+      assert.deepStrictEqual(info(table2, "owner"), devicePid);
+      assert.deepStrictEqual(messages(Scheduler.lookup(devicePid)), []);
     });
 
     it("raises ArgumentError if the process isn't alive", () => {
@@ -3711,6 +3731,408 @@ describe("Erlang_Ets", () => {
           buildArgumentErrorMsg(1, message),
         );
       }
+    });
+  });
+
+  describe("select/2", () => {
+    const any = atom("_");
+    const exit = atom("EXIT");
+    const one = integer(1);
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+    const wholeObject = atom("$_");
+
+    const objectA = tuple([a, integer(1)]);
+    const objectB = tuple([b, integer(2)]);
+    const objectC = tuple([atom("c"), integer(3)]);
+    const objects = [objectB, objectC, objectA];
+
+    const failingCall = tuple([atom("hd"), var2]);
+
+    // A clause with one body expression.
+    function clause(head, body = wholeObject, guards = []) {
+      return tuple([head, Type.list(guards), Type.list([body])]);
+    }
+
+    function newTableWith(type, stored, options = []) {
+      const table = newTable([atom(type), ...options]);
+      ets_insert(table, Type.list(stored));
+
+      return table;
+    }
+
+    // Checks the results in each type of table. They're in key order only in an ordered set.
+    function assertSelected(stored, clauses, expected, options = []) {
+      const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, stored, options);
+        const result = ets_select(table, Type.list(clauses));
+
+        assert.isTrue(Type.isProperList(result));
+
+        if (type === "ordered_set") {
+          assert.deepStrictEqual(Type.listToArray(result), expected);
+        } else {
+          assert.deepStrictEqual(
+            sort(Type.listToArray(result)),
+            sort(expected),
+          );
+        }
+      }
+    }
+
+    it("no results", () => {
+      assertSelected(objects, [], []);
+      assertSelected([], [clause(any)], []);
+      assertSelected([], [clause(tuple([a, any]))], []);
+      assertSelected(objects, [clause(tuple([any, integer(4)]))], []);
+      assertSelected(objects, [clause(tuple([a, integer(4)]))], []);
+    });
+
+    it("a head that matches any object", () => {
+      const all = [objectA, objectB, objectC];
+
+      assertSelected(objects, [clause(any)], all);
+      assertSelected(objects, [clause(var1, var1)], all);
+    });
+
+    it("the first clause that matches gives the result", () => {
+      assertSelected(
+        objects,
+        [
+          clause(tuple([b, any]), one),
+          clause(tuple([any, var2]), var2),
+          clause(any),
+        ],
+        [one, one, integer(3)],
+      );
+    });
+
+    it("a failing guard skips the clause", () => {
+      const clauses = [clause(tuple([any, var2]), one, [failingCall])];
+
+      assertSelected(objects, clauses, []);
+
+      assertSelected(
+        objects,
+        [...clauses, clause(tuple([var1, any]), var1)],
+        [a, b, atom("c")],
+      );
+    });
+
+    it("a failing body gives EXIT", () => {
+      assertSelected(
+        objects,
+        [clause(tuple([any, var2]), failingCall)],
+        [exit, exit, exit],
+      );
+    });
+
+    it("bound keys", () => {
+      assertSelected(objects, [clause(tuple([b, any]))], [objectB]);
+
+      assertSelected(
+        objects,
+        [clause(tuple([atom("c"), any])), clause(tuple([a, any]))],
+        [objectA, objectC],
+      );
+    });
+
+    it("keypos other than 1", () => {
+      const keypos = tuple([atom("keypos"), integer(2)]);
+
+      assertSelected(
+        objects,
+        [clause(tuple([any, integer(3)])), clause(tuple([var1, one]))],
+        [objectA, objectC],
+        [keypos],
+      );
+
+      // The head is too small to have a key.
+      assertSelected(objects, [clause(tuple([a]))], [], [keypos]);
+    });
+
+    it("heads that can't match", () => {
+      const clauses = [clause(tuple([])), clause(atom("foo"))];
+
+      assertSelected(objects, clauses, []);
+
+      assertSelected(objects, [clause(tuple([b, any])), ...clauses], [objectB]);
+    });
+
+    it("a bound key next to a head with no bound key", () => {
+      assertSelected(
+        objects,
+        [clause(tuple([b, any])), clause(tuple([any, one]))],
+        [objectA, objectB],
+      );
+    });
+
+    it("keys that are containers", () => {
+      const map = Type.map([
+        [a, one],
+        [b, one],
+      ]);
+
+      const tupleObject = tuple([tuple([a, one]), one]);
+      const mapObject = tuple([map, one]);
+      const emptyListObject = tuple([Type.list(), one]);
+      const listObject = tuple([Type.list([a, one]), one]);
+      const nestedObject = tuple([Type.list([tuple([map])]), one]);
+
+      const stored = [
+        nestedObject,
+        listObject,
+        emptyListObject,
+        mapObject,
+        tupleObject,
+      ];
+
+      const smallerMap = Type.map([[a, one]]);
+
+      for (const [key, expected] of [
+        [tuple([a, one]), tupleObject],
+        [tuple([a, var1]), tupleObject],
+        [tuple([any, one]), tupleObject],
+        [smallerMap, mapObject],
+        [Type.list(), emptyListObject],
+        [Type.list([a, one]), listObject],
+        [Type.list([a, var1]), listObject],
+        [Type.improperList([a, any]), listObject],
+        [Type.list([tuple([smallerMap])]), nestedObject],
+      ]) {
+        assertSelected(stored, [clause(tuple([key, any]))], [expected]);
+      }
+    });
+
+    it("a key that is equal but not strictly equal", () => {
+      const object = tuple([float(1.0), a]);
+      const integerClause = clause(tuple([one, any]));
+      const floatClause = clause(tuple([float(1.0), any]));
+
+      assertSelected([object], [integerClause], []);
+      assertSelected([object], [floatClause, integerClause], [object]);
+      assertSelected([object], [integerClause, floatClause], [object]);
+    });
+
+    // The BEAM picks the wrong range of keys in an ordered set, and the client does the same.
+    it("keys whose range misses objects in an ordered set", () => {
+      const two = integer(2);
+      const pair = tuple([tuple([one, two]), two]);
+      const triple = tuple([tuple([one, two, integer(3)]), one]);
+      const floatPair = tuple([float(1.0), one]);
+      const floatTriple = tuple([float(1.0), one, integer(5)]);
+      const anyTail = Type.improperList([one, any]);
+      const anyTailPair = tuple([anyTail, two]);
+
+      for (const [key1, key2, storedKeys, expected, expectedReversed] of [
+        [tuple([one, two]), floatPair, [floatPair], [], [floatPair]],
+        [pair, triple, [pair, triple], [triple], [pair]],
+        [
+          tuple([one, two, any]),
+          tuple([float(1.0), one, any]),
+          [floatTriple],
+          [],
+          [floatTriple],
+        ],
+        [
+          tuple([anyTail, integer(3)]),
+          tuple([Type.improperList([one, var1]), two]),
+          [anyTailPair],
+          [],
+          [anyTailPair],
+        ],
+      ]) {
+        const clauses = [key1, key2].map((key) => clause(tuple([key, any])));
+
+        for (const type of TABLE_TYPES) {
+          const isOrdered = type === "ordered_set";
+
+          for (const [spec, foundKeys] of [
+            [clauses, isOrdered ? expected : storedKeys],
+            [clauses.toReversed(), isOrdered ? expectedReversed : storedKeys],
+          ]) {
+            const table = newTableWith(
+              type,
+              storedKeys.map((key) => tuple([key, a])),
+            );
+
+            const result = Type.listToArray(ets_select(table, Type.list(spec)));
+
+            assert.sameDeepMembers(
+              result,
+              foundKeys.map((key) => tuple([key, a])),
+            );
+          }
+        }
+      }
+    });
+
+    // Its number wraps to a negative one, so it isn't a variable, but the BEAM scans the table for it.
+    it("an atom like a variable as a head turns the range off", () => {
+      const object = tuple([tuple([float(1.0), one]), a]);
+
+      const clauses = [
+        clause(tuple([tuple([one, integer(2)]), any])),
+        clause(tuple([tuple([float(1.0), one]), any])),
+        clause(atom("$2147483648")),
+      ];
+
+      assertSelected([object], clauses, [object]);
+    });
+
+    // The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
+    it("a native record key whose variables are renumbered", () => {
+      const record = (name) =>
+        nativeRecordFixture([atom(name)], {fieldNames: ["x"]});
+
+      const recordClause = clause(tuple([record("$30"), atom("$30")]), one);
+      const otherClause = clause(tuple([one, any]), one);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, [tuple([record("$0"), one])]);
+        const inRange = type === "ordered_set" ? [one] : [];
+
+        for (const [clauses, expected] of [
+          [[recordClause], []],
+          [[recordClause, otherClause], inRange],
+        ]) {
+          assert.deepStrictEqual(
+            ets_select(table, Type.list(clauses)),
+            Type.list(expected),
+          );
+        }
+      }
+    });
+
+    it("raises for a bad match spec, also when the table is empty", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 100_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const message = "not a valid match specification";
+      const badExpression = tuple([one]);
+
+      const badargCase = (spec) => [
+        spec,
+        "ArgumentError",
+        buildArgumentErrorMsg(2, message),
+      ];
+
+      const systemLimitCase = (spec) => [
+        spec,
+        "SystemLimitError",
+        `a system limit has been reached due to ${buildArgumentErrorMsg(2, message).replace("were found ", "")}`,
+      ];
+
+      const bodySpec = (...body) =>
+        Type.list([tuple([any, Type.list(), Type.list(body)])]);
+
+      for (const type of TABLE_TYPES) {
+        for (const stored of [[], objects]) {
+          const table = newTableWith(type, stored);
+
+          for (const [spec, errorType, errorMessage] of [
+            badargCase(a),
+            badargCase(Type.improperList([clause(any), a])),
+            badargCase(Type.list([tuple([any, Type.list()])])),
+            badargCase(Type.list([clause(any, one, [badExpression])])),
+            badargCase(bodySpec(badExpression, deep)),
+            systemLimitCase(bodySpec(deep)),
+            systemLimitCase(bodySpec(deep, badExpression)),
+            systemLimitCase(Type.list([clause(any, one, [deep])])),
+          ]) {
+            assertBoxedError(
+              () => ets_select(table, spec),
+              errorType,
+              errorMessage,
+            );
+          }
+        }
+      }
+    });
+
+    // The match spec is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [one, "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_select(table, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+
+    // Client-only
+    it("goes through all objects only when a key isn't bound", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        const etsTable = ERTS.etsTables.find(table, "read");
+        let scanCount = 0;
+
+        etsTable.allObjects = () => {
+          ++scanCount;
+          return [];
+        };
+
+        ets_select(
+          table,
+          Type.list([clause(tuple([a, any])), clause(tuple([]))]),
+        );
+
+        assert.strictEqual(scanCount, 0);
+
+        // The variable's number makes the BEAM renumber the variables, which doesn't change the keys.
+        for (const key of [a, nativeRecordFixture([a], {fieldNames: ["x"]})]) {
+          ets_select(table, Type.list([clause(tuple([key, atom("$30")]))]));
+        }
+
+        assert.strictEqual(scanCount, 0);
+
+        ets_select(
+          table,
+          Type.list([clause(tuple([a, any])), clause(tuple([var1, any]))]),
+        );
+
+        assert.strictEqual(scanCount, 1);
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "select",
+        [tableName, Type.list()],
+        "_select",
+        2,
+      );
     });
   });
 

@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {
+  assert,
+  assertConsoleErrorReported,
+  defineRuntimeGlobals,
+  sinon,
+} from "../support/helpers.mjs";
 
 import Erlang_Logger from "../../../assets/js/erlang/logger.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -602,6 +607,12 @@ describe("Erlang_Logger", () => {
 
         assert.strictEqual(caught, processExit);
         sinon.assert.notCalled(stubs.error);
+      });
+
+      it("builds the report of an error raised in a replaced console", () => {
+        assertConsoleErrorReported(stubs.error, () =>
+          log_allowed(emptyMap, atom("error"), bin("x"), emptyMap),
+        );
       });
 
       it("returns ok when the console raises", () => {

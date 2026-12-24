@@ -2442,6 +2442,40 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets select: a bad match spec, or only the table for a table cause", () => {
+      const args = Type.list([Type.atom("my_table"), Type.atom("a")]);
+
+      for (const [argsOrArity, cause, expected] of [
+        [args, null, [2, "not a valid match specification"]],
+        [
+          args,
+          "id",
+          [1, "the table identifier does not refer to an existing ETS table"],
+        ],
+        [Type.integer(2), null, null],
+        [
+          Type.improperList([Type.atom("my_table"), Type.atom("a")]),
+          null,
+          null,
+        ],
+      ]) {
+        const stacktrace = etsStacktrace("select", argsOrArity, cause);
+
+        const expectedMap = Type.map(
+          expected === null
+            ? []
+            : [[Type.integer(expected[0]), Type.bitstring(expected[1])]],
+        );
+
+        for (const reason of ["badarg", "system_limit"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom(reason), stacktrace),
+            expectedMap,
+          );
+        }
+      }
+    });
+
     it("ets update_counter: the table's cause, a bad operation and a bad default", () => {
       const a = Type.atom("a");
       const b = Type.atom("b");
@@ -4250,6 +4284,279 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const result = formatIoError("put_chars", args, cause);
 
       assert.deepStrictEqual(result, Type.map());
+    });
+
+    describe("io: reasons of a device process", () => {
+      const badCharData = Type.bitstring(
+        "not valid character data (an iodata term)",
+      );
+
+      const device = Type.atom("my_device");
+      const enotsup = Type.tuple([Type.atom("device"), Type.atom("enotsup")]);
+
+      const noTranslation = Type.tuple([
+        Type.atom("device"),
+        Type.tuple([
+          Type.atom("no_translation"),
+          Type.atom("unicode"),
+          Type.atom("latin1"),
+        ]),
+      ]);
+
+      const noTranslationText = Type.bitstring(
+        "device failed to transcode string from unicode to latin1",
+      );
+
+      const posixText = Type.list([
+        Type.charlist("operation not supported"),
+        Type.integer(32),
+        Type.integer(40),
+        Type.charlist("enotsup"),
+        Type.integer(41),
+      ]);
+
+      const general = (text) => Type.map([[Type.atom("general"), text]]);
+      const firstArgument = (text) => Type.map([[Type.integer(1), text]]);
+
+      // The functions with the device given, and without it.
+      const callsWithDevice = [
+        ["format", [device, Type.bitstring("a"), Type.list()]],
+        ["fwrite", [device, Type.bitstring("a"), Type.list()]],
+        ["nl", [device]],
+        ["put_chars", [device, Type.bitstring("a")]],
+        ["write", [device, Type.integer(1)]],
+      ];
+
+      const callsWithoutDevice = [
+        ["format", [Type.bitstring("a"), Type.list()]],
+        ["fwrite", [Type.bitstring("a"), Type.list()]],
+        ["nl", []],
+        ["put_chars", [Type.bitstring("a")]],
+        ["write", [Type.integer(1)]],
+      ];
+
+      let originalModule;
+
+      // Unit tests load only ports, so this stands in for the compiled function.
+      beforeEach(() => {
+        originalModule = globalThis.Erlang_Erl_Posix_Msg;
+
+        globalThis.Erlang_Erl_Posix_Msg = {
+          "message/1": (reason) => {
+            const name = Type.atomToString(reason);
+
+            return Type.charlist(
+              name === "enotsup"
+                ? "operation not supported"
+                : `unknown POSIX error: ${name}`,
+            );
+          },
+        };
+      });
+
+      afterEach(() => {
+        if (originalModule === undefined) {
+          delete globalThis.Erlang_Erl_Posix_Msg;
+        } else {
+          globalThis.Erlang_Erl_Posix_Msg = originalModule;
+        }
+      });
+
+      it("failed translation, with the device given", () => {
+        for (const [name, args] of callsWithDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), noTranslation),
+            firstArgument(noTranslationText),
+          );
+        }
+      });
+
+      it("failed translation, without the device", () => {
+        for (const [name, args] of callsWithoutDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), noTranslation),
+            general(noTranslationText),
+          );
+        }
+      });
+
+      it("failed translation, another function", () => {
+        assert.deepStrictEqual(
+          formatIoError("get_line", Type.list([device]), noTranslation),
+          general(noTranslationText),
+        );
+      });
+
+      it("failed translation, encodings that aren't plain atoms", () => {
+        const longList = Type.list(
+          Array.from({length: 31}, (_item, index) =>
+            Type.integer(1000 + index),
+          ),
+        );
+
+        const testCases = [
+          [
+            Type.bitstring("é"),
+            Type.atom("Ã©"),
+            "device failed to transcode string from <<\"Ã©\">> to 'Ã©'",
+          ],
+          [
+            longList,
+            Type.atom("latin1"),
+            "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" +
+              "                                        1007,1008,1009,1010,1011,1012,1013,\n" +
+              "                                        1014,1015,1016,1017,1018,1019,1020,\n" +
+              "                                        1021,1022,1023,1024,1025,1026,1027,\n" +
+              "                                        1028,1029,1030] to latin1",
+          ],
+          [
+            Type.atom("unicode"),
+            longList,
+            "device failed to transcode string from unicode to [1000,1001,1002,1003,1004,\n" +
+              "                                                   1005,1006,1007,1008,1009,\n" +
+              "                                                   1010,1011,1012,1013,1014,\n" +
+              "                                                   1015,1016,1017,1018,1019,\n" +
+              "                                                   1020,1021,1022,1023,1024,\n" +
+              "                                                   1025,1026,1027,1028,1029,\n" +
+              "                                                   1030]",
+          ],
+          [
+            longList,
+            longList,
+            "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" +
+              "                                        1007,1008,1009,1010,1011,1012,1013,\n" +
+              "                                        1014,1015,1016,1017,1018,1019,1020,\n" +
+              "                                        1021,1022,1023,1024,1025,1026,1027,\n" +
+              "                                        1028,1029,1030] to [1000,1001,1002,\n" +
+              "                                                            1003,1004,1005,\n" +
+              "                                                            1006,1007,1008,\n" +
+              "                                                            1009,1010,1011,\n" +
+              "                                                            1012,1013,1014,\n" +
+              "                                                            1015,1016,1017,\n" +
+              "                                                            1018,1019,1020,\n" +
+              "                                                            1021,1022,1023,\n" +
+              "                                                            1024,1025,1026,\n" +
+              "                                                            1027,1028,1029,\n" +
+              "                                                            1030]",
+          ],
+        ];
+
+        for (const [from, to, text] of testCases) {
+          const cause = Type.tuple([
+            Type.atom("device"),
+            Type.tuple([Type.atom("no_translation"), from, to]),
+          ]);
+
+          assert.deepStrictEqual(
+            formatIoError("nl", Type.list([device]), cause),
+            firstArgument(Type.bitstring(text)),
+          );
+        }
+      });
+
+      it("POSIX error, with the device given", () => {
+        for (const [name, args] of callsWithDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), enotsup),
+            firstArgument(posixText),
+          );
+        }
+      });
+
+      it("POSIX error, without the device", () => {
+        for (const [name, args] of callsWithoutDevice) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), enotsup),
+            general(posixText),
+          );
+        }
+      });
+
+      it("POSIX error, put_chars with bad characters", () => {
+        const badChars = Type.list([Type.atom("x")]);
+
+        assert.deepStrictEqual(
+          formatIoError("put_chars", Type.list([device, badChars]), enotsup),
+          Type.map([
+            [Type.integer(1), posixText],
+            [Type.integer(2), badCharData],
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          formatIoError("put_chars", Type.list([badChars]), enotsup),
+          Type.map([
+            [Type.atom("general"), posixText],
+            [Type.integer(1), badCharData],
+          ]),
+        );
+      });
+
+      it("POSIX error, another function", () => {
+        assert.deepStrictEqual(
+          formatIoError("get_line", Type.list([device]), enotsup),
+          Type.map(),
+        );
+      });
+
+      // Client-only: OTP always has :erl_posix_msg.
+      it("POSIX error, with :erl_posix_msg missing from the bundle", () => {
+        delete globalThis.Erlang_Erl_Posix_Msg;
+
+        assert.deepStrictEqual(
+          formatIoError("nl", Type.list([device]), enotsup),
+          general(Type.bitstring("unknown error: enotsup")),
+        );
+
+        assert.deepStrictEqual(
+          formatIoError(
+            "put_chars",
+            Type.list([device, Type.bitstring("a")]),
+            enotsup,
+          ),
+          general(Type.bitstring("unknown error: enotsup")),
+        );
+      });
+
+      it("another atom, quoted when Erlang quotes it", () => {
+        const testCases = [
+          ["Foo bar", "unknown error: 'Foo bar'"],
+          ["zażółć", "unknown error: 'zażółć'"],
+        ];
+
+        for (const [reason, text] of testCases) {
+          const cause = Type.tuple([Type.atom("device"), Type.atom(reason)]);
+
+          for (const [name, args] of [
+            ...callsWithDevice,
+            ...callsWithoutDevice,
+          ]) {
+            // format and fwrite format the text once more, to tell whether that is what failed.
+            const result = withIoLibFormat(
+              () => Type.list(),
+              () => formatIoError(name, Type.list(args), cause),
+            );
+
+            assert.deepStrictEqual(result, general(Type.bitstring(text)));
+          }
+        }
+      });
+
+      // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+      it("a reason that isn't an atom", () => {
+        const reason = Type.tuple([Type.atom("foo"), Type.integer(1)]);
+        const cause = Type.tuple([Type.atom("device"), reason]);
+
+        for (const [name, args] of [
+          ...callsWithDevice,
+          ...callsWithoutDevice,
+        ]) {
+          assert.deepStrictEqual(
+            formatIoError(name, Type.list(args), cause),
+            Type.map(),
+          );
+        }
+      });
     });
 
     it("lists keyfind: bad position", () => {

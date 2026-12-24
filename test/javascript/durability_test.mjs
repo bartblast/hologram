@@ -3463,6 +3463,49 @@ describe("Durability", () => {
       ]);
     });
 
+    // The drop can be of a change the seq doesn't cover.
+    it("takes how far the log went out of a record it takes a pair out of", async () => {
+      const stored = (id) => ({
+        facts: {tags: ["g1"]},
+        id,
+        logSeq: 7,
+        row: {id},
+        type: "MyApp.Task",
+      });
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([stored("t1"), stored("t2")], "place-1");
+
+      await Durability.persistFrame([], "place-2", [
+        {id: "t1", relationship: "tags", targetIds: ["g1"], type: "MyApp.Task"},
+      ]);
+
+      assert.deepStrictEqual(await readAll("entities"), [
+        {facts: {tags: []}, id: "t1", row: {id: "t1"}, type: "MyApp.Task"},
+        stored("t2"),
+      ]);
+    });
+
+    it("keeps how far the log went in a record that doesn't hold the pair to take out", async () => {
+      const written = {
+        facts: {tags: ["g1"]},
+        id: "t1",
+        logSeq: 7,
+        row: {id: "t1"},
+        type: "MyApp.Task",
+      };
+
+      await Durability.open();
+      await Durability.load();
+
+      await Durability.persistFrame([written], "place-1", [
+        {id: "t1", relationship: "tags", targetIds: ["g2"], type: "MyApp.Task"},
+      ]);
+
+      assert.deepStrictEqual(await readAll("entities"), [written]);
+    });
+
     it("takes pairs out of two sets of one record", async () => {
       const stored = {
         facts: {labels: ["l1", "x"], tags: ["g1", "x"]},
@@ -4979,6 +5022,59 @@ describe("Durability", () => {
         numbers: {server_updated_seq: 15},
         own: false,
       });
+    });
+
+    // The page can count a queued move already, and the batch still adds it.
+    it("puts the stored row whole when a queued batch of this user moves its counter", async () => {
+      const TASK = "MyApp.Task";
+
+      const task = (likes, number, revision) => ({
+        $revisions: {likes: revision},
+        id: "t1",
+        likes,
+        server_updated_seq: number,
+      });
+
+      await createSchema();
+
+      await writeRecords([
+        {facts: {}, id: "t1", row: task(1, 4, 100), type: TASK},
+      ]);
+
+      await writeMeta({
+        actorKey: "u1",
+        cursor: "12.7.1700000000000000.digest-1.p0.t0",
+        finalSeq: 10,
+        syncTokensDigest: "digest-1",
+      });
+
+      await writeBatches([
+        {
+          actorKey: "u1",
+          seq: 1,
+          syncedWriteIndexes: [],
+          writes: [
+            {
+              attribute_ops: {likes: {increment: 1}},
+              entity_id: "t1",
+              entity_type: TASK,
+              op: "update",
+            },
+          ],
+        },
+      ]);
+
+      LocalDatabase.actorKey = "u1";
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      LocalDatabase.putRow(TASK, task(2, 9, 200));
+      LocalDatabase.noteCarriedPoint("10", "digest-1");
+
+      await Durability.open();
+      await Durability.load();
+
+      Durability.restore(false);
+
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").likes, 1);
     });
 
     describe("a type the bundle declares lazy", () => {

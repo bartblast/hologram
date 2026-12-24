@@ -153,27 +153,43 @@ import Type from "../type.mjs";
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
-// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the PIDs of the standard
-// output devices (erts/standard_devices.mjs), which aren't in the table. Code that runs outside the
-// loop, like actions and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID
-// (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry. Its stack is
-// used only by the calls from JS, so it's empty outside them. Scheduler.current() is the running
-// process, or the root process outside the loop, also during a call from JS, when state.process
-// stays null. reset() starts the counter and the table over, makes a new root process, frees the
-// registered names and drops the aliases and the ETS tables. The counter also starts over in each page
-// load, but each has its own creation (see NodeTable.clientCreation), so the PIDs of another page load
-// or tab match no process here.
+// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the standard output
+// devices (see below). Code that runs outside the loop, like actions and BytecodeRunner calls, runs
+// as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending,
+// with a mailbox but no entry. Its stack is used only by the calls from JS, so it's empty outside
+// them. Scheduler.current() is the running process, or the root process outside the loop, also
+// during a call from JS, when state.process stays null. reset() starts the counter and the table
+// over, makes a new root process, frees the registered names and drops the aliases and the ETS
+// tables. The counter also starts over in each page load, but each has its own creation (see
+// NodeTable.clientCreation), so the PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
 //
+// Each process has a group leader, the PID its output goes to. A spawned process takes the one its
+// parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
+// is the user device unless it was set, and doesn't look there again. The devices have user.
+//
+// The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
+// user and standard_error, from the first time something could look for them (see installDevices()).
+// They are native processes: no Erlang code runs in them, and a message sent to one goes to its
+// handler at once. So the reply to an io_request is in the sender's mailbox when the send returns, and
+// a receive that takes it never waits, also in the root process and in a call from JS. They can be
+// linked and monitored like any other process, but no exit signal ends them or reaches them, since on
+// the BEAM a supervisor would start them again.
+//
+// A function that a request names runs in the process that sends it, not in the device as on the
+// BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
+// a message. The sender of a message timer's message is the root process here.
+//
 // OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
 // code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
 // registeredNames() and unregister() goes through lookupName(), so each of them starts it. When it
 // ends, the next ask starts a new one, because the BEAM stops the whole node then, which a page can't
-// do. While it lives without its name, nothing starts another.
+// do. While it lives without its name, nothing starts another. Its group leader is user, whoever asked
+// for it, since on the BEAM its output doesn't go to the asker's group leader either.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -224,11 +240,15 @@ const FIRST_SPAWNED_NUMBER = 3;
 
 const state = {process: null, stack: null, x: []};
 
-// The live spawned processes by their number. The root process isn't in it.
+// The live spawned processes and the standard output devices by their number. The root process isn't
+// in it.
 const processTable = new Map();
 
 // The live processes with a registered name, by the name's string.
 const processNames = new Map();
+
+// Whether the standard output devices are in the two maps above (see installDevices()).
+let hasDevices = false;
 
 // The aliases of the live processes by the map key of their reference. An entry is
 // {process, mode, priority}: the process, the alias's mode (see the header) and whether it was made
@@ -272,8 +292,14 @@ function drain() {
 
 // Adds the message to the mailbox of a live process, and wakes the process when it waits for a
 // message. An ordinary message goes last, and a priority one behind the other priority ones, ahead of
-// the ordinary ones. Terms are immutable, so the message isn't copied.
+// the ordinary ones. A native process handles the message at once instead. Terms are immutable, so the
+// message isn't copied.
 function deliver(process, message, isPriority = false) {
+  if (process.handler !== null) {
+    process.handler(message);
+    return;
+  }
+
   if (isPriority) {
     const offset = process.priorityCount;
     process.mailbox.splice(process.mailboxHead + offset, 0, message);
@@ -334,9 +360,9 @@ function dropReceiveTimer(process) {
   }
 }
 
-// The boxed stacktrace for the exit reason and the crash report of a boxed error. Empty with client
-// stacktraces off, when an error can still carry the frame that raised it or a trace given to
-// erlang:raise/3.
+// The boxed stacktrace for the exit reason of a boxed error, limited like any that code gets. Empty
+// with client stacktraces off, when an error can still carry the frame that raised it or a trace
+// given to erlang:raise/3.
 function crashStacktrace(error) {
   return globalThis.Hologram.config.stacktraces
     ? Interpreter.boxStacktrace(error)
@@ -451,8 +477,8 @@ function deliverExitSignals(signals) {
   for (const signal of signals) {
     const {process, from} = signal;
 
-    // An earlier signal has ended it.
-    if (process.exitReason !== null) {
+    // An earlier signal has ended it, or it's a native process, which can't end.
+    if (process.exitReason !== null || process.handler !== null) {
       continue;
     }
 
@@ -538,9 +564,60 @@ function getRootProcess() {
     rootProcess.x = null;
     rootProcess.status = "running";
     rootProcess.frames = null;
+
+    // Not ERTS.groupLeader, which would ask for the root process again.
+    rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
   }
 
   return rootProcess;
+}
+
+// Answers a message sent to the standard output device with the given PID. The device drops a message
+// that isn't an io_request. As on the BEAM, only user takes a request whose sender isn't given by a
+// PID, and it takes none for input from it.
+function handleDeviceMessage(devicePid, message) {
+  if (
+    !Type.isTuple(message) ||
+    Type.tupleSize(message) !== 4 ||
+    !isAtomNamed(Type.tupleGet(message, 0), "io_request")
+  ) {
+    return;
+  }
+
+  const [_tag, from, replyAs, request] = Type.tupleToArray(message);
+
+  const isFromPid = Type.isPid(from);
+
+  if (!isFromPid && devicePid !== ERTS.standardDevices.userPid) {
+    return;
+  }
+
+  const reply = ERTS.standardDevices.request(devicePid, request, isFromPid);
+  sendReply(from, Type.tuple([Type.atom("io_reply"), replyAs, reply]));
+}
+
+// Puts the standard output devices in the process table and registers their names, unless they are
+// there already. Everything that can find them, or could take their names, calls it first. They aren't
+// put there while the modules load, for the same reason as the root process.
+function installDevices() {
+  if (hasDevices) {
+    return;
+  }
+
+  hasDevices = true;
+
+  for (const name of ERTS.standardDevices.registeredNames()) {
+    const pid = ERTS.standardDevices.lookup(name);
+    const process = new Process(pid, pid.segments[0], null, []);
+    process.x = null;
+    process.status = "waiting";
+    process.frames = null;
+    process.groupLeader = ERTS.standardDevices.userPid;
+    process.handler = (message) => handleDeviceMessage(pid, message);
+
+    processTable.set(process.id, process);
+    Scheduler.register(name, process);
+  }
 }
 
 // Marks the process done. The loop then ends it.
@@ -638,7 +715,10 @@ function formatCrash(error) {
       type: reported.type,
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       text: reported.text,
-      stacktrace: crashStacktrace(error),
+      // Without the limit of crashStacktrace(), but empty in the same case.
+      stacktrace: globalThis.Hologram.config.stacktraces
+        ? error.stacktrace
+        : Type.list(),
     });
   } catch {
     // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
@@ -759,12 +839,18 @@ function logCrash(process, error) {
 
 // Logs an exit signal that would have ended the root process, with the reason it would have ended
 // with. Never throws, also when console.error does, since that would leave the signals after it
-// undelivered.
+// undelivered. A block of a process can send the signal, so the deferring flag can be on here, and a
+// page can replace console.error with JS that reaches Elixir code. An error raised there can go
+// straight to the browser, so it must have its report. logCrash() runs only with the flag off.
 function logIgnoredExit(from, reason) {
   const title = `Process ${inspectPid(ERTS.INIT_PID)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
 
   try {
-    console.error(`${title}\n${new ProcessExit(reason).message}`);
+    const {message} = new ProcessExit(reason);
+
+    HologramBoxedError.withoutDeferring(() =>
+      console.error(`${title}\n${message}`),
+    );
   } catch {
     // There is nowhere left to report it.
   }
@@ -872,24 +958,64 @@ function removeMessageAt(process, offset) {
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
 // that value. An error goes to the nearest continuation that catches it above base, a length of the
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
+//
+// The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
+// continuation catches doesn't build its report. It's written directly in the finally block, since a
+// call there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
+  const previousDeferring = HologramBoxedError.deferring;
+  HologramBoxedError.deferring = true;
 
-  for (;;) {
-    try {
-      while (block !== null && block !== undefined) {
-        block =
-          typeof block === "number" ? stack.pop()(stack, block) : block(stack);
-      }
+  try {
+    for (;;) {
+      try {
+        while (block !== null && block !== undefined) {
+          block =
+            typeof block === "number"
+              ? stack.pop()(stack, block)
+              : block(stack);
+        }
 
-      return block;
-    } catch (error) {
-      block = unwind(process, error, base);
+        return block;
+      } catch (error) {
+        block = unwind(process, error, base);
 
-      if (block === null) {
-        throw error;
+        if (block === null) {
+          throw HologramBoxedError.settle(error, previousDeferring);
+        }
       }
     }
+  } finally {
+    HologramBoxedError.deferring = previousDeferring;
+  }
+}
+
+// Sends a device's reply to a PID, an alias, a registered name or a {name, node} tuple. The reply is dropped when
+// it can't be sent. On the BEAM the device would crash on some of those, and be started again.
+function sendReply(dest, reply) {
+  if (Type.isPid(dest)) {
+    Scheduler.send(dest, reply);
+    return;
+  }
+
+  if (Type.isReference(dest)) {
+    Scheduler.sendToAlias(dest, reply);
+    return;
+  }
+
+  if (Type.isAtom(dest)) {
+    Scheduler.sendToName(dest, reply);
+    return;
+  }
+
+  if (
+    Type.isTuple(dest) &&
+    Type.tupleSize(dest) === 2 &&
+    Type.isAtom(Type.tupleGet(dest, 0)) &&
+    isAtomNamed(Type.tupleGet(dest, 1), NodeTable.CLIENT_NODE)
+  ) {
+    Scheduler.sendToName(Type.tupleGet(dest, 0), reply);
   }
 }
 
@@ -930,6 +1056,7 @@ function startKernelSupervisor() {
   }
 
   const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
+  process.groupLeader = ERTS.standardDevices.userPid;
   Scheduler.register(Type.atom("kernel_sup"), process);
   kernelSupervisor = process;
 
@@ -1327,6 +1454,10 @@ export default class Scheduler {
       return getRootProcess();
     }
 
+    if (number < FIRST_SPAWNED_NUMBER) {
+      installDevices();
+    }
+
     return processTable.get(number) ?? null;
   }
 
@@ -1345,6 +1476,8 @@ export default class Scheduler {
   // The live process registered under the name (an atom), or null when nobody has it. Starts
   // kernel_sup when it's asked for and doesn't run (see the header).
   static lookupName(name) {
+    installDevices();
+
     const nameText = Type.atomToString(name);
     const process = processNames.get(nameText);
 
@@ -1444,12 +1577,16 @@ export default class Scheduler {
   // Registers the live process under the name (an atom). The caller has checked that the process has
   // no name and that the name is free.
   static register(name, process) {
+    installDevices();
+
     processNames.set(Type.atomToString(name), process);
     process.registeredName = name;
   }
 
   // The names of the live processes that have one, as an array of atoms.
   static registeredNames() {
+    installDevices();
+
     return Array.from(
       processNames.values(),
       (process) => process.registeredName,
@@ -1480,6 +1617,7 @@ export default class Scheduler {
     messageTimers.clear();
     processTable.clear();
     processNames.clear();
+    hasDevices = false;
     processAliases.clear();
     nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
@@ -1588,6 +1726,9 @@ export default class Scheduler {
         process.next = null;
         process.status = "running";
 
+        // The loop runs with the deferring flag off, so an error thrown here has its report built, and
+        // the crash log can read it. An error whose report can't be built is already replaced by what
+        // building it raised.
         try {
           const returned = runBlocks(process, block, 0);
 
@@ -1685,10 +1826,12 @@ export default class Scheduler {
     return true;
   }
 
-  // Starts a process that runs entry with args in x[0..], and returns it.
+  // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
+  // process.
   static spawn(entry, args) {
     const number = nextProcessNumber++;
     const process = new Process(Scheduler.pidFor(number), number, entry, args);
+    process.groupLeader = Scheduler.current().groupLeader;
     processTable.set(number, process);
     process.stack.push(exitBlock);
     enqueue(process);
@@ -1785,6 +1928,8 @@ export default class Scheduler {
 
   // Frees the name (an atom). Returns whether a process had it.
   static unregister(name) {
+    installDevices();
+
     const process = processNames.get(Type.atomToString(name));
 
     if (process === undefined) {

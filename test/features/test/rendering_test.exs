@@ -5,6 +5,8 @@ defmodule HologramFeatureTests.RenderingTest do
   alias HologramFeatureTests.Components.Rendering.PropValidationComponent
   alias HologramFeatureTests.Components.Rendering.UndefinedVarComponent
   alias HologramFeatureTests.Rendering.DefaultInitPage
+  alias HologramFeatureTests.Rendering.LeadingLineBreakLinkPage
+  alias HologramFeatureTests.Rendering.LeadingLineBreakPage
   alias HologramFeatureTests.Rendering.NestingPage
   alias HologramFeatureTests.Rendering.NoscriptLinkPage
   alias HologramFeatureTests.Rendering.NoscriptPage
@@ -16,6 +18,21 @@ defmodule HologramFeatureTests.RenderingTest do
   alias HologramFeatureTests.Rendering.PropValidationPage
   alias HologramFeatureTests.Rendering.StateDefaultsPage
   alias HologramFeatureTests.Rendering.UndefinedVarPage
+
+  # The text of each element on LeadingLineBreakPage: the line break written right after the start tag
+  # isn't in it, and the one a value starts with is.
+  @leading_line_break_texts %{
+    "dynamic_tag_text" => "text",
+    "dynamic_tag_value" => "\nvalue",
+    "listing_text" => "text",
+    "listing_value" => "\nvalue",
+    "pre_changing_value" => "\ninitial",
+    "pre_crlf_value" => "\nvalue",
+    "pre_text" => "text",
+    "pre_value" => "\nvalue",
+    "textarea_text" => "text",
+    "textarea_value" => "\nvalue"
+  }
 
   # With JavaScript on, the browser parses a noscript's content as one text node, so nothing in it
   # loads. Returns what the page holds: the noscript's child node types and text, how many img
@@ -39,6 +56,51 @@ defmodule HologramFeatureTests.RenderingTest do
     "imgCount" => 0,
     "pixelRequested" => false
   }
+
+  # The client keeps a value's "\r\n", which the HTML parser turns into "\n", so it's read as "\n".
+  @rendered_texts_script """
+  return Object.fromEntries(
+    Array.from(document.querySelectorAll("#elements > *"), (element) => [
+      element.id,
+      element.textContent.replaceAll("\\r\\n", "\\n")
+    ])
+  );
+  """
+
+  describe "line break at the start of a pre, textarea or listing" do
+    feature "is parsed from the server's HTML as the template means it", %{session: session} do
+      session
+      |> visit(LeadingLineBreakPage)
+      |> assert_script_result("return window.parsedTexts;", @leading_line_break_texts)
+    end
+
+    feature "stays the same once the page mounts", %{session: session} do
+      session
+      |> visit(LeadingLineBreakPage)
+      |> await_page_mount(LeadingLineBreakPage)
+      |> assert_script_result(@rendered_texts_script, @leading_line_break_texts)
+    end
+
+    feature "stays the same after an action", %{session: session} do
+      expected_texts = %{@leading_line_break_texts | "pre_changing_value" => "\nchanged"}
+
+      session
+      |> visit(LeadingLineBreakPage)
+      |> await_page_mount(LeadingLineBreakPage)
+      |> click(button("Change"))
+      |> assert_text(css("#count"), "1")
+      |> assert_script_result(@rendered_texts_script, expected_texts)
+    end
+
+    feature "is the same after a navigation", %{session: session} do
+      session
+      |> visit(LeadingLineBreakLinkPage)
+      |> click(link("Leading line break page link"))
+      |> assert_page(LeadingLineBreakPage)
+      |> await_page_mount(LeadingLineBreakPage)
+      |> assert_script_result(@rendered_texts_script, @leading_line_break_texts)
+    end
+  end
 
   describe "noscript content" do
     feature "stays text on a full page load", %{session: session} do

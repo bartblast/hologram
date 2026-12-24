@@ -5,7 +5,8 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   Every function is compiled, unless:
 
-    1. it has a hand port in the module's file in the Erlang JS dir, which is used instead,
+    1. it has a hand port in the module's file in the Erlang JS dir, which is used instead (see
+       `hand_ported_functions/2`),
     2. it's implemented in C, or there is no BEAM code for it: the module has no BEAM file or
        doesn't define the function,
     3. the bytecode compiler can't compile it yet.
@@ -19,8 +20,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   An Elixir module can be compiled the same way. Its hand-written functions are the ones in
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0` (see `info/3`).
 
-  The functions are compiled from the module's BEAM with the defaults of server-only attributes
-  hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
+  The functions are compiled from the module's BEAM with the defaults and the validation options of
+  server-only attributes hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
   """
 
   alias Hologram.Commons.TaskUtils
@@ -31,6 +32,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.FixedOptions
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -61,6 +64,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Records,
     Bytecode.KernelSupervisor,
     Bytecode.NamedTargets,
+    Bytecode.OptionCalls,
     PauseTargets,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
@@ -68,6 +72,8 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.SmallIntegers,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
+    FixedOptions,
+    MFARunners,
     NativeRecord,
     HologramRegex,
     HologramRegex.AstFormat,
@@ -76,6 +82,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     UnicodeDifferences,
     UnicodeRuns
   ]
+
+  # The ports that stand in for functions that wait for a message, which only a build with pausable
+  # execution can do. Such a build compiles the functions instead.
+  # TODO: in #2304, remove these ports once pausable execution is always on.
+  @ports_without_pausable_execution [{:io, :execute_request, 3}]
 
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
@@ -93,7 +104,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns the BEAM file the functions of the module with the given BEAM binary are compiled from:
-  the binary with the defaults of server-only attributes hidden (see
+  the binary with the defaults and the validation options of server-only attributes hidden (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`) and, for a consolidated protocol, the
   given implementations dropped from its dispatcher (see
   `Hologram.Compiler.Bytecode.ProtocolDispatcher.prune/2`), read.
@@ -104,10 +115,13 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   A rewritten module keeps the fun identity of the server's: the BEAM file's MD5 is the original
   binary's, and each fun is made with the index and old uniq its lambda has in the original, so
-  the funs the server makes find their code on the client.
+  the funs the server makes find their code on the client. A lambda that isn't in the original, since
+  the Erlang compiler dropped the branch that makes it there, or that captures another number of
+  values there, gets an index past the original's, so it's never taken for one of the server's: its
+  funs work on the client, and the server can't call them.
 
-  Raises `Hologram.CompileError` when the defaults can't be hidden, the dispatcher can't be
-  pruned, or a lambda of the rewritten module isn't in the original.
+  Raises `Hologram.CompileError` when the defaults and the validation options can't be hidden or the
+  dispatcher can't be pruned.
   """
   @spec beam_file(binary, MapSet.t(String.t())) :: BeamFile.t()
   def beam_file(binary, dropped_impls \\ MapSet.new()) do
@@ -225,6 +239,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   the ones its file marks with `// Start <function>/<arity>`. The set is empty when the module
   has no file there.
 
+  With pausable execution on, the ports used only without it are left out.
+
   An async version of a port (see `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`)
   isn't a ported function of its own.
   """
@@ -242,12 +258,15 @@ defmodule Hologram.Compiler.CompiledErlang do
         {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
       end
 
-    ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
-    |> Regex.scan(content)
-    |> MapSet.new(fn [_full, name, arity] ->
-      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-      {String.to_atom(name), String.to_integer(arity)}
-    end)
+    ported =
+      ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
+      |> Regex.scan(content)
+      |> MapSet.new(fn [_full, name, arity] ->
+        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+        {String.to_atom(name), String.to_integer(arity)}
+      end)
+
+    MapSet.difference(ported, unused_ports(module))
   end
 
   @doc """
@@ -384,14 +403,20 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   # Gives the BEAM file read from a rewritten binary the original binary's MD5, and each make_fun3
-  # the index and old uniq its lambda has in the original.
+  # the index and old uniq its lambda has in the original. A lambda the original lacks keeps its old
+  # uniq, and its index is moved past the original's ones.
   defp keep_fun_identity(beam_file, original) do
     {:ok, {_module, md5}} = :beam_lib.md5(original)
     table = fun_table(original)
 
+    next_index =
+      table
+      |> Enum.map(fn {_lambda, {index, _old_uniq}} -> index + 1 end)
+      |> Enum.max(fn -> 0 end)
+
     functions =
       Enum.map(beam_file.functions, fn function ->
-        %{function | body: Enum.map(function.body, &original_fun_identity(&1, table))}
+        %{function | body: Enum.map(function.body, &original_fun_identity(&1, table, next_index))}
       end)
 
     %{beam_file | functions: functions, md5: md5}
@@ -405,22 +430,17 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   defp original_fun_identity(
-         {:make_fun3, {module, name, total_arity} = mfa, _index, _old_uniq, dst, env},
-         table
+         {:make_fun3, {_module, name, total_arity} = mfa, own_index, own_old_uniq, dst, env},
+         table,
+         next_index
        ) do
-    case Map.fetch(table, {name, total_arity}) do
-      {:ok, {index, old_uniq}} ->
-        {:make_fun3, mfa, index, old_uniq, dst, env}
+    {index, old_uniq} =
+      Map.get(table, {name, total_arity}, {next_index + own_index, own_old_uniq})
 
-      :error ->
-        raise Hologram.CompileError,
-          message:
-            "the lambda #{inspect(name)}/#{total_arity} of #{inspect(module)} rewritten for " <>
-              "the client isn't in the original module"
-    end
+    {:make_fun3, mfa, index, old_uniq, dst, env}
   end
 
-  defp original_fun_identity(instruction, _table), do: instruction
+  defp original_fun_identity(instruction, _table, _next_index), do: instruction
 
   # The file can be deleted between finding and reading it, which makes the module a missing one.
   defp read_beam(module, consolidated_beams) do
@@ -439,6 +459,17 @@ defmodule Hologram.Compiler.CompiledErlang do
       expand_path(consolidated_path)
     else
       beam_path(module)
+    end
+  end
+
+  # The ports of the module that this build doesn't use.
+  defp unused_ports(module) do
+    if Hologram.pausable_execution?() do
+      for {^module, function, arity} <- @ports_without_pausable_execution,
+          into: MapSet.new(),
+          do: {function, arity}
+    else
+      MapSet.new()
     end
   end
 end

@@ -7,10 +7,10 @@ defmodule HologramFeatureTests.StacktraceFixture do
   # Raises inside a function given to an Enum function and returns the name and arity of each frame
   # of this module and of Enum.
   #
-  # Raises on the second item, since from the third item on the client's trace has a frame of the Enum
-  # function per item, while the server's always has two (#2897).
+  # Raises on the first item, since from the second item on the server's trace has two frames of
+  # Enum.map/2's recursive function, while the client merges them, as both are on one line (#2897).
   def enum_frames(scenario) do
-    {:not_raised, run_enum(scenario, wrap_term([1, :raise]))}
+    {:not_raised, run_enum(scenario, wrap_term([:raise, 1]))}
   rescue
     _error ->
       __STACKTRACE__

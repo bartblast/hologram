@@ -1,5 +1,9 @@
 "use strict";
 
+import {setTimeout as delay} from "node:timers/promises";
+import v8 from "node:v8";
+import vm from "node:vm";
+
 import {assert} from "../../../assets/node_modules/chai/index.js";
 
 import Batches from "../../../assets/js/batches.mjs";
@@ -40,6 +44,10 @@ export {JSDOM};
 import * as sinon from "../../../assets/node_modules/sinon/pkg/sinon-esm.js";
 export {sinon};
 export {h as vnode} from "../../../assets/js/vendor/snabbdom/build/index.js";
+
+// Node defines gc() only in contexts created after the flag is set.
+v8.setFlagsFromString("--expose-gc");
+const runGarbageCollector = vm.runInNewContext("gc");
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -175,6 +183,34 @@ export function assertCallbackCantWaitError(callable, caller = null) {
     "Hologram.MisuseError",
     buildCantWaitErrorMsg("the anonymous function in MyModule", reason),
   );
+}
+
+// Asserts that an error raised in the JS a page replaced a console function with has its report, also
+// when the call that prints runs under a catcher that puts reports off. The stub is the one of the
+// console function.
+export function assertConsoleErrorReported(consoleStub, callable) {
+  const errors = [];
+
+  consoleStub.callsFake(() => {
+    try {
+      Interpreter.raiseArgumentError("my message");
+    } catch (error) {
+      errors.push(error);
+    }
+  });
+
+  HologramBoxedError.deferring = true;
+
+  try {
+    callable();
+    assert.isTrue(HologramBoxedError.deferring);
+  } finally {
+    HologramBoxedError.deferring = false;
+  }
+
+  assert.lengthOf(errors, 1);
+  assert.isTrue(Object.hasOwn(errors[0], "message"));
+  assert.include(errors[0].message, "(ArgumentError) my message");
 }
 
 function assertCapturedBoxedError(
@@ -480,6 +516,38 @@ export function clearIdentityTracker() {
   IdentityTracker.period = null;
   IdentityTracker.periods = new Set();
   IdentityTracker.tag = null;
+}
+
+// Collects garbage and waits until the FinalizationRegistry callbacks for it have run. Values that
+// should be collected must be created in a function of their own, so no local variable holds them.
+export async function collectGarbage() {
+  // The target of a WeakRef can't be collected until the job that created or read it ends.
+  await delay(1);
+
+  // V8 runs the callbacks of registries in the order in which their targets were collected, which
+  // the JavaScript spec doesn't promise. So when the second round's callback has run, all the
+  // callbacks for the first round's garbage have too.
+  await collectSentinel();
+  await collectSentinel();
+}
+
+async function collectSentinel() {
+  let isCollected = false;
+
+  const registry = new FinalizationRegistry(() => {
+    isCollected = true;
+  });
+
+  (() => registry.register({}, null))();
+
+  runGarbageCollector();
+
+  for (let i = 0; i < 1000 && !isCollected; i++) {
+    await delay(1);
+  }
+
+  // Reading the registry here also keeps it alive, a collected one wouldn't run its callback.
+  assert.isTrue(isCollected, `${registry} didn't run its callback after a GC`);
 }
 
 // The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
@@ -832,6 +900,16 @@ export function raiseWithFrames(fun) {
   }
 
   assert.fail("nothing was raised");
+}
+
+// The registries are cleared too, since the keys of their entries hold IDs that the node table gave.
+export function resetNodeTable() {
+  ERTS.nodeTable.reset();
+
+  ERTS.binaryPatternRegistry.clear();
+  ERTS.nativeObjectRegistry.clear();
+  ERTS.promiseRegistry.clear();
+  ERTS.regexPatternRegistry.clear();
 }
 
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.

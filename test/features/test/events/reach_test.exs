@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.Events.ReachTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.Events.ReachPage
+  alias HologramFeatureTests.Events.ReachRefirePage
 
   describe "$reach_bottom" do
     feature "fires on mount when the content does not fill the container", %{session: session} do
@@ -97,6 +98,32 @@ defmodule HologramFeatureTests.Events.ReachTest do
       |> assert_text(css("#reversed_top_result"), "1")
       |> execute_script("document.getElementById('reversed_vertical').scrollTop = 0;")
       |> assert_text(css("#reversed_bottom_result"), "2")
+    end
+
+    feature "keeps firing as small batches load until the edge is out of range", %{
+      session: session
+    } do
+      # The list starts with 2 items of 40px in a 300px box, and each load adds 2 of the 30. The first
+      # 6 items fit, so adding them doesn't change the box's scroll height. At 14 items the bottom
+      # edge is 260px below the fold (560 - 300), still inside the default within() distance of one
+      # viewport. At 16 items it's 340px below, so the loading stops there.
+      wait_for_frames = """
+      return new Promise((resolve) => {
+        const wait = (count) =>
+          count === 0 ? resolve(true) : requestAnimationFrame(() => wait(count - 1));
+
+        wait(5);
+      });
+      """
+
+      session
+      |> visit(ReachRefirePage)
+      |> assert_text(css("#item_count_result"), "16")
+      |> assert_text(css("#load_count_result"), "7")
+      # Each check runs in an animation frame, so one more load would show up within these frames.
+      |> assert_script_result(wait_for_frames, true)
+      |> assert_text(css("#item_count_result"), "16")
+      |> assert_text(css("#load_count_result"), "7")
     end
   end
 

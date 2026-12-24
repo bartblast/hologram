@@ -998,6 +998,142 @@ defmodule Hologram.Test.DifferentialTest do
     end
   end
 
+  describe "assert_runs_like_beam_in_both_compilers/3" do
+    test "runs the JS of each compiler in its own folder", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+        args: %{{:reverse, 1} => [[[1, 2]]]},
+        calls: 0,
+        only: [reverse: 1]
+      )
+
+      [bytecode_js, ir_js] =
+        for dir <- ["bytecode", "ir"] do
+          [tmp_dir, dir, "run.mjs"]
+          |> Path.join()
+          |> File.read!()
+        end
+
+      refute bytecode_js =~ "defineElixirFunction"
+      assert ir_js =~ "defineElixirFunction"
+    end
+
+    # Node runs in the folder of its run.
+    test "raises the error of the IR run's node", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      if (process.cwd().endsWith("ir")) throw new Error("planted");
+      """
+
+      assert_raise RuntimeError, ~r/node failed.*planted/s, fn ->
+        assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+          args: %{{:reverse, 1} => [[[1, 2]]]},
+          calls: 0,
+          only: [reverse: 1],
+          setup_js: setup_js
+        )
+      end
+    end
+
+    test "flunks on a difference in the bytecode run when the IR run's node fails", %{
+      tmp_dir: tmp_dir
+    } do
+      setup_js = """
+      if (process.cwd().endsWith("ir")) throw new Error("planted");
+
+      Interpreter.defineManuallyPortedFunction("Enum", "reverse/1", "public", () => Type.atom("wrong"));
+      """
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/^\s*Enum compiled from bytecode with seed .*:wrong/s,
+                   fn ->
+                     assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+                       args: %{{:reverse, 1} => [[[1, 2]]]},
+                       calls: 0,
+                       only: [reverse: 1],
+                       setup_js: setup_js
+                     )
+                   end
+    end
+
+    # The BEAM and the JS of the bytecode run a loop the Erlang compiler inlined, which doesn't check
+    # the function first, and the JS of the IR does.
+    test "flunks on a difference in the IR run alone", %{tmp_dir: tmp_dir} do
+      fun = MadeFun.build(2, {{:value, {1, 2}}})
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/^\s*Enum compiled from IR with seed .*map_reduce/s,
+                   fn ->
+                     assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+                       args: %{{:map_reduce, 3} => [[[1], 0, fun], [[1], 0, 19]]},
+                       calls: 0,
+                       only: [map_reduce: 3]
+                     )
+                   end
+    end
+
+    test "gives the same run with :other_modules and with :prepared_other_modules", %{
+      tmp_dir: tmp_dir
+    } do
+      other_modules = elixir_modules(Enum)
+
+      opts = [
+        args: %{{:to_list, 1} => [[1..3], [%{a: 1}], [1]]},
+        calls: 5,
+        only: [reverse: 1, to_list: 1]
+      ]
+
+      [given_run, prepared_run] =
+        for {dir, other_modules_opt} <- [
+              {"given", {:other_modules, other_modules}},
+              {"prepared", {:prepared_other_modules, prepare_other_modules(other_modules)}}
+            ] do
+          run_dir = Path.join(tmp_dir, dir)
+          File.mkdir_p!(run_dir)
+
+          assert_runs_like_beam_in_both_compilers(Enum, run_dir, [other_modules_opt | opts])
+        end
+
+      assert prepared_run == given_run
+      assert prepared_run.passed > 0
+      assert prepared_run.skipped_calls == %{}
+    end
+
+    test "raises on :other_modules together with :prepared_other_modules", %{tmp_dir: tmp_dir} do
+      assert_raise ArgumentError,
+                   ":prepared_other_modules can't be given together with :other_modules",
+                   fn ->
+                     assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+                       other_modules: [Range],
+                       prepared_other_modules: prepare_other_modules([])
+                     )
+                   end
+    end
+  end
+
+  test "prepare_other_modules/2 loads the modules and leaves out what it can't compile" do
+    binary =
+      compile_erlang(
+        """
+        -module(differential_test_prepared).
+        -export([answer/0, stub/0]).
+        -nifs([stub/0]).
+
+        answer() -> 42.
+
+        stub() -> ok.
+        """,
+        [:debug_info]
+      )
+
+    prepared = prepare_other_modules([binary])
+
+    assert :code.is_loaded(:differential_test_prepared)
+    assert [js] = prepared.js
+    assert js =~ "answer"
+    refute js =~ "stub"
+    assert {:differential_test_prepared, :stub, 0} in prepared.removed_exports
+    refute {:differential_test_prepared, :answer, 0} in prepared.removed_exports
+  end
+
   # grow/1 builds a list of 2 M words in under 100 ms, so it's dropped by the heap limit, not the time
   # limit, which it would finish under.
   test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do

@@ -2648,6 +2648,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :append_element, [:abc, 1]}
     end
 
+    test "appends an element when the result has the max tuple size" do
+      tuple = :erlang.make_tuple(16_777_214, :a)
+
+      assert tuple_size(:erlang.append_element(tuple, :b)) == 16_777_215
+    end
+
+    test "raises ArgumentError if the result would be past the max tuple size" do
+      tuple = :erlang.make_tuple(16_777_215, :a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a tuple"),
+                   {:erlang, :append_element, [tuple, :b]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -7907,22 +7921,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     assert_priority_order(down, :ordinary, ahead?)
   end
 
-  defp wait_for_message_count(count, attempts \\ 500) do
-    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
-
-    cond do
-      length >= count ->
-        :ok
-
-      attempts == 0 ->
-        flunk("expected #{count} messages, got #{length}")
-
-      true ->
-        Process.sleep(10)
-        wait_for_message_count(count, attempts - 1)
-    end
-  end
-
   defp assert_exit_signal_goes_nowhere(function, extra_args) do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -9644,10 +9642,133 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
     # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set"
+    # "returns the group leader that was set, with and without the scheduler"
+    # "returns the group leader of the spawned process that calls it"
 
     test "returns the PID of the group leader" do
       assert is_pid(:erlang.group_leader())
+    end
+  end
+
+  describe "group_leader/2" do
+    defp dead_pid do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      pid
+    end
+
+    setup do
+      [other_creation_pid: remote_pid(node(), :erlang.system_info(:creation) + 1)]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = dead_pid()
+
+      result =
+        run_in_new_process(fn ->
+          {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+        end)
+
+      assert result === {true, leader}
+    end
+
+    test "sets a group leader of another node or of another creation of the local node", %{
+      other_creation_pid: other_creation_pid
+    } do
+      for leader <- [remote_pid(), other_creation_pid] do
+        result =
+          run_in_new_process(fn ->
+            {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+          end)
+
+        assert result === {true, leader}
+      end
+    end
+
+    test "does nothing for a process of another node" do
+      group_leader = :erlang.group_leader()
+
+      assert :erlang.group_leader(remote_pid(), remote_pid()) === true
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      group_leader = :erlang.group_leader()
+      leader = remote_pid()
+
+      assert :erlang.group_leader(leader, pid) === true
+      assert Process.info(pid, :group_leader) === {:group_leader, leader}
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "raises ArgumentError if the group leader is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :group_leader, [:abc, self()]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID, also for a port" do
+      for term <- [:abc, closed_port()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid"),
+                     {:erlang, :group_leader, [remote_pid(), term]}
+      end
+    end
+
+    test "raises ArgumentError if neither argument is a PID" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a pid"}, {2, "not a pid"}]),
+                   {:erlang, :group_leader, [:abc, 1]}
+    end
+
+    test "raises ArgumentError for a process that has ended" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), dead_pid()]}
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), other_creation_pid]}
+    end
+
+    test "stacktrace for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      leader = remote_pid()
+
+      stacktrace =
+        try do
+          :erlang.group_leader(leader, other_creation_pid)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erts_internal, :group_leader, [^leader, ^other_creation_pid],
+                [error_info: %{module: :erl_erts_errors}]},
+               {:erlang, :group_leader, 2, []}
+               | _rest
+             ] = stacktrace
+    end
+
+    test "error frame carries args and error_info" do
+      stacktrace =
+        try do
+          :erlang.group_leader(:abc, 1)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erlang, :group_leader, [:abc, 1], [error_info: %{module: :erl_erts_errors}]}
+               | _rest
+             ] = stacktrace
     end
   end
 
@@ -10432,8 +10553,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only test "throws when the build doesn't ship the scheduler, also for an invalid
-    # argument" has no counterpart here.
+    # The client-only tests have no counterpart here:
+    # - "only the root process is alive when the build doesn't ship the scheduler"
+    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
 
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
@@ -11980,6 +12102,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_tuple, [[1, 2 | 3]]}
     end
 
+    test "accepts a list as long as the max tuple size" do
+      list = :lists.duplicate(16_777_215, :a)
+
+      assert tuple_size(:erlang.list_to_tuple(list)) == 16_777_215
+    end
+
+    test "raises ArgumentError if the list is longer than the max tuple size" do
+      list = :lists.duplicate(16_777_216, :a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_tuple, [list]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -12265,6 +12401,103 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :make_tuple, [:a, :x], @erts_info}
+    end
+  end
+
+  describe "make_tuple/3" do
+    test "creates tuple with all elements set to the default value when there are no pairs" do
+      assert :erlang.make_tuple(3, :a, []) === {:a, :a, :a}
+    end
+
+    test "sets the elements at the given positions" do
+      assert :erlang.make_tuple(3, :a, [{3, :c}, {1, :b}]) === {:b, :a, :c}
+    end
+
+    test "uses the last pair when a position is repeated" do
+      assert :erlang.make_tuple(3, :a, [{2, :b}, {2, :c}]) === {:a, :c, :a}
+    end
+
+    test "creates an empty tuple when arity is zero" do
+      assert :erlang.make_tuple(0, :a, []) === {}
+    end
+
+    test "raises ArgumentError when arity is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [-1, :a, []]}
+    end
+
+    test "raises ArgumentError when arity is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :make_tuple, [2.0, :a, []]}
+    end
+
+    test "raises ArgumentError when arity is one past the max tuple size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [16_777_216, :a, []]}
+    end
+
+    test "raises ArgumentError when the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :make_tuple, [3, :a, :b]}
+    end
+
+    test "raises ArgumentError when the third argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :make_tuple, [3, :a, [{1, :b} | :c]]}
+    end
+
+    test "raises ArgumentError when a list item is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [:b]]}
+    end
+
+    test "raises ArgumentError when a list item is not a pair" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{1, :b, :c}]]}
+    end
+
+    test "raises ArgumentError when a position is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{1.0, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{0, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is one past the arity" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{4, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is given for arity zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [0, :a, [{1, :b}]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.make_tuple(arg, :x, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :make_tuple, [:a, :x, []], @erts_info}
     end
   end
 
@@ -17425,6 +17658,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "raise/3" do
+    # The client-only test has no counterpart here:
+    # "cuts the given stacktrace to 8 entries, keeping equal ones" (ExUnit raises the limit)
+
     test "raises with the given kind and reason" do
       reason = :my_reason
 
@@ -17535,6 +17771,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns :badarg when a stacktrace entry is not a tuple" do
       stacktrace = [:not_a_tuple]
+
+      result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
+
+      assert result == :badarg
+    end
+
+    test "returns :badarg when an entry past the depth limit isn't valid" do
+      entries = List.duplicate({:my_mod, :my_fun, 2, []}, 100)
+      stacktrace = Enum.concat(entries, [:not_a_tuple])
 
       result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
 
@@ -17709,7 +17954,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "registers a process under a standard output device's name once it's unregistered"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
@@ -17858,6 +18104,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "raises ArgumentError if a standard output device is given a second name" do
+      expected_msg = build_argument_error_msg(2, "this process or port already has a name")
+
+      assert_error ArgumentError,
+                   expected_msg,
+                   {:erlang, :register, [:my_name_to_register_device, Process.whereis(:user)]}
+    end
+
     test "blames the name if it's invalid and the process has ended" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "'undefined' is not a valid name"),
@@ -17920,6 +18174,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "registered/0" do
     # The client-only tests have no counterpart here:
+    # "leaves out the unregistered name of a standard output device"
     # "returns only the standard output devices when no process has a name"
     # "returns only the standard output devices when the build doesn't ship the scheduler"
 
@@ -19617,6 +19872,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert top_frame == {:erlang, :spawn_opt, args, error_info}
       end
+    end
+  end
+
+  describe "spawn_request_abandon/1" do
+    test "returns false for a spawn request, which is answered already" do
+      ref = :erts_internal.spawn_request(:erlang, :node, [], [])
+
+      assert :erlang.spawn_request_abandon(ref) === false
+
+      # The reply stays in the mailbox
+      assert_received {:spawn_reply, ^ref, :ok, _pid}
+    end
+
+    test "returns false for a reference of no request, also of another node" do
+      remote_ref =
+        :erlang.binary_to_term(<<131, 90, 3::16, 119, 6, "a@host", 1::32, 3::32, 2::32, 1::32>>)
+
+      assert :erlang.spawn_request_abandon(make_ref()) === false
+      assert :erlang.spawn_request_abandon(remote_ref) === false
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :a
+          |> wrap_term()
+          |> :erlang.spawn_request_abandon()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn_request_abandon, [:a], @erts_info}
     end
   end
 

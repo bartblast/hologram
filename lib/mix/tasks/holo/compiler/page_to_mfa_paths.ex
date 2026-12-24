@@ -8,6 +8,11 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
 
   Where `MyPageModule` is the name of the page module and
   `{MyModule, :my_fun, 2}` is the destination MFA.
+
+  Prints nothing when the page's bundle doesn't have the destination MFA. A printed path can go
+  through a `:gated_call` vertex, a call that only some option values need, even when the page has
+  the function because of another path. The reflection functions of an Ecto schema count as being in
+  the bundle even when the page leaves them out because none of its dynamic calls can need them.
   """
 
   use Mix.Task
@@ -25,30 +30,26 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
     page_module = String.to_existing_atom("Elixir." <> page_module_arg)
     {dest_mfa, _binding} = Code.eval_string(dest_mfa_arg)
 
-    call_graph =
-      PLT.start()
-      |> Compiler.build_bundle_call_graph!([page_module])
-      |> CallGraph.remove_manually_ported_mfas()
-      |> remove_runtime_mfas()
+    {call_graph, _gate} = Compiler.build_bundle_pages_graph!(PLT.start())
 
     graph = CallGraph.get_graph(call_graph)
+    module_info_plt = CallGraph.module_info_plt(call_graph)
 
-    page_module
-    |> CallGraph.list_page_entry_mfas(CallGraph.module_info_plt(call_graph))
-    |> Enum.each(fn entry_mfa ->
-      shortest_path = Digraph.shortest_path(graph, entry_mfa, dest_mfa)
-
-      if shortest_path do
-        # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-        IO.puts("\n#{inspect(entry_mfa)} -> #{inspect(dest_mfa)}\n#{inspect(shortest_path)}\n")
-      end
-    end)
+    if dest_mfa in CallGraph.list_page_mfas(graph, page_module, PLT.start(), module_info_plt) do
+      page_module
+      |> CallGraph.list_page_entry_mfas(module_info_plt)
+      |> Enum.each(&print_shortest_path(graph, &1, dest_mfa))
+    end
 
     :ok
   end
 
-  defp remove_runtime_mfas(call_graph) do
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
-    CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
+  defp print_shortest_path(graph, entry_mfa, dest_mfa) do
+    shortest_path = Digraph.shortest_path(graph, entry_mfa, dest_mfa)
+
+    if shortest_path do
+      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
+      IO.puts("\n#{inspect(entry_mfa)} -> #{inspect(dest_mfa)}\n#{inspect(shortest_path)}\n")
+    end
   end
 end

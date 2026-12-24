@@ -41,6 +41,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity8, as: ImplEntity8
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Helper, as: ImplHelper
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page1, as: ImplPage1
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page5, as: ImplPage5
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page6, as: ImplPage6
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page7, as: ImplPage7
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
@@ -136,7 +137,124 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @called_erlang_module :compile_task_test_called_erlang_module
   @erlang_module :compile_task_test_erlang_module
 
-  @num_pages Enum.count(Reflection.list_pages())
+  # The compiles leave out most of the test project, which is what keeps them cheap: every page, struct
+  # type and module left in is paid for by each of the hundreds of compiles the tests make.
+
+  # The fixtures the tests use, and the ones those refer to, by namespace where the tests use all of it.
+  # Every other fixture is ignored, so a fixture a new test uses has to be here, with what it refers to.
+  # The names are relative to Hologram.Test.Fixtures. A module nested in a listed one is kept with it.
+  @kept_fixtures ~w(
+    Compiler.DynamicCallGate
+    Compiler.ImplReach
+    Mix.Tasks.Compile.Hologram
+    Compiler.CallGraph.Module9
+    Compiler.CallGraph.Module12
+    Compiler.CallGraph.Module17
+    Compiler.CallGraph.Module18
+    Compiler.CallGraph.Module23
+    Compiler.CallGraph.Module24
+    Compiler.CallGraph.Module25
+    Compiler.CallGraph.Module32
+    Compiler.CallGraph.Module33
+    Compiler.CallGraph.Module34
+    Compiler.CallGraph.Module35
+    Compiler.CallGraph.Module36
+    Compiler.CallGraph.Module37
+    Compiler.CallGraph.Module43
+    Compiler.CallGraph.Module44
+    Compiler.CallGraph.Module51
+    Compiler.CallGraph.Module52
+    Compiler.CallGraph.Module53
+    Compiler.CallGraph.Module54
+    Compiler.CallGraph.Module55
+    Compiler.CallGraph.Module56
+    Compiler.CallGraph.Module57
+    Compiler.CallGraph.Protocol2
+    Compiler.Module41
+    Compiler.Module47
+    Compiler.QueryExtractor.Module53
+    Compiler.QueryExtractor.Module55
+    Component.Module40
+    Component.Module43
+    Component.Module54
+    Component.Module55
+    Entity.Module1
+    Entity.Module2
+    Entity.Module10
+    Entity.Module14
+    Entity.Module15
+    Entity.Module32
+    Entity.Module33
+    Entity.Module34
+    Entity.Module36
+    Entity.Module39
+    Entity.Module40
+    Entity.Module41
+    Entity.Module53
+    Entity.Module54
+    Job.Module5
+    LayoutFixture
+    Page.Module2
+    Page.Module4
+    Page.Module5
+    Page.Module18
+    Page.Module23
+    Query.Shape.Module1
+    Query.Shape.Module2
+    Reflection.Module5
+    Reflection.Module7
+    Reflection.Module9
+    Template.Renderer.Module202
+    UI.Link.Module3
+  )
+
+  # The dependencies that are build tools, test tools or servers, whose modules no page reaches.
+  @ignored_apps [
+    :bandit,
+    :credo,
+    :db_connection,
+    :dialyxir,
+    :doctor,
+    :ex_check,
+    :ex_unit,
+    :httpoison,
+    :mix_audit,
+    :phoenix,
+    :plug,
+    :postgrex,
+    :sobelow,
+    :tesla,
+    :thousand_island,
+    :wallaby,
+    :web_driver_client,
+    :websock_adapter
+  ]
+
+  # A protocol implementation's name holds its protocol's and its type's, so it can name two fixtures.
+  # It's ignored when either is, and kept otherwise.
+  @ignored_fixtures [:hologram]
+                    |> Reflection.list_candidate_modules()
+                    |> Enum.filter(fn module ->
+                      [_before | named_fixtures] =
+                        module
+                        |> inspect()
+                        |> String.split("Hologram.Test.Fixtures.")
+
+                      not Enum.all?(named_fixtures, fn named_fixture ->
+                        Enum.any?(
+                          @kept_fixtures,
+                          &String.starts_with?(named_fixture <> ".", &1 <> ".")
+                        )
+                      end)
+                    end)
+
+  @ignored_modules @ignored_apps
+                   |> Reflection.list_candidate_modules()
+                   |> Enum.concat(@ignored_fixtures)
+                   |> MapSet.new()
+
+  # See list_test_pages/0.
+  @num_pages Enum.count(Reflection.list_pages(), &(&1 not in @ignored_modules))
 
   @uncovered_data_model_msg "warning: the data model has changes the migrations and the draft don't cover - run mix holo.db.migrate"
 
@@ -417,9 +535,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     null_checked: MapSet.new()
   }
 
-  # Pages whose inits put an Ecto schema into state; only the second calls a reflection function on
-  # a module it does not name (see the dynamic call gate tests).
+  # Pages whose inits put an Ecto schema into state. The open page calls a reflection function on a
+  # module it does not name, the impl page dispatches a protocol whose implementation for a struct
+  # does, the held types page dispatches one implemented only for struct types it does not name, the
+  # exception page asks for the message of an exception whose message/1 does, and the closed page calls
+  # none (see the dynamic call gate tests).
   @reflection_closed_page Hologram.Test.Fixtures.Compiler.CallGraph.Module43
+  @reflection_exception_page Hologram.Test.Fixtures.Compiler.CallGraph.Module55
+  @reflection_held_types_page Hologram.Test.Fixtures.Compiler.CallGraph.Module52
+  @reflection_impl_page Hologram.Test.Fixtures.Compiler.CallGraph.Module57
   @reflection_open_page Hologram.Test.Fixtures.Compiler.CallGraph.Module44
   # A component whose template declares atom refs, and one no template renders.
   @ref_component Hologram.Test.Fixtures.Compiler.Module41
@@ -593,6 +717,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert_data_layer_pages_match_cold(opts)
   end
 
+  # The bytecode of the implementation the given source defines, with debug info, which code compiled
+  # inside the test run carries only when asked for. The compiler warns about the redefinition.
+  defp compile_impl(source) do
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    try do
+      {[{_impl, bytecode}], _diagnostics} =
+        Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+      bytecode
+    after
+      Code.put_compiler_option(:debug_info, debug_info?)
+    end
+  end
+
   # Compiles with the module and again without its beam. Returns its module info and a function that
   # puts the beam back, as a compile reports it.
   defp compile_without_beam(module, opts) do
@@ -658,13 +798,33 @@ defmodule Mix.Tasks.Compile.HologramTest do
     PLT.get!(plt, :synced_types)
   end
 
+  # Checks the kept reach of the pages against what a compile that keeps no data layer lists, which
+  # reads the IR again and bundles nothing. The reset is what empties the kept IR. The walk of the
+  # chunks isn't redone. The count tells that every page was listed again, not kept.
   defp assert_data_layer_pages_match_cold(opts) do
     pages = cache_state().data_layer.pages
 
-    start_cold(opts)
+    Cache.reset()
+    File.rm(@compile_inputs_path)
     run(opts)
+    Cache.put_data_layer(nil)
 
+    assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) >= @num_pages
     assert cache_state().data_layer.pages == pages
+  end
+
+  # A fixture the compiled ones refer to has to be compiled too, or the tests check code that can't
+  # run (see @kept_fixtures).
+  defp assert_names_no_ignored_fixture do
+    named_modules =
+      cache_state().call_graph
+      |> CallGraph.vertices()
+      |> MapSet.new(fn
+        {module, _function, _arity} -> module
+        module -> module
+      end)
+
+    assert Enum.filter(@ignored_fixtures, &(&1 in named_modules)) == []
   end
 
   defp count_pages_holding_impl_module(module) do
@@ -1169,6 +1329,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.read!(page_state.bundle_info.static_bundle_path)
   end
 
+  # Compiles, and returns the entries of the bundles it built.
+  defp run_recording_built(opts) do
+    {record_built, recorded_built} = record_calls()
+    run(Keyword.put(opts, :bundles_built, record_built))
+
+    List.flatten(recorded_built.())
+  end
+
   # Compiles twice, so that Module1's page is kept with waiting code: its template comes to wait for a
   # task between the two, and the edit of another page makes the second one walk the graph again.
   defp run_with_waiting_page(opts) do
@@ -1231,6 +1399,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
     PLT.put(ir_plt, @unreached_module, :ir)
     PLT.put(encode_plt, {@unreached_module, :fun_1, 0}, "js")
   end
+
+  # The state kept for the given page.
+  # The components the compiles take in: the ones of the test project without the ignored ones.
+  defp list_test_components do
+    Enum.reject(Reflection.list_components(), &(&1 in @ignored_modules))
+  end
+
+  # The pages the compiles take in: the ones of the test project without the ignored ones.
+  defp list_test_pages do
+    Enum.reject(Reflection.list_pages(), &(&1 in @ignored_modules))
+  end
+
+  defp page_state(page_module), do: PLT.get!(cache_state().pages_plt, page_module)
 
   # Makes the first kept pages by name pending, so that a run rebuilds them with no edit, and
   # returns them.
@@ -1445,6 +1626,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
   end
 
+  # Runs a compile that builds only the given ones of the pages it has to build, along with the
+  # runtime and the chunks, and leaves the other pages pending.
+  defp run_building(opts, page_modules) do
+    next_batch = fn remaining_pages, _links ->
+      case Enum.filter(page_modules, &MapSet.member?(remaining_pages, &1)) do
+        [] -> :stop
+        batch -> batch
+      end
+    end
+
+    run(Keyword.put(opts, :next_batch, next_batch))
+  end
+
   # Runs a compile that rebuilds the given pages with no edit, so that their MFA lists are kept: a VM
   # that did not build a page has no list of it.
   defp run_rebuilding(opts, page_modules) do
@@ -1463,7 +1657,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # Forgets what the last compile kept, in the VM and on disk, and removes the bundles it built: what
   # the first compile in a fresh checkout finds. Cache.reset/0 alone is what the first compile in a
-  # new VM finds, the compile state dump next to the call graph dump.
+  # new VM finds, the compile state dump next to the call graph dump. The compile after it is a full
+  # build, so a test that reads what a few pages hold uses run_rebuilding/2 instead.
   defp start_cold(opts) do
     Cache.reset()
     File.rm(@compile_inputs_path)
@@ -1625,7 +1820,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Enum.map(&Path.basename(&1, ".js"))
       |> Enum.map(&String.replace_prefix(&1, "chunk-", ""))
 
-    assert Enum.sort(page_modules) == Enum.sort(Reflection.list_pages())
+    assert Enum.sort(page_modules) == Enum.sort(list_test_pages())
     assert Enum.sort(type_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
   end
@@ -1873,13 +2068,34 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
-  # What a build from scratch makes of the current sources: nothing kept, in the VM or on disk.
+  # What a build from scratch makes of the current sources: nothing kept, in the VM or on disk. It
+  # builds the given pages and no others, which is what keeps it cheap (see put_incremental_pages/1).
   defp build_from_scratch(opts) do
     Cache.reset()
     clean_dir(opts[:build_dir])
     clean_dir(opts[:static_dir])
 
-    build_incrementally(opts)
+    record = build_incrementally(opts)
+
+    built_pages = for {{:page, page_module}, _digest} <- record.bundles, do: page_module
+    assert Enum.sort(built_pages) == Enum.sort(opts[:page_modules])
+
+    record
+  end
+
+  # Has the compiles build the fake app's pages, as they are now, and three fixture pages an app-wide
+  # change can move: the call gate, the held types and a module compiled from its BEAM file. They are
+  # there for an edit to rebuild wrongly. A test that adds a page to the fake app calls this again.
+  defp put_incremental_pages(opts) do
+    incremental_pages =
+      Enum.filter(
+        list_test_pages(),
+        &String.starts_with?(inspect(&1), "#{inspect(IncrementalBuild)}.")
+      )
+
+    fixture_pages = [@reflection_open_page, @reflection_held_types_page, Module18]
+
+    Keyword.put(opts, :page_modules, incremental_pages ++ fixture_pages)
   end
 
   # Compiles on top of what the last compile left, and returns what the compile built and kept: the
@@ -2227,6 +2443,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
+  # Puts the given code in the implementation that goes into Struct1's chunk.
+  defp edit_struct_impl(text_code) do
+    edit_incremental_source(String.Chars.Hologram.Test.IncrementalBuild.Struct1, """
+    defimpl String.Chars, for: Hologram.Test.IncrementalBuild.Struct1 do
+      def to_string(_struct), do: #{text_code}
+    end
+    """)
+  end
+
   # Adds a protocol, its implementation for a struct no page names, which doesn't wait for a task,
   # and a page whose action runs the given code, to the fake app.
   defp write_waiting_sources(page_text_code) do
@@ -2308,6 +2533,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # of a build from scratch. Returns the encoding inputs of the three builds.
   defp test_copy_rebuilds(page_text_code, {impl_text_code, edited_impl_text_code}, opts) do
     write_copy_sources(page_text_code)
+    opts = put_incremental_pages(opts)
+
     edit_waiting_protocol_impl(impl_text_code)
 
     initial_record = build_from_scratch(opts)
@@ -2539,8 +2766,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     opts = [
       build_dir: @build_dir,
       build_lib_dir: @build_lib_dir,
-      component_modules: Reflection.list_components(),
+      component_modules: list_test_components(),
       esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
+      ignored_modules: @ignored_modules,
       js_dir: @lib_js_dir,
       legacy_bundles_dir: @legacy_bundles_dir,
       static_dir: @static_dir,
@@ -2549,6 +2777,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     # One finished compile, which every test starts from (see restore_snapshot/0).
     run(opts)
+    assert_names_no_ignored_fixture()
     take_snapshot()
 
     [opts: opts]
@@ -2594,6 +2823,50 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> MapSet.new()
 
     assert MapSet.difference(macro_fields, fixture_fields) == MapSet.new()
+  end
+
+  # The one test that leaves nothing of the test project out (see @kept_fixtures).
+  @tag timeout: 600_000
+  test "builds every page and every struct type of the whole test project", %{opts: opts} do
+    whole_opts = Keyword.drop(opts, [:component_modules, :ignored_modules, :page_modules])
+
+    start_cold(whole_opts)
+    assert run(whole_opts) == :ok
+
+    pages = Reflection.list_pages()
+    page_digests = load_page_digest_items(whole_opts)
+
+    assert length(pages) > @num_pages
+    assert MapSet.new(page_digests, &elem(&1, 0)) == MapSet.new(pages)
+
+    static_files = File.ls!(whole_opts[:static_dir])
+
+    missing_page_bundles =
+      Enum.reject(page_digests, fn {_page_module, digest} ->
+        Enum.any?(static_files, &String.ends_with?(&1, "-#{digest}.js"))
+      end)
+
+    assert missing_page_bundles == []
+
+    struct_types =
+      for {module, %{struct?: true}} <- load_module_info_items(whole_opts), do: module
+
+    chunk_registry_items = load_chunk_registry_items(whole_opts)
+
+    types_with_chunk =
+      for type <- struct_types,
+          digests = Map.get(chunk_registry_items, {:type, type}, []),
+          Enum.any?(digests, &("chunk-#{&1}.js" in static_files)),
+          do: type
+
+    # A type the runtime bundle holds whole has no chunk.
+    runtime_mfas = MapSet.new(cache_state().runtime.mfas)
+
+    lost_types =
+      Enum.reject(struct_types -- types_with_chunk, &({&1, :__struct__, 0} in runtime_mfas))
+
+    assert lost_types == []
+    assert length(types_with_chunk) > 500
   end
 
   describe "migrations directory check" do
@@ -3519,16 +3792,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(PageModule18)
       run(opts)
 
-      pages = cache_state().data_layer.pages
-
-      start_cold(opts)
-      run(opts)
-
-      assert cache_state().data_layer.pages == pages
+      assert_data_layer_pages_match_cold(opts)
     end
 
-    # Twice per page holding the module, on the runtime's copy and on the unsplit graph: a struct's
-    # implementation is in no page's bundle, so no bundle is rebuilt for it.
+    # Three times per page holding the module: twice for the data layer, on the runtime's copy and on
+    # the unsplit graph, and once to check the page's reflection functions. A struct's implementation
+    # is in no page's bundle, so no bundle is rebuilt for it.
     test "an edit of an implementation lists the pages that can dispatch to it", %{opts: opts} do
       run(opts)
       impl = Module.safe_concat(ImplProtocol, ImplStruct1)
@@ -3537,7 +3806,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(impl)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 2
+      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -3550,7 +3819,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(ImplHelper)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 2
+      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -4670,7 +4939,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       editable_modules = cache_state().editable_modules
 
       assert editable_modules ==
-               MapSet.new(Reflection.list_editable_beams(), fn {module, _beam_path} -> module end)
+               Reflection.list_editable_beams()
+               |> MapSet.new(fn {module, _beam_path} -> module end)
+               |> MapSet.difference(@ignored_modules)
 
       assert MapSet.member?(editable_modules, Module1)
     end
@@ -5446,6 +5717,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) == 1
       added_js = page_bundle_js(Module3)
       assert_data_layer_pages_match_cold(opts)
+
+      run_rebuilding(opts, [Module3])
       assert page_bundle_js(Module3) == added_js
     end
 
@@ -5714,8 +5987,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "keeps the encodings of the modules whose IR it keeps, no others", %{opts: opts} do
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [Module1])
 
       %{encode_plt: encode_plt, ir_plt: ir_plt} = cache_state()
 
@@ -6064,9 +6336,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       {record_links, recorded_links} = record_calls()
 
-      next_batch = fn remaining_pages, links ->
+      next_batch = fn _remaining_pages, links ->
         record_links.(links)
-        MapSet.to_list(remaining_pages)
+        :stop
       end
 
       run(Keyword.put(opts, :next_batch, next_batch))
@@ -6793,7 +7065,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
       Application.put_env(:hologram, :pausable_execution, true)
 
-      run(opts)
+      run_building(opts, [])
 
       assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
 
@@ -6842,15 +7114,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> Enum.member?({{:gen_server, :start, 3}, {:gen_server, :init_it, 6}})
       end
 
-      run(opts)
+      run_building(opts, [])
       refute server_edge?.()
 
       Application.put_env(:hologram, :pausable_execution, true)
-      run(opts)
+      run_building(opts, [])
       assert server_edge?.()
 
       Application.put_env(:hologram, :pausable_execution, false)
-      run(opts)
+      run_building(opts, [])
       refute server_edge?.()
     end
 
@@ -7628,7 +7900,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       warm_app_versions = cache_state().app_versions
 
       start_cold(opts)
-      run(opts)
+      run_building(opts, [])
 
       assert warm_app_versions == cache_state().app_versions
       assert warm_app_versions != []
@@ -8062,25 +8334,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # One copy is left, the page digest PLT's, which PLT.dump/2 reads out to write it. The module
     # infos are neither copied into a PLT of the compile's nor out of one, for the diff or the cache.
     test "a kept page state holds no MFA list", %{opts: opts} do
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [Module1])
 
       %{page_mfas_plt: page_mfas_plt, pages_plt: pages_plt} = cache_state()
       page_states = PLT.get_all(pages_plt)
 
       assert map_size(page_states) > 0
 
-      Enum.each(page_states, fn {page_module, page_state} ->
+      Enum.each(page_states, fn {_page_module, page_state} ->
         assert Enum.sort(Map.keys(page_state)) == [
                  :bundle_info,
                  :chunk_types,
+                 :impl_inputs_digest,
+                 :impl_modules,
                  :modules,
                  :reached_copies,
+                 :reflection_mfas,
                  :waiting_mfas
                ]
-
-        assert {:ok, [_mfa | _rest]} = PLT.get(page_mfas_plt, page_module)
       end)
+
+      assert {:ok, [_mfa | _rest]} = PLT.get(page_mfas_plt, Module1)
     end
 
     test "a run with no changes copies no module info", %{opts: opts} do
@@ -8559,11 +8833,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
         # A change of the setting builds the call graph again, without the call added to the kept one.
         File.rm(erlang_beam_path())
-        run(opts)
+        run_building(opts, [Module1])
 
         call_missing_erlang_module({Module1, :template, 0})
         write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
-        run(opts)
+        run_building(opts, [Module1])
 
         assert pausable?(@erlang_module) == pausable_execution?
       end
@@ -8630,7 +8904,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_erlang_edit(cache_state().call_graph, :lists)
 
-      assert count_calls({Compiler, :create_runtime_entry_file, 6}, fn -> run(opts) end) == 1
+      assert count_calls({Compiler, :create_runtime_entry_file, 6}, fn ->
+               run_building(opts, [])
+             end) == 1
 
       # The edges that aren't built from the module's info are put back too.
       assert cache_state().runtime.mfas == runtime_mfas
@@ -8678,7 +8954,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "lists the app versions again when an edit adds no module to the graph", %{opts: opts} do
-      fake_erlang_edit(cache_state().call_graph, :lists)
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> X.")
+      run(opts)
+
+      fake_erlang_edit(cache_state().call_graph, @erlang_module)
 
       assert count_calls({Compiler, :build_app_versions, 1}, fn -> run(opts) end) == 1
     end
@@ -8694,7 +8974,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(Module2)
       fake_erlang_edit(call_graph, @erlang_module)
       fake_erlang_edit(call_graph, :lists)
-      run(opts)
+      run_building(opts, [])
 
       %{call_graph: new_call_graph, module_infos: module_infos} = cache_state()
 
@@ -8722,7 +9002,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     # The module info dump's stamp is what tells another VM that the dumps moved.
     test "writes the call graph and the module infos", %{opts: opts} do
-      fake_erlang_edit(cache_state().call_graph, :lists)
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> X.")
+      run(opts)
+
+      fake_erlang_edit(cache_state().call_graph, @erlang_module)
 
       assert count_dumps(fn -> run(opts) end) == [1, 1]
     end
@@ -8866,11 +9150,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       :ok
     end
 
-    test "a page bundle registers the source file of its page", %{opts: initial_opts} do
+    test "a page bundle registers the source file of its page", %{opts: opts} do
       Application.put_env(:hologram, :client_stacktraces, true)
-      opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
-
-      run(opts)
+      run_rebuilding(opts, [Module1])
 
       page_digest =
         opts
@@ -8893,39 +9175,43 @@ defmodule Mix.Tasks.Compile.HologramTest do
              )
     end
 
-    test "is built only when client stack traces are on", %{opts: initial_opts} do
-      opts = Keyword.put(initial_opts, :build_dir, setup_empty_build_dir())
-      mfa = {Compiler, :build_module_metadata, 1}
+    # The first run takes the metadata from the dump, so it's forgotten for the counted ones to have
+    # none. The recorded batches tell that both of them got past where it's built.
+    test "is built only when client stack traces are on", %{opts: opts} do
+      {record_batch, recorded_batches} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        record_batch.(remaining_pages)
+        :stop
+      end
 
       count_builds = fn stacktraces? ->
         Application.put_env(:hologram, :client_stacktraces, stacktraces?)
-        :erlang.trace_pattern(mfa, true, [:call_count])
+        Cache.put_module_metadata(nil)
+        fake_edit(Module1)
 
-        try do
-          run(opts)
-          {:call_count, count} = :erlang.trace_info(mfa, :call_count)
-          count
-        after
-          :erlang.trace_pattern(mfa, false, [:call_count])
-        end
+        count_calls({Compiler, :build_module_metadata, 1}, fn ->
+          run(Keyword.put(opts, :next_batch, next_batch))
+        end)
       end
 
-      assert count_builds.(false) == 0
+      run(opts)
+
       assert count_builds.(true) == 1
+      assert count_builds.(false) == 0
+      assert length(recorded_batches.()) == 2
     end
 
     test "a run with no changes builds no module metadata", %{opts: opts} do
       Application.put_env(:hologram, :client_stacktraces, true)
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [Module1])
 
       assert count_calls({Compiler, :build_module_metadata, 1}, fn -> run(opts) end) == 0
     end
 
     test "the kept module metadata after an edit is the one a full build finds", %{opts: opts} do
       Application.put_env(:hologram, :client_stacktraces, true)
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [Module1])
       fake_edit(Module1)
       run(opts)
 
@@ -8939,13 +9225,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "turning client stack traces off forgets the module metadata", %{opts: opts} do
       Application.put_env(:hologram, :client_stacktraces, true)
-      start_cold(opts)
       run(opts)
 
       assert cache_state().module_metadata != nil
 
       Application.put_env(:hologram, :client_stacktraces, false)
-      run(opts)
+      run_building(opts, [])
 
       assert cache_state().module_metadata == nil
     end
@@ -8959,8 +9244,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The page's init/3 puts an Ecto schema and a struct into state, and its client code calls no
     # reflection function on a module it does not name.
     test "a page gets no reflection function only its server code could reach", %{opts: opts} do
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [@reflection_closed_page])
 
       {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_closed_page)
 
@@ -8972,12 +9256,49 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The page's action calls __changeset__/0 on a module it reads from state.
     test "a page gets the reflection function its client code calls on a module it does not name",
          %{opts: opts} do
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [@reflection_open_page])
 
       {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_open_page)
 
       assert {@reflection_schema, :__changeset__, 0} in mfas
+    end
+
+    # Only the String.Chars implementation for a struct the page's init/3 puts into state calls
+    # __changeset__/0, and it ships in the struct type's chunk.
+    test "a page gets the reflection function a struct's protocol implementation calls", %{
+      opts: opts
+    } do
+      run_rebuilding(opts, [@reflection_impl_page])
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_impl_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      refute {@reflection_schema, :__schema__, 1} in mfas
+    end
+
+    # Only the message/1 of an exception the page's init/3 puts into state calls __changeset__/0, and
+    # it ships in the exception's chunk.
+    test "a page gets the reflection function an exception's message/1 calls", %{opts: opts} do
+      run_rebuilding(opts, [@reflection_exception_page])
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_exception_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      refute {@reflection_schema, :__schema__, 1} in mfas
+    end
+
+    # The page names neither struct type the protocol it dispatches is implemented for. Broadcasting
+    # code names the one whose implementation calls __changeset__/0, and the other, whose
+    # implementation calls __schema__/1, is an entity type sync sends rows of.
+    test "a page gets the reflection functions the implementations for a broadcast struct and a synced row call",
+         %{opts: opts} do
+      run_rebuilding(opts, [@reflection_held_types_page])
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_held_types_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      assert {@reflection_schema, :__schema__, 1} in mfas
+      refute {@reflection_schema, :__schema__, 2} in mfas
     end
 
     # The page's action passes a module it reads from state to a function that erlc inlined the
@@ -8986,7 +9307,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       opts: opts
     } do
       start_cold(opts)
-      run(opts)
+      run_building(opts, [Module18])
 
       assert PLT.member?(cache_state().erlang_info_plt, DynamicCallGateModule3)
 
@@ -8999,7 +9320,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
          %{
            opts: opts
          } do
-      start_cold(opts)
       run(opts)
 
       state = cache_state()
@@ -9031,7 +9351,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       opts: opts
     } do
       start_cold(opts)
-      run(opts)
+      run_building(opts, [])
 
       assert :other in cache_state().data_layer.pages[Module18].atoms
     end
@@ -9042,10 +9362,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert %{
                runtime: %{
                  dynamic_calls: %{
+                   exception_message_callers: [_caller | _other_callers],
                    exposed: %{},
                    indirect_calls: [_indirect_call | _rest],
                    open: %MapSet{},
-                   page_callers: %{}
+                   page_callers: %{},
+                   struct_impls: [_struct_impl | _other_struct_impls]
                  }
                }
              } = cache_state()
@@ -9077,8 +9399,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The kept MFA list of a page the edit doesn't reach is emptied, so that only a relisting of the
     # kept pages gives it back.
     test "relists the kept pages when the runtime's indirect calls change", %{opts: opts} do
-      start_cold(opts)
-      run(opts)
+      run_rebuilding(opts, [@reflection_closed_page])
 
       %{page_mfas_plt: page_mfas_plt, runtime: %{dynamic_calls: dynamic_calls} = runtime} =
         cache_state()
@@ -9095,6 +9416,127 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert PLT.get(cache_state().page_mfas_plt, @reflection_closed_page) == {:ok, mfas}
+    end
+
+    # The implementation the page dispatches to ships in the struct type's chunk, so its removal
+    # reaches no page's bundle but through the reflection function it opened.
+    test "rebuilds a page when an implementation that opened a reflection function goes and comes back",
+         %{opts: opts} do
+      impl = Module.safe_concat(String.Chars, Hologram.Test.Fixtures.Compiler.CallGraph.Module51)
+      mfa = {@reflection_schema, :__changeset__, 0}
+      beam_path = :code.which(impl)
+      bytecode = File.read!(beam_path)
+
+      run_rebuilding(opts, [@reflection_impl_page])
+
+      assert mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_impl_page)
+      assert mfa in page_state(@reflection_impl_page).reflection_mfas
+
+      remove_beam(impl)
+      run(opts)
+
+      refute mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_impl_page)
+
+      File.write!(beam_path, bytecode)
+      report_compiled(impl)
+      run(opts)
+
+      assert mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_impl_page)
+    end
+
+    # The implementation keeps its functions, so the digest of the gate's inputs doesn't move.
+    test "rebuilds a page when an edit of its implementation closes a reflection function", %{
+      opts: opts
+    } do
+      type = Hologram.Test.Fixtures.Compiler.CallGraph.Module51
+      impl = Module.safe_concat(String.Chars, type)
+      mfa = {@reflection_schema, :__changeset__, 0}
+      beam_path = :code.which(impl)
+
+      run_rebuilding(opts, [@reflection_impl_page])
+
+      page_state = page_state(@reflection_impl_page)
+      assert mfa in page_state.reflection_mfas
+
+      remove_beam(impl)
+
+      File.write!(
+        beam_path,
+        compile_impl("""
+        defimpl String.Chars, for: #{inspect(type)} do
+          def to_string(_wrapper), do: "edited"
+        end
+        """)
+      )
+
+      reload_beam(impl)
+      report_compiled(impl)
+
+      assert @reflection_impl_page in run_recording_built(opts)
+
+      new_page_state = page_state(@reflection_impl_page)
+      refute mfa in new_page_state.reflection_mfas
+      assert new_page_state.impl_inputs_digest == page_state.impl_inputs_digest
+    end
+
+    # A stale state stands for what the implementation opened before the edit.
+    test "rebuilds a page after an edit that moves the reflection functions its implementation opens",
+         %{opts: opts} do
+      run(opts)
+
+      impl = Module.safe_concat(String.Chars, Hologram.Test.Fixtures.Compiler.CallGraph.Module51)
+      page_state = page_state(@reflection_impl_page)
+      assert impl in page_state.impl_modules
+
+      Cache.put_page_state(@reflection_impl_page, %{page_state | reflection_mfas: []})
+      fake_edit(impl)
+
+      assert @reflection_impl_page in run_recording_built(opts)
+      assert page_state(@reflection_impl_page).reflection_mfas == page_state.reflection_mfas
+    end
+
+    test "rebuilds a page after an edit of a function only its implementation calls", %{
+      opts: opts
+    } do
+      run(opts)
+
+      page_state = page_state(ImplPage5)
+      assert ImplHelper in page_state.impl_modules
+
+      Cache.put_page_state(ImplPage5, %{
+        page_state
+        | reflection_mfas: [{@reflection_schema, :__changeset__, 0}]
+      })
+
+      fake_edit(ImplHelper)
+
+      assert ImplPage5 in run_recording_built(opts)
+    end
+
+    # The recorded modules lack the implementation's own, so the state the compile keeps is one it
+    # listed again.
+    test "keeps a page after an edit of its implementation that moves no reflection function", %{
+      opts: opts
+    } do
+      run(opts)
+
+      impl = Module.safe_concat(String.Chars, Hologram.Test.Fixtures.Compiler.CallGraph.Module51)
+      page_state = page_state(@reflection_impl_page)
+      stale_page_state = %{page_state | impl_modules: MapSet.new([impl])}
+      assert stale_page_state != page_state
+
+      Cache.put_page_state(@reflection_impl_page, stale_page_state)
+      fake_edit(impl)
+
+      refute @reflection_impl_page in run_recording_built(opts)
+      assert page_state(@reflection_impl_page) == page_state
+    end
+
+    test "keeps the state of no page when the edit reaches no page", %{opts: opts} do
+      run(opts)
+      fake_edit(@unreached_module)
+
+      assert count_calls({Cache, :put_page_state, 2}, fn -> run(opts) end) == 0
     end
 
     # Kernel.struct!/2, a runtime function, calls __struct__/1 on its parameter. A struct's struct
@@ -9406,7 +9848,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_incremental_sources()
 
       # Listed again, since setup_all lists the components before the fake app exists.
-      [opts: Keyword.put(opts, :component_modules, Reflection.list_components())]
+      new_opts =
+        opts
+        |> Keyword.put(:component_modules, list_test_components())
+        |> put_incremental_pages()
+
+      [opts: new_opts]
     end
 
     # All the builds use the same dirs, one after the other, because the dirs end up in the digests.
@@ -9699,10 +10146,81 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
     end
 
+    # LightPage and Struct1's chunks write a term, which reaches :erl_features, but not the code for
+    # the errors of unknown features. Any other code that calls info/1 by its name alone may call the
+    # :erl_features of their bundles.
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a call by name turns an option rule off or on again",
+         %{opts: opts} do
+      on_exit(fn ->
+        Enum.each([IncrementalBuild.LightPage, IncrementalBuild.OtherPage], &unload/1)
+      end)
+
+      edit_page = fn name, text_code ->
+        IncrementalBuild
+        |> Module.safe_concat(name)
+        |> edit_incremental_source(waiting_page_source(name, "page", text_code))
+      end
+
+      call_by_name = "Process.get(:my_module).info(Process.get(:my_feature))"
+      write_term = ~s|IO.iodata_to_binary(:io_lib.format("~w", [1]))|
+
+      struct1_chunk? = fn bundle ->
+        match?({:chunk, _types}, bundle) and IncrementalBuild.Struct1 in elem(bundle, 1)
+      end
+
+      # Whether LightPage and Struct1's chunks have the code for the errors. Code that other struct
+      # types need too is in a chunk they share with Struct1.
+      find_error_code = fn record ->
+        error_bundles =
+          for {bundle, mfas} <- record.mfas_by_bundle,
+              {:erl_features, :format_error, 2} in mfas,
+              do: bundle
+
+        %{
+          chunk?: Enum.any?(error_bundles, struct1_chunk?),
+          page?: {:page, IncrementalBuild.LightPage} in error_bundles
+        }
+      end
+
+      edit_page.("LightPage", "{params.value, #{write_term}}")
+      edit_page.("OtherPage", "params.value")
+      opts = put_incremental_pages(opts)
+
+      edit_struct_impl(write_term)
+
+      initial_record = build_from_scratch(opts)
+      assert find_error_code.(initial_record) == %{chunk?: false, page?: false}
+
+      # Each edit that adds a call by name, the edit that removes it, and the bundles that get the
+      # code meanwhile.
+      steps = [
+        {fn -> edit_struct_impl(call_by_name <> " <> " <> write_term) end,
+         fn -> edit_struct_impl(write_term) end, %{chunk?: true, page?: true}},
+        {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
+         fn -> edit_page.("OtherPage", "params.value") end, %{chunk?: true, page?: false}}
+      ]
+
+      for {add_call, remove_call, expected} <- steps do
+        add_call.()
+        added_record = build_incrementally(opts)
+        added_scratch_record = build_from_scratch(opts)
+
+        # A build from scratch lists all of its pages, and an incremental one only the ones it built.
+        assert find_error_code.(added_scratch_record) == expected
+        assert list_changed_bundles(added_record, added_scratch_record) == []
+
+        remove_call.()
+        removed_record = build_incrementally(opts)
+        assert list_changed_bundles(removed_record, initial_record) == []
+      end
+    end
+
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after a protocol implementation starts or stops waiting for a task",
          %{opts: opts} do
       write_waiting_sources("IncrementalBuild.WaitingProtocol.text(params.value, params.task)")
+      opts = put_incremental_pages(opts)
 
       build_from_scratch(opts)
 
@@ -9744,6 +10262,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Application.put_env(:hologram, :pausable_execution, true)
 
       write_pausing_sources()
+      opts = put_incremental_pages(opts)
+
       initial_record = build_from_scratch(opts)
 
       protocol_mfa = {IncrementalBuild.PausingProtocol, :text, 1}
@@ -9777,6 +10297,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_waiting_sources(
         "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}"
       )
+
+      opts = put_incremental_pages(opts)
 
       # The runtime bundle holds the protocol then, so the page's own modules don't have it.
       edit_incremental_source(

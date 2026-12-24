@@ -3,6 +3,7 @@
 "use strict";
 
 import ActionLock from "./action_lock.mjs";
+import ActionScheduler from "./action_scheduler.mjs";
 import Bitstring from "./bitstring.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -18,6 +19,7 @@ import Interpreter from "./interpreter.mjs";
 import KeyboardEvent from "./events/keyboard_event.mjs";
 import Nesting from "./nesting.mjs";
 import Once from "./once.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -373,6 +375,11 @@ const NAMESPACE_DEPENDENT_TAG_NAMES = new Set([
   ...Object.values(SVG_ADJUSTED_TAG_NAMES),
 ]);
 
+// The elements whose content loses a line feed right after the start tag when the HTML parser reads it.
+//
+// WARNING: must match @leading_line_feed_elems in Hologram.Template.Renderer.
+const LEADING_LINE_FEED_ELEMENTS = new Set(["listing", "pre", "textarea"]);
+
 // The elements trusted HTML can't be interpolated in: the HTML parser reads their content as text.
 //
 // WARNING: must match @trusted_html_refused_parents in Hologram.Template.Renderer.
@@ -466,7 +473,7 @@ export default class Renderer {
   // order. The hooks only collect: which element takes focus is settled once per patch by
   // settleFocus(), after it, when every candidate is in the document and the document order
   // between an inserted element and an updated one can be read. Whoever patches resets both
-  // first: Hologram.render(), and the interim patch of a navigation.
+  // first: PageRender.render(), and the interim patch of a navigation.
   static focusCandidates = [];
   static blurCandidates = [];
 
@@ -2232,6 +2239,50 @@ export default class Renderer {
     return null;
   }
 
+  // Based on drop_leading_line_break/3
+  //
+  // Drops the line break the HTML parser drops at the start of a pre, a textarea or a listing from
+  // the children of a dynamic tag naming one, and the text node itself when nothing is left of it.
+  // Only template text is a text node here, so the line break a value starts with stays. Takes the
+  // elements the children sit in, null when they aren't known, and then the element is read as an
+  // HTML one.
+  //
+  // WARNING: must match drop_leading_line_break/3 on the server.
+  static #dropLeadingLineBreak(childrenDom, tagName, ancestors) {
+    if (
+      !LEADING_LINE_FEED_ELEMENTS.has(tagName) ||
+      Type.listItems(childrenDom).length === 0 ||
+      (ancestors !== null && ancestors[0].namespace !== "html")
+    ) {
+      return childrenDom;
+    }
+
+    const [firstChild, ...rest] = Type.listItems(childrenDom);
+
+    // A nil node, like an if block whose condition is false, is an atom.
+    if (
+      !Type.isTuple(firstChild) ||
+      Type.atomToString(Type.tupleGet(firstChild, 0)) !== "text"
+    ) {
+      return childrenDom;
+    }
+
+    const text = Bitstring.toText(Type.tupleGet(firstChild, 1));
+    const keptText = text.replace(/^(\r\n|\n|\r)/, "");
+
+    return Type.list(
+      keptText === ""
+        ? rest
+        : [
+            Type.tuple([
+              Type.tupleGet(firstChild, 0),
+              Type.bitstring(keptText),
+            ]),
+            ...rest,
+          ],
+    );
+  }
+
   // Based on duplicate_ref_message/3
   //
   // WARNING: must match duplicate_ref_message/3 on the server.
@@ -2726,7 +2777,7 @@ export default class Renderer {
 
       const key = Erlang_Maps["get/2"](Type.atom("key"), error.struct);
 
-      const misuseError = new HologramBoxedError(
+      const misuseError = HologramBoxedError.underived(
         Type.errorStruct(
           "Hologram.MisuseError",
           Renderer.#undefinedVarMessage(key, moduleProxy.__exModule__, vars),
@@ -2734,7 +2785,7 @@ export default class Renderer {
       );
 
       misuseError.stacktrace = error.stacktrace;
-      misuseError.rederive(Interpreter.boxStacktrace(error));
+      misuseError.rederive();
 
       throw misuseError;
     }
@@ -3784,9 +3835,9 @@ export default class Renderer {
 
       // The render on the stack holds the queue, so the action runs once this render is done, with
       // the page it rendered into - or once its delay has elapsed, when it has one.
-      Hologram.enqueueActionAfterDelay(
+      ActionScheduler.enqueueAfterDelay(
         actionWithTarget,
-        Hologram.registryEpoch,
+        PageEpochs.registryEpoch,
       );
     }
   }
@@ -4212,6 +4263,8 @@ export default class Renderer {
   // - a value that isn't valid UTF-8 prints as nothing, a bare attribute or no src, where the
   //   server prints its bytes
   // - the parser turns a carriage return in text into a line feed
+  // - a textarea inside svg or math whose content starts with a line break gets the extra line feed
+  //   an HTML one gets, since a vnode carries no namespace
   //
   // WARNING: must match print_node/3 and print_attributes/1 on the server.
   static #printNoscriptNode(node) {
@@ -4263,7 +4316,13 @@ export default class Renderer {
       childrenHtml = $.#printNoscriptNodes(node.children ?? []);
     }
 
-    return `<${sel}${attributesHtml}>${childrenHtml}</${sel}>`;
+    // WARNING: must match leading_line_feed/3 on the server.
+    const leadingLineFeed =
+      LEADING_LINE_FEED_ELEMENTS.has(sel) && /^[\n\r]/.test(childrenHtml)
+        ? "\n"
+        : "";
+
+    return `<${sel}${attributesHtml}>${leadingLineFeed}${childrenHtml}</${sel}>`;
   }
 
   // Based on print_node/3 (list case)
@@ -5053,7 +5112,15 @@ export default class Renderer {
       defaultTarget,
     );
 
-    const childrenDom = Type.tupleGet(dom, 3);
+    // The template compiler does this for a tag whose name is written in the template.
+    const childrenDom =
+      origin === "dynamic_tag"
+        ? $.#dropLeadingLineBreak(
+            Type.tupleGet(dom, 3),
+            currentTagName,
+            childrenAncestors,
+          )
+        : Type.tupleGet(dom, 3);
 
     const isNoscript = currentTagName === "noscript";
 
@@ -5706,8 +5773,8 @@ export default class Renderer {
     // Computed again on every render after the first, which init's computed: the props, the state
     // or the rows they read may have changed since the last one. A handler reads what the latest
     // render computed - an action is always followed by a render - unless a frame changed rows
-    // since or the latest render did not reach the target, when executeAction computes the
-    // target's again first (see refreshDerived).
+    // since or the latest render did not reach the target, when ActionRunner.execute
+    // computes the target's again first (see refreshDerived).
     const entries = Renderer.#getDerivedEntries(moduleProxy);
 
     const derived =
@@ -5726,7 +5793,7 @@ export default class Renderer {
     const unreadyMap = Renderer.#unreadyMap(unready);
 
     // Written even for a component that declares none, since the write is what tells
-    // executeAction the render reached it (see ComponentRegistry.isDerivedCurrent).
+    // ActionRunner.execute the render reached it (see ComponentRegistry.isDerivedCurrent).
     ComponentRegistry.putComponentDerived(cid, derived, unreadyMap);
     ComponentRegistry.unmarkForPreviousUser(cid);
 

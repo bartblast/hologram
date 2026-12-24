@@ -1,7 +1,10 @@
 "use strict";
 
 import {
+  assert,
+  assertBoxedError,
   assertBoxedFalse,
+  assertBoxedStrictEqual,
   assertBoxedTrue,
   contextFixture,
   defineRuntimeGlobals,
@@ -159,6 +162,117 @@ describe("Erlang_Erts_Debug", () => {
 
     it("different external captures", () => {
       assertBoxedFalse(same(buildCapture("map"), buildCapture("filter")));
+    });
+  });
+
+  describe("unaligned_bitstring/2", () => {
+    const unalignedBitstring = Erlang_Erts_Debug["unaligned_bitstring/2"];
+
+    it("binary", () => {
+      const binary = Type.bitstring("ab");
+
+      assertBoxedStrictEqual(
+        unalignedBitstring(binary, Type.integer(3)),
+        Type.bitstring("ab"),
+      );
+    });
+
+    it("bitstring that isn't a binary", () => {
+      const bitstring = Type.bitstring([1, 0, 1]);
+
+      assertBoxedStrictEqual(
+        unalignedBitstring(bitstring, Type.integer(3)),
+        Type.bitstring([1, 0, 1]),
+      );
+    });
+
+    it("empty binary", () => {
+      const binary = Type.bitstring("");
+
+      assertBoxedStrictEqual(
+        unalignedBitstring(binary, Type.integer(3)),
+        Type.bitstring(""),
+      );
+    });
+
+    it("lowest offset", () => {
+      const binary = Type.bitstring("ab");
+
+      assertBoxedStrictEqual(
+        unalignedBitstring(binary, Type.integer(1)),
+        Type.bitstring("ab"),
+      );
+    });
+
+    it("highest offset", () => {
+      const binary = Type.bitstring("ab");
+
+      assertBoxedStrictEqual(
+        unalignedBitstring(binary, Type.integer(7)),
+        Type.bitstring("ab"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a bitstring", () => {
+      assertBoxedError(
+        () => unalignedBitstring(Type.atom("abc"), Type.integer(1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the offset is zero", () => {
+      assertBoxedError(
+        () => unalignedBitstring(Type.bitstring("ab"), Type.integer(0)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the offset is negative", () => {
+      assertBoxedError(
+        () => unalignedBitstring(Type.bitstring("ab"), Type.integer(-1)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the offset is past 7", () => {
+      assertBoxedError(
+        () => unalignedBitstring(Type.bitstring("ab"), Type.integer(8)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the offset is not an integer", () => {
+      assertBoxedError(
+        () => unalignedBitstring(Type.bitstring("ab"), Type.float(1.0)),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and no error_info", () => {
+      const args = [Type.atom("abc"), Type.integer(1)];
+      let caught;
+
+      try {
+        unalignedBitstring(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_debug",
+          function: "unaligned_bitstring",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
     });
   });
 });

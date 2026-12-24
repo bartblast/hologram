@@ -28,7 +28,7 @@
 - [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types, client-side validation, CSRF protection
 - [DOM](https://hologram.page/docs/dom): Focus control with $focused, autofocus on navigation and insertion, focus events, element refs with $ref and JS.element/1, JS interop changes kept across re-renders, nodes other tools add
 - [Context](https://hologram.page/docs/context): Sharing data between components without prop drilling
-- [Middleware](https://hologram.page/docs/middleware): Reusable server-side logic running before a page renders or a command executes, composition, dispatch and scoping, request params, terminal responses
+- [Middleware](https://hologram.page/docs/middleware): Reusable server-side logic running before a page renders or a command executes, composition, dispatch and scoping, request params, terminal responses, logging in before a page renders
 - [Error Pages](https://hologram.page/docs/error-pages): Custom pages for error statuses, defining one with Hologram.ErrorPage, the statuses it covers, differences from other pages, what carries over from the requested page, exceptions
 - [Session](https://hologram.page/docs/session): Secure server-side storage persisting across page visits
 - [Cookies](https://hologram.page/docs/cookies): Client-side persistent storage managed through server-side functions
@@ -49,7 +49,7 @@
 - [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, awaiting tasks inside callbacks, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
 - [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, compilation and bundle size limit, content security policy, data layer settings, environment variables
 - [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, SQL injection, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, data layer access, what the client can fake
-- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, when reflection functions and dynamic components ship
+- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, which format strings make a page larger, when reflection functions and dynamic components ship
 
 ## Reference
 

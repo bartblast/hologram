@@ -15,6 +15,20 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module5 do
 
   def erlang_hibernate(arg), do: :erlang.hibernate(Module2, :build, [arg, 1])
 
+  # Each function name differs, so that each call is listed on its own.
+  def front_arg_functions(agent, arg) do
+    {
+      Agent.get(agent, Module2, :agent_get, [arg]),
+      Registry.dispatch(:my_registry, :my_key, {Module2, :registry_dispatch, [arg]}),
+      Task.async_stream([1, 2], Module2, :task_async_stream, [arg]),
+      :rpc.pmap({Module2, :rpc_pmap}, [arg], [1, 2])
+    }
+  end
+
+  def parallel_eval(arg, call) do
+    :rpc.parallel_eval([{Module2, :eval_1, [arg]}, call, {Module2, :eval_2, []}])
+  end
+
   def proc_lib_hibernate(arg), do: :proc_lib.hibernate(Module2, :build, [arg, 1])
 
   def proc_lib_spawn(arg), do: :proc_lib.spawn(Module2, :build, [arg, 1])
@@ -35,6 +49,12 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module5 do
       :erlang.spawn_request(node(), Module2, :spawn_request_4_node, [arg]),
       :erlang.spawn_request(node(), Module2, :spawn_request_5, [arg], [])
     }
+  end
+
+  def runner_in_other_arg(arg) do
+    Module2
+    |> spawn(:inner, [arg])
+    |> Agent.get(Module2, :outer, [])
   end
 
   # Each function name differs, so that each call is listed on its own.

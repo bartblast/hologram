@@ -200,6 +200,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       end
     end
 
+    test "exact comparisons with nonode@nohost match the client's node name too" do
+      for {name, condition} <- [
+            is_eq_exact: "(x0 === c0 || x0 === c1)",
+            is_ne_exact: "(x0 !== c0 && x0 !== c1)"
+          ] do
+        assert compile([{:test, name, {:f, 3}, [{:x, 0}, {:atom, :nonode@nohost}]}]) =~
+                 "\nif (!(#{condition})) {label = 3; continue body;}\n"
+      end
+    end
+
     test "exact comparisons with a small tuple compare in place" do
       check =
         "Type.isTupleOfSize(x0, 2) && " <>
@@ -259,6 +269,39 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                  ~s/case "a": label = 3; continue body;\n/ <>
                  ~s/case "b\\"c": label = 4; continue body;\n/ <>
                  ~s/default: return Interpreter.raiseFunctionClause(m, "f", [x0]);\n}\n/
+    end
+
+    test "select_val on nonode@nohost matches the client's node name too" do
+      list = [{:atom, :nonode@nohost}, {:f, 3}, {:atom, :a}, {:f, 4}]
+
+      assert compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]) =~
+               ~s/\nswitch (Type.atomText(x0)) {\n/ <>
+                 ~s/case "nonode@nohost": case "hologram_client": label = 3; continue body;\n/ <>
+                 ~s/case "a": label = 4; continue body;\n/ <>
+                 "default: "
+    end
+
+    test "select_val on nonode@nohost in an Elixir module matches only that name" do
+      list = [{:atom, :nonode@nohost}, {:f, 3}, {:atom, :a}, {:f, 4}]
+      body = [{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]
+
+      js =
+        MyModule
+        |> beam_file([function(body, 1)])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~s/case "nonode@nohost": label = 3; continue body;\n/
+      refute js =~ "hologram_client"
+    end
+
+    test "select_val on nonode@nohost and the client's node name keeps their cases apart" do
+      list = [{:atom, :nonode@nohost}, {:f, 3}, {:atom, :hologram_client}, {:f, 4}]
+
+      assert compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]) =~
+               ~s/\nswitch (Type.atomText(x0)) {\n/ <>
+                 ~s/case "nonode@nohost": label = 3; continue body;\n/ <>
+                 ~s/case "hologram_client": label = 4; continue body;\n/ <>
+                 "default: "
     end
 
     test "select_val on integers" do

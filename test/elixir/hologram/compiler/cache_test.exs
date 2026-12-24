@@ -290,6 +290,17 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().compile_state_changed?
     end
 
+    test "is set by put_page_state/2", %{path: path} do
+      dump_compile_state(path, false)
+
+      put_page_state(Module1, %{
+        bundle_info: %{digest: "a", js_inputs: %{}},
+        modules: MapSet.new()
+      })
+
+      assert get().compile_state_changed?
+    end
+
     test "is set by delete_page/1", %{path: path} do
       dump_compile_state(path, false)
 
@@ -1034,6 +1045,18 @@ defmodule Hologram.Compiler.CacheTest do
 
     assert put_page(Module1, page_state, mfas) == :ok
     assert PLT.get(get().pages_plt, Module1) == {:ok, page_state}
+    assert PLT.get(get().page_mfas_plt, Module1) == {:ok, mfas}
+  end
+
+  test "put_page_state/2" do
+    page_state = %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new([Module1])}
+    mfas = [{Module1, :fun_1, 0}]
+    put_page(Module1, page_state, mfas)
+
+    new_page_state = %{page_state | modules: MapSet.new([Module1, Module2])}
+
+    assert put_page_state(Module1, new_page_state) == :ok
+    assert PLT.get(get().pages_plt, Module1) == {:ok, new_page_state}
     assert PLT.get(get().page_mfas_plt, Module1) == {:ok, mfas}
   end
 

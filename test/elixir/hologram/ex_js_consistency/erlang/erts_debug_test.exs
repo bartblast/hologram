@@ -178,4 +178,63 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsDebugTest do
       assert :erts_debug.same(&:lists.map/2, &:lists.filter/2) == false
     end
   end
+
+  describe "unaligned_bitstring/2" do
+    test "binary" do
+      assert :erts_debug.unaligned_bitstring("ab", 3) == "ab"
+    end
+
+    test "bitstring that isn't a binary" do
+      assert :erts_debug.unaligned_bitstring(<<5::3>>, 3) == <<5::3>>
+    end
+
+    test "empty binary" do
+      assert :erts_debug.unaligned_bitstring("", 3) == ""
+    end
+
+    test "lowest offset" do
+      assert :erts_debug.unaligned_bitstring("ab", 1) == "ab"
+    end
+
+    test "highest offset" do
+      assert :erts_debug.unaligned_bitstring("ab", 7) == "ab"
+    end
+
+    test "raises ArgumentError if the first argument is not a bitstring" do
+      assert_error ArgumentError, "argument error", {:erts_debug, :unaligned_bitstring, [:abc, 1]}
+    end
+
+    test "raises ArgumentError if the offset is zero" do
+      assert_error ArgumentError, "argument error", {:erts_debug, :unaligned_bitstring, ["ab", 0]}
+    end
+
+    test "raises ArgumentError if the offset is negative" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_debug, :unaligned_bitstring, ["ab", -1]}
+    end
+
+    test "raises ArgumentError if the offset is past 7" do
+      assert_error ArgumentError, "argument error", {:erts_debug, :unaligned_bitstring, ["ab", 8]}
+    end
+
+    test "raises ArgumentError if the offset is not an integer" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_debug, :unaligned_bitstring, ["ab", 1.0]}
+    end
+
+    test "error frame carries args and no error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erts_debug.unaligned_bitstring(arg, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erts_debug, :unaligned_bitstring, [:abc, 1], []}
+    end
+  end
 end

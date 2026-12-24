@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
   @otp_modules [
     :epp,
     :erl_features,
+    :erl_posix_msg,
     :erl_scan,
     :erlang,
     :file,
@@ -45,7 +46,8 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
 
   @moduletag :tmp_dir
 
-  # The hand ports of the OTP modules run, as in a build.
+  # The hand ports of the OTP modules run, as in a build with pausable execution on, which compiles
+  # io:execute_request/3 instead of using its port.
   defp otp_opts do
     other_modules =
       for module <- @otp_modules do
@@ -55,8 +57,10 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
 
     ported =
       for module <- @otp_modules,
-          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir) do
-        {module, name, arity}
+          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
+          mfa = {module, name, arity},
+          mfa != {:io, :execute_request, 3} do
+        mfa
       end
 
     [other_modules: other_modules, ported: ported, setup_js: @printed_js]
@@ -176,6 +180,98 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
     assert Enum.take(results, 2) == [{:ok, :ok}, {:ok, ~s'a\nbc<<100>>'}]
   end
 
+  # The caller waits for the messages, which only pausable code can do.
+  test "group_leader/0 in spawned processes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_group_leader).
+    -export([spawned/0]).
+    spawned() ->
+      Caller = self(),
+      Leader = group_leader(),
+      spawn(fun() ->
+        Caller ! {child, group_leader()},
+        spawn(fun() -> Caller ! {grandchild, group_leader()} end)
+      end),
+      Child = receive {child, Pid1} -> Pid1 end,
+      Grandchild = receive {grandchild, Pid2} -> Pid2 end,
+      {is_pid(Leader), Child =:= Leader, Grandchild =:= Leader}.
+    """
+
+    binary = compile_erlang(source)
+    calls = [{:spawned, []}]
+    expected = [{:ok, {true, true, true}}]
+
+    assert run_beam(binary, calls) == expected
+    assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+  end
+
+  test "group_leader/2 for the caller", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_set_group_leader).
+    -export([print_to_dead/1, set/0]).
+    dead() -> list_to_pid("<0.99999999.0>").
+    print_to_dead(Chars) ->
+      Leader = group_leader(),
+      true = group_leader(dead(), self()),
+      Result = try io:put_chars(Chars) catch Class:Reason -> {Class, Reason} end,
+      true = group_leader(Leader, self()),
+      {Result, group_leader() =:= Leader, io:put_chars(Chars)}.
+    set() ->
+      Leader = group_leader(),
+      Set = group_leader(self(), self()),
+      IsSet = group_leader() =:= self(),
+      {Set, IsSet, group_leader(Leader, self()), group_leader() =:= Leader}.
+    """
+
+    calls = [{:set, []}, {:print_to_dead, ["abc"]}]
+
+    assert assert_prints_like_beam(source, calls, tmp_dir) == [
+             {:ok, {true, true, true, true}},
+             {:ok, ""},
+             {:ok, {{:error, :terminated}, true, :ok}},
+             {:ok, "abc"}
+           ]
+  end
+
+  # The processes wait for messages, which only pausable code can do.
+  test "group_leader/2 for spawned processes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_set_group_leader_of_spawned).
+    -export([child/0, grandchild/0]).
+    child() ->
+      Leader = group_leader(),
+      Child = spawn_reporter(),
+      Set = group_leader(self(), Child),
+      {Set, leader_of(Child) =:= self(), group_leader() =:= Leader}.
+    grandchild() ->
+      Leader = group_leader(),
+      Child = spawn_reporter(),
+      true = group_leader(self(), Child),
+      Child ! {spawn, self()},
+      Grandchild = receive {spawned, Pid} -> Pid end,
+      Inherited = leader_of(Grandchild) =:= self(),
+      true = group_leader(Leader, Grandchild),
+      {Inherited, leader_of(Grandchild) =:= Leader, leader_of(Child) =:= self()}.
+    leader_of(Pid) ->
+      Pid ! {report, self()},
+      receive {leader, Pid, Leader} -> Leader end.
+    report() ->
+      receive
+        {report, From} -> From ! {leader, self(), group_leader()};
+        {spawn, From} -> From ! {spawned, spawn_reporter()}
+      end,
+      report().
+    spawn_reporter() -> spawn(fun() -> report() end).
+    """
+
+    binary = compile_erlang(source)
+    calls = [{:child, []}, {:grandchild, []}]
+    expected = [{:ok, {true, true, true}}, {:ok, {true, true, true}}]
+
+    assert run_beam(binary, calls) == expected
+    assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+  end
+
   # On the BEAM the text goes to the OS process's stderr, which a test can't capture.
   test "erlang:display_string/1", %{tmp_dir: tmp_dir} do
     source = """
@@ -292,6 +388,250 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
            ] = run_beam(compile_erlang(source), calls)
 
     assert_runs_like_beam(source, calls, tmp_dir, otp_opts())
+  end
+
+  # A process of the test is the output device here. It has to wait for the requests, and the caller
+  # for its replies, which only pausable code can do.
+  describe "a process as the output device" do
+    # Each call has to give the expected result on the BEAM and as pausable code.
+    defp assert_runs_as_pausable(source, calls, tmp_dir) do
+      binary = compile_erlang(source)
+      expected = run_beam(binary, calls)
+
+      assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | otp_opts()]) == expected
+
+      expected
+    end
+
+    # The device answers ok to each request and gives the requests it got when asked for them.
+    @device_source """
+    device(Requests) ->
+      receive
+        {io_request, From, ReplyAs, Request} ->
+          From ! {io_reply, ReplyAs, ok},
+          device([Request | Requests]);
+        {report, From} ->
+          From ! {requests, self(), lists:reverse(Requests)}
+      end.
+    requests(Device) ->
+      Device ! {report, self()},
+      receive {requests, Device, Requests} -> Requests end.
+    start() -> spawn(fun() -> device([]) end).
+    """
+
+    test "gets the requests as the group leader", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(standard_output_test_process_leader).
+      -export([child/0, format/2, nl/0, put_chars/1, requests/0, write/1]).
+      child() ->
+        with_leader(fun() ->
+          Caller = self(),
+          Child = spawn(fun() ->
+            Result = io:put_chars("abc"),
+            spawn(fun() -> Caller ! {grandchild, io:nl()} end),
+            Caller ! {self(), Result}
+          end),
+          Printed = receive {Child, Result1} -> Result1 end,
+          {Printed, receive {grandchild, Result2} -> Result2 end}
+        end).
+      format(Format, Args) -> with_leader(fun() -> io:format(Format, Args) end).
+      nl() -> with_leader(fun() -> io:nl() end).
+      put_chars(Chars) -> with_leader(fun() -> io:put_chars(Chars) end).
+      requests() ->
+        with_leader(fun() ->
+          io:requests([nl, {put_chars, unicode, "a"}, {requests, [{write, b}, {format, "~p", [c]}]}])
+        end).
+      with_leader(Fun) ->
+        Leader = group_leader(),
+        Device = start(),
+        true = group_leader(Device, self()),
+        Result = Fun(),
+        true = group_leader(Leader, self()),
+        {Result, requests(Device)}.
+      write(Term) -> with_leader(fun() -> io:write(Term) end).
+      #{@device_source}
+      """
+
+      calls = [
+        {:put_chars, ["abc"]},
+        {:put_chars, [~c"zażółć"]},
+        {:nl, []},
+        {:write, [{:a, ~c"b", 1.5}]},
+        {:format, [~c"~p~n", [:abc]]},
+        {:requests, []},
+        {:child, []}
+      ]
+
+      results = assert_runs_as_pausable(source, calls, tmp_dir)
+
+      assert [{:ok, {:ok, [{:put_chars, :unicode, "abc"}]}} | _results] = results
+      assert {:ok, {{:ok, :ok}, [_put_chars, _nl]}} = List.last(results)
+      assert Enum.all?(results, &match?({:ok, {_result, [_request | _requests]}}, &1))
+    end
+
+    test "gets the requests when it's given by its PID or name", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(standard_output_test_process_given).
+      -export([by_name/0, by_pid/0]).
+      by_name() ->
+        Device = start(),
+        true = register(standard_output_test_process, Device),
+        Results = print(standard_output_test_process),
+        true = unregister(standard_output_test_process),
+        {Results, requests(Device)}.
+      by_pid() ->
+        Device = start(),
+        {print(Device), requests(Device)}.
+      print(Device) ->
+        [
+          io:put_chars(Device, "abc"),
+          io:nl(Device),
+          io:write(Device, {a, 1}),
+          io:format(Device, "~p", [b]),
+          io:requests(Device, [nl, {put_chars, unicode, "c"}])
+        ].
+      #{@device_source}
+      """
+
+      results = assert_runs_as_pausable(source, [{:by_pid, []}, {:by_name, []}], tmp_dir)
+
+      assert [{:ok, {[:ok, :ok, :ok, :ok, :ok], requests}}, by_name_result] = results
+      assert length(requests) == 5
+      assert by_name_result == hd(results)
+    end
+
+    # The second element is what is left in the mailbox of the caller.
+    test "errors", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(standard_output_test_process_errors).
+      -export([dead/0, ends/0, ends_linked/0, ends_with_reason/0, self_as_leader/0]).
+      dead() ->
+        {Device, Ref} = spawn_monitor(fun() -> ok end),
+        receive {'DOWN', Ref, process, Device, normal} -> ok end,
+        put_chars(Device).
+      ends() -> put_chars(spawn(fun() -> wait_for_request() end)).
+      ends_linked() ->
+        process_flag(trap_exit, true),
+        put_chars(spawn_link(fun() -> wait_for_request() end)).
+      ends_with_reason() ->
+        process_flag(trap_exit, true),
+        put_chars(spawn_link(fun() -> wait_for_request(), exit(my_reason) end)).
+      message() -> receive Message -> Message after 0 -> none end.
+      put_chars(Device) ->
+        Result = try io:put_chars(Device, "abc") catch Class:Reason -> {Class, Reason} end,
+        {Result, message()}.
+      self_as_leader() ->
+        Caller = self(),
+        spawn(fun() ->
+          true = group_leader(self(), self()),
+          Caller ! {result, try io:put_chars("abc") catch Class:Reason -> {Class, Reason} end}
+        end),
+        receive {result, Result} -> {Result, message()} end.
+      wait_for_request() -> receive {io_request, _, _, _} -> ok end.
+      """
+
+      calls = [
+        {:dead, []},
+        {:ends, []},
+        {:ends_linked, []},
+        {:ends_with_reason, []},
+        {:self_as_leader, []}
+      ]
+
+      terminated = {:ok, {{:error, :terminated}, :none}}
+      calling_self = {:ok, {{:error, :calling_self}, :none}}
+
+      assert assert_runs_as_pausable(source, calls, tmp_dir) ==
+               [terminated, terminated, terminated, terminated, calling_self]
+    end
+
+    # Each call gives the error's reason and what its error_info explains it with.
+    test "refuses a request", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(standard_output_test_process_refuses).
+      -export([format/2, format/3, nl/1, put_chars/2, put_chars/3, write/2]).
+      explain(Fun) ->
+        try Fun() catch error:Reason:Stacktrace ->
+          [{io, Name, _, Location} | _] = Stacktrace,
+          \#{cause := Cause} = proplists:get_value(error_info, Location),
+          Explained = try erl_stdlib_errors:format_error(Reason, Stacktrace) catch _:_ -> \#{} end,
+          {Reason, Name, Cause, Explained}
+        end.
+      format(leader, Reply) -> with_leader(Reply, fun() -> io:format("~p", [a]) end);
+      format(given, Reply) -> format(given, Reply, "~p").
+      format(given, Reply, Format) -> explain(fun() -> io:format(start(Reply), Format, [a]) end).
+      nl(Reply) -> explain(fun() -> io:nl(start(Reply)) end).
+      put_chars(leader, Reply, Chars) -> with_leader(Reply, fun() -> io:put_chars(Chars) end);
+      put_chars(given, Reply, Chars) -> explain(fun() -> io:put_chars(start(Reply), Chars) end).
+      put_chars(Kind, Reply) -> put_chars(Kind, Reply, "abc").
+      start(Reply) ->
+        spawn(fun() ->
+          receive {io_request, From, ReplyAs, _} -> From ! {io_reply, ReplyAs, Reply} end
+        end).
+      with_leader(Reply, Fun) ->
+        Leader = group_leader(),
+        true = group_leader(start(Reply), self()),
+        Result = explain(Fun),
+        true = group_leader(Leader, self()),
+        Result.
+      write(Reply, Term) -> explain(fun() -> io:write(start(Reply), Term) end).
+      """
+
+      enotsup = {:error, :enotsup}
+      no_translation = {:error, {:no_translation, :unicode, :latin1}}
+      unknown = {:error, :"Foo bar"}
+      not_atom = {:error, {:foo, 1}}
+
+      calls =
+        Enum.flat_map([enotsup, no_translation, unknown, not_atom], fn reply ->
+          [
+            {:put_chars, [:given, reply]},
+            {:put_chars, [:leader, reply]},
+            {:nl, [reply]},
+            {:write, [reply, :a]}
+          ]
+        end) ++
+          [
+            {:put_chars, [:given, enotsup, [:x]]},
+            {:format, [:given, enotsup]},
+            {:format, [:leader, enotsup]},
+            {:format, [:given, no_translation]},
+            {:format, [:given, not_atom]}
+          ]
+
+      results = assert_runs_as_pausable(source, calls, tmp_dir)
+
+      explained =
+        calls
+        |> Enum.zip(results)
+        |> Map.new()
+
+      text = fn call, key ->
+        {:ok, {_reason, _name, _cause, texts}} = explained[call]
+        IO.chardata_to_string(texts[key])
+      end
+
+      assert text.({:put_chars, [:given, enotsup]}, 1) == "operation not supported (enotsup)"
+
+      assert text.({:put_chars, [:leader, enotsup]}, :general) ==
+               "operation not supported (enotsup)"
+
+      assert text.({:put_chars, [:given, enotsup, [:x]]}, 2) ==
+               "not valid character data (an iodata term)"
+
+      assert text.({:put_chars, [:given, no_translation]}, 1) ==
+               "device failed to transcode string from unicode to latin1"
+
+      assert text.({:put_chars, [:given, unknown]}, :general) == "unknown error: 'Foo bar'"
+
+      assert {:ok, {:no_translation, :put_chars, _cause, _texts}} =
+               explained[{:put_chars, [:given, no_translation]}]
+
+      assert {:ok, {:badarg, :put_chars, _cause, texts}} =
+               explained[{:put_chars, [:given, not_atom]}]
+
+      assert texts == %{}
+    end
   end
 
   # The device answers put_chars both when formatting fails and when it can't print the text, so the

@@ -705,6 +705,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "give_away/3" do
+    # The client-only test has no counterpart here:
+    # "a standard output device as the new owner or the heir"
+
     # Gives the table to a new process, which returns the message it gets and what the function
     # returns, and stays alive. Returns {pid, message, result}.
     defp give_to_process(table, fun \\ fn -> nil end) do
@@ -2660,9 +2663,11 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
 
     test "public table of another process" do
-      run_in_process(fn -> new_table([:named_table, :public]) end)
+      {pid, _table} = run_in_process(fn -> new_table([:named_table, :public]) end)
 
       assert :ets.rename(@table_name, @new_name) == @new_name
+
+      end_process(pid)
     end
 
     test "raises ArgumentError if the name is taken, also by the table itself" do
@@ -2858,6 +2863,227 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :safe_fixtable, [table, 1]}
+      end
+    end
+  end
+
+  describe "select/2" do
+    @objects [{:b, 2}, {:c, 3}, {:a, 1}]
+
+    # Checks the results in each type of table. They're in key order only in an ordered set.
+    defp assert_selected(objects, spec, expected, options \\ []) do
+      for type <- @table_types do
+        table = new_table_with(type, objects, options)
+        result = :ets.select(table, spec)
+
+        if type == :ordered_set do
+          assert result === expected
+        else
+          assert Enum.sort(result) === Enum.sort(expected)
+        end
+      end
+    end
+
+    defp new_table_with(type, objects, options \\ []) do
+      table = new_table([type | options])
+      :ets.insert(table, objects)
+
+      table
+    end
+
+    test "no results" do
+      assert_selected(@objects, [], [])
+      assert_selected([], [{:_, [], [:"$_"]}], [])
+      assert_selected([], [{{:a, :_}, [], [:"$_"]}], [])
+      assert_selected(@objects, [{{:_, 4}, [], [:"$_"]}], [])
+      assert_selected(@objects, [{{:a, 4}, [], [:"$_"]}], [])
+    end
+
+    test "a head that matches any object" do
+      all = [{:a, 1}, {:b, 2}, {:c, 3}]
+
+      assert_selected(@objects, [{:_, [], [:"$_"]}], all)
+      assert_selected(@objects, [{:"$1", [], [:"$1"]}], all)
+    end
+
+    test "the first clause that matches gives the result" do
+      spec = [{{:b, :_}, [], [1]}, {{:_, :"$2"}, [], [:"$2"]}, {:_, [], [:"$_"]}]
+
+      assert_selected(@objects, spec, [1, 1, 3])
+    end
+
+    test "a failing guard skips the clause" do
+      clause = {{:_, :"$2"}, [{:hd, :"$2"}], [1]}
+
+      assert_selected(@objects, [clause], [])
+      assert_selected(@objects, [clause, {{:"$1", :_}, [], [:"$1"]}], [:a, :b, :c])
+    end
+
+    test "a failing body gives EXIT" do
+      assert_selected(@objects, [{{:_, :"$2"}, [], [{:hd, :"$2"}]}], [:EXIT, :EXIT, :EXIT])
+    end
+
+    test "bound keys" do
+      assert_selected(@objects, [{{:b, :_}, [], [:"$_"]}], [{:b, 2}])
+
+      spec = [{{:c, :_}, [], [:"$_"]}, {{:a, :_}, [], [:"$_"]}]
+      assert_selected(@objects, spec, [{:a, 1}, {:c, 3}])
+    end
+
+    test "keypos other than 1" do
+      spec = [{{:_, 3}, [], [:"$_"]}, {{:"$1", 1}, [], [:"$_"]}]
+      assert_selected(@objects, spec, [{:a, 1}, {:c, 3}], keypos: 2)
+
+      # The head is too small to have a key.
+      assert_selected(@objects, [{{:a}, [], [:"$_"]}], [], keypos: 2)
+    end
+
+    test "heads that can't match" do
+      spec = [{{}, [], [:"$_"]}, {:foo, [], [:"$_"]}]
+
+      assert_selected(@objects, spec, [])
+      assert_selected(@objects, [{{:b, :_}, [], [:"$_"]} | spec], [{:b, 2}])
+    end
+
+    test "a bound key next to a head with no bound key" do
+      spec = [{{:b, :_}, [], [:"$_"]}, {{:_, 1}, [], [:"$_"]}]
+
+      assert_selected(@objects, spec, [{:a, 1}, {:b, 2}])
+    end
+
+    test "keys that are containers" do
+      map = %{a: 1, b: 1}
+      objects = [{[{map}], 1}, {[:a, 1], 1}, {[], 1}, {map, 1}, {{:a, 1}, 1}]
+
+      for {key, expected} <- [
+            {{:a, 1}, {{:a, 1}, 1}},
+            {{:a, :"$1"}, {{:a, 1}, 1}},
+            {{:_, 1}, {{:a, 1}, 1}},
+            {%{a: 1}, {map, 1}},
+            {[], {[], 1}},
+            {[:a, 1], {[:a, 1], 1}},
+            {[:a, :"$1"], {[:a, 1], 1}},
+            {[:a | :_], {[:a, 1], 1}},
+            {[{%{a: 1}}], {[{map}], 1}}
+          ] do
+        assert_selected(objects, [{{key, :_}, [], [:"$_"]}], [expected])
+      end
+    end
+
+    test "a key that is equal but not strictly equal" do
+      object = {1.0, :a}
+      integer_clause = {{1, :_}, [], [:"$_"]}
+      float_clause = {{1.0, :_}, [], [:"$_"]}
+
+      assert_selected([object], [integer_clause], [])
+      assert_selected([object], [float_clause, integer_clause], [object])
+      assert_selected([object], [integer_clause, float_clause], [object])
+    end
+
+    # The BEAM picks the wrong range of keys in an ordered set, and the client does the same.
+    test "keys whose range misses objects in an ordered set" do
+      pair = {{1, 2}, 2}
+      triple = {{1, 2, 3}, 1}
+
+      for {key1, key2, stored_keys, expected, expected_reversed} <- [
+            {{1, 2}, {1.0, 1}, [{1.0, 1}], [], [{1.0, 1}]},
+            {pair, triple, [pair, triple], [triple], [pair]},
+            {{1, 2, :_}, {1.0, 1, :_}, [{1.0, 1, 5}], [], [{1.0, 1, 5}]},
+            {{[1 | :_], 3}, {[1 | :"$1"], 2}, [{[1 | :_], 2}], [], [{[1 | :_], 2}]}
+          ],
+          type <- @table_types do
+        table = new_table_with(type, for(key <- stored_keys, do: {key, :a}))
+        spec = for key <- [key1, key2], do: {{key, :_}, [], [:"$_"]}
+
+        for {clauses, ordered_keys} <- [
+              {spec, expected},
+              {Enum.reverse(spec), expected_reversed}
+            ] do
+          found_keys = if type == :ordered_set, do: ordered_keys, else: stored_keys
+          expected_objects = for key <- found_keys, do: {key, :a}
+          result = :ets.select(table, clauses)
+
+          assert Enum.sort(result) === Enum.sort(expected_objects)
+        end
+      end
+    end
+
+    # Its number wraps to a negative one, so it isn't a variable, but the BEAM scans the table for it.
+    test "an atom like a variable as a head turns the range off" do
+      object = {{1.0, 1}, :a}
+
+      clauses =
+        for head <- [{{1, 2}, :_}, {{1.0, 1}, :_}, :"$2147483648"], do: {head, [], [:"$_"]}
+
+      assert_selected([object], clauses, [object])
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      # The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
+      test "a native record key whose variables are renumbered" do
+        record = &Hologram.NativeRecord.from_parts(:nr, :point, true, x: &1)
+        record_clause = {{record.(:"$30"), :"$30"}, [], [1]}
+
+        for type <- @table_types do
+          table = new_table_with(type, [{record.(:"$0"), 1}])
+          in_range = if type == :ordered_set, do: [1], else: []
+
+          assert :ets.select(table, [record_clause]) == []
+          assert :ets.select(table, [record_clause, {{1, :_}, [], [1]}]) == in_range
+        end
+      end
+    end
+
+    test "raises for a bad match spec, also when the table is empty" do
+      deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
+
+      message = build_argument_error_msg(2, "not a valid match specification")
+
+      limit_message =
+        "a system limit has been reached due to " <> String.replace(message, "were found ", "")
+
+      for type <- @table_types, objects <- [[], @objects] do
+        table = new_table_with(type, objects)
+
+        for spec <- [
+              :a,
+              [{:_, [], [:"$_"]} | :a],
+              [{:_, []}],
+              [{:_, [{1}], [1]}],
+              [{:_, [], [{1}, deep]}]
+            ] do
+          assert_error ArgumentError, message, {:ets, :select, [table, spec]}
+        end
+
+        for spec <- [
+              [{:_, [], [deep]}],
+              [{:_, [], [deep, {1}]}],
+              [{:_, [deep], [1]}]
+            ] do
+          assert_error SystemLimitError, limit_message, {:ets, :select, [table, spec]}
+        end
+      end
+    end
+
+    # The match spec is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :select, [table, :a]}
       end
     end
   end
@@ -3712,9 +3938,11 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
 
     test "private table of another process" do
-      run_in_process(fn -> new_table([:named_table, :private]) end)
+      {pid, _table} = run_in_process(fn -> new_table([:named_table, :private]) end)
 
       assert is_reference(:ets.whereis(@table_name))
+
+      end_process(pid)
     end
 
     test "name with no table" do
