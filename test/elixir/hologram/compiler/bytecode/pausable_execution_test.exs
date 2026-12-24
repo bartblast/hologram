@@ -215,24 +215,21 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       |> Map.reject(fn {_name, arities} -> arities == [] end)
     end
 
-    test "calls the function when pausable execution is on", %{beam_file: beam_file} do
+    test "calls the function whether pausable execution is on or off", %{beam_file: beam_file} do
+      expected = %{
+        agent_start: [1],
+        agent_update: [2],
+        proc_lib_spawn: [1],
+        proc_lib_start: [1],
+        stream: [1],
+        supervisor: [1],
+        task: [1]
+      }
+
+      assert named_arities(beam_file) == expected
+
       enable_pausable_execution()
-
-      assert named_arities(beam_file) == %{
-               agent_start: [1],
-               agent_update: [2],
-               proc_lib_spawn: [1],
-               proc_lib_start: [1],
-               stream: [1],
-               supervisor: [1],
-               task: [1]
-             }
-    end
-
-    test "calls only the one proc_lib:spawn/3 names when pausable execution is off", %{
-      beam_file: beam_file
-    } do
-      assert named_arities(beam_file) == %{proc_lib_spawn: [1]}
+      assert named_arities(beam_file) == expected
     end
   end
 
