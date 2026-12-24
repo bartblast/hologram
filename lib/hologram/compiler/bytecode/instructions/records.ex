@@ -116,10 +116,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
      new_context}
   end
 
-  # Creates (no source) or updates a record. erlc emits it with fail 0 only, as it rejects record
-  # creation and update in guards. Both forms can raise, so they set the location first. The values
-  # are read before the destination is written, since the destination may be the source register.
-  def encode({:put_record, {:f, 0}, id, src, dst, {:list, fields_values}}, context) do
+  # Creates (no source) or updates a record. Fail 0 raises badrecord, badfield or novalue from the
+  # function's own frame. A fail label jumps on any of them: erlc emits one in place of a try whose
+  # catch ignores the error. The values are read before the destination is written, since the
+  # destination may be the source register. With a fail label it's written only on success, since the
+  # code at the label may read the register's old value.
+  def encode({:put_record, {:f, label}, id, src, dst, {:list, fields_values}}, context) do
     {fields, values} =
       fields_values
       |> Enum.chunk_every(2)
@@ -130,10 +132,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
       Enum.map_reduce(values, context, &Context.operand(&2, &1))
 
     {call, call_context} = put_record_call(id, src, values_context)
-    {dst, new_context} = Context.operand(call_context, dst)
+    {dst, dst_context} = Context.operand(call_context, dst)
     args = "[#{Enum.join(fields, ", ")}], [#{Enum.join(value_operands, ", ")}]"
 
-    {[Context.location_js(context), "#{dst} = #{call}#{args});"], new_context}
+    case label do
+      0 ->
+        {[Context.location_js(context), "#{dst} = #{call}#{args}, true);"], dst_context}
+
+      _label ->
+        {jump, new_context} = Context.jump(dst_context, label)
+
+        {"{\nconst v = #{call}#{args}, false);\nif (v === undefined) #{jump}\n#{dst} = v;\n}",
+         new_context}
+    end
   end
 
   # The module and name args of a field read: an external id checks both, a local one only the

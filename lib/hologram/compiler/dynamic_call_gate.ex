@@ -11,10 +11,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # function only when some caller can pass that parameter something other than a module written in
   # the code. The callers are followed up the reached functions: a caller passing an atom it names
   # keeps the call closed, one passing its own parameter is followed in turn, and one passing
-  # anything else opens it. Anything the walk cannot see opens it too: a function the runtime's
-  # JavaScript calls (an entry), one no reached function calls, a module vertex among the callers
-  # (the runtime calls a component's functions), and a caller whose code shows no call of the
-  # function (a capture, a protocol dispatch, a call the graph was given by hand).
+  # anything else opens it. Anything the walk cannot see opens it too: an entry (a function the
+  # runtime's JavaScript calls, one of a struct's protocol implementation the runtime dispatches to,
+  # or an exception's message/1 the runtime calls), a function no reached function calls, a module
+  # vertex among the callers (the runtime calls a component's functions), and a caller whose code
+  # shows no call of the function (a capture, a protocol dispatch, a call the graph was given by
+  # hand).
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
@@ -23,10 +25,17 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # with its name and arity, or with an argument list the code does not write out, on its module or
   # on one the code does not name. Such a call may never run the function, so following it can open
   # more than the page needs. Some callers stay unseen: a call whose function name is known only at
-  # runtime, a call an Erlang module makes on a module it does not name (`Mod:build(X)`), and a call
-  # in code that ships only in a struct type's chunk, which is outside the page's reach. A function
-  # only they call opens, as one no reached function calls, but when it has another caller too, that
-  # one alone decides.
+  # runtime, and a call an Erlang module makes on a module it does not name (`Mod:build(X)`). A
+  # function only they call opens, as one no reached function calls, but when it has another caller
+  # too, that one alone decides.
+  #
+  # The reach a page is judged by includes the protocol implementations for the struct types it can
+  # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
+  # them. Both ship in those types' chunks and not in the page's bundle (see
+  # Hologram.Compiler.CallGraph.list_page_mfas/5). An exception is not followed on a page that only
+  # re-raises it, or where only a struct's protocol implementation calls Exception.message/1. Nor is
+  # one that only a broadcast brings to the page, unless it has a protocol implementation: the held
+  # types below leave it out.
   #
   # The graph of a module built from its BEAM file (see beam_elixir_modules in
   # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from
@@ -45,13 +54,25 @@ defmodule Hologram.Compiler.DynamicCallGate do
   alias Hologram.Reflection
 
   # What the gate is given besides the page's reach: what the runtime's own dynamic calls open and
-  # its indirect calls (see runtime_dynamic_calls/4), the IR PLT the callers' code is read from,
-  # where a module it does not hold yet is put once read, and the Elixir modules the graph holds from
-  # their BEAM files.
+  # its indirect calls (see Hologram.Compiler.CallGraph.runtime_dynamic_calls/3), the IR PLT the
+  # callers' code is read from, where a module it does not hold yet is put once read, and the Elixir
+  # modules the graph holds from their BEAM files. The held types are the struct types with a protocol
+  # implementation that any page can hold whatever its own code names. The page's reach is walked with
+  # them (see Hologram.Compiler.CallGraph.list_page_mfas/5).
   @type t :: %{
           beam_elixir_modules: MapSet.t(module),
+          held_types: MapSet.t(module),
           ir_plt: PLT.t(),
           runtime: CallGraph.runtime_dynamic_calls()
+        }
+
+  # What runtime_dynamic_calls/4 returns. The call graph adds the struct implementations and the
+  # callers of Exception.message/1 to it.
+  @type runtime_calls :: %{
+          exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
+          indirect_calls: [DynamicCallSites.indirect_call()],
+          open: MapSet.t({atom, arity}),
+          page_callers: %{mfa => [CallGraph.vertex()]}
         }
 
   # The literal empty `MapSet.new()` a resolution starts from reads as concrete and won't unify with
@@ -140,7 +161,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
       here because the pages graph has the runtime's MFAs and their edges taken out.
   """
   @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), MapSet.t(module)) ::
-          CallGraph.runtime_dynamic_calls()
+          runtime_calls
   def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, beam_elixir_modules) do
     runtime = MapSet.new(runtime_mfas)
 

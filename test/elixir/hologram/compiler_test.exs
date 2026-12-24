@@ -551,6 +551,39 @@ defmodule Hologram.CompilerTest do
     Application.put_env(:hologram, :bytecode_elixir_modules, modules)
   end
 
+  # A dynamic call gate that opens no reflection function of its own.
+  defp closed_gate do
+    %{
+      beam_elixir_modules: MapSet.new(),
+      held_types: MapSet.new(),
+      ir_plt: PLT.start(),
+      runtime: %{
+        exception_message_callers: [],
+        exposed: %{},
+        indirect_calls: [],
+        open: MapSet.new(),
+        page_callers: %{},
+        struct_impls: []
+      }
+    }
+  end
+
+  # Keeps the MFA list and the state of each page as a build with the given gate leaves them.
+  defp put_gated_pages(page_modules, call_graph, gate, pages_plt, page_mfas_plt) do
+    digest = impl_inputs_digest(gate)
+
+    page_modules
+    |> list_mfas_by_page(call_graph, gate: gate)
+    |> Enum.each(fn {page_module, mfas} ->
+      PLT.put(page_mfas_plt, page_module, mfas)
+
+      update_page_state(pages_plt, page_module, %{
+        impl_inputs_digest: digest,
+        reflection_mfas: list_reflection_mfas(mfas)
+      })
+    end)
+  end
+
   # Records an action that waits and the given reached copies in the kept state of each page, and
   # returns a waiting graph where each action reaches a helper of its page.
   defp put_waiting_pages(pages_plt, reached_copies_by_page) do
@@ -738,6 +771,11 @@ defmodule Hologram.CompilerTest do
   # The vertices the walk that grows the graph reached.
   defp reached_vertices(call_graph) do
     Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+  end
+
+  defp update_page_state(pages_plt, page_module, changes) do
+    page_state = PLT.get!(pages_plt, page_module)
+    PLT.put(pages_plt, page_module, Map.merge(page_state, changes))
   end
 
   # Like write_erlang_module/3, for the source of an Elixir module. Code compiled inside the test run
@@ -6520,12 +6558,12 @@ defmodule Hologram.CompilerTest do
       assert normalize_newlines(result) == normalize_newlines(expected)
     end
 
-    # The runtime calls the function with these deps (see defineDataModel() in hologram.mjs).
+    # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
     test "takes from the deps the classes the runtime hands every script" do
       [_full_match, deps_body] =
         Regex.run(
           ~r/static #deps = \{(.*?)\};/s,
-          File.read!(Path.join([@root_dir, "assets", "js", "hologram.mjs"]))
+          File.read!(Path.join([@root_dir, "assets", "js", "page_code.mjs"]))
         )
 
       runtime_deps = Regex.scan(~r/(\w+):/, deps_body, capture: :all_but_first)
@@ -8172,7 +8210,7 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(js, "globalThis.Hologram.sync")
     end
 
-    # So the runtime waits for no data model bundle (see defineDataModel() in hologram.mjs).
+    # So the runtime waits for no data model bundle (see PageCode.defineDataModel() in page_code.mjs).
     test "sets the data layer constants to null for a build without the data layer" do
       js =
         build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
@@ -11085,6 +11123,32 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_types_with_impl/2" do
+    setup do
+      module_info_plt =
+        PLT.start(
+          items: [
+            {Module1, %{protocol_implementation?: false, implementation_for: nil}},
+            {Module2, %{protocol_implementation?: true, implementation_for: Date}},
+            {Module3, %{protocol_implementation?: true, implementation_for: nil}},
+            {Module4, %{protocol_implementation?: true, implementation_for: Time}}
+          ]
+        )
+
+      [module_info_plt: module_info_plt]
+    end
+
+    test "keeps the given types an implementation is for", %{module_info_plt: module_info_plt} do
+      types = MapSet.new([Date, DateTime])
+
+      assert list_types_with_impl(types, module_info_plt) == MapSet.new([Date])
+    end
+
+    test "no types", %{module_info_plt: module_info_plt} do
+      assert list_types_with_impl(MapSet.new(), module_info_plt) == MapSet.new()
+    end
+  end
+
   describe "merge_held_chunks/2" do
     test "merges every chunk holding a held type, under the union of their signatures" do
       mfas_by_signature = %{
@@ -11473,14 +11537,11 @@ defmodule Hologram.CompilerTest do
     test "puts the placeholder as the default of each server-only attribute in __attributes__/0" do
       # The IR of the attribute list __attributes__/0 sorts, by attribute name.
       attributes_ir = fn module_def ->
-        %IR.FunctionDefinition{clause: %{body: %IR.Block{expressions: [call]}}} =
-          Enum.find(
-            module_def.body.expressions,
-            &match?(%IR.FunctionDefinition{name: :__attributes__, arity: 0}, &1)
-          )
-
-        %IR.RemoteFunctionCall{module: %IR.AtomType{value: Enum}, function: :sort} = call
-        [%IR.ListType{data: data}] = call.args
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: Enum},
+          function: :sort,
+          args: [%IR.ListType{data: data}]
+        } = body_ir(module_def, :__attributes__)
 
         Map.new(data, fn %IR.TupleType{data: [%IR.AtomType{value: name} | _rest]} = tuple ->
           {name, tuple}
@@ -11494,8 +11555,317 @@ defmodule Hologram.CompilerTest do
       assert attributes_ir.(result) == %{
                reviewed:
                  IR.for_term!({:reviewed, :boolean, default: sentinel, server_only: true}),
-               steward_id: IR.for_term!({:steward_id, :id, optional: true, server_only: true})
+               steward_id: IR.for_term!({:steward_id, :id, server_only: true})
              }
+    end
+
+    test "encodes __attributes__/0 to JavaScript with no server-only default or constraint" do
+      module = __MODULE__.AttributeList
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "code-default", format: ~r/-(default|format)$/, server_only: true
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+        attribute :label, :string, default: "label-default", max_length: 7001
+        attribute :token, :string, max_length: 7002, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      encode = fn module_def ->
+        module_def
+        |> function_clause_ir(:__attributes__)
+        |> Encoder.encode_ir(%Context{module: module})
+      end
+
+      js_before = encode.(module_def)
+
+      js =
+        module_def
+        |> hide_server_only_defaults()
+        |> encode.()
+
+      for text <- ["code-default", "-(default|format)", "2031", "7002"] do
+        assert String.contains?(js_before, text)
+        refute String.contains?(js, text)
+      end
+
+      for text <- ["label-default", "max_length", "7001"] do
+        assert String.contains?(js, text)
+      end
+    end
+
+    # Compiles an entity type and a module that holds copies of the type's attribute list in module
+    # attributes. Returns the second module's IR.
+    defp attribute_list_copies_ir(caller, functions) do
+      module = "#{inspect(caller)}.Declared"
+
+      code = """
+      defmodule #{module} do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "code-default", max_length: 20, server_only: true
+        attribute :kind, :enum, default: :a, server_only: true, values: [:a, :b]
+        attribute :label, :string, default: "label-default", max_length: 30, server_only: false
+        attribute :note, :string, default: "note-default", max_length: 40
+      end
+
+      defmodule #{inspect(caller)} do
+        @attributes #{module}.__attributes__()
+        @opts_by_name Map.new(@attributes, fn {name, _type, opts} -> {name, opts} end)
+        @opts_maps_by_name Map.new(@opts_by_name, fn {name, opts} -> {name, Map.new(opts)} end)
+
+        #{functions}
+      end
+      """
+
+      IR.for_module(caller, compile_modules(code)[caller])
+    end
+
+    # The attribute list attribute_list_copies_ir/2 copies, as the client may have it. The given function
+    # returns the placeholder for an attribute name.
+    defp hidden_attribute_list(placeholder) do
+      [
+        {:code, :string, default: placeholder.(:code), server_only: true},
+        {:kind, :enum, default: placeholder.(:kind), server_only: true, values: [:a, :b]},
+        {:label, :string, default: "label-default", max_length: 30, server_only: false},
+        {:note, :string, default: "note-default", max_length: 40}
+      ]
+    end
+
+    defp hidden_opts_by_name do
+      fn _name -> %ServerOnly{} end
+      |> hidden_attribute_list()
+      |> Map.new(fn {name, _type, opts} -> {name, opts} end)
+    end
+
+    defp hidden_opts_maps_by_name do
+      Map.new(hidden_opts_by_name(), fn {name, opts} -> {name, Map.new(opts)} end)
+    end
+
+    # The given literal's IR with the pairs of each map in it sorted, since their order differs between
+    # the beam and the IR of the same term.
+    defp sort_map_pairs(%IR.MapType{data: data}) do
+      sorted_data =
+        data
+        |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
+        |> Enum.sort()
+
+      %IR.MapType{data: sorted_data}
+    end
+
+    defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
+      %{ir | data: Enum.map(data, &sort_map_pairs/1)}
+    end
+
+    defp sort_map_pairs(ir), do: ir
+
+    test "puts the placeholder in the copies of an attribute list" do
+      functions = """
+      def list, do: @attributes
+
+      def opts_by_name, do: @opts_by_name
+
+      def opts_maps_by_name, do: @opts_maps_by_name
+
+      def variable_map(limit), do: %{default: 1, max: limit, server_only: true}
+
+      def variable_opts(limit), do: [default: limit + 1, max: limit, server_only: true]
+
+      def variable_tuple(limit), do: {:code, :integer, [default: 1, max: limit, server_only: true]}
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeListCopies, functions)
+      result = hide_server_only_defaults(module_def)
+
+      expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
+
+      assert sort_map_pairs(body_ir(result, :list)) ==
+               sort_map_pairs(IR.for_term!(expected_list))
+
+      assert sort_map_pairs(body_ir(result, :opts_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
+
+      assert sort_map_pairs(body_ir(result, :opts_maps_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_maps_by_name()))
+
+      # A copy never holds a variable, so the developer wrote these.
+      for name <- [:variable_map, :variable_opts, :variable_tuple] do
+        assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
+      end
+    end
+
+    test "keeps options that hold code a copied value can't" do
+      functions = """
+      def anonymous_function, do: [default: 1, max: fn -> 1 end, server_only: true]
+
+      def comprehension, do: [default: 1, max: for(1 <- [1], do: 1), server_only: true]
+
+      def copy, do: @opts_by_name
+
+      def stacktrace do
+        :erlang.error(:my_error)
+      rescue
+        ErlangError -> [default: 1, max: __STACKTRACE__, server_only: true]
+      end
+
+      def try_after do
+        [
+          default: 1,
+          max:
+            try do
+              1
+            after
+              2
+            end,
+          server_only: true
+        ]
+      end
+
+      def with_else do
+        [
+          default: 1,
+          max:
+            with 1 <- :erlang.phash2(1) do
+              1
+            else
+              2 -> 2
+            end,
+          server_only: true
+        ]
+      end
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeOptsCode, functions)
+      result = hide_server_only_defaults(module_def)
+
+      assert sort_map_pairs(body_ir(result, :copy)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
+
+      changed_functions =
+        Enum.reject(
+          [:anonymous_function, :comprehension, :stacktrace, :try_after, :with_else],
+          &(function_clause_ir(result, &1) == function_clause_ir(module_def, &1))
+        )
+
+      assert changed_functions == []
+    end
+
+    test "goes by the first server_only option when an attribute repeats it" do
+      module = __MODULE__.RepeatedServerOnly
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :hidden, :string, server_only: true, default: "a", max_length: 20, server_only: false
+        attribute :public, :string, server_only: false, default: "b", max_length: 30, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert Entity.server_only_attribute_names(module) == [:hidden]
+
+      assert %IR.RemoteFunctionCall{args: [list_before]} = body_ir(module_def, :__attributes__)
+
+      assert %IR.RemoteFunctionCall{args: [list]} =
+               module_def
+               |> hide_server_only_defaults()
+               |> body_ir(:__attributes__)
+
+      attribute = fn %IR.ListType{data: data}, name ->
+        Enum.find(data, &match?(%IR.TupleType{data: [%IR.AtomType{value: ^name} | _rest]}, &1))
+      end
+
+      sentinel = %ServerOnly{__meta__: %{field: :hidden}}
+
+      assert attribute.(list, :hidden) ==
+               IR.for_term!(
+                 {:hidden, :string, server_only: true, default: sentinel, server_only: false}
+               )
+
+      assert attribute.(list, :public) == attribute.(list_before, :public)
+    end
+
+    test "puts the placeholder in a copy of an attribute's options that holds a function capture" do
+      functions = """
+      @code Keyword.put(@opts_by_name.code, :check, &String.valid?/1)
+
+      def code, do: @code
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeOptsCapture, functions)
+      result = hide_server_only_defaults(module_def)
+
+      %IR.ListType{data: [check | _opts]} = body_ir(module_def, :code)
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :check},
+                 %IR.AnonymousFunctionType{captured_function: :valid?}
+               ]
+             } = check
+
+      %IR.ListType{data: hidden_opts} = IR.for_term!(default: %ServerOnly{}, server_only: true)
+
+      assert sort_map_pairs(body_ir(result, :code)) ==
+               sort_map_pairs(%IR.ListType{data: [check | hidden_opts]})
+    end
+
+    test "puts the placeholder in the copies of an attribute list in a clause head" do
+      functions = """
+      defstruct [:default, :max, :server_only]
+
+      def list(@attributes), do: 1
+
+      def opts_by_name(@opts_by_name), do: 1
+
+      def opts_maps_by_name(@opts_maps_by_name), do: 1
+
+      def partial_bind({:code, :string, [default: default, server_only: true]}), do: default
+
+      def partial_map(%{default: default, server_only: true}), do: default
+
+      def partial_pin(x, y) do
+        case x do
+          [default: ^y, server_only: true] -> 1
+        end
+      end
+
+      def partial_skip(default: "code-default", max_length: _, server_only: true), do: 1
+
+      def struct_fields(%__MODULE__{default: 1, max: 2, server_only: true}), do: 1
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeListPatterns, functions)
+      result = hide_server_only_defaults(module_def)
+
+      expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
+
+      expected_by_function = [
+        list: expected_list,
+        opts_by_name: hidden_opts_by_name(),
+        opts_maps_by_name: hidden_opts_maps_by_name()
+      ]
+
+      for {name, expected} <- expected_by_function do
+        assert function_clause_ir(module_def, name).blame
+
+        clause = function_clause_ir(result, name)
+
+        assert [param] = clause.params
+        assert sort_map_pairs(param) == sort_map_pairs(IR.for_term!(expected))
+        assert clause.blame == nil
+      end
+
+      # A pattern of a struct, or one that binds or skips a part of the options, is what the developer wrote.
+      for name <- [:partial_bind, :partial_map, :partial_pin, :partial_skip, :struct_fields] do
+        assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
+      end
     end
 
     test "keeps the other functions of an entity type" do
@@ -11767,6 +12137,38 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    test "puts the placeholder in a hand-written Inspect lookup of a default that a sigil writes" do
+      module = __MODULE__.InspectHandWrittenSigil
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+
+        defimpl Inspect do
+          def inspect(_entity, opts) do
+            field = opts.custom_options[:field]
+
+            case %{expires_on: ~D[2031-02-03]} do
+              %{^field => default} -> default
+              %{} -> ""
+            end
+          end
+        end
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+
+      result =
+        impl
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      assert inspect_defaults_ir(result) == %{expires_on: sentinel_ir(:expires_on)}
+    end
+
     test "leaves the derived Inspect the server runs with the defaults" do
       {module, impl, _beam} = derive_inspect(__MODULE__.InspectServer, optional: [:token])
 
@@ -11977,6 +12379,81 @@ defmodule Hologram.CompilerTest do
         assert fields[:h] == IR.for_term!("kept")
         assert Keyword.take(fields, [:a, :b, :c, :d, :e, :f, :g]) == []
       end
+    end
+
+    # The IR of the given function before and after hiding, in a module that defines it with the given
+    # body. The body can use the entity type, whose name starts with the module's, as Entity.
+    defp date_and_time_literal_irs(module, body) do
+      entity_type = "#{inspect(module)}.Entity"
+
+      code = """
+      defmodule #{entity_type} do
+        use Hologram.Entity
+
+        attribute :a, :date, default: ~D[2031-02-03], server_only: true
+        attribute :b, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :c, :time, default: ~T[04:05:06.000000], server_only: true
+        attribute :d, :date, default: ~D[2031-02-03], server_only: true
+      end
+
+      defmodule #{inspect(module)} do
+        alias #{entity_type}
+
+        def literal, do: #{body}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      {body_ir(module_def, :literal), body_ir(hide_server_only_defaults(module_def), :literal)}
+    end
+
+    test "drops a server-only date or time default that a struct literal writes itself" do
+      {before, result} =
+        date_and_time_literal_irs(__MODULE__.WrittenDefaults, """
+        %Entity{
+          a: ~D[2031-02-03],
+          b: ~U[2031-02-03 04:05:06.000000Z],
+          c: ~T[04:05:06.000000],
+          d: %Date{year: 2031, month: 2, day: 3}
+        }
+        """)
+
+      fields = literal_fields_ir(before)
+
+      for name <- [:a, :b, :c, :d] do
+        assert %IR.RemoteFunctionCall{function: :__struct__} = fields[name]
+      end
+
+      assert literal_fields_ir(result) == Keyword.drop(fields, [:a, :b, :c, :d])
+    end
+
+    test "keeps a server-only date that a struct literal sets to another value than the default" do
+      {before, result} =
+        date_and_time_literal_irs(
+          __MODULE__.WrittenOtherDate,
+          "%Entity{a: ~D[2031-02-03], d: ~D[2031-02-04]}"
+        )
+
+      fields = literal_fields_ir(before)
+
+      assert %IR.RemoteFunctionCall{function: :__struct__} = fields[:d]
+      assert literal_fields_ir(result) == Keyword.drop(fields, [:a, :b, :c])
+    end
+
+    test "puts the placeholder in a map literal of some fields that writes a date default itself" do
+      {before, result} =
+        date_and_time_literal_irs(
+          __MODULE__.WrittenPartialMap,
+          "%{__struct__: Entity, a: ~D[2031-02-03], id: 1}"
+        )
+
+      assert %IR.MapType{} = before
+      assert %IR.MapType{} = result
+
+      fields = literal_fields_ir(before)
+
+      assert literal_fields_ir(result) == Keyword.replace!(fields, :a, sentinel_ir(:a))
     end
 
     test "keeps a negative zero where the default is zero" do
@@ -12432,6 +12909,30 @@ defmodule Hologram.CompilerTest do
 
     test "leaves the struct the server builds with its default" do
       assert %ReadersReport{reviewed: false, steward_id: nil} = %ReadersReport{}
+    end
+  end
+
+  describe "impl_inputs_digest/1" do
+    test "is the same for equal gates" do
+      gate_1 = %{closed_gate() | held_types: MapSet.new([Module1, Module2])}
+      gate_2 = %{closed_gate() | held_types: MapSet.new([Module2, Module1])}
+
+      assert impl_inputs_digest(gate_1) == impl_inputs_digest(gate_2)
+    end
+
+    test "differs when the held types do" do
+      gate = closed_gate()
+
+      refute impl_inputs_digest(gate) ==
+               impl_inputs_digest(%{gate | held_types: MapSet.new([Module1])})
+    end
+
+    test "differs when the runtime's struct implementations do" do
+      gate = closed_gate()
+      struct_impls = [{String.Chars.Date, [{String.Chars.Date, :to_string, 1}]}]
+
+      refute impl_inputs_digest(gate) ==
+               impl_inputs_digest(put_in(gate.runtime.struct_impls, struct_impls))
     end
   end
 
@@ -12967,8 +13468,16 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exception_message_callers: [],
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         }
       ]
 
@@ -13100,8 +13609,16 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exception_message_callers: [],
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         }
       ]
 
@@ -13359,6 +13876,23 @@ defmodule Hologram.CompilerTest do
 
       assert list_reached_copy_mfas([], modules, mfa_sets, waiting_graph) == MapSet.new()
     end
+  end
+
+  test "list_reflection_mfas/1" do
+    mfas = [
+      {Module1, :__changeset__, 0},
+      {Module1, :__changeset__, 1},
+      {Module1, :__schema__, 1},
+      {Module1, :__schema__, 2},
+      {Module1, :__struct__, 0},
+      {Module1, :fun_1, 0}
+    ]
+
+    assert list_reflection_mfas(mfas) == [
+             {Module1, :__changeset__, 0},
+             {Module1, :__schema__, 1},
+             {Module1, :__schema__, 2}
+           ]
   end
 
   test "list_pages/1" do
@@ -13808,8 +14342,11 @@ defmodule Hologram.CompilerTest do
             static_bundle_path: bundle_path,
             static_source_map_path: bundle_path <> ".map"
           },
+          impl_inputs_digest: "",
+          impl_modules: MapSet.new(),
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
+          reflection_mfas: list_reflection_mfas(mfas),
           waiting_mfas: []
         })
 
@@ -13944,16 +14481,15 @@ defmodule Hologram.CompilerTest do
       pages_plt: pages_plt,
       static_dir: static_dir
     } do
-      gate = %{
-        beam_elixir_modules: MapSet.new(),
-        ir_plt: PLT.start(),
-        runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
-      }
+      gate = closed_gate()
 
-      # The kept lists are the ones the pages are built from with this gate.
-      page_modules
-      |> list_mfas_by_page(call_graph_without_runtime_mfas, gate: gate)
-      |> Enum.each(fn {page_module, mfas} -> PLT.put(page_mfas_plt, page_module, mfas) end)
+      put_gated_pages(
+        page_modules,
+        call_graph_without_runtime_mfas,
+        gate,
+        pages_plt,
+        page_mfas_plt
+      )
 
       opts = [
         page_mfas_plt: page_mfas_plt,
@@ -13973,6 +14509,205 @@ defmodule Hologram.CompilerTest do
       # Listed without it, the pages whose reflection functions the gate leaves out look moved.
       assert {[_moved_page | _more], _kept} =
                partition_pages_to_rebuild(page_modules, call_graph_without_runtime_mfas, opts)
+    end
+
+    # Two pages have recorded reflection functions that differ from the ones listed now, and the edit
+    # reaches what the gate read for one of them.
+    test "rebuilds a page whose impl modules the edit reaches and whose reflection functions moved",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [reached_page, unreached_page | _rest] = context.page_modules
+      stale = %{reflection_mfas: [{MyImplHelper, :__changeset__, 0}]}
+      reached = Map.put(stale, :impl_modules, MapSet.new([MyImplHelper]))
+      update_page_state(context.pages_plt, reached_page, reached)
+      update_page_state(context.pages_plt, unreached_page, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [reached_page]
+      assert length(kept) == length(context.page_modules) - 1
+    end
+
+    # The page's own modules hold the protocols it dispatches, which a new implementation reaches.
+    test "rebuilds a page whose modules meet the impl reaching modules and whose reflection functions moved",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      stale = %{reflection_mfas: [{MyImplHelper, :__changeset__, 0}]}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, _kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([page_module]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+    end
+
+    test "keeps a page whose impl modules the edit reaches, with the ones of now, when its reflection functions didn't move",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      page_state = PLT.get!(context.pages_plt, page_module)
+      stale = %{impl_modules: MapSet.new([MyImplHelper])}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      impl_modules =
+        graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_impl_modules(
+          page_module,
+          PLT.start(),
+          CallGraph.module_info_plt(graph),
+          gate
+        )
+
+      assert rebuilt == []
+      assert {page_module, %{page_state | impl_modules: impl_modules}} in kept
+    end
+
+    test "checks the pages whose impl inputs digest differs", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [moved_page, unmoved_page | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, moved_page, %{
+        impl_inputs_digest: "old",
+        reflection_mfas: [{MyImplHelper, :__changeset__, 0}]
+      })
+
+      update_page_state(context.pages_plt, unmoved_page, %{impl_inputs_digest: "old"})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [moved_page]
+      assert Map.new(kept)[unmoved_page].impl_inputs_digest == impl_inputs_digest(gate)
+    end
+
+    # The graph given can't be read: it has no process.
+    test "reads no graph when the edit reaches no page's implementations", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, %{graph | pid: nil},
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      assert length(kept) == length(context.page_modules)
+    end
+
+    test "keeps a page whose impl inputs digest differs as it is with no graph", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      update_page_state(context.pages_plt, page_module, %{impl_inputs_digest: "old"})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, nil,
+          gate: gate,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      assert Map.new(kept)[page_module].impl_inputs_digest == "old"
+    end
+
+    # The page's kept MFA list is the one listed now, so only what its state recorded gives it away.
+    test "relisting checks the reflection functions of the pages it keeps", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, page_module, %{
+        impl_inputs_digest: "old",
+        reflection_mfas: [{MyImplHelper, :__changeset__, 0}]
+      })
+
+      {rebuilt, _kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          page_mfas_plt: context.page_mfas_plt,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          relist_all?: true,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+    end
+
+    # As when a protocol leaves the runtime: the digest and the edit tell nothing of it.
+    test "relisting refreshes the impl modules of the pages it keeps", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      stale = %{impl_modules: MapSet.new([MyImplHelper])}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          page_mfas_plt: context.page_mfas_plt,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          relist_all?: true,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      refute MyImplHelper in Map.new(kept)[page_module].impl_modules
     end
 
     test "relisting rebuilds a page with no MFA list", %{

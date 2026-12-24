@@ -1004,9 +1004,9 @@ defmodule Hologram.Entity do
     target_type
   end
 
-  # The given relationships, as a job type declares them, with each placeholder target filled in with
-  # the given user entity type. With none there is nothing for such a relationship to point at, so
-  # it's left out.
+  # The given relationships, as a job type or the role grant store declares them, with each
+  # placeholder target filled in with the given user entity type. With none there is nothing for such
+  # a relationship to point at, so it's left out.
   @doc false
   @spec resolve_relationships(
           list({atom, module | list(module) | :user_entity, keyword}),
@@ -1513,7 +1513,8 @@ defmodule Hologram.Entity do
 
   # The reflection of the stored relationships. A job type's actor points at the app's user entity
   # type, which isn't known while the job type compiles, so its list is resolved at run time and the
-  # declared one is kept apart for a reader with a model of its own to resolve it in.
+  # declared one is kept apart, for a reader with a model of its own to resolve it in or one that runs
+  # before the data model is compiled. Hologram.Auth.RoleGrant keeps the same two lists by hand.
   defp relationships_function(module) do
     if Module.defines?(module, {:__is_hologram_job__, 0}) do
       quote do

@@ -23,6 +23,10 @@ defmodule Hologram.Template.DOM do
   # is printed as whatever HTML fills it.
   @html_nesting_unknown_tags ["document", "hologram-fill", "slot", "window"]
 
+  # The HTML elements whose content loses a line feed right after the start tag when the HTML parser
+  # reads it.
+  @leading_line_feed_tags ["listing", "pre", "textarea"]
+
   # The namespaces an element can be in.
   @namespaces [:html, :math, :svg]
 
@@ -198,6 +202,12 @@ defmodule Hologram.Template.DOM do
   defp append_code(code_acc, code, _last_tag_type) do
     code_acc <> code
   end
+
+  # Takes the open tags as mark_raw_text/2 keeps them, and returns them with content written in the
+  # innermost one, so that a line break after that content stays.
+  defp add_content([{:line_start, context} | rest]), do: [{:markup, context} | rest]
+
+  defp add_content(open_tags), do: open_tags
 
   # Checks the tag against the open elements, and returns the open elements its next tag sits in.
   #
@@ -518,6 +528,25 @@ defmodule Hologram.Template.DOM do
     {namespace, children_context}
   end
 
+  # Drops the line break the HTML parser drops at the start of a pre, a textarea or a listing, and
+  # returns the tags for the rest of the text. The parser turns "\r\n" and "\r" into a line feed
+  # first, but only as written, so of the entities only an encoded line feed is dropped.
+  #
+  # A dropped newline leaves a :line_break tag, so that the lines of the generated code still follow
+  # the template's.
+  defp drop_leading_line_break("\r\n" <> rest), do: [:line_break | text_tags(:text, rest)]
+
+  defp drop_leading_line_break("\n" <> rest), do: [:line_break | text_tags(:text, rest)]
+
+  defp drop_leading_line_break("\r" <> rest), do: text_tags(:text, rest)
+
+  defp drop_leading_line_break(text) do
+    case HtmlEntities.decode(text) do
+      "\n" <> decoded_rest -> text_tags(:raw_text, decoded_rest)
+      _decoded_text -> [{:text, text}]
+    end
+  end
+
   # Escapes the text for a double-quoted string in the generated code, so that the string's value is
   # the text exactly. Besides the characters that mean something in such a string, those are the line
   # break and bidirectional formatting characters Elixir refuses in one unless they are escaped. A
@@ -783,6 +812,10 @@ defmodule Hologram.Template.DOM do
   # the parser decodes no entities there. Inside <svg> and <math> it does, except in CDATA sections,
   # which it reads there only: it drops their markers and takes what is between them as written.
   #
+  # Also drops the line break written right after the start tag of an HTML pre, textarea or listing,
+  # since the parser drops it. {%raw} and {/raw} leave nothing in the DOM, so the line break can
+  # follow them too.
+  #
   # The stack holds the open tags, innermost first, each as how its text is read and the context its
   # content sits in (see Hologram.Template.HTMLNormalizer.t:context/0). An <svg> or a <math> in another
   # template can't be seen from here, so a template's own content starts in HTML.
@@ -791,6 +824,7 @@ defmodule Hologram.Template.DOM do
   #
   #   * :cdata - inside a CDATA section of a script or style in SVG or MathML
   #   * :foreign - in a script or style in SVG or MathML, outside CDATA sections
+  #   * :line_start - in an HTML pre, textarea or listing, with no content written in it yet
   #   * :markup - anywhere else
   #   * :raw - in an HTML script or style
   defp mark_raw_text(tags) do
@@ -801,9 +835,12 @@ defmodule Hologram.Template.DOM do
 
   # Only one branch of an if block renders, so each is read from where the block starts. The open tag
   # is kept twice for that while the block is open: as the branch leaves it, and as the block found it.
-  # What follows the block is read from where its last branch ends.
-  defp mark_raw_text({:block_start, {"if", _expr_str}} = tag, [open_tag | _rest] = open_tags) do
-    {[tag], [open_tag | open_tags]}
+  # What follows the block is read from where its last branch ends. The block itself is content of the
+  # open tag, so it's added before the tag is copied, and an {%else} branch keeps its line break too.
+  defp mark_raw_text({:block_start, {"if", _expr_str}} = tag, [_open_tag | _rest] = open_tags) do
+    [open_tag | _rest] = open_tags_with_block = add_content(open_tags)
+
+    {[tag], [open_tag | open_tags_with_block]}
   end
 
   defp mark_raw_text({:block_start, "else"} = tag, [_branch_open_tag, open_tag | rest]) do
@@ -812,6 +849,11 @@ defmodule Hologram.Template.DOM do
 
   defp mark_raw_text({:block_end, "if"} = tag, [branch_open_tag, _open_tag | rest]) do
     {[tag], [branch_open_tag | rest]}
+  end
+
+  defp mark_raw_text({block_tag_type, "raw"} = tag, open_tags)
+       when block_tag_type in [:block_end, :block_start] do
+    {[tag], open_tags}
   end
 
   defp mark_raw_text({:end_tag, _tag_name} = tag, [_open_tag | rest]), do: {[tag], rest}
@@ -823,7 +865,11 @@ defmodule Hologram.Template.DOM do
         [] -> :html
       end
 
-    {[tag], [open_tag(tag_name, attributes, context) | open_tags]}
+    {[tag], [open_tag(tag_name, attributes, context) | add_content(open_tags)]}
+  end
+
+  defp mark_raw_text({:text, text}, [{:line_start, _context} | _rest] = open_tags) do
+    {drop_leading_line_break(text), add_content(open_tags)}
   end
 
   defp mark_raw_text({:text, text}, [{:raw, _context} | _rest] = open_tags) do
@@ -835,12 +881,11 @@ defmodule Hologram.Template.DOM do
   defp mark_raw_text({:text, text}, [{text_mode, context} | rest])
        when text_mode in [:cdata, :foreign] do
     {read_text, next_text_mode} = read_foreign_text(text, text_mode)
-    marked_tags = if read_text == "", do: [], else: [{:raw_text, read_text}]
 
-    {marked_tags, [{next_text_mode, context} | rest]}
+    {text_tags(:raw_text, read_text), [{next_text_mode, context} | rest]}
   end
 
-  defp mark_raw_text(tag, open_tags), do: {[tag], open_tags}
+  defp mark_raw_text(tag, open_tags), do: {[tag], add_content(open_tags)}
 
   defp matches_closer?({:block, "else"}, {:block_end, "if"}), do: true
 
@@ -946,6 +991,7 @@ defmodule Hologram.Template.DOM do
 
       text_mode =
         cond do
+          namespace == :html and tag_name in @leading_line_feed_tags -> :line_start
           tag_name not in @raw_text_tags -> :markup
           namespace == :html -> :raw
           true -> :foreign
@@ -1194,6 +1240,10 @@ defmodule Hologram.Template.DOM do
     "{:expression, #{normalize_implicit_keyword_list(templ_expr)}}"
   end
 
+  # Only moves the line of the code that follows, see drop_leading_line_break/1. It comes first in its
+  # element's children, and append_code/3 puts no comma after it.
+  defp render_code(:line_break), do: "\n"
+
   defp render_code(:public_comment_end) do
     "]}"
   end
@@ -1377,6 +1427,11 @@ defmodule Hologram.Template.DOM do
   defp tag_name_source({:expression, source}), do: source
 
   defp tag_name_source(tag_name), do: tag_name
+
+  # Empty text leaves no node, as it leaves none in the browser.
+  defp text_tags(_tag_type, ""), do: []
+
+  defp text_tags(tag_type, text), do: [{tag_type, text}]
 
   defp track_nesting({{:block_end, _block_name} = closer, line}, stack, source) do
     close_entry(stack, closer, line, source)

@@ -39,6 +39,30 @@ const Erlang_Erts_Debug = {
   },
   // End same/2
   // Deps: []
+
+  // Returns the bitstring as it is, since Erlang code can't see where its bits sit in memory.
+  // The BEAM raises with no error_info.
+  // Start unaligned_bitstring/2
+  "unaligned_bitstring/2": (bitstring, offset) => {
+    if (
+      !Type.isBitstring(bitstring) ||
+      !Type.isInteger(offset) ||
+      Type.integerToBigInt(offset) < 1n ||
+      Type.integerToBigInt(offset) > 7n
+    ) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_debug",
+        "unaligned_bitstring",
+        [bitstring, offset],
+        null,
+      );
+    }
+
+    return bitstring;
+  },
+  // End unaligned_bitstring/2
+  // Deps: []
 };
 
 export default Erlang_Erts_Debug;
