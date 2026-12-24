@@ -150,9 +150,9 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   end
 
   # Compiles a module whose only lambda, the one build/n returns, has the server's name and arity but
-  # runs other code, its own or a private function's. Checks that the lambda has the rewritten module's identity, that the client's own fun
-  # works, giving client_value where the server's gives server_value, and that calling the server's
-  # fun on the client fails.
+  # runs other code, its own or a private function's. Checks that the lambda has the rewritten
+  # module's identity, that the client's own fun works, giving client_value where the server's gives
+  # server_value, and that calling the server's fun on the client fails.
   defp assert_own_lambda(module, body, {make_args, args}, server_value, client_value, tmp_dir) do
     binary =
       compile_source(module, """
