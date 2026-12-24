@@ -1943,9 +1943,8 @@ defmodule Mix.Tasks.Compile.Hologram do
     # passed this check then.
     Compiler.validate_server_only_mfas!(listed_reach)
 
-    # Asked of the UNSPLIT graph on purpose: can?/3 is manually ported, so the graph the
-    # bundles are derived from no longer holds the vertex to ask about - while the question is
-    # exactly whether the bundles reach it.
+    # The reach doesn't name the permission functions, which are manually ported, so the UNSPLIT
+    # graph says which of the listed functions call one.
     permission_checking_pages = Compiler.pages_checking_permissions(listed_reach, call_graph)
 
     base_reach_by_page =

@@ -6360,6 +6360,38 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_page_bundles(opts)
     end
 
+    # The page with no state is listed before the batches, the other one with its batch.
+    test "a batch of a page with no state and one with a state lists each page once", %{
+      opts: opts
+    } do
+      run(opts)
+      page_digests = load_page_digest_items(opts)
+
+      [unrecorded_page, _recorded_page] =
+        2
+        |> put_pending_kept_pages()
+        |> Enum.sort()
+
+      PLT.delete(cache_state().pages_plt, unrecorded_page)
+
+      {record_count, recorded_counts} = record_calls()
+
+      # The pages listed before the batch, read as it is asked for.
+      next_batch = fn remaining_pages, _links ->
+        {:call_count, count} = :erlang.trace_info({CallGraph, :list_page_reach, 5}, :call_count)
+        record_count.(count)
+        MapSet.to_list(remaining_pages)
+      end
+
+      count =
+        count_page_walks(fn -> run(Keyword.put(opts, :next_batch, next_batch)) end)
+
+      assert recorded_counts.() == [1]
+      assert count == 2
+      assert load_page_digest_items(opts) == page_digests
+      test_page_bundles(opts)
+    end
+
     test "stopping lists no MFAs of the pages left pending", %{opts: opts} do
       run(opts)
       affected_pages = put_pending_kept_pages(3)
