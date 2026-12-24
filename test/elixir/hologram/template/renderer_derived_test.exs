@@ -1348,6 +1348,72 @@ defmodule Hologram.Template.RendererDerivedTest do
     end
   end
 
+  # The client's store can bring back rows a query no longer matches, so the page names the rows its
+  # render answered each query with.
+  describe "the answers a page hands its client" do
+    setup do
+      setup_page_rendering([
+        {Module167, :dummy_module_167_digest},
+        {Module175, :dummy_module_175_digest}
+      ])
+
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [])
+      QueryCache.init(nil)
+
+      :ok
+    end
+
+    defp module_167_key do
+      include_key =
+        ~s|{"cardinality":"set","entity":"#{inspect(Entity2)}","filter":[],"include":{},"skip":null,"sort":[["id","asc"]],"take":null}|
+
+      ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":#{include_key}},"skip":null,"sort":[["id","asc"]],"take":null}|
+    end
+
+    test "carries the ids of the rows a query was answered with, on a first page and on a navigation" do
+      {:ok, required} = create(Module1.new())
+
+      {:ok, source} =
+        %{c_id: required.id}
+        |> Module3.new()
+        |> create()
+
+      expected = %{module_167_key() => [source.id]}
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == expected
+
+      assert render_page(Module167, %{}, %Server{}, initial_page?: false).mount_data.sync_answers ==
+               expected
+    end
+
+    test "carries no ids for a query that matched no row" do
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == %{module_167_key() => []}
+    end
+
+    test "carries nothing for a page whose fields only count" do
+      assert Module175
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == %{}
+    end
+
+    test "carries nothing for a query reading a lazy type" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == %{}
+    end
+  end
+
   # A lazy type's rows reach the client only through the queries reading them, so the page names
   # the queries its render answered in full, by the query alone.
   describe "the lazy queries a page hands its client" do

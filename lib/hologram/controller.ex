@@ -2190,11 +2190,11 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the browser's batches the rows include, the rows the render read, the point it
-  # read them at, the digest of the sync tokens the point was worked out under, how far the log went
-  # when they were read, the digest of the rules they were judged by and the node's rebuild seq are
-  # plain JSON, which the data layer reads as it is, so they are nested as they are rather than
-  # serialized as terms.
+  # The acting user, the browser's batches the rows include, the rows the render read, the ids of the
+  # ones each query was answered with, the point it read them at, the digest of the sync tokens the
+  # point was worked out under, how far the log went when they were read, the digest of the rules they
+  # were judged by and the node's rebuild seq are plain JSON, which the data layer reads as it is, so
+  # they are nested as they are rather than serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -2225,6 +2225,7 @@ defmodule Hologram.Controller do
       selfEchoes: serialize_to_fragment(self_echoes),
       subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+      syncAnswers: mount_data.sync_answers,
       syncApplied: applied_fields(mount_data.sync_applied),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
