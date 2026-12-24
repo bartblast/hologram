@@ -127,8 +127,9 @@ defmodule Hologram.Realtime do
   end
 
   # Invoked by the framework (controller) when middleware or a page's init/3 ended the
-  # request with a status. Like flush_broadcasts/1, but the originator's instance is not
-  # excluded, since a terminal response carries no self_echoes. The originator's copy reaches
+  # request with a status, and the response carries no self_echoes: it is a page request's, a
+  # command's redirect, or a command's response sent as it stands. Like flush_broadcasts/1, but
+  # the originator's instance is not excluded. The originator's copy reaches
   # it only where it has a live connection that still holds the subscription: a first load
   # has no connection yet, and an identity change drops the bindings the previous user
   # authorized.

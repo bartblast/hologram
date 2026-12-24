@@ -2,11 +2,14 @@
 
 import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 
+import Batch from "../../assets/js/batch.mjs";
+import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
+import Overlay from "../../assets/js/overlay.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -60,6 +63,35 @@ describe("LazyQueries", () => {
   const settle = () => clock.tickAsync(0);
 
   const posted = () => posting.args.map(([_token, _numbers, ops]) => ops);
+
+  // A pending batch numbered 7 moving the likes of the given tasks by 1, one write each.
+  const pendingMoves = (...ids) => {
+    const batch = new Batch(null);
+
+    for (const id of ids) {
+      batch.append({
+        attribute_ops: {likes: {increment: 1}},
+        entity_id: id,
+        entity_type: TASK,
+        op: "update",
+        stamp: 1,
+      });
+    }
+
+    batch.seal(7);
+    Batches.pending = [batch];
+    Overlay.push(batch);
+
+    return batch;
+  };
+
+  const LIKES_MODEL = {
+    [TASK]: {
+      attributes: {id: "id", likes: "integer"},
+      relationships: {},
+      serverOnly: [],
+    },
+  };
 
   const putTasks = (count) => {
     for (let index = 0; index < count; index += 1) {
@@ -1640,6 +1672,24 @@ describe("LazyQueries", () => {
       assert.isFalse(LazyQueries.isOwed(TASK, "t0"));
     });
 
+    it("is handed back with the marks on it, and on no other row", () => {
+      const telling = sinon.stub(Tabs, "post");
+      const batch = pendingMoves("t0", "t1");
+
+      batch.syncedWriteIndexes = new Set([0, 1]);
+
+      LazyQueries.verified(TASK, "t0");
+      handOver("t0");
+
+      const [message] = telling.args
+        .map(([posted]) => posted)
+        .filter(({kind}) => kind === "held");
+
+      Batches.reset();
+
+      assert.deepStrictEqual(message.landed, [{indexes: [0], seq: 7}]);
+    });
+
     it("is handed back at once when the session sent it, though its page wasn't answered", () => {
       const telling = sinon.stub(Tabs, "post");
 
@@ -1648,6 +1698,103 @@ describe("LazyQueries", () => {
 
       assert.isFalse(LazyQueries.isOwed(TASK, "t0"));
       assert.deepStrictEqual(told(telling), ["t0"]);
+    });
+  });
+
+  describe("the marks on the rows handed over", () => {
+    const record = (id, likes) => ({
+      facts: {},
+      id,
+      refilled: false,
+      row: {id, likes},
+      type: TASK,
+      waiting: null,
+    });
+
+    const likes = (id) => LocalDatabase.getRow(TASK, id).likes;
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.model = LIKES_MODEL;
+      Model.reset();
+    });
+
+    afterEach(() => {
+      Batches.reset();
+      Model.reset();
+    });
+
+    describe("by the tab that leads", () => {
+      it("are taken with a row filed, and with no other", () => {
+        const batch = pendingMoves("t1", "t2", "t3");
+
+        LocalDatabase.putRow(TASK, {id: "t2", likes: 1});
+
+        LazyQueries.takeHeldRecords(
+          [record("t1", 2), record("t2", 2)],
+          [{indexes: [0, 1, 2], seq: 7}],
+        );
+
+        assert.deepStrictEqual(batch.syncedWriteIndexes, new Set([0]));
+        assert.equal(likes("t1"), 2);
+        assert.equal(likes("t2"), 2);
+      });
+
+      it("go in place of the marks of the page's copy replaced", () => {
+        const batch = pendingMoves("t1");
+
+        LocalDatabase.putRow(TASK, {id: "t1", likes: 2});
+        LocalDatabase.markCarried(TASK, "t1");
+        batch.include(new Set([`${TASK} t1`]));
+
+        assert.equal(likes("t1"), 2);
+
+        // The leader's copy is from before the move, so the move shows over it.
+        LazyQueries.takeHeldRecords([record("t1", 5)], []);
+
+        assert.equal(likes("t1"), 6);
+      });
+
+      it("can be missing, as from a tab of an older bundle", () => {
+        pendingMoves("t1");
+
+        LazyQueries.takeHeldRecords([record("t1", 2)]);
+
+        assert.equal(likes("t1"), 3);
+      });
+
+      it("say nothing of a batch not held here", () => {
+        const batch = pendingMoves("t1");
+
+        LazyQueries.takeHeldRecords(
+          [record("t1", 2)],
+          [{indexes: [0], seq: 8}],
+        );
+
+        assert.isFalse(batch.isLanded(0));
+      });
+    });
+
+    describe("by a tab whose page carried them", () => {
+      it("are taken as page marks with a row filed, and with no other", () => {
+        const batch = pendingMoves("t1", "t2");
+
+        LocalDatabase.putRow(TASK, {id: "t2", likes: 1});
+        LocalDatabase.markCarried(TASK, "t2");
+
+        LazyQueries.takeTab(
+          "tab_2",
+          [],
+          [record("t1", 2), record("t2", 2)],
+          false,
+          0,
+          [{indexes: [0, 1], seq: 7}],
+        );
+
+        assert.deepStrictEqual(batch.includedWriteIndexes, new Set([0]));
+        assert.deepStrictEqual(batch.syncedWriteIndexes, new Set());
+        assert.equal(likes("t1"), 2);
+        assert.equal(likes("t2"), 2);
+      });
     });
   });
 

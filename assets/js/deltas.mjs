@@ -5,6 +5,7 @@ import DropDigest from "./drop_digest.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
+import Overlay from "./overlay.mjs";
 
 // What a frame does to the database. Deltas arrive grouped by op and then by entity type, and
 // each of them is a statement about one moment - so they may be applied in any order. A row and
@@ -47,9 +48,12 @@ export default class Deltas {
   // order. That holds for a row filed after the store was read. One filed before it is settled by
   // the store read: the page's copy stays when the tab leads from the store and the store, under the
   // same digest of the sync tokens, isn't past the page's render, unless a queued batch moves a
-  // counter of the row. So it does in any tab when the stored copy is known to have been read no
-  // later than the page's, under the same rules. Otherwise the stored copy goes over it, less the
-  // values the page is known to have newer (see LocalDatabase.restore).
+  // counter of a row the store holds. So it does in any tab when the stored copy is known to have
+  // been read no later than the page's, under the same rules. Otherwise the stored copy goes over
+  // it, less the values the page is known to have newer (see LocalDatabase.restore). Over a page's
+  // copy that stays, the counter moves of a queued write the page or the row's revisions say it
+  // includes aren't added and its cancel of a job isn't applied (see Batches.landIncluded), until a
+  // patch names the counter or the job's status (see #patchRow).
   //
   // `logSeq` is how far the log went when the rows were read, null or undefined for a frame or a page
   // that doesn't say. It's kept with the rows left as they were told (see #noteLogSeq).
@@ -320,6 +324,13 @@ export default class Deltas {
   // should be, and nothing would ever fill them.
   //
   // An updated number above the final point waits beside the row, which keeps the one it held.
+  //
+  // The rest of a page's copy stands under a patch, and so does what the page said of the queued
+  // writes it includes, except for a move of a counter the patch names, or a cancel of the job whose
+  // status it names: the patch's value can be from before the write, which would then not show. One
+  // whose value has the write comes in a frame naming the write's batch, which lands it in the same
+  // turn (see SyncStream.receiveFrame). A value the write sets needs none of this: its revision tells
+  // (see Batch.unlanded).
   static #patchRow(type, changes) {
     Deltas.#observeRevisions(changes);
 
@@ -343,6 +354,8 @@ export default class Deltas {
       held["$revisions"] ?? {},
       changes["$revisions"] ?? {},
     );
+
+    Overlay.forgetIncludedMoves(type, changes.id, Object.keys(changes));
 
     Deltas.#fileRow(type, merged);
 
@@ -369,6 +382,8 @@ export default class Deltas {
 
       return row.id;
     }
+
+    LocalDatabase.forgetPageCopy(type, row.id);
 
     Deltas.#fileRow(type, LocalDatabase.holdNumbers(type, row));
 

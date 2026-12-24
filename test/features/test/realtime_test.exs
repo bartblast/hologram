@@ -30,6 +30,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page31
   alias HologramFeatureTests.Realtime.Page32
   alias HologramFeatureTests.Realtime.Page33
+  alias HologramFeatureTests.Realtime.Page35
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
@@ -54,6 +55,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_37 {:room, 37}
   @channel_38 {:room, 38}
   @channel_39 {:room, 39}
+  @channel_40 {:room, 40}
   @channel_9 {:room, 9}
 
   # Counts the page requests that were answered, since a request is listed once its response is in.
@@ -460,6 +462,50 @@ defmodule HologramFeatureTests.RealtimeTest do
 
       assert_text(session, css("#received"), "delivered after boot subscribe")
     end
+
+    # The other session's broadcast arrives over the stream, so it shows that the server took the
+    # subscription in. The sender's own broadcast comes back only as a self echo, which the server
+    # builds from the receipts the tab sends, so it shows that the client took them in.
+    @sessions 2
+    feature "from middleware that ends the command with a 204", %{
+      sessions: [session_1, session_2]
+    } do
+      session_2 = visit(session_2, Page33)
+
+      session_1 =
+        session_1
+        |> visit(Page33)
+        |> click(button("Subscribe with 204"))
+        |> wait_for_own_subscription(@channel_36)
+
+      click(session_2, button("Broadcast"))
+
+      session_1
+      |> assert_text(css("#deliveries"), "deliveries: 1")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#deliveries"), "deliveries: 2")
+    end
+
+    @sessions 2
+    feature "from middleware that ends the command with a 403", %{
+      sessions: [session_1, session_2]
+    } do
+      session_1 = visit(session_1, Page33)
+      session_2 = visit(session_2, Page33)
+
+      assert_js_error(session_1, "command failed: 403", fn ->
+        click(session_1, button("Subscribe with 403"))
+      end)
+
+      wait_for_own_subscription(session_1, @channel_36)
+
+      click(session_2, button("Broadcast"))
+
+      session_1
+      |> assert_text(css("#deliveries"), "deliveries: 1")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#deliveries"), "deliveries: 2")
+    end
   end
 
   describe "dropping subscriptions" do
@@ -824,11 +870,11 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> wait_for_connection()
 
       session
-      |> click(button("Put Page 33"))
-      |> assert_page(Page33)
+      |> click(button("Put Page 35"))
+      |> assert_page(Page35)
       |> wait_for_own_subscription(@channel_37)
 
-      Realtime.broadcast_action(@channel_36, :show, message: "for the subscribed tab")
+      Realtime.broadcast_action(@channel_40, :show, message: "for the subscribed tab")
 
       assert_text(session, css("#received"), "for the subscribed tab")
     end

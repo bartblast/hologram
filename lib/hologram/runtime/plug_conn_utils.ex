@@ -14,7 +14,7 @@ defmodule Hologram.Runtime.PlugConnUtils do
   which handles both Hologram-encoded cookies (with "%H" prefix) and plain
   string cookies.
 
-  The "hologram_session" cookie is automatically excluded
+  The "hologram_replica" and "hologram_session" cookies are automatically excluded
   from the cookies map.
 
   A cookie that can't be decoded, or holds a value Cookie.decode/1 refuses, is left out of the
@@ -30,7 +30,7 @@ defmodule Hologram.Runtime.PlugConnUtils do
   def extract_cookies(conn) do
     conn
     |> Map.fetch!(:cookies)
-    |> Map.delete("hologram_session")
+    |> Map.drop(["hologram_replica", "hologram_session"])
     |> Enum.reduce(%{}, fn {key, value}, acc ->
       case decode_cookie(key, value) do
         {:ok, decoded} -> Map.put(acc, key, decoded)

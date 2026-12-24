@@ -6,9 +6,9 @@ import ActionQueue from "../../../assets/js/action_queue.mjs";
 import BootState from "../../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../../assets/js/browser_location.mjs";
 import Client from "../../../assets/js/client.mjs";
-import Hologram from "../../../assets/js/hologram.mjs";
 import MountGate from "../../../assets/js/mount_gate.mjs";
 import PageEpochs from "../../../assets/js/page_epochs.mjs";
+import PageMount from "../../../assets/js/page_mount.mjs";
 import PageRender from "../../../assets/js/page_render.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
@@ -155,7 +155,7 @@ export const registerPageLoadHooks = () => {
     // same goes for the queue a held action waits in and the gate a reached mount sets.
     PageEpochs.domEpoch = 0;
     PageEpochs.registryEpoch = 0;
-    Hologram.isMounting = false;
+    PageMount.isMounting = false;
     ActionQueue.entries = [];
   });
 };

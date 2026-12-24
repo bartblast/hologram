@@ -23,6 +23,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -70,7 +71,7 @@ describe("Client", () => {
 
     const requestUrls = () => fetchStub.args.map(([url]) => url);
 
-    // Leaves the page the way a navigation does (see Hologram.showNewPage).
+    // Leaves the page the way a navigation does (see PageTransition.show).
     const leavePage = () => {
       PageEpochs.domEpoch = epoch + 1;
       Client.abortBinding();
@@ -1097,10 +1098,12 @@ describe("Client", () => {
   });
 
   describe("buildPageRequestPayload()", () => {
-    let originalInstanceId, originalSync;
+    let originalDataLayer, originalInstanceId, originalSync;
 
     beforeEach(() => {
       App.subscriptionReceiptRegistry.entries.clear();
+
+      originalDataLayer = Hologram.dataLayer;
 
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
@@ -1109,6 +1112,7 @@ describe("Client", () => {
     });
 
     afterEach(() => {
+      Hologram.dataLayer = originalDataLayer;
       App.instanceId = originalInstanceId;
       globalThis.Hologram.sync = originalSync;
     });
@@ -1133,6 +1137,35 @@ describe("Client", () => {
 
     it("names neither when the tab has no data layer", () => {
       globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload();
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("names the replica while writes of it are queued", () => {
+      globalThis.Hologram.sync = null;
+      Hologram.dataLayer = {queuedReplicaId: () => "replica-1"};
+
+      const result = Client.buildPageRequestPayload();
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("replica_id"), Type.bitstring("replica-1")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("names no replica with nothing queued", () => {
+      globalThis.Hologram.sync = null;
+      Hologram.dataLayer = {queuedReplicaId: () => null};
 
       const result = Client.buildPageRequestPayload();
 
@@ -1875,7 +1908,10 @@ describe("Client", () => {
       const originalDataLayer = Hologram.dataLayer;
       const catchingUp = sinon.spy();
 
-      Hologram.dataLayer = {catchUpIdentity: catchingUp};
+      Hologram.dataLayer = {
+        catchUpIdentity: catchingUp,
+        queuedReplicaId: () => null,
+      };
 
       sinon.stub(globalThis, "fetch").resolves({
         ...pageDataResponse({type: "page"}),
@@ -4519,6 +4555,331 @@ describe("Client", () => {
       );
 
       assert.equal(stored.data[2].text, "token-b");
+    });
+
+    describe("refused by middleware", () => {
+      const receiptKey = encodedSubscriptionReceiptKey(
+        Type.atom("room_a"),
+        "page",
+      );
+
+      const refuseWith = (headers) => {
+        const json = sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(
+            Type.list([
+              Type.tuple([
+                Type.atom("room_a"),
+                Type.bitstring("page"),
+                Type.bitstring("token-a"),
+              ]),
+            ]),
+          ),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(headers),
+          json,
+          ok: false,
+          status: 403,
+        });
+
+        return json;
+      };
+
+      const sendAndCatch = async () => {
+        try {
+          await Client.sendCommand(command);
+        } catch (error) {
+          return error;
+        }
+
+        return null;
+      };
+
+      it("merges the receipts of a body marked as a command's reply, then fails", async () => {
+        refuseWith({"hologram-command-reply": "true"});
+
+        const error = await sendAndCatch();
+
+        const stored = App.subscriptionReceiptRegistry.entries.get(receiptKey);
+
+        assert.equal(stored?.data[2].text, "token-a");
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+
+      it("delivers the self echoes of a body marked as a command's reply", async () => {
+        const json = refuseWith({"hologram-command-reply": "true"});
+
+        const echo = Type.actionStruct({
+          name: Type.atom("self_echo"),
+          target: target,
+        });
+
+        json.resolves({
+          ...(await json()),
+          selfEchoes: serialized(Type.list([echo])),
+        });
+
+        const error = await sendAndCatch();
+
+        assert.deepStrictEqual(schedulePushedActionStub.args, [[echo, []]]);
+        assert.equal(error?.message, "command failed: 403");
+      });
+
+      it("fails with the status when a body marked as a command's reply can't be read", async () => {
+        const json = refuseWith({"hologram-command-reply": "true"});
+        json.rejects(new SyntaxError("Unexpected end of JSON input"));
+
+        const error = await sendAndCatch();
+
+        sinon.assert.calledOnce(json);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+
+      it("fails without reading a body that isn't marked", async () => {
+        const json = refuseWith({});
+
+        const error = await sendAndCatch();
+
+        sinon.assert.notCalled(json);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+    });
+
+    describe("with a redirect", () => {
+      const redirect = {
+        pageModule: serialized(Type.alias("MyPage")),
+        pageParams: serialized(Type.map()),
+        to: "/my-page",
+        type: "redirect",
+      };
+
+      const identity = {
+        actorEntityId: "entity-2",
+        actorKey: "u2",
+        identityTag: "2.tag-2",
+        userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
+      };
+
+      const receipt = Type.tuple([
+        Type.bitstring("ch1"),
+        Type.bitstring("page"),
+        Type.bitstring("receipt-1"),
+      ]);
+
+      const replyWith = (fields) => ({
+        headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
+        ok: true,
+        json: async () => ({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list([receipt])),
+          subReceiptDrops: serialized(Type.list()),
+          ...fields,
+        }),
+      });
+
+      let followingIdentity,
+        followingRedirect,
+        originalDataLayer,
+        originalNavigationCount,
+        warning;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+        originalNavigationCount = Navigation.count;
+
+        followingIdentity = sinon.spy();
+
+        followingRedirect = sinon
+          .stub(Navigation, "followCommandRedirect")
+          .resolves();
+
+        warning = sinon.stub(console, "warn");
+
+        Hologram.dataLayer = {
+          catchUpIdentity: () => null,
+          commandIdentity: () => null,
+          followReplyIdentity: followingIdentity,
+        };
+
+        Navigation.count = 7;
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+        Navigation.count = originalNavigationCount;
+      });
+
+      it("follows it with the epoch and the navigation count of when the command was sent", async () => {
+        sinon.stub(globalThis, "fetch").callsFake(async () => {
+          Navigation.count = 8;
+
+          return replyWith({redirect});
+        });
+
+        await Client.sendCommand(command, 3);
+
+        sinon.assert.calledOnceWithExactly(followingRedirect, redirect, 3, 7);
+        sinon.assert.notCalled(warning);
+      });
+
+      it("keeps the navigation count of the first send for a command sent again", async () => {
+        const refusal = {
+          headers: new Headers({
+            "hologram-csrf-token": "new-token",
+            "hologram-identity-tag": "2.tag-2",
+          }),
+          ok: false,
+          status: 403,
+        };
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
+          Navigation.count = 8;
+
+          return refusal;
+        });
+
+        fetchStub.onSecondCall().resolves(replyWith({redirect}));
+
+        sinon.stub(Sse, "reattach").resolves(true);
+
+        await Client.sendCommand(command, 3);
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnceWithExactly(followingRedirect, redirect, 3, 7);
+      });
+
+      // The page it leads to is asked for with the receipts and as the user the reply brings.
+      it("follows it after merging the receipts and following the identity", async () => {
+        let receiptsSeen;
+
+        followingRedirect.callsFake(async () => {
+          receiptsSeen = App.subscriptionReceiptRegistry.entries.size;
+        });
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(replyWith({identity, redirect}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(receiptsSeen, 1);
+        sinon.assert.callOrder(followingIdentity, followingRedirect);
+      });
+
+      it("doesn't wait for the page it leads to", async () => {
+        followingRedirect.returns(new Promise(() => {}));
+
+        sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnce(followingRedirect);
+      });
+
+      it("drops it and warns when the reply was made for another identity than the latest one", async () => {
+        IdentityTracker.observe("3.tag-3");
+
+        sinon.stub(Client, "settleIdentity").resolves();
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(replyWith({identity, redirect}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(followingRedirect);
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+          ":my_command",
+        );
+      });
+
+      describe("without a data layer", () => {
+        beforeEach(() => {
+          Hologram.dataLayer = null;
+
+          sinon.stub(Client, "settleIdentity").resolves();
+        });
+
+        it("drops it and warns when the reply is older than the latest identity", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(followingRedirect);
+          sinon.assert.calledOnce(warning);
+        });
+
+        it("drops it and warns when the identity changes while the body is on its way", async () => {
+          const reply = replyWith({redirect});
+
+          sinon.stub(globalThis, "fetch").resolves({
+            ...reply,
+            json: async () => {
+              IdentityTracker.observe("3.tag-3");
+
+              return reply.json();
+            },
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.notCalled(followingRedirect);
+          sinon.assert.calledOnce(warning);
+        });
+
+        it("follows it when the reply is the one that moves the identity", async () => {
+          IdentityTracker.observe("1.tag-1");
+
+          sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(followingRedirect);
+          sinon.assert.notCalled(warning);
+        });
+
+        it("follows it when the reply was made for a cleared session", async () => {
+          IdentityTracker.observe("3.tag-3");
+
+          sinon.stub(globalThis, "fetch").resolves({
+            ...replyWith({redirect}),
+            headers: new Headers({"hologram-identity-tag": "none.tag-0"}),
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(followingRedirect);
+          sinon.assert.notCalled(warning);
+        });
+      });
+
+      it("follows nothing when the reply carries none", async () => {
+        sinon.stub(globalThis, "fetch").resolves(replyWith({}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(followingRedirect);
+      });
     });
 
     describe("the receipts of a reply whose page has been left", () => {

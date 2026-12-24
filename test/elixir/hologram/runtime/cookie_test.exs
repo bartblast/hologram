@@ -111,6 +111,17 @@ defmodule Hologram.Runtime.CookieTest do
                    fn -> Cookie.decode(encoded) end
     end
 
+    test "refuses a File.Stream struct" do
+      encoded =
+        "a.txt"
+        |> File.stream!()
+        |> Cookie.encode()
+
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> Cookie.decode(encoded) end
+    end
+
     test "refuses a closure" do
       {closure, _binding} = Code.eval_string("fn x -> x end")
       encoded = Cookie.encode(closure)

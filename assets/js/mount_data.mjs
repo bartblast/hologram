@@ -7,7 +7,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 // the position to scroll the page to, and the server exception it is shown for.
 export default class MountData {
   // The mount data held for the next mount, or null: a navigation's, held between
-  // Hologram.showNewPage and the mount, or the document's, when the data layer's boot read the
+  // PageTransition.show and the mount, or the document's, when the data layer's boot read the
   // actor through it. A navigation and its mount are not always adjacent: when the destination's
   // code has not loaded yet the mount runs from the bundle's announcement instead, so the state
   // waits here rather than being passed along.
@@ -68,6 +68,7 @@ export default class MountData {
       selfEchoes: Deserializer.deserialize(bootData.selfEchoes),
       subReceiptAdds: Deserializer.deserialize(bootData.subReceiptAdds),
       subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
+      syncApplied: bootData.syncApplied,
       syncCountTypes: bootData.syncCountTypes,
       syncCounts: bootData.syncCounts,
       syncLazyKeys: bootData.syncLazyKeys,
@@ -102,6 +103,7 @@ export default class MountData {
       selfEchoes: Deserializer.deserialize(payload.selfEchoes),
       subReceiptAdds: Deserializer.deserialize(payload.subReceiptAdds),
       subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
+      syncApplied: payload.syncApplied,
       syncCountTypes: payload.syncCountTypes,
       syncCounts: payload.syncCounts,
       syncLazyKeys: payload.syncLazyKeys,

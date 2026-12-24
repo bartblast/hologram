@@ -25,6 +25,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -3635,7 +3636,7 @@ describe("Sse", () => {
         .returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
-      sinon.stub(Hologram, "loadingPageModule").value(loadingPageModule);
+      sinon.stub(PageTransition, "loadingPageModule").value(loadingPageModule);
 
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 

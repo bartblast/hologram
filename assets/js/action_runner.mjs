@@ -10,6 +10,7 @@ import Hologram from "./hologram.mjs";
 import Interpreter from "./interpreter.mjs";
 import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
@@ -50,7 +51,7 @@ export default class ActionRunner {
   // function async would wrap ALL errors (including from sync actions) in rejected
   // Promises, breaking ChromeDriver/Wallaby error detection which relies on the
   // synchronous "error" event. Async action errors are caught separately via the
-  // "unhandledrejection" event listener in Hologram.#init().
+  // "unhandledrejection" event listener (see Hologram.#listenForErrors()).
   //
   // Returns the promise of an asynchronous action, settled once its result has been processed - or
   // dropped, when the page it ran on has been left - so that a caller can wait for the commit. A
@@ -230,7 +231,7 @@ export default class ActionRunner {
         // it stops at Task.await/1 or ends, which runs the queue again (see ActionLock).
         if (
           !PageEpochs.isSettled() ||
-          Hologram.isMounting ||
+          PageMount.isMounting ||
           PageRender.isRendering ||
           ActionLock.isHeld()
         ) {

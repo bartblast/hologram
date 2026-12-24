@@ -9,6 +9,8 @@ import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LiveReload from "./live_reload.mjs";
+import PageEpochs from "./page_epochs.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import Type from "./type.mjs";
 
@@ -18,10 +20,10 @@ export default class Navigation {
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
 
-  // The navigations begun so far: every click on a link and every page an action puts, every page
-  // loadNewPage is asked for, and every popstate. A page on its way - its fetch, a redirect's hop,
-  // the frame it is shown in - is dropped when a navigation was begun after it, so that what the
-  // visitor did last is what they get.
+  // The navigations begun so far: every click on a link, every page an action puts, every redirect
+  // of a command that is followed, every page loadNewPage is asked for, and every popstate. A page
+  // on its way - its fetch, a redirect's hop, the frame it is shown in - is dropped when a
+  // navigation was begun after it, so that what the visitor did last is what they get.
   static count = 0;
 
   // Takes the next number for a navigation the visitor began (see count).
@@ -29,6 +31,30 @@ export default class Navigation {
     $.count += 1;
 
     return $.count;
+  }
+
+  // Goes where the middleware that ended a command said to go, by asking for the page it named, so
+  // that the page's middleware and init/3 run once.
+  //
+  // Given the epoch of the page the command belongs to and the count of navigations when it was
+  // sent. The redirect is dropped once that page is left, and when a navigation was begun since:
+  // what the visitor did last is what they get, and only the first of two redirects a double click
+  // brings is followed.
+  //
+  // A stopped tab hands the target to the browser before anything is fetched, since loadNewPage
+  // checks for the stop only after the fetch, and the target would run twice.
+  static async followCommandRedirect(redirect, epoch, navigation) {
+    if (PageEpochs.isLeft(epoch) || $.isTakenOver(navigation)) {
+      return;
+    }
+
+    const ownNavigation = $.begin();
+
+    if ($.isStopped()) {
+      return $.loadAfresh(ownNavigation, redirect.to);
+    }
+
+    return $.#followRedirect(redirect, 0, null, ownNavigation);
   }
 
   static async goTo(toParam) {
@@ -351,7 +377,7 @@ export default class Navigation {
     // focused element scrolled into view, as on a document load, rather than being scrolled
     // back off screen.
     window.scrollTo(0, 0);
-    Hologram.showNewPage(payload);
+    PageTransition.show(payload);
 
     $.#putInHistory(pagePath, historyEntryId);
   }
