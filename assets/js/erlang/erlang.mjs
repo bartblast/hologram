@@ -3443,9 +3443,51 @@ const Erlang = {
 
   // Start binary_to_term/1
   "binary_to_term/1": (binary) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [binary]);
+    try {
+      return Erlang["binary_to_term/2"](binary, Type.list());
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [
+          binary,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End binary_to_term/1
+  // Deps: [:erlang.binary_to_term/2]
+
+  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
+  // The client version accepts the safe option, but it doesn't refuse atoms that don't exist yet.
+  // Start binary_to_term/2
+  "binary_to_term/2": (binary, opts) => {
+    const raiseBadarg = (cause = null) => {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "binary_to_term",
+        [binary, opts],
+        "erl_erts_errors",
+        cause,
+      );
     };
+
+    if (!Type.isProperList(opts)) {
+      raiseBadarg("badopt");
+    }
+
+    let returnsUsed = false;
+
+    for (const opt of Type.listItems(opts)) {
+      if (Interpreter.isStrictlyEqual(opt, Type.atom("used"))) {
+        returnsUsed = true;
+      } else if (!Interpreter.isStrictlyEqual(opt, Type.atom("safe"))) {
+        raiseBadarg("badopt");
+      }
+    }
 
     if (!Type.isBinary(binary)) {
       raiseBadarg();
@@ -4490,6 +4532,9 @@ const Erlang = {
       return container;
     };
 
+    const buildResult = (term, usedBytes) =>
+      returnsUsed ? Type.tuple([term, Type.integer(usedBytes)]) : term;
+
     try {
       const bytes = Bitstring.toBytes(binary);
 
@@ -4510,7 +4555,7 @@ const Erlang = {
 
         const uncompressedSize = dataView.getUint32(2, false);
 
-        const decompressed = Erlang_Zlib["_inflate/2"](
+        const {output: decompressed, bytesRead} = Erlang_Zlib["_inflate/2"](
           bytes.subarray(6),
           uncompressedSize,
         );
@@ -4521,13 +4566,18 @@ const Erlang = {
           decompressed.byteLength,
         );
 
-        // Bytes past the first term are ignored here too, as in OTP.
-        return decodeTerm(decompressedView, decompressed, 0).term;
+        const {term} = decodeTerm(decompressedView, decompressed, 0);
+
+        // Bytes past the first term are ignored here too, as in OTP, and the
+        // used size counts the whole compressed payload.
+        return buildResult(term, 6 + bytesRead);
       }
 
-      // OTP's binary_to_term/1 silently ignores any bytes past the first
-      // term: term_to_binary(42) <> "garbage" decodes to 42.
-      return decodeTerm(dataView, bytes, 1).term;
+      // OTP silently ignores any bytes past the first term:
+      // term_to_binary(42) <> "garbage" decodes to 42.
+      const {term, newOffset} = decodeTerm(dataView, bytes, 1);
+
+      return buildResult(term, newOffset);
     } catch (err) {
       // RangeError is the only generic signal for malformed input we accept
       // here: DataView.getXxx throws it when reading past the end of the
@@ -4541,7 +4591,7 @@ const Erlang = {
       throw err;
     }
   },
-  // End binary_to_term/1
+  // End binary_to_term/2
   // Deps: [:erlang._local_term_hash/1, :zlib._inflate/2]
 
   // Start bit_size/1

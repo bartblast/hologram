@@ -35,6 +35,8 @@ const Erlang_Erl_Erts_Errors = {
       bad_encode_option: "not one of the atoms: latin1, utf8, or unicode",
       bad_ext_term: "invalid external representation of a term",
       bad_option: "invalid option in list",
+      bad_or_unsafe_ext_term:
+        "invalid or unsafe external representation of a term",
       bad_unicode: "invalid UTF8 encoding",
       beyond_end_time: "exceeds the maximum supported time value",
       dead_port: "the port identifier does not refer to an existing port",
@@ -500,11 +502,30 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_binary"];
 
       case "binary_to_term": {
-        if (args?.length !== 1) {
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0], "bad_ext_term")];
+        }
+
+        if (args?.length !== 2) {
           return [];
         }
 
-        return [mustBeBinary(args[0], "bad_ext_term")];
+        const [bin, options] = args;
+        const binError = mustBeBinary(bin);
+
+        if (isCause("badopt")) {
+          return [binError, mustBeOptionList(options)];
+        }
+
+        if (binError !== "") {
+          return [binError];
+        }
+
+        const isSafe = Type.listToArray(options).some((option) =>
+          Interpreter.isStrictlyEqual(option, Type.atom("safe")),
+        );
+
+        return [isSafe ? "bad_or_unsafe_ext_term" : "bad_ext_term"];
       }
 
       case "bit_size":

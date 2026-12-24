@@ -5403,6 +5403,161 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.binary_to_term(<<1>>)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_term, [<<1>>], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "binary_to_term/2" do
+    # The decoding itself is covered by the binary_to_term/1 tests.
+
+    test "no options" do
+      assert :erlang.binary_to_term(<<131, 97, 42, 99>>, []) == 42
+    end
+
+    # === used ===
+
+    test "used, plain term" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:used]) == {42, 3}
+    end
+
+    test "used, nested term" do
+      binary = :erlang.term_to_binary({1, "ab"})
+
+      assert :erlang.binary_to_term(binary, [:used]) == {{1, "ab"}, 12}
+    end
+
+    test "used doesn't count the bytes after the term" do
+      assert :erlang.binary_to_term(<<131, 97, 42, 99, 99, 99>>, [:used]) == {42, 3}
+    end
+
+    test "used, compressed term" do
+      # <<97, 1>> compressed with :zlib.compress/1
+      binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99>>
+
+      assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
+    end
+
+    test "used doesn't count the bytes after the compressed data" do
+      binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, "zz">>
+
+      assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
+    end
+
+    test "used counts the whole compressed data when it has bytes after the term" do
+      # <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
+      binary = <<131, 80, 5::32, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0, 126, "zz">>
+
+      assert :erlang.binary_to_term(binary, [:used]) == {1, 19}
+    end
+
+    test "used, repeated" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:used, :used]) == {42, 3}
+    end
+
+    # === safe ===
+
+    test "safe, alone" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe]) == 42
+    end
+
+    test "safe, with used" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe, :used]) == {42, 3}
+    end
+
+    # === errors ===
+
+    test "raises ArgumentError if the options aren't a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :binary_to_term, [<<131, 97, 42>>, :used]}
+    end
+
+    test "raises ArgumentError if the options aren't a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :binary_to_term, [<<131, 97, 42>>, [:used | :a]]}
+    end
+
+    test "raises ArgumentError for an invalid option" do
+      for opt <- [{:used, true}, :unsafe] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :binary_to_term, [<<131, 97, 42>>, [opt]]}
+      end
+    end
+
+    test "checks the options before the binary's content" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :binary_to_term, [<<1>>, [:a]]}
+    end
+
+    test "raises ArgumentError for an invalid option next to a non-binary" do
+      assert_error ArgumentError,
+                   "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
+                   {:erlang, :binary_to_term, [:a, [:a]]}
+    end
+
+    test "raises ArgumentError if the first argument is not a binary" do
+      for term <- [:a, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a binary"),
+                     {:erlang, :binary_to_term, [term, [:used]]}
+      end
+    end
+
+    test "raises ArgumentError for invalid content" do
+      for binary <- [<<>>, <<1>>, <<131>>, <<131, 80, 2::32, 1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary, [:used]]}
+      end
+    end
+
+    test "raises ArgumentError for invalid content with safe" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "invalid or unsafe external representation of a term"
+                   ),
+                   {:erlang, :binary_to_term, [<<1>>, [:safe]]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.binary_to_term(<<1>>, [:used])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_term, [<<1>>, [:used]],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the cause for invalid options" do
+      top_frame =
+        try do
+          :erlang.binary_to_term(<<1>>, [:a])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_term, [<<1>>, [:a]],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
   end
 
   describe "bit_size/1" do

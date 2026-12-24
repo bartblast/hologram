@@ -10853,6 +10853,201 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
+      it("error frame carries args and error_info", () => {
+        const args = [Bitstring.fromBytes([1])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args))],
+        );
+      });
+    });
+  });
+
+  describe("binary_to_term/2", () => {
+    // The decoding itself is covered by the binary_to_term/1 tests.
+
+    const binary_to_term = Erlang["binary_to_term/2"];
+
+    const safe = Type.atom("safe");
+    const used = Type.atom("used");
+
+    const decode = (bytes, opts) =>
+      binary_to_term(Bitstring.fromBytes(bytes), Type.list(opts));
+
+    const assertUsed = (bytes, term, usedBytes) => {
+      assertBoxedStrictEqual(
+        decode(bytes, [used]),
+        Type.tuple([term, Type.integer(usedBytes)]),
+      );
+    };
+
+    const assertError = (args, message) => {
+      assertBoxedError(() => binary_to_term(...args), "ArgumentError", message);
+    };
+
+    // <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
+    const compressed = [
+      131, 80, 0, 0, 0, 5, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0,
+      126,
+    ];
+
+    it("no options", () => {
+      assertBoxedStrictEqual(decode([131, 97, 42, 99], []), Type.integer(42));
+    });
+
+    describe("used", () => {
+      it("plain term", () => {
+        assertUsed([131, 97, 42], Type.integer(42), 3);
+      });
+
+      it("nested term", () => {
+        // :erlang.term_to_binary({1, "ab"})
+        assertUsed(
+          [131, 104, 2, 97, 1, 109, 0, 0, 0, 2, 97, 98],
+          Type.tuple([Type.integer(1), Type.bitstring("ab")]),
+          12,
+        );
+      });
+
+      it("doesn't count the bytes after the term", () => {
+        assertUsed([131, 97, 42, 99, 99, 99], Type.integer(42), 3);
+      });
+
+      it("compressed term", () => {
+        // <<97, 1>> compressed with :zlib.compress/1
+        assertUsed(
+          [131, 80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99],
+          Type.integer(1),
+          16,
+        );
+      });
+
+      it("doesn't count the bytes after the compressed data", () => {
+        assertUsed(
+          [
+            131, 80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, 122,
+            122,
+          ],
+          Type.integer(1),
+          16,
+        );
+      });
+
+      it("counts the whole compressed data when it has bytes after the term", () => {
+        assertUsed([...compressed, 122, 122], Type.integer(1), 19);
+      });
+
+      it("repeated", () => {
+        assertBoxedStrictEqual(
+          decode([131, 97, 42], [used, used]),
+          Type.tuple([Type.integer(42), Type.integer(3)]),
+        );
+      });
+    });
+
+    describe("safe", () => {
+      it("alone", () => {
+        assertBoxedStrictEqual(decode([131, 97, 42], [safe]), Type.integer(42));
+      });
+
+      it("with used", () => {
+        assertBoxedStrictEqual(
+          decode([131, 97, 42], [safe, used]),
+          Type.tuple([Type.integer(42), Type.integer(3)]),
+        );
+      });
+    });
+
+    describe("errors", () => {
+      const valid = Bitstring.fromBytes([131, 97, 42]);
+
+      it("options not a list", () => {
+        assertError([valid, used], buildArgumentErrorMsg(2, "not a list"));
+      });
+
+      it("options not a proper list", () => {
+        assertError(
+          [valid, Type.improperList([used, atomA])],
+          buildArgumentErrorMsg(2, "not a proper list"),
+        );
+      });
+
+      it("invalid option", () => {
+        for (const opt of [
+          Type.tuple([used, Type.boolean(true)]),
+          Type.atom("unsafe"),
+        ]) {
+          assertError(
+            [valid, Type.list([opt])],
+            buildArgumentErrorMsg(2, "invalid option in list"),
+          );
+        }
+      });
+
+      it("checks the options before the binary's content", () => {
+        assertError(
+          [Bitstring.fromBytes([1]), Type.list([atomA])],
+          buildArgumentErrorMsg(2, "invalid option in list"),
+        );
+      });
+
+      it("invalid option next to a non-binary", () => {
+        assertError(
+          [atomA, Type.list([atomA])],
+          "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
+        );
+      });
+
+      it("not a binary", () => {
+        for (const term of [atomA, Bitstring.fromBits([1, 0, 1])]) {
+          assertError(
+            [term, Type.list([used])],
+            buildArgumentErrorMsg(1, "not a binary"),
+          );
+        }
+      });
+
+      it("invalid content", () => {
+        for (const bytes of [[], [1], [131], [131, 80, 0, 0, 0, 2, 1]]) {
+          assertError(
+            [Bitstring.fromBytes(bytes), Type.list([used])],
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("invalid content with safe", () => {
+        assertError(
+          [Bitstring.fromBytes([1]), Type.list([safe])],
+          buildArgumentErrorMsg(
+            1,
+            "invalid or unsafe external representation of a term",
+          ),
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [Bitstring.fromBytes([1]), Type.list([used])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args))],
+        );
+      });
+
+      it("error frame carries the cause for invalid options", () => {
+        const args = [Bitstring.fromBytes([1]), Type.list([atomA])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args), "badopt")],
+        );
+      });
     });
   });
 

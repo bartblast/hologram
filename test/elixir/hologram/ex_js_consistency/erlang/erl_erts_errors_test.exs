@@ -314,6 +314,57 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
     end
 
+    test "erlang binary_to_term/2: bad content" do
+      stacktrace = [{:erlang, :binary_to_term, ["abc", [:used]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid external representation of a term"
+             }
+    end
+
+    test "erlang binary_to_term/2: bad content with the safe option" do
+      stacktrace = [{:erlang, :binary_to_term, ["abc", [:used, :safe]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid or unsafe external representation of a term"
+             }
+    end
+
+    test "erlang binary_to_term/2: not a binary" do
+      stacktrace = [{:erlang, :binary_to_term, [1, [:safe]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang binary_to_term/2: bad option" do
+      stacktrace = [{:erlang, :binary_to_term, ["abc", [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang binary_to_term/2: bad option next to a non-binary" do
+      stacktrace = [{:erlang, :binary_to_term, [1, [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang binary_to_term/2: options not a list" do
+      stacktrace = [{:erlang, :binary_to_term, ["abc", :used], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang binary_to_term/2: options not a proper list" do
+      stacktrace = [{:erlang, :binary_to_term, ["abc", [:used | :a]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
     test "erlang bit_size: arity or a wrong argument count instead of args" do
       for args <- [1, []] do
         stacktrace = [{:erlang, :bit_size, args, @error_info}]
