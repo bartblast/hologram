@@ -341,6 +341,82 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  # The expected results are written out instead of taken from the BEAM, whose own erl_signal_server
+  # has OTP's erl_signal_handler.
+  describe "erl_signal_server" do
+    defp run_js_with_erl_signal_server(source, calls, tmp_dir) do
+      source
+      |> compile_erlang()
+      |> run_js_with_otp(calls, tmp_dir, otp_modules: [:gen_event, :hologram_kernel])
+    end
+
+    test "runs a handler from when it's added until it's deleted", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_signal_handler).
+      -behaviour(gen_event).
+      -export([f/0, init/1, handle_call/2, handle_event/2, terminate/2]).
+      f() ->
+        Handler = {otp_servers_test_signal_handler, my_id},
+        Before = gen_event:which_handlers(erl_signal_server),
+        Added = gen_event:add_handler(erl_signal_server, Handler, my_arg),
+        Handlers = gen_event:which_handlers(erl_signal_server),
+        ok = gen_event:notify(erl_signal_server, sigusr1),
+        ok = gen_event:sync_notify(erl_signal_server, sigusr2),
+        Events = gen_event:call(erl_signal_server, Handler, events, infinity),
+        State = sys:get_state(erl_signal_server),
+        Deleted = gen_event:delete_handler(erl_signal_server, Handler, my_reason),
+        After = gen_event:which_handlers(erl_signal_server),
+        {Before, Added, Handlers, Events, State, Deleted, After}.
+      init(Arg) -> {ok, [Arg]}.
+      handle_call(events, Events) -> {ok, {events, Events}, Events}.
+      handle_event(Event, Events) -> {ok, [Event | Events]}.
+      terminate(Reason, Events) -> {Reason, length(Events)}.
+      """
+
+      handler = {:otp_servers_test_signal_handler, :my_id}
+      events = [:sigusr2, :sigusr1, :my_arg]
+
+      assert run_js_with_erl_signal_server(source, [f: []], tmp_dir) == [
+               ok:
+                 {[], :ok, [handler], {:events, events},
+                  [{:otp_servers_test_signal_handler, :my_id, events}], {:my_reason, 3}, []}
+             ]
+    end
+
+    test "traps exits, and sends its starter no message", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_signal_server).
+      -export([f/0]).
+      f() ->
+        Before = lists:member(erl_signal_server, registered()),
+        [] = gen_event:which_handlers(erl_signal_server),
+        Info = process_info(whereis(erl_signal_server), [registered_name, trap_exit, links]),
+        {Before, Info, receive Msg -> {message, Msg} after 50 -> none end}.
+      """
+
+      info = [registered_name: :erl_signal_server, trap_exit: true, links: []]
+
+      assert run_js_with_erl_signal_server(source, [f: []], tmp_dir) ==
+               [ok: {false, info, :none}]
+    end
+
+    test "a new one starts after it was killed", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_signal_server_killed).
+      -export([f/0]).
+      f() ->
+        Pid = whereis(erl_signal_server),
+        [] = gen_event:which_handlers(Pid),
+        exit(Pid, kill),
+        Registered = lists:member(erl_signal_server, registered()),
+        Handlers = gen_event:which_handlers(erl_signal_server),
+        {Registered, Handlers, whereis(erl_signal_server) =:= Pid}.
+      """
+
+      assert run_js_with_erl_signal_server(source, [f: []], tmp_dir) == [ok: {false, [], false}]
+    end
+  end
+
   # The expected results are written out instead of taken from the BEAM, whose own kernel_sup has
   # children and ends the whole node when it ends.
   describe "kernel_sup" do

@@ -2,15 +2,21 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServersTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode.OnDemandServers
 
+  @erl_signal_server_starter {:hologram_kernel, :start_erl_signal_server, 1}
   @kernel_sup_starter {:hologram_kernel, :start_kernel_sup, 1}
 
   describe "starter/1" do
-    test "name of a server started on demand" do
-      {module, function, arity} = starter = starter(:kernel_sup)
+    test "names of the servers started on demand" do
+      for {name, expected} <- [
+            erl_signal_server: @erl_signal_server_starter,
+            kernel_sup: @kernel_sup_starter
+          ] do
+        {module, function, arity} = starter = starter(name)
 
-      assert starter == @kernel_sup_starter
-      assert Code.ensure_loaded?(module)
-      assert function_exported?(module, function, arity)
+        assert starter == expected
+        assert Code.ensure_loaded?(module)
+        assert function_exported?(module, function, arity)
+      end
     end
 
     test "other atoms" do
@@ -52,6 +58,15 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServersTest do
       ]
 
       assert starters(instructions) == [@kernel_sup_starter]
+    end
+
+    test "names of two servers" do
+      instructions = [
+        {:move, {:atom, :kernel_sup}, {:x, 0}},
+        {:move, {:literal, {:local, :erl_signal_server}}, {:x, 1}}
+      ]
+
+      assert starters(instructions) == [@erl_signal_server_starter, @kernel_sup_starter]
     end
 
     test "other atoms and terms" do

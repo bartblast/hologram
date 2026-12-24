@@ -986,15 +986,19 @@ defmodule Hologram.Compiler.CallGraphTest do
             arity <- [3, 4],
             do: {{:gen_server, name, arity}, {:gen_server, :init_it, 6}}
 
-      # sys calls them on the module gen_server gives it.
+      # sys calls them on the module the server gives it.
       system_edges =
-        for {name, arity} <- [
+        for {module, _function, _arity} = from <- [
+              {:gen_event, :decode_msg, 7},
+              {:gen_server, :decode_msg, 6}
+            ],
+            {name, arity} <- [
               system_continue: 3,
               system_get_state: 1,
               system_replace_state: 2,
               system_terminate: 4
             ],
-            do: {{:gen_server, :decode_msg, 6}, {:gen_server, name, arity}}
+            do: {from, {module, name, arity}}
 
       other_edges = [
         {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -1004,6 +1008,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
+        {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
         {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
@@ -1015,6 +1020,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       # Some edges start at private functions, whose arity can change with OTP.
+      gen_event_info = CompiledErlang.info(:gen_event, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_event_info.compiled[{:decode_msg, 7}]
+
       gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
 
@@ -1045,6 +1053,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                GenServer,
                :auth,
                :erl_distribution,
+               :gen_event,
                :gen_server,
                :hologram_kernel,
                :io,
@@ -1264,16 +1273,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert edges(call_graph) == []
     end
 
-    test "atom type IR, which is kernel_sup", %{empty_call_graph: call_graph} do
-      ir = %IR.AtomType{value: :kernel_sup}
+    test "atom type IR, which is the name of a server started on demand" do
+      for {name, starter} <- [
+            erl_signal_server: {:hologram_kernel, :start_erl_signal_server, 1},
+            kernel_sup: {:hologram_kernel, :start_kernel_sup, 1}
+          ] do
+        call_graph = start()
+        ir = %IR.AtomType{value: name}
 
-      build(call_graph, ir, :vertex_1)
-      assert edges(call_graph) == []
+        build(call_graph, ir, :vertex_1)
+        assert edges(call_graph) == []
 
-      pausable_call_graph = %{call_graph | pausable_execution?: true}
+        pausable_call_graph = %{call_graph | pausable_execution?: true}
 
-      assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
-      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start_kernel_sup, 1}}]
+        assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
+        assert edges(call_graph) == [{:vertex_1, starter}]
+      end
     end
 
     test "atom type IR, which as an alias of a non-existing module", %{

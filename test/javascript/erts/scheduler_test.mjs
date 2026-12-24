@@ -3437,7 +3437,7 @@ describe("Scheduler", () => {
     });
   });
 
-  for (const nameText of ["kernel_sup"]) {
+  for (const nameText of ["erl_signal_server", "kernel_sup"]) {
     describe(`${nameText}, started on demand`, () => {
       const deviceNames = StandardDevices.registeredNames();
       const name = Type.atom(nameText);
@@ -3582,6 +3582,36 @@ describe("Scheduler", () => {
       });
     });
   }
+
+  it("each server started on demand starts while the others live", () => {
+    const names = ["erl_signal_server", "kernel_sup"];
+
+    for (const nameText of names) {
+      Interpreter.definePausableFunction(
+        "hologram_kernel",
+        `start_${nameText}`,
+        1,
+        pauser,
+      );
+    }
+
+    try {
+      const processes = names.map((nameText) =>
+        Scheduler.lookupName(Type.atom(nameText)),
+      );
+
+      assert.isNotNull(processes[0]);
+      assert.isNotNull(processes[1]);
+      assert.notStrictEqual(processes[0], processes[1]);
+
+      assert.deepStrictEqual(
+        names.map((nameText) => Scheduler.lookupName(Type.atom(nameText))),
+        processes,
+      );
+    } finally {
+      delete globalThis[Interpreter.moduleJsName("hologram_kernel")];
+    }
+  });
 
   describe("labels", () => {
     it("runs the function on top of the stack with the stack and the returned label", () => {

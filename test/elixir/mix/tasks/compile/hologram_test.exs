@@ -7092,7 +7092,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # A private function, so it's there only as compiled code, never as a hand port.
       assert {:maps, :fold_1, 4} in runtime.mfas
 
-      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
+      server_modules = [:gen, :gen_event, :gen_server, :hologram_kernel, :logger, :supervisor]
 
       for {bundle, mfas} <- [{:runtime, runtime.mfas} | Map.to_list(mfas_by_page)] do
         server_mfas =

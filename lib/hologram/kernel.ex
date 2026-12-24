@@ -10,7 +10,10 @@ defmodule :hologram_kernel do
   # server has its own start function, so a page ships only the ones it can reach (see
   # Hologram.Compiler.Bytecode.OnDemandServers).
   #
-  # kernel_sup is OTP's top supervisor of the kernel application.
+  # kernel_sup is OTP's top supervisor of the kernel application. erl_signal_server is the event
+  # manager that tells its handlers about Unix signals. It has none at first, not even OTP's
+  # erl_signal_handler, since no signal reaches a browser and that handler only halts or stops the VM.
+  # OTP runs it under kernel_sup, the client on its own, so a page can have it without the supervisor.
   #
   # Only the client runs them. The server has OTP's own.
 
@@ -35,6 +38,21 @@ defmodule :hologram_kernel do
     {:ok, state, action} = :supervisor.init({name, :hologram_kernel, []})
 
     :gen_server.enter_loop(:supervisor, [], state, name, action)
+  end
+
+  @doc """
+  The first function of the erl_signal_server process: runs the event manager as a process that
+  proc_lib started from the given parent.
+  """
+  @spec start_erl_signal_server(pid) :: no_return
+  def start_erl_signal_server(parent) do
+    # The event manager tells its starter that it's ready. Nobody waits for that here, and a message to
+    # a plain reference is dropped, so it doesn't end up in the parent's mailbox.
+    starter = make_ref()
+    name = {:local, :erl_signal_server}
+    args = [starter, parent, name, :gen_event, [], []]
+
+    :proc_lib.init_p(parent, [], :gen_event, :init_it, args)
   end
 
   @doc """

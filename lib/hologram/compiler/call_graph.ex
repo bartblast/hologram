@@ -254,9 +254,9 @@ defmodule Hologram.Compiler.CallGraph do
   # Edges for the dynamic calls of OTP's servers. They are added only with pausable
   # execution on, since no server can run without it.
   # The callbacks of a server are listed on the functions that start one, and the
-  # ones sys calls on gen_server are listed on the function that hands it the
-  # message. Some of them are called only if they exist, so a missing edge can go
-  # without an error. The gen_server functions for code upgrades and for
+  # ones sys calls on gen_server and gen_event are listed on the function that hands
+  # it the message. Some of them are called only if they exist, so a missing edge can
+  # go without an error. The functions of the two for code upgrades and for
   # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
   @otp_server_edges [
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -270,6 +270,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
     {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_continue, 3}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_get_state, 1}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_replace_state, 2}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_terminate, 4}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_continue, 3}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_get_state, 1}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_replace_state, 2}},
@@ -286,6 +290,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
+    {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
     {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},

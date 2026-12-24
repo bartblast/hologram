@@ -187,10 +187,10 @@ import Type from "../type.mjs";
 // Some of OTP's servers, the ones in ON_DEMAND_SERVERS, start when something first asks for their
 // name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the page. Every
 // use of a name but registeredNames() and unregister() goes through lookupName(), so each of them
-// starts it. When it ends, the next ask starts a new one. For kernel_sup that's because the BEAM stops
-// the whole node then, which a page can't do. While a server lives without its name, nothing starts
-// another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't go to
-// the asker's group leader either.
+// starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server that's
+// because the BEAM stops the whole node then, which a page can't do. While a server lives without its
+// name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM its
+// output doesn't go to the asker's group leader either.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -241,7 +241,10 @@ const FIRST_SPAWNED_NUMBER = 3;
 
 // The servers that start when something asks for their name (see the header): the key of the
 // function in the hologram_kernel module that starts each, by the name's string.
-const ON_DEMAND_SERVERS = new Map([["kernel_sup", "start_kernel_sup/1"]]);
+const ON_DEMAND_SERVERS = new Map([
+  ["erl_signal_server", "start_erl_signal_server/1"],
+  ["kernel_sup", "start_kernel_sup/1"],
+]);
 
 const state = {process: null, stack: null, x: []};
 

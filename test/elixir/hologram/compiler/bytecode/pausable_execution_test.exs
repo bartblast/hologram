@@ -105,13 +105,14 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
-  describe "list_calls/2, a function that names kernel_sup" do
+  describe "list_calls/2, a function that names a server started on demand" do
     setup do
       source = """
       -module(#{@module}).
-      -export([operand/0, literal/0, neither/0]).
+      -export([operand/0, literal/0, other_server/0, neither/0]).
       operand() -> supervisor:which_children(kernel_sup).
       literal() -> {local, kernel_sup}.
+      other_server() -> {local, erl_signal_server}.
       neither() -> {local, kernel_safe_sup}.
       """
 
@@ -132,6 +133,10 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert calls[{:operand, 0}] == MapSet.new([starter, {:supervisor, :which_children, 1}])
       assert calls[{:literal, 0}] == MapSet.new([starter])
+
+      assert calls[{:other_server, 0}] ==
+               MapSet.new([{:hologram_kernel, :start_erl_signal_server, 1}])
+
       assert calls[{:neither, 0}] == MapSet.new()
     end
 
@@ -142,6 +147,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert calls[{:operand, 0}] == MapSet.new([{:supervisor, :which_children, 1}])
       assert calls[{:literal, 0}] == MapSet.new()
+      assert calls[{:other_server, 0}] == MapSet.new()
     end
   end
 
