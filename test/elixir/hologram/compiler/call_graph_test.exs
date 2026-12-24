@@ -65,6 +65,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module58
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module59
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module60
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
@@ -1108,6 +1109,21 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     graph = get_graph(call_graph)
     assert Digraph.vertices(graph) == [:vertex_3]
+  end
+
+  describe "beam_elixir_module?/2" do
+    test "every Elixir module and no Erlang one, for :all" do
+      assert beam_elixir_module?(:all, Module9)
+      assert beam_elixir_module?(:all, Enum)
+      refute beam_elixir_module?(:all, :lists)
+    end
+
+    test "the members, for a set" do
+      beam_elixir_modules = MapSet.new([Module9])
+
+      assert beam_elixir_module?(beam_elixir_modules, Module9)
+      refute beam_elixir_module?(beam_elixir_modules, Enum)
+    end
   end
 
   describe "broadcast_caller_analysis/2" do
@@ -4143,6 +4159,40 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, {Module49, :my_fun_3, 2})
     end
 
+    test "adds edges to the functions a spawn and a hibernate/3 name that the info misses",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module60, @erlang_js_dir)
+      refute MapSet.member?(info.compiled[{:my_fun_1, 1}], {Module60, :target_1, 2})
+      refute MapSet.member?(info.compiled[{:my_fun_2, 1}], {Module60, :target_2, 2})
+
+      build_beam_module(call_graph, Module60, info, IR.for_module(Module60))
+
+      assert has_edge?(call_graph, {Module60, :my_fun_1, 1}, {Module60, :target_1, 2})
+      assert has_edge?(call_graph, {Module60, :my_fun_2, 1}, {Module60, :target_2, 2})
+    end
+
+    test "puts the edge to the function a spawn names on the callers of a function erlc inlined away",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module60, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_4, 1})
+      refute MapSet.member?(info.compiled[{:my_fun_3, 1}], {Module60, :target_3, 2})
+
+      build_beam_module(call_graph, Module60, info, IR.for_module(Module60))
+
+      assert has_edge?(call_graph, {Module60, :my_fun_3, 1}, {Module60, :target_3, 2})
+      refute has_vertex?(call_graph, {Module60, :my_fun_4, 1})
+    end
+
+    test "adds no edge to the function a spawn names in a function that isn't compiled",
+         %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:my_fun_2, 1} => []}, skipped: [my_fun_1: 1])
+
+      build_beam_module(call_graph, Module60, info, IR.for_module(Module60))
+
+      assert has_edge?(call_graph, {Module60, :my_fun_2, 1}, {Module60, :target_2, 2})
+      refute has_vertex?(call_graph, {Module60, :target_1, 2})
+    end
+
     test "adds no indirect calls of a protocol's functions", %{empty_call_graph: call_graph} do
       info = CompiledErlang.info(Protocol1, @erlang_js_dir)
 
@@ -4875,7 +4925,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "leads through gated calls" do
       from = {OtherModule, :gate, 1}
-      to = {OtherModule, :gated, 1}
+      to = {GatedModule, :gated, 1}
       gated_call = gated_call_vertex(:pretty_print, from, to)
 
       call_graph =
@@ -8684,6 +8734,30 @@ defmodule Hologram.Compiler.CallGraphTest do
                Enum.sort([Module10, Module11])
     end
 
+    test "returns a module whose IR calls an entity type's __struct__/1 and whose only edge is to the type",
+         %{empty_call_graph: call_graph} do
+      call_ir = fn type ->
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: type},
+          function: :__struct__,
+          args: [%IR.ListType{data: []}]
+        }
+      end
+
+      ir_plt =
+        PLT.start()
+        |> PLT.put(Module9, call_ir.(ReadersReport))
+        |> PLT.put(Module10, call_ir.(Struct1))
+
+      for module <- [Module9, Module10] do
+        build(call_graph, IR.for_module(module))
+        add_edge(call_graph, {module, :fun_1, 0}, ReadersReport)
+      end
+
+      assert list_struct_dependents(call_graph, ir_plt, [ReadersReport], [ReadersReport]).callers ==
+               [Module9]
+    end
+
     test "returns the Inspect implementation of an entity type", %{empty_call_graph: call_graph} do
       impl = Module.safe_concat(Inspect, InspectedEntity)
       build(call_graph, IR.for_module(impl))
@@ -8793,6 +8867,34 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert load(call_graph, dump_path) == :ok
       assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
+    test "loads a dump with every Elixir module BEAM-built", %{dump_path: dump_path} do
+      opts = [erlang_info_plt: PLT.start(), beam_elixir_modules: :all]
+
+      opts
+      |> start()
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph = start(opts)
+
+      assert load(call_graph, dump_path) == :ok
+      assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
+    test "does not load a dump made with a set when every Elixir module is BEAM-built", %{
+      dump_path: dump_path
+    } do
+      [erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([Module45])]
+      |> start()
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      call_graph = start(erlang_info_plt: PLT.start(), beam_elixir_modules: :all)
+
+      assert load(call_graph, dump_path) == :error
+      assert get_graph(call_graph) == Digraph.new()
     end
 
     test "does not load a dump with pausable execution set the other way", %{
@@ -11306,6 +11408,17 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert %CallGraph{beam_elixir_modules: ^beam_elixir_modules} =
                start(erlang_info_plt: PLT.start(), beam_elixir_modules: beam_elixir_modules)
+    end
+
+    test "beam_elixir_modules opt set to :all" do
+      assert %CallGraph{beam_elixir_modules: :all} =
+               start(erlang_info_plt: PLT.start(), beam_elixir_modules: :all)
+    end
+
+    test "beam_elixir_modules opt set to :all without an Erlang info PLT" do
+      assert_raise ArgumentError, "BEAM-built Elixir modules need an Erlang info PLT", fn ->
+        start(beam_elixir_modules: :all)
+      end
     end
 
     test "beam_elixir_modules opt specified without an Erlang info PLT" do

@@ -11,6 +11,7 @@ defmodule Mix.Tasks.Holo.Compiler.RuntimeToMfaPaths do
 
   use Mix.Task
 
+  alias Hologram.Commons.PLT
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Digraph
@@ -23,7 +24,7 @@ defmodule Mix.Tasks.Holo.Compiler.RuntimeToMfaPaths do
     {dest_mfa, _binding} = Code.eval_string(dest_mfa_code)
 
     call_graph =
-      Compiler.build_ir_plt()
+      PLT.start()
       |> Compiler.build_bundle_call_graph!()
       |> CallGraph.remove_manually_ported_mfas()
 

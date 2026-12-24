@@ -11,10 +11,6 @@ defmodule HologramEcosystemTests.Ecto.ReflectionTest do
     Bundles.page(page) <> Bundles.runtime()
   end
 
-  defp defines?(bundle, function, arity) do
-    String.contains?(bundle, ~s/defineElixirFunction("#{inspect(Tag)}","#{function}",#{arity}/)
-  end
-
   test "a real Ecto schema is known as one" do
     assert Reflection.ecto_schema?(Tag)
   end
@@ -22,15 +18,15 @@ defmodule HologramEcosystemTests.Ecto.ReflectionTest do
   test "a page that calls no reflection function on its schema gets none" do
     bundle = read_bundles(ClosedPage)
 
-    refute defines?(bundle, :__changeset__, 0)
-    refute defines?(bundle, :__schema__, 1)
-    refute defines?(bundle, :__schema__, 2)
+    refute Bundles.defines?(bundle, {Tag, :__changeset__, 0})
+    refute Bundles.defines?(bundle, {Tag, :__schema__, 1})
+    refute Bundles.defines?(bundle, {Tag, :__schema__, 2})
   end
 
   test "a page whose client code calls a reflection function on its schema gets it" do
     bundle = read_bundles(OpenPage)
 
-    assert defines?(bundle, :__changeset__, 0)
+    assert Bundles.defines?(bundle, {Tag, :__changeset__, 0})
   end
 
   feature "the reflection function runs on the client", %{session: session} do

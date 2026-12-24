@@ -21,8 +21,8 @@ defmodule Hologram.Compiler.Cache do
   # settings that change what is built) are kept with the bundles, so that a compile whose inputs
   # differ forgets them. Started on first use and not linked to the caller, so it outlives the
   # compile that started it. A compile that finds the module infos untrusted here (no editable
-  # modules kept), or the call graph built with another setting of the compiler per module, starts
-  # from the build dir, so nothing depends on the cache for correctness.
+  # modules kept), or the call graph built with pausable execution set the other way, starts from
+  # the build dir, so nothing depends on the cache for correctness.
   # The cache also registers Hologram.Compiler.Tracer when it starts, and owns its table: the
   # modules the tracer records are only of use to a compile that has the kept state to apply them
   # to, so the two live and die together.
@@ -704,15 +704,12 @@ defmodule Hologram.Compiler.Cache do
   defp initial_state do
     erlang_info_plt = PLT.start()
 
-    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
-
     %{
       app_versions: nil,
       bundle_inputs: nil,
       call_graph:
         CallGraph.start(
-          beam_elixir_modules: beam_elixir_modules,
+          beam_elixir_modules: :all,
           erlang_info_plt: erlang_info_plt
         ),
       chunks: nil,

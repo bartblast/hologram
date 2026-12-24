@@ -40,9 +40,13 @@ defmodule Hologram.Compiler.CallGraph do
           module_info_plt: PLT.t() | nil,
           erlang_info_plt: PLT.t() | nil,
           erlang_js_dir: Path.t() | nil,
-          beam_elixir_modules: MapSet.t(module),
+          beam_elixir_modules: beam_elixir_modules,
           pausable_execution?: boolean
         }
+
+  # The Elixir modules built from their BEAM files: the given ones, or every one (see
+  # beam_elixir_module?/2).
+  @type beam_elixir_modules :: :all | MapSet.t(module)
 
   @type broadcast_caller_analysis :: %{referenced_components: [module]}
 
@@ -726,8 +730,6 @@ defmodule Hologram.Compiler.CallGraph do
   # * the function must access the Hologram client runtime
   # * the function has only a client-side implementation
   @manually_ported_elixir_mfas [
-    {Cldr.Locale, :language_data, 0},
-    {Cldr.Validity.U, :encode_key, 2},
     {Code, :ensure_compiled, 1},
     {Exception, :format_stacktrace, 1},
     {FunctionClauseError, :blame, 2},
@@ -1033,8 +1035,8 @@ defmodule Hologram.Compiler.CallGraph do
   # Hologram.Compiler.validate_server_only_mfas!/1). A protocol implementation can call one, since the
   # build can't tell an implementation the browser runs from one only the server runs, and the walks
   # that ship implementations stop at these functions. A call to one raises in the browser (see
-  # Hologram.Compiler.Encoder). The defaulted arities are functions of their own, each a vertex a page
-  # can reach.
+  # Hologram.Compiler.Encoder and Hologram.Compiler.Bytecode.Instructions.Calls). The defaulted
+  # arities are functions of their own, each a vertex a page can reach.
   @server_only_mfas [
     {Hologram.DB, :join_table_name, 2},
     {Hologram.DB, :schema_name, 0},
@@ -1130,13 +1132,27 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns true if the given module is one of the Elixir modules built from their BEAM files (see
+  `start/1`). With `:all`, every module with an Elixir name is one. An Erlang module isn't, although
+  it's built from its BEAM file too.
+  """
+  @spec beam_elixir_module?(beam_elixir_modules, module) :: boolean
+  def beam_elixir_module?(beam_elixir_modules, module)
+
+  def beam_elixir_module?(:all, module), do: Reflection.alias?(module)
+
+  def beam_elixir_module?(beam_elixir_modules, module) do
+    MapSet.member?(beam_elixir_modules, module)
+  end
+
+  @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
   `build_beam_module/4`): a BEAM-built Elixir module's (see `start/1`) when the IR PLT holds it,
   otherwise nil, as for an Erlang module.
   """
   @spec beam_module_def(t, PLT.t(), module) :: IR.ModuleDefinition.t() | nil
   def beam_module_def(call_graph, ir_plt, module) do
-    with true <- MapSet.member?(call_graph.beam_elixir_modules, module),
+    with true <- beam_elixir_module?(call_graph.beam_elixir_modules, module),
          {:ok, module_def} <- PLT.get(ir_plt, module) do
       module_def
     else
@@ -1413,8 +1429,9 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Builds a module into the call graph from its BEAM file: adds the edges of every compiled function,
   according to the module's info (see `Hologram.Compiler.CompiledErlang.info/3`). A skipped
-  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises. A
-  manually ported Elixir function is listed as compiled too, so it gets them, as in the IR build.
+  function gets none of them: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or
+  raises. A manually ported Elixir function is listed as compiled too, so it gets them, as in the IR
+  build.
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
@@ -1438,7 +1455,10 @@ defmodule Hologram.Compiler.CallGraph do
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
   function. They go on the function of the same name and arity, when the BEAM file has it, and on
-  each function erlc inlined it into. A protocol gets no indirect calls, as in the IR build.
+  each function erlc inlined it into. A protocol gets no indirect calls, as in the IR build. The
+  compiled ones among them get an edge to each function that a written-out call of a function in
+  `Hologram.Compiler.MFARunners` names in the IR function (see
+  `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang module has only the ones in its info.
 
   With client stacktraces on, each compiled function also gets an edge to every function the guards of
   its IR clauses call. The clause heads are rendered next to the compiled code, for the attempted
@@ -2651,7 +2671,7 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec patch(t, PLT.t(), map) :: t
   def patch(call_graph, ir_plt, diff) do
-    ir_built? = &(not MapSet.member?(call_graph.beam_elixir_modules, &1))
+    ir_built? = &(not beam_elixir_module?(call_graph.beam_elixir_modules, &1))
     edited_modules = Enum.filter(diff.edited_modules, ir_built?)
 
     # One phase at a time, each over every removed and edited module: building one edited module adds
@@ -3066,8 +3086,9 @@ defmodule Hologram.Compiler.CallGraph do
       `Hologram.Compiler.CompiledErlang.info/3`); defaults to none, under which the graph isn't
       grown by Erlang modules.
     * `:beam_elixir_modules` - the Elixir modules built into the graph from their BEAM files, like
-      Erlang modules, rather than from their IR (see `build_beam_module/4`); defaults to none.
-      Needs `:erlang_info_plt`, where their entries go.
+      Erlang modules, rather than from their IR (see `build_beam_module/4`): a set of them, or
+      `:all`, which the build gives; defaults to none. Needs `:erlang_info_plt`, where their entries
+      go.
     * `:erlang_js_dir` - the dir of the hand-ported Erlang functions the infos are built with;
       needed with `:erlang_info_plt`.
     * `:graph` - the initial `Digraph` to seed the agent with; defaults to an empty graph.
@@ -3082,7 +3103,7 @@ defmodule Hologram.Compiler.CallGraph do
   def start(opts \\ []) do
     beam_elixir_modules = opts[:beam_elixir_modules] || MapSet.new()
 
-    if MapSet.size(beam_elixir_modules) > 0 and opts[:erlang_info_plt] == nil do
+    if beam_elixir_modules != MapSet.new() and opts[:erlang_info_plt] == nil do
       raise ArgumentError, "BEAM-built Elixir modules need an Erlang info PLT"
     end
 
@@ -3380,37 +3401,43 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  defp beam_tracked_call_edges(_module, _info, nil, _protocol?), do: []
+  # The edges to what the IR of the module's functions shows and their compiled code may not: their
+  # dynamic and indirect calls, and the functions named by their calls of the functions in
+  # Hologram.Compiler.MFARunners, like a spawn. A function that isn't compiled only raises on the
+  # client, so it gets no edge to a function it names.
+  defp beam_ir_edges(_module, _info, nil, _protocol?), do: []
 
-  defp beam_tracked_call_edges(module, info, module_def, protocol?) do
+  defp beam_ir_edges(module, info, module_def, protocol?) do
     function_defs = for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
     ir_callers = ir_local_callers(function_defs)
 
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
-        vertices = tracked_call_vertices({module, name, arity}, clause, protocol?),
-        vertices != [],
-        {host_function, host_arity} <- beam_tracked_call_hosts({name, arity}, info, ir_callers),
-        vertex <- vertices,
+        tracked_calls = tracked_call_vertices({module, name, arity}, clause, protocol?),
+        named_targets = DynamicCallSites.list_named_targets(clause),
+        tracked_calls != [] or named_targets != [],
+        {host_function, host_arity} = host <- beam_ir_hosts({name, arity}, info, ir_callers),
+        targets = if(Map.has_key?(info.compiled, host), do: named_targets, else: []),
+        vertex <- tracked_calls ++ targets,
         uniq: true do
       {{module, host_function, host_arity}, vertex}
     end
   end
 
-  # The functions of the module's BEAM file that run the dynamic and indirect calls of the given IR
-  # function: the function itself when the BEAM file has it, and every caller erlc inlined it into,
-  # found through the IR's local calls: a caller whose compiled code has no local call of it. A
-  # caller that erlc inlined away too is followed to its own callers. Each IR function is followed
-  # once per search, so that the search ends and callers shared by several branches aren't walked
-  # again. A caller that calls it only from a closure, or that isn't compiled, is taken too: that
-  # adds nothing to a reach, since the closure's edge leads to the function anyway and a function
-  # that isn't compiled has no edges.
-  defp beam_tracked_call_hosts(function, info, ir_callers) do
-    beam_tracked_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
+  # The functions of the module's BEAM file that run the code of the given IR function: the function
+  # itself when the BEAM file has it, and every caller erlc inlined it into, found through the IR's
+  # local calls: a caller whose compiled code has no local call of it. A caller that erlc inlined
+  # away too is followed to its own callers. Each IR function is followed once per search, so that
+  # the search ends and callers shared by several branches aren't walked again. A caller that calls
+  # it only from a closure, or that isn't compiled, is taken too: that adds nothing to a reach, since
+  # the closure's edge leads to the function anyway and a function that isn't compiled gets only its
+  # dynamic and indirect calls, which lead to no function.
+  defp beam_ir_hosts(function, info, ir_callers) do
+    beam_ir_hosts([function], info, ir_callers, MapSet.new([function]), [])
   end
 
-  defp beam_tracked_call_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
+  defp beam_ir_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
 
-  defp beam_tracked_call_hosts([function | functions], info, ir_callers, visited, hosts) do
+  defp beam_ir_hosts([function | functions], info, ir_callers, visited, hosts) do
     hosts = if beam_function?(info, function), do: [function | hosts], else: hosts
 
     callers =
@@ -3421,7 +3448,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     visited = Enum.into(callers, visited)
 
-    beam_tracked_call_hosts(callers ++ functions, info, ir_callers, visited, hosts)
+    beam_ir_hosts(callers ++ functions, info, ir_callers, visited, hosts)
   end
 
   # Whether the module's BEAM file defines the function, compiled or not.
@@ -3450,7 +3477,7 @@ defmodule Hologram.Compiler.CallGraph do
     edges =
       beam_call_edges(call_graph, module, info, protocol?) ++
         beam_clause_head_edges(module, info, module_def) ++
-        beam_tracked_call_edges(module, info, module_def, protocol?)
+        beam_ir_edges(module, info, module_def, protocol?)
 
     update_graph(call_graph.pid, fn graph ->
       graph
@@ -4192,7 +4219,7 @@ defmodule Hologram.Compiler.CallGraph do
   # given IR PLT holds no IR of the module to tell.
   defp holds_struct?(ir_plt, module, types) do
     case PLT.get(ir_plt, module) do
-      {:ok, module_ir} -> struct_map?(module_ir, types)
+      {:ok, module_ir} -> struct_in_ir?(module_ir, types)
       :error -> true
     end
   end
@@ -5320,28 +5347,39 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp struct_function?(_vertex, _module_info_plt), do: false
 
-  defp struct_map?(%IR.MapType{data: data}, types) do
+  # A struct literal of an entity type becomes a call of its __struct__/1 in the IR (see
+  # Hologram.Compiler.hide_server_only_defaults/2). In a module built from its BEAM file, the literal
+  # gives no edge to that function, only to the type.
+  defp struct_in_ir?(
+         %IR.RemoteFunctionCall{module: %IR.AtomType{value: module}, function: :__struct__} = call,
+         types
+       ) do
+    module in types or struct_in_ir?(call.args, types)
+  end
+
+  defp struct_in_ir?(%IR.MapType{data: data}, types) do
     Enum.any?(data, fn
       {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: type}} -> type in types
       _pair -> false
-    end) or struct_map?(data, types)
+    end) or struct_in_ir?(data, types)
   end
 
-  defp struct_map?(list, types) when is_list(list), do: Enum.any?(list, &struct_map?(&1, types))
+  defp struct_in_ir?(list, types) when is_list(list),
+    do: Enum.any?(list, &struct_in_ir?(&1, types))
 
-  defp struct_map?(tuple, types) when is_tuple(tuple) do
+  defp struct_in_ir?(tuple, types) when is_tuple(tuple) do
     tuple
     |> Tuple.to_list()
-    |> struct_map?(types)
+    |> struct_in_ir?(types)
   end
 
-  defp struct_map?(map, types) when is_map(map) do
+  defp struct_in_ir?(map, types) when is_map(map) do
     map
     |> Map.values()
-    |> struct_map?(types)
+    |> struct_in_ir?(types)
   end
 
-  defp struct_map?(_ir, _types), do: false
+  defp struct_in_ir?(_ir, _types), do: false
 
   # A component's module vertex, which carries the edges to its client functions, and its server
   # callbacks.
