@@ -2442,6 +2442,40 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets select: a bad match spec, or only the table for a table cause", () => {
+      const args = Type.list([Type.atom("my_table"), Type.atom("a")]);
+
+      for (const [argsOrArity, cause, expected] of [
+        [args, null, [2, "not a valid match specification"]],
+        [
+          args,
+          "id",
+          [1, "the table identifier does not refer to an existing ETS table"],
+        ],
+        [Type.integer(2), null, null],
+        [
+          Type.improperList([Type.atom("my_table"), Type.atom("a")]),
+          null,
+          null,
+        ],
+      ]) {
+        const stacktrace = etsStacktrace("select", argsOrArity, cause);
+
+        const expectedMap = Type.map(
+          expected === null
+            ? []
+            : [[Type.integer(expected[0]), Type.bitstring(expected[1])]],
+        );
+
+        for (const reason of ["badarg", "system_limit"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom(reason), stacktrace),
+            expectedMap,
+          );
+        }
+      }
+    });
+
     it("ets update_counter: the table's cause, a bad operation and a bad default", () => {
       const a = Type.atom("a");
       const b = Type.atom("b");

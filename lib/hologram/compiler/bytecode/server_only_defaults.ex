@@ -1,7 +1,8 @@
 defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   @moduledoc """
-  Hides the defaults of server-only attributes in an Elixir module's BEAM, so that the code compiled
-  from it to JS (see `Hologram.Compiler.Bytecode`) holds none of them. The bytecode counterpart of
+  Hides the defaults and the validation options of server-only attributes in an Elixir module's
+  BEAM, so that the code compiled from it to JS (see `Hologram.Compiler.Bytecode`) holds none of
+  them where the rules below apply. The bytecode counterpart of
   `Hologram.Compiler.hide_server_only_defaults/2`.
 
   The module is rewritten before it's compiled to JS, not its instructions: its Erlang abstract
@@ -12,13 +13,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   comparison per field, shared with the patterns of some fields, which keep the value the code
   spells.
 
+  The options of attributes (rule 5) are rewritten before the forms are made, in the Elixir code
+  the debug info keeps the module's functions as. In the forms, a list put in front of another one
+  is a single list with it, so a copy of the options couldn't be told from the code around it.
+
   The rewrite puts `%ServerOnly{__meta__: %{field: name}}` in place of a default:
 
     1. an entity type's own `__struct__/0` and `__struct__/1` hold it in every server-only
        attribute, whatever its value
     2. an entity type's own `__info__(:struct)` holds it as the default of each server-only
-       attribute, and its own `__attributes__/0` as the `:default` of each server-only attribute
-       that declares one
+       attribute
     3. the defaults that an `Inspect` implementation derived with `optional:` for an entity type
        compares the fields with hold it, as do the same of a hand-written implementation that
        looks a default up with the same code
@@ -28,11 +32,21 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
        value the code compares a field with keep the values the code spells, as do values computed
        at compile time from a struct, like `Map.from_struct(%Voucher{})`, since nothing in them
        names the entity type
+    5. a literal list or map of options with `server_only: true`, like the lists in an entity type's
+       `__attributes__/0` or a copy of one in a module attribute, holds it as its `:default`, when
+       it has one, and is left without the validation options (see `validation_opts/0`), in code,
+       in patterns and in the struct defaults that `__info__(:struct)` lists. The placeholder names
+       the attribute only in a `{name, type, opts}` tuple, and is `%ServerOnly{}` elsewhere. An
+       app's own options can't be told apart from a copy, so they are changed too. Options that
+       hold code a copied value can't stay as they are: a variable, a pin, `_`, an anonymous
+       function, a comprehension, a `with`, a `try` or `__STACKTRACE__`
 
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
   isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
   `Hologram.Compiler.CompiledErlang.beam_file/2` puts the server's back. A fun the server makes in
-  code the rewrite drops, like a branch taken only for a default, has no code on the client.
+  code the rewrite drops, like a branch taken only for a default, has no code on the client, and
+  neither has one that captures another number of values once the rewrite changes which branches
+  run. A fun only the rewritten module makes works on the client, and the server can't call it.
 
   The grant type (`Hologram.Auth.RoleGrant`) is left out: it declares no server-only attribute, and
   listing its attributes reads the compiled data model.
@@ -47,10 +61,25 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   # :default.
   @info_struct_keys [:default, :field, :required]
 
+  # The options left out of a server-only attribute's options in the code the client gets, since a
+  # pattern or a bound can spell the default.
+  @validation_opts [
+    :format,
+    :in,
+    :length,
+    :max,
+    :max_length,
+    :min,
+    :min_length,
+    :optional,
+    :unique
+  ]
+
   @doc """
-  Returns the given BEAM binary with the defaults of server-only attributes hidden (see the
-  moduledoc), or the same binary when there is nothing to hide, or the module isn't compiled by
-  Elixir: values written by hand in an Erlang source file aren't struct defaults.
+  Returns the given BEAM binary with the defaults and the validation options of server-only
+  attributes hidden (see the moduledoc), or the same binary when there is nothing to hide, or the
+  module isn't compiled by Elixir: values written by hand in an Erlang source file aren't struct
+  defaults.
 
   A rewritten BEAM carries its forms as Erlang debug info when the module was compiled with
   `:debug_info` in its compile options, and has no debug info at all otherwise. Either way it has
@@ -62,18 +91,20 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   """
   @spec hide(binary) :: binary
   def hide(binary) do
-    case read_forms(binary) do
-      {module, forms, compile_opts} ->
+    case read_elixir_data(binary) do
+      {module, backend, data} ->
+        new_data = hide_data_opts(data)
+        forms = elixir_forms!(module, backend, new_data)
         hidden = hidden_by_type(module, forms)
         new_forms = rewrite(forms, module, hidden)
 
-        if new_forms == forms do
+        if new_data == data and new_forms == forms do
           binary
         else
           ErlangForms.compile!(
             new_forms,
             module,
-            compile_opts,
+            compile_opts(data),
             "with the defaults of its server-only attributes hidden"
           )
         end
@@ -94,8 +125,10 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   """
   @spec list_hidden(binary) :: [{module, %{atom => term}}]
   def list_hidden(binary) do
-    case read_forms(binary) do
-      {module, forms, _compile_opts} ->
+    case read_elixir_data(binary) do
+      {module, backend, data} ->
+        forms = elixir_forms!(module, backend, data)
+
         module
         |> hidden_by_type(forms)
         |> Enum.sort()
@@ -104,6 +137,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         []
     end
   end
+
+  @doc """
+  Returns the names of the attribute options that a written value is judged against, sorted.
+
+  They are left out of a server-only attribute's options in the code the client gets (see
+  `Hologram.Compiler.hide_server_only_defaults/2`), and the client's data model carries them for
+  the other attributes.
+  """
+  @spec validation_opts() :: [atom]
+  def validation_opts, do: @validation_opts
 
   # The value as a literal of the given kind of map field, see sentinel/3.
   defp as_field_kind({:map, anno, fields}, kind) do
@@ -115,6 +158,8 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp as_field_kind(form, _kind), do: form
 
+  defp compile_opts({:elixir_v1, meta, _specs}), do: Map.get(meta, :compile_opts, [])
+
   defp debug_info_error(module) do
     Hologram.CompileError.exception(
       message:
@@ -122,6 +167,14 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
           "can't be hidden from the browser. Compile it with debug info, which Mix does unless " <>
           "the :debug_info compiler option is turned off, and don't strip it from the BEAM file."
     )
+  end
+
+  # The Erlang forms of the module with the given Elixir debug info data.
+  defp elixir_forms!(module, backend, data) do
+    case backend.debug_info(:erlang_v1, module, data, []) do
+      {:ok, forms} -> forms
+      _other -> raise debug_info_error(module)
+    end
   end
 
   # Whether the given module is an entity type whose attributes can be listed, see the moduledoc
@@ -166,34 +219,104 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         do: {name, opts[:default]}
   end
 
-  # Rule 2 of the moduledoc: the {name, type, opts} tuples __attributes__/0 lists the attributes
-  # with, whose opts are a literal list.
-  defp hide_attribute_defaults(
-         {:tuple, anno, [{:atom, _name_anno, name} = name_form, type_form, opts_form]} = form,
-         names
-       ) do
-    if name in names do
-      {:tuple, anno, [name_form, type_form, hide_default_option(opts_form, name)]}
+  # Rule 5 of the moduledoc: the given items of a literal list or pairs of a map literal, as Elixir
+  # AST, when they are options of a server-only attribute. Any other items stay as they are, and so
+  # do options with nothing to hide, or hide/1 would rewrite a module for a pair's form alone.
+  defp hide_ast_opts(items, sentinel_meta) do
+    opts = Enum.map(items, &plain_pair/1)
+
+    if server_only_opts?(opts) and literal_ast?(opts) do
+      sentinel = Macro.escape(%ServerOnly{__meta__: sentinel_meta})
+      visible_opts = hide_opts(opts, sentinel)
+
+      if visible_opts == opts, do: items, else: visible_opts
     else
-      walk(form, &hide_attribute_defaults(&1, names))
+      items
     end
   end
 
-  defp hide_attribute_defaults(form, names), do: walk(form, &hide_attribute_defaults(&1, names))
-
-  defp hide_default_option(
-         {:cons, anno, {:tuple, option_anno, [{:atom, _key_anno, :default} = key, _value]}, tail},
-         name
-       ) do
-    option = {:tuple, option_anno, [key, sentinel(name, option_anno, :map_field_assoc)]}
-    {:cons, anno, option, hide_default_option(tail, name)}
+  # Rule 5 of the moduledoc in the given Elixir AST of an expression or a pattern, outermost options
+  # first. The args of a call or a special form, the elements of a tuple and the params of a clause
+  # are lists of expressions, not list literals, so they are walked item by item.
+  defp hide_code_opts({:->, meta, [params, body]}) do
+    {:->, meta, [hide_each_code_opts(params), hide_code_opts(body)]}
   end
 
-  defp hide_default_option({:cons, anno, head, tail}, name) do
-    {:cons, anno, head, hide_default_option(tail, name)}
+  defp hide_code_opts({:{}, meta, [name, type, opts]}) when is_atom(name) and is_list(opts) do
+    new_opts =
+      opts
+      |> hide_ast_opts(%{field: name})
+      |> hide_each_code_opts()
+
+    {:{}, meta, [name, hide_code_opts(type), new_opts]}
   end
 
-  defp hide_default_option(form, _name), do: form
+  # The pairs of a struct are its fields, not options.
+  defp hide_code_opts({:%, meta, [module, {:%{}, map_meta, pairs}]}) do
+    {:%, meta, [hide_code_opts(module), {:%{}, map_meta, hide_pairs_code_opts(pairs)}]}
+  end
+
+  defp hide_code_opts({:%{}, meta, pairs}) do
+    visible_pairs =
+      if List.keymember?(pairs, :__struct__, 0), do: pairs, else: hide_ast_opts(pairs, %{})
+
+    {:%{}, meta, hide_pairs_code_opts(visible_pairs)}
+  end
+
+  # The same call as a struct literal is in the IR, where the source compiler leaves its pairs alone.
+  defp hide_code_opts({{:., _dot_meta, [module, :__struct__]} = function, meta, [pairs]})
+       when is_atom(module) and is_list(pairs) do
+    {function, meta, [hide_each_code_opts(pairs)]}
+  end
+
+  defp hide_code_opts({form, meta, args}) when is_list(args) do
+    {hide_code_opts(form), meta, hide_each_code_opts(args)}
+  end
+
+  defp hide_code_opts({left, right}), do: {hide_code_opts(left), hide_code_opts(right)}
+
+  defp hide_code_opts(items) when is_list(items) do
+    items
+    |> hide_ast_opts(%{})
+    |> hide_each_code_opts()
+  end
+
+  defp hide_code_opts(ast), do: ast
+
+  # Rule 5 of the moduledoc in a module's Elixir debug info: in its functions and macros, and in the
+  # struct defaults, which __info__(:struct) is made from.
+  defp hide_data_opts({:elixir_v1, meta, specs}) do
+    definitions =
+      Enum.map(meta.definitions, fn {function, kind, function_meta, clauses} ->
+        new_clauses =
+          Enum.map(clauses, fn {clause_meta, params, guards, body} ->
+            {clause_meta, hide_each_code_opts(params), hide_each_code_opts(guards),
+             hide_code_opts(body)}
+          end)
+
+        {function, kind, function_meta, new_clauses}
+      end)
+
+    struct_fields =
+      meta.struct &&
+        Enum.map(meta.struct, fn
+          %{default: default} = field -> %{field | default: hide_term_opts(default)}
+          field -> field
+        end)
+
+    {:elixir_v1, %{meta | definitions: definitions, struct: struct_fields}, specs}
+  end
+
+  defp hide_each_code_opts(asts), do: Enum.map(asts, &hide_code_opts/1)
+
+  # The items of a list, which can be an improper one.
+  defp hide_each_term_opts([item | rest]) do
+    [hide_term_opts(item) | hide_each_term_opts(rest)]
+  end
+
+  defp hide_each_term_opts([]), do: []
+
+  defp hide_each_term_opts(tail), do: hide_term_opts(tail)
 
   # The fields of a map literal of an entity type's struct, with the sentinel in each one listed in
   # hidden_defaults that holds the default.
@@ -299,6 +422,14 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp hide_literal_defaults(form, hidden), do: walk(form, &hide_literal_defaults(&1, hidden))
 
+  # The given options of a server-only attribute without the validation options, and with the given
+  # sentinel as the default, when they have one.
+  defp hide_opts(opts, sentinel) do
+    for {name, value} <- opts, name not in @validation_opts do
+      if name == :default, do: {name, sentinel}, else: {name, value}
+    end
+  end
+
   defp hide_own_field({kind, anno, {:atom, _key_anno, name} = key, _value} = field, names) do
     if name in names, do: {kind, anno, key, sentinel(name, anno, kind)}, else: field
   end
@@ -313,6 +444,55 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   defp hide_own_struct(form, module, names), do: walk(form, &hide_own_struct(&1, module, names))
+
+  # The pairs of a map or a struct, or of an update of one, whose pairs are never options.
+  defp hide_pairs_code_opts([{:|, meta, [map, pairs]}]) do
+    [{:|, meta, [hide_code_opts(map), hide_each_code_opts(pairs)]}]
+  end
+
+  defp hide_pairs_code_opts(pairs), do: hide_each_code_opts(pairs)
+
+  # Rule 5 of the moduledoc in a term, where every option is a literal, see hide_code_opts/1.
+  defp hide_term_opts({name, type, opts}) when is_atom(name) and is_list(opts) do
+    new_opts =
+      opts
+      |> hide_term_opts(%{field: name})
+      |> hide_each_term_opts()
+
+    {name, hide_term_opts(type), new_opts}
+  end
+
+  defp hide_term_opts(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> hide_each_term_opts()
+    |> List.to_tuple()
+  end
+
+  defp hide_term_opts(items) when is_list(items) do
+    items
+    |> hide_term_opts(%{})
+    |> hide_each_term_opts()
+  end
+
+  defp hide_term_opts(map) when is_map(map) do
+    pairs = Map.to_list(map)
+
+    visible_pairs =
+      if is_map_key(map, :__struct__), do: pairs, else: hide_term_opts(pairs, %{})
+
+    visible_pairs
+    |> hide_each_term_opts()
+    |> Map.new()
+  end
+
+  defp hide_term_opts(term), do: term
+
+  defp hide_term_opts(items, sentinel_meta) do
+    if server_only_opts?(items),
+      do: hide_opts(items, %ServerOnly{__meta__: sentinel_meta}),
+      else: items
+  end
 
   # The type of the module's Inspect implementation, when it is one.
   defp inspect_target(forms) do
@@ -336,6 +516,48 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     |> Enum.reverse()
   end
 
+  # Whether the given Elixir AST holds only what a copied value can, by the same rule as literal?/1 in
+  # Hologram.Compiler, which says why. A named function capture is a literal, though the name in a
+  # local one looks like a variable.
+  defp literal_ast?({:&, _meta, [{:/, _slash_meta, [{name, _name_meta, context}, _arity]}]})
+       when is_atom(name) and is_atom(context) do
+    true
+  end
+
+  defp literal_ast?(
+         {:&, _meta,
+          [{:/, _slash_meta, [{{:., _dot_meta, [module, _name]}, _call_meta, []}, _arity]}]}
+       )
+       when is_atom(module) do
+    true
+  end
+
+  defp literal_ast?({form, _meta, _args}) when form in [:&, :fn, :for, :try, :with], do: false
+
+  # A variable, _ or __STACKTRACE__. A pin holds a variable.
+  defp literal_ast?({name, _meta, context}) when is_atom(name) and is_atom(context), do: false
+
+  defp literal_ast?({:"::", _meta, [value, spec]}) do
+    literal_ast?(value) and literal_segment_spec?(spec)
+  end
+
+  defp literal_ast?({form, _meta, args}), do: literal_ast?(form) and literal_ast?(args)
+
+  defp literal_ast?({left, right}), do: literal_ast?(left) and literal_ast?(right)
+
+  defp literal_ast?(items) when is_list(items), do: Enum.all?(items, &literal_ast?/1)
+
+  defp literal_ast?(_ast), do: true
+
+  # The spec of a bitstring segment, whose type names look like variables.
+  defp literal_segment_spec?({:-, _meta, [left, right]}) do
+    literal_segment_spec?(left) and literal_segment_spec?(right)
+  end
+
+  defp literal_segment_spec?({:size, _meta, args}), do: literal_ast?(args)
+
+  defp literal_segment_spec?(_spec), do: true
+
   # The term a literal form spells, or :error when the form isn't a literal. Fields of a map
   # pattern are made assoc ones first, which :erl_parse.normalise/1 requires.
   defp literal_term(form) do
@@ -355,26 +577,23 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     Enum.any?(forms, &match?({:function, _anno, :__is_hologram_entity__, 0, _clauses}, &1))
   end
 
-  defp read_elixir_forms(module, debug_info) do
-    with {:debug_info_v1, backend, {:elixir_v1, meta, _specs} = data} <- debug_info,
-         {:ok, forms} <- backend.debug_info(:erlang_v1, module, data, []) do
-      {module, forms, Map.get(meta, :compile_opts, [])}
-    else
-      _other -> raise debug_info_error(module)
-    end
-  end
+  # A macro can give a pair in the form of the other tuples, which the IR doesn't tell apart.
+  defp plain_pair({:{}, _meta, [left, right]}), do: {left, right}
 
-  # The module, its Erlang forms and the options it was compiled with, read from its debug info, or
-  # nil when the module isn't compiled by Elixir or is the grant type. A module is compiled by Elixir
-  # when it exports __info__/1 and its debug info isn't plain Erlang forms, which an Erlang module
-  # exporting __info__/1, or a BEAM hide/1 returned, has.
-  defp read_forms(binary) do
+  defp plain_pair(ast), do: ast
+
+  # The module, its debug info's backend and data, or nil when the module isn't compiled by Elixir or
+  # is the grant type. A module is compiled by Elixir when it exports __info__/1 and its debug info
+  # isn't plain Erlang forms, which an Erlang module exporting __info__/1, or a BEAM hide/1 returned,
+  # has.
+  defp read_elixir_data(binary) do
     {:ok, {module, [exports: exports]}} = :beam_lib.chunks(binary, [:exports])
 
     if {:__info__, 1} in exports and module != RoleGrant do
       case read_debug_info(binary, module) do
         {:debug_info_v1, :erl_abstract_code, _data} -> nil
-        debug_info -> read_elixir_forms(module, debug_info)
+        {:debug_info_v1, backend, {:elixir_v1, _meta, _specs} = data} -> {module, backend, data}
+        _other -> raise debug_info_error(module)
       end
     end
   end
@@ -434,10 +653,6 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     {:function, anno, :__struct__, arity, hide_own_struct(clauses, module, names)}
   end
 
-  defp rewrite_own_function({:function, anno, :__attributes__, 0, clauses}, _module, names) do
-    {:function, anno, :__attributes__, 0, hide_attribute_defaults(clauses, names)}
-  end
-
   defp rewrite_own_function({:function, anno, :__info__, 1, clauses}, _module, names) do
     {:function, anno, :__info__, 1, hide_info_defaults(clauses, names)}
   end
@@ -451,6 +666,12 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     |> :erl_parse.abstract()
     |> then(&:erl_parse.map_anno(fn _anno -> anno end, &1))
     |> as_field_kind(kind)
+  end
+
+  # Whether the given items, of a list or a map, in Elixir AST or as terms, are options that hold
+  # server_only: true. When a list repeats the option, the first one counts, as in an entity type.
+  defp server_only_opts?(items) do
+    Keyword.keyword?(items) and Keyword.get(items, :server_only) == true
   end
 
   # The entity type a map literal's fields name with a literal __struct__ key, or nil.

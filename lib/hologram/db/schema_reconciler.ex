@@ -7,6 +7,7 @@ defmodule Hologram.DB.SchemaReconciler do
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
   alias Hologram.DB.DDL
+  alias Hologram.DB.EnumRebuild
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Introspection
   alias Hologram.DB.Mapper
@@ -247,8 +248,10 @@ defmodule Hologram.DB.SchemaReconciler do
   tables the ops change (see `Hologram.DB.TableLock`), apply the renames and introspect again, pre-flight data validation
   (transformations the existing rows cannot follow fail with the ways out before the DDL that
   would apply them runs), render and apply the DDL, and update the registry of reconciled schema
-  objects from the changes. After the transaction commits, each system table upgrade, each
-  destructive action and each join table rename is logged as one concise line, and the data model
+  objects from the changes. An enum value the run adds is usable before the commit only in a type
+  created anew, so the type is rebuilt before a fill writing that value, a rebuild left out of the
+  returned ops (see `Hologram.DB.EnumRebuild`). After the transaction commits, each system table
+  upgrade, each destructive action and each join table rename is logged as one concise line, and the data model
   the context carries is recorded (see `Hologram.DB.ModelHistory`). The context carries :mapping
   plus the guard facts (:otp_app, :env), and optionally :plan, the indexes the model leaves to `Hologram.DB.IndexPlan` -
   the target holds them beside the model's own, and they go through the same diff, alien check and
@@ -550,17 +553,11 @@ defmodule Hologram.DB.SchemaReconciler do
       :none ->
         :ok
 
-      # Asked before the fill: under a unique index that stands, a fill making rows repeat a
-      # key would fail in PostgreSQL.
+      # Only when a row holds NULL: an enum value this run added can't be used, not even as the
+      # parameter of an UPDATE that matches no row, and the rebuild of its type before this op,
+      # which makes it usable, is skipped when there are none.
       {:ok, encoded_value} ->
-        Preflight.check_fill!(mapping, op.table, op.column, encoded_value)
-        fill_column(op.table, op.column, encoded_value)
-
-        # The filled rows held no value, so their companions are NULL too - and a string's
-        # equality reads its sort key, so a row left without one would match no `==`.
-        mapping
-        |> companion_ops(op.table, op.column)
-        |> Enum.each(&backfill_op!(&1, mapping))
+        if nulls?(op.table, op.column), do: fill_nulls!(op, encoded_value, mapping)
     end
 
     execute_statements(DDL.statements(op))
@@ -573,6 +570,13 @@ defmodule Hologram.DB.SchemaReconciler do
     Preflight.check_unique_index!(op)
 
     execute_statements(DDL.statements(op))
+  end
+
+  # A rebuild making an added enum value usable for a fill of the rows holding NULL in a column does
+  # nothing when no row does: the fill after it doesn't run then either, and the rewrite would be
+  # for nothing - see Hologram.DB.EnumRebuild.
+  defp apply_op(%{op: :rebuild_enum_type, nulls_in: {table, column}} = op, _mapping) do
+    if nulls?(table, column), do: execute_statements(DDL.statements(op))
   end
 
   defp apply_op(op, _mapping), do: execute_statements(DDL.statements(op))
@@ -780,10 +784,18 @@ defmodule Hologram.DB.SchemaReconciler do
     actual = Introspection.schema()
     target = Schema.from_mapping(context.mapping, index_plan(context))
 
-    {renames, changes} =
+    {renames, diff_changes} =
       actual
       |> Schema.diff(target)
       |> Enum.split_with(&(&1.op in @rename_ops))
+
+    {changes, _added} =
+      EnumRebuild.insert(
+        diff_changes,
+        MapSet.new(),
+        fn -> target end,
+        &enum_uses(&1, context.mapping)
+      )
 
     # The renames register before the changes' alien check and apply before the preflight, so both
     # see what the renames leave - the changes name objects by their target names. A refusal still
@@ -811,7 +823,11 @@ defmodule Hologram.DB.SchemaReconciler do
 
     update_registry(changes)
 
-    {renames ++ changes, upgraded}
+    # A rebuild made for a fill may have been skipped, and it removes and reorders no values, so it's
+    # neither returned nor logged.
+    applied_changes = Enum.reject(changes, &is_map_key(&1, :nulls_in))
+
+    {renames ++ applied_changes, upgraded}
   end
 
   defp deregister(kind, table_name, name) do
@@ -828,6 +844,18 @@ defmodule Hologram.DB.SchemaReconciler do
   defp drop_system_index_statement(name) do
     ~s(DROP INDEX CONCURRENTLY "#{Mapper.system_schema()}".#{Mapper.quote_identifier(name)})
   end
+
+  # The enum values an op uses, as pairs of a type and a value. A tightening's fill of a column of
+  # another type gives a pair no enum type has. An added column's enum type is new, so an add uses no
+  # value added to a standing one, unless a column dropped by hand left its type behind.
+  defp enum_uses(%{op: :alter_column} = op, mapping) do
+    case op_fill(op, mapping) do
+      :none -> []
+      {:ok, value} -> [{op.after.type, value}]
+    end
+  end
+
+  defp enum_uses(_op, _mapping), do: []
 
   defp execute_statements(statements) do
     Enum.each(statements, fn statement ->
@@ -850,6 +878,19 @@ defmodule Hologram.DB.SchemaReconciler do
     fill_statement = DDL.fill_statement(table, column)
 
     {:ok, _result} = Connection.query(fill_statement, [encoded_value])
+  end
+
+  # The unique keys are asked about before the fill: under a unique index that stands, a fill making
+  # rows repeat a key would fail in PostgreSQL.
+  defp fill_nulls!(op, encoded_value, mapping) do
+    Preflight.check_fill!(mapping, op.table, op.column, encoded_value)
+    fill_column(op.table, op.column, encoded_value)
+
+    # The filled rows held no value, so their companions are NULL too - and a string's
+    # equality reads its sort key, so a row left without one would match no `==`.
+    mapping
+    |> companion_ops(op.table, op.column)
+    |> Enum.each(&backfill_op!(&1, mapping))
   end
 
   defp hologram_schemas do
@@ -945,6 +986,13 @@ defmodule Hologram.DB.SchemaReconciler do
     {:ok, %{rows: rows}} = Connection.query(statement)
 
     rows != []
+  end
+
+  defp nulls?(table, column) do
+    statement = DDL.null_exists_statement(table, column)
+    {:ok, %{rows: [[nulls?]]}} = Connection.query(statement)
+
+    nulls?
   end
 
   # The encoded declared default the given op fills rows with, or :none.

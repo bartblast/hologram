@@ -6558,12 +6558,12 @@ defmodule Hologram.CompilerTest do
       assert normalize_newlines(result) == normalize_newlines(expected)
     end
 
-    # The runtime calls the function with these deps (see defineDataModel() in hologram.mjs).
+    # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
     test "takes from the deps the classes the runtime hands every script" do
       [_full_match, deps_body] =
         Regex.run(
           ~r/static #deps = \{(.*?)\};/s,
-          File.read!(Path.join([@root_dir, "assets", "js", "hologram.mjs"]))
+          File.read!(Path.join([@root_dir, "assets", "js", "page_code.mjs"]))
         )
 
       runtime_deps = Regex.scan(~r/(\w+):/, deps_body, capture: :all_but_first)
@@ -7071,6 +7071,19 @@ defmodule Hologram.CompilerTest do
       plt = build_module_info_plt!(old_plt, nil)
 
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
+    end
+
+    test "leaves out the ignored modules, keeps the others" do
+      ignored_modules = [Enum, Hologram.Reflection]
+
+      full_plt = build_module_info_plt!(PLT.start(), nil)
+
+      plt = build_module_info_plt!(PLT.start(), nil, ignored_modules: MapSet.new(ignored_modules))
+
+      full_infos = PLT.get_all(full_plt)
+
+      assert Enum.all?(ignored_modules, &Map.has_key?(full_infos, &1))
+      assert PLT.get_all(plt) == Map.drop(full_infos, ignored_modules)
     end
   end
 
@@ -8210,7 +8223,7 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(js, "globalThis.Hologram.sync")
     end
 
-    # So the runtime waits for no data model bundle (see defineDataModel() in hologram.mjs).
+    # So the runtime waits for no data model bundle (see PageCode.defineDataModel() in page_code.mjs).
     test "sets the data layer constants to null for a build without the data layer" do
       js =
         build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
@@ -11537,14 +11550,11 @@ defmodule Hologram.CompilerTest do
     test "puts the placeholder as the default of each server-only attribute in __attributes__/0" do
       # The IR of the attribute list __attributes__/0 sorts, by attribute name.
       attributes_ir = fn module_def ->
-        %IR.FunctionDefinition{clause: %{body: %IR.Block{expressions: [call]}}} =
-          Enum.find(
-            module_def.body.expressions,
-            &match?(%IR.FunctionDefinition{name: :__attributes__, arity: 0}, &1)
-          )
-
-        %IR.RemoteFunctionCall{module: %IR.AtomType{value: Enum}, function: :sort} = call
-        [%IR.ListType{data: data}] = call.args
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: Enum},
+          function: :sort,
+          args: [%IR.ListType{data: data}]
+        } = body_ir(module_def, :__attributes__)
 
         Map.new(data, fn %IR.TupleType{data: [%IR.AtomType{value: name} | _rest]} = tuple ->
           {name, tuple}
@@ -11558,8 +11568,317 @@ defmodule Hologram.CompilerTest do
       assert attributes_ir.(result) == %{
                reviewed:
                  IR.for_term!({:reviewed, :boolean, default: sentinel, server_only: true}),
-               steward_id: IR.for_term!({:steward_id, :id, optional: true, server_only: true})
+               steward_id: IR.for_term!({:steward_id, :id, server_only: true})
              }
+    end
+
+    test "encodes __attributes__/0 to JavaScript with no server-only default or constraint" do
+      module = __MODULE__.AttributeList
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "code-default", format: ~r/-(default|format)$/, server_only: true
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+        attribute :label, :string, default: "label-default", max_length: 7001
+        attribute :token, :string, max_length: 7002, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      encode = fn module_def ->
+        module_def
+        |> function_clause_ir(:__attributes__)
+        |> Encoder.encode_ir(%Context{module: module})
+      end
+
+      js_before = encode.(module_def)
+
+      js =
+        module_def
+        |> hide_server_only_defaults()
+        |> encode.()
+
+      for text <- ["code-default", "-(default|format)", "2031", "7002"] do
+        assert String.contains?(js_before, text)
+        refute String.contains?(js, text)
+      end
+
+      for text <- ["label-default", "max_length", "7001"] do
+        assert String.contains?(js, text)
+      end
+    end
+
+    # Compiles an entity type and a module that holds copies of the type's attribute list in module
+    # attributes. Returns the second module's IR.
+    defp attribute_list_copies_ir(caller, functions) do
+      module = "#{inspect(caller)}.Declared"
+
+      code = """
+      defmodule #{module} do
+        use Hologram.Entity
+
+        attribute :code, :string, default: "code-default", max_length: 20, server_only: true
+        attribute :kind, :enum, default: :a, server_only: true, values: [:a, :b]
+        attribute :label, :string, default: "label-default", max_length: 30, server_only: false
+        attribute :note, :string, default: "note-default", max_length: 40
+      end
+
+      defmodule #{inspect(caller)} do
+        @attributes #{module}.__attributes__()
+        @opts_by_name Map.new(@attributes, fn {name, _type, opts} -> {name, opts} end)
+        @opts_maps_by_name Map.new(@opts_by_name, fn {name, opts} -> {name, Map.new(opts)} end)
+
+        #{functions}
+      end
+      """
+
+      IR.for_module(caller, compile_modules(code)[caller])
+    end
+
+    # The attribute list attribute_list_copies_ir/2 copies, as the client may have it. The given function
+    # returns the placeholder for an attribute name.
+    defp hidden_attribute_list(placeholder) do
+      [
+        {:code, :string, default: placeholder.(:code), server_only: true},
+        {:kind, :enum, default: placeholder.(:kind), server_only: true, values: [:a, :b]},
+        {:label, :string, default: "label-default", max_length: 30, server_only: false},
+        {:note, :string, default: "note-default", max_length: 40}
+      ]
+    end
+
+    defp hidden_opts_by_name do
+      fn _name -> %ServerOnly{} end
+      |> hidden_attribute_list()
+      |> Map.new(fn {name, _type, opts} -> {name, opts} end)
+    end
+
+    defp hidden_opts_maps_by_name do
+      Map.new(hidden_opts_by_name(), fn {name, opts} -> {name, Map.new(opts)} end)
+    end
+
+    # The given literal's IR with the pairs of each map in it sorted, since their order differs between
+    # the beam and the IR of the same term.
+    defp sort_map_pairs(%IR.MapType{data: data}) do
+      sorted_data =
+        data
+        |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
+        |> Enum.sort()
+
+      %IR.MapType{data: sorted_data}
+    end
+
+    defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
+      %{ir | data: Enum.map(data, &sort_map_pairs/1)}
+    end
+
+    defp sort_map_pairs(ir), do: ir
+
+    test "puts the placeholder in the copies of an attribute list" do
+      functions = """
+      def list, do: @attributes
+
+      def opts_by_name, do: @opts_by_name
+
+      def opts_maps_by_name, do: @opts_maps_by_name
+
+      def variable_map(limit), do: %{default: 1, max: limit, server_only: true}
+
+      def variable_opts(limit), do: [default: limit + 1, max: limit, server_only: true]
+
+      def variable_tuple(limit), do: {:code, :integer, [default: 1, max: limit, server_only: true]}
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeListCopies, functions)
+      result = hide_server_only_defaults(module_def)
+
+      expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
+
+      assert sort_map_pairs(body_ir(result, :list)) ==
+               sort_map_pairs(IR.for_term!(expected_list))
+
+      assert sort_map_pairs(body_ir(result, :opts_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
+
+      assert sort_map_pairs(body_ir(result, :opts_maps_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_maps_by_name()))
+
+      # A copy never holds a variable, so the developer wrote these.
+      for name <- [:variable_map, :variable_opts, :variable_tuple] do
+        assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
+      end
+    end
+
+    test "keeps options that hold code a copied value can't" do
+      functions = """
+      def anonymous_function, do: [default: 1, max: fn -> 1 end, server_only: true]
+
+      def comprehension, do: [default: 1, max: for(1 <- [1], do: 1), server_only: true]
+
+      def copy, do: @opts_by_name
+
+      def stacktrace do
+        :erlang.error(:my_error)
+      rescue
+        ErlangError -> [default: 1, max: __STACKTRACE__, server_only: true]
+      end
+
+      def try_after do
+        [
+          default: 1,
+          max:
+            try do
+              1
+            after
+              2
+            end,
+          server_only: true
+        ]
+      end
+
+      def with_else do
+        [
+          default: 1,
+          max:
+            with 1 <- :erlang.phash2(1) do
+              1
+            else
+              2 -> 2
+            end,
+          server_only: true
+        ]
+      end
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeOptsCode, functions)
+      result = hide_server_only_defaults(module_def)
+
+      assert sort_map_pairs(body_ir(result, :copy)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
+
+      changed_functions =
+        Enum.reject(
+          [:anonymous_function, :comprehension, :stacktrace, :try_after, :with_else],
+          &(function_clause_ir(result, &1) == function_clause_ir(module_def, &1))
+        )
+
+      assert changed_functions == []
+    end
+
+    test "goes by the first server_only option when an attribute repeats it" do
+      module = __MODULE__.RepeatedServerOnly
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :hidden, :string, server_only: true, default: "a", max_length: 20, server_only: false
+        attribute :public, :string, server_only: false, default: "b", max_length: 30, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert Entity.server_only_attribute_names(module) == [:hidden]
+
+      assert %IR.RemoteFunctionCall{args: [list_before]} = body_ir(module_def, :__attributes__)
+
+      assert %IR.RemoteFunctionCall{args: [list]} =
+               module_def
+               |> hide_server_only_defaults()
+               |> body_ir(:__attributes__)
+
+      attribute = fn %IR.ListType{data: data}, name ->
+        Enum.find(data, &match?(%IR.TupleType{data: [%IR.AtomType{value: ^name} | _rest]}, &1))
+      end
+
+      sentinel = %ServerOnly{__meta__: %{field: :hidden}}
+
+      assert attribute.(list, :hidden) ==
+               IR.for_term!(
+                 {:hidden, :string, server_only: true, default: sentinel, server_only: false}
+               )
+
+      assert attribute.(list, :public) == attribute.(list_before, :public)
+    end
+
+    test "puts the placeholder in a copy of an attribute's options that holds a function capture" do
+      functions = """
+      @code Keyword.put(@opts_by_name.code, :check, &String.valid?/1)
+
+      def code, do: @code
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeOptsCapture, functions)
+      result = hide_server_only_defaults(module_def)
+
+      %IR.ListType{data: [check | _opts]} = body_ir(module_def, :code)
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :check},
+                 %IR.AnonymousFunctionType{captured_function: :valid?}
+               ]
+             } = check
+
+      %IR.ListType{data: hidden_opts} = IR.for_term!(default: %ServerOnly{}, server_only: true)
+
+      assert sort_map_pairs(body_ir(result, :code)) ==
+               sort_map_pairs(%IR.ListType{data: [check | hidden_opts]})
+    end
+
+    test "puts the placeholder in the copies of an attribute list in a clause head" do
+      functions = """
+      defstruct [:default, :max, :server_only]
+
+      def list(@attributes), do: 1
+
+      def opts_by_name(@opts_by_name), do: 1
+
+      def opts_maps_by_name(@opts_maps_by_name), do: 1
+
+      def partial_bind({:code, :string, [default: default, server_only: true]}), do: default
+
+      def partial_map(%{default: default, server_only: true}), do: default
+
+      def partial_pin(x, y) do
+        case x do
+          [default: ^y, server_only: true] -> 1
+        end
+      end
+
+      def partial_skip(default: "code-default", max_length: _, server_only: true), do: 1
+
+      def struct_fields(%__MODULE__{default: 1, max: 2, server_only: true}), do: 1
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeListPatterns, functions)
+      result = hide_server_only_defaults(module_def)
+
+      expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
+
+      expected_by_function = [
+        list: expected_list,
+        opts_by_name: hidden_opts_by_name(),
+        opts_maps_by_name: hidden_opts_maps_by_name()
+      ]
+
+      for {name, expected} <- expected_by_function do
+        assert function_clause_ir(module_def, name).blame
+
+        clause = function_clause_ir(result, name)
+
+        assert [param] = clause.params
+        assert sort_map_pairs(param) == sort_map_pairs(IR.for_term!(expected))
+        assert clause.blame == nil
+      end
+
+      # A pattern of a struct, or one that binds or skips a part of the options, is what the developer wrote.
+      for name <- [:partial_bind, :partial_map, :partial_pin, :partial_skip, :struct_fields] do
+        assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
+      end
     end
 
     test "keeps the other functions of an entity type" do
@@ -11831,6 +12150,38 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    test "puts the placeholder in a hand-written Inspect lookup of a default that a sigil writes" do
+      module = __MODULE__.InspectHandWrittenSigil
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+
+        defimpl Inspect do
+          def inspect(_entity, opts) do
+            field = opts.custom_options[:field]
+
+            case %{expires_on: ~D[2031-02-03]} do
+              %{^field => default} -> default
+              %{} -> ""
+            end
+          end
+        end
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+
+      result =
+        impl
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      assert inspect_defaults_ir(result) == %{expires_on: sentinel_ir(:expires_on)}
+    end
+
     test "leaves the derived Inspect the server runs with the defaults" do
       {module, impl, _beam} = derive_inspect(__MODULE__.InspectServer, optional: [:token])
 
@@ -12041,6 +12392,81 @@ defmodule Hologram.CompilerTest do
         assert fields[:h] == IR.for_term!("kept")
         assert Keyword.take(fields, [:a, :b, :c, :d, :e, :f, :g]) == []
       end
+    end
+
+    # The IR of the given function before and after hiding, in a module that defines it with the given
+    # body. The body can use the entity type, whose name starts with the module's, as Entity.
+    defp date_and_time_literal_irs(module, body) do
+      entity_type = "#{inspect(module)}.Entity"
+
+      code = """
+      defmodule #{entity_type} do
+        use Hologram.Entity
+
+        attribute :a, :date, default: ~D[2031-02-03], server_only: true
+        attribute :b, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :c, :time, default: ~T[04:05:06.000000], server_only: true
+        attribute :d, :date, default: ~D[2031-02-03], server_only: true
+      end
+
+      defmodule #{inspect(module)} do
+        alias #{entity_type}
+
+        def literal, do: #{body}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      {body_ir(module_def, :literal), body_ir(hide_server_only_defaults(module_def), :literal)}
+    end
+
+    test "drops a server-only date or time default that a struct literal writes itself" do
+      {before, result} =
+        date_and_time_literal_irs(__MODULE__.WrittenDefaults, """
+        %Entity{
+          a: ~D[2031-02-03],
+          b: ~U[2031-02-03 04:05:06.000000Z],
+          c: ~T[04:05:06.000000],
+          d: %Date{year: 2031, month: 2, day: 3}
+        }
+        """)
+
+      fields = literal_fields_ir(before)
+
+      for name <- [:a, :b, :c, :d] do
+        assert %IR.RemoteFunctionCall{function: :__struct__} = fields[name]
+      end
+
+      assert literal_fields_ir(result) == Keyword.drop(fields, [:a, :b, :c, :d])
+    end
+
+    test "keeps a server-only date that a struct literal sets to another value than the default" do
+      {before, result} =
+        date_and_time_literal_irs(
+          __MODULE__.WrittenOtherDate,
+          "%Entity{a: ~D[2031-02-03], d: ~D[2031-02-04]}"
+        )
+
+      fields = literal_fields_ir(before)
+
+      assert %IR.RemoteFunctionCall{function: :__struct__} = fields[:d]
+      assert literal_fields_ir(result) == Keyword.drop(fields, [:a, :b, :c])
+    end
+
+    test "puts the placeholder in a map literal of some fields that writes a date default itself" do
+      {before, result} =
+        date_and_time_literal_irs(
+          __MODULE__.WrittenPartialMap,
+          "%{__struct__: Entity, a: ~D[2031-02-03], id: 1}"
+        )
+
+      assert %IR.MapType{} = before
+      assert %IR.MapType{} = result
+
+      fields = literal_fields_ir(before)
+
+      assert literal_fields_ir(result) == Keyword.replace!(fields, :a, sentinel_ir(:a))
     end
 
     test "keeps a negative zero where the default is zero" do

@@ -133,6 +133,23 @@ defmodule Hologram.DB.Schema do
   end
 
   @doc """
+  Returns the columns of the given enum type in the given tables of a schema term, as table and
+  column name pairs, sorted by table and column.
+  """
+  @spec enum_type_columns(String.t(), %{String.t() => %{atom => any}}) ::
+          list({String.t(), String.t()})
+  def enum_type_columns(name, tables) do
+    tables
+    |> Enum.sort_by(fn {table, _definition} -> table end)
+    |> Enum.flat_map(fn {table, definition} ->
+      definition.columns
+      |> Enum.filter(fn {_column, column_definition} -> column_definition.type == name end)
+      |> Enum.sort_by(fn {column, _definition} -> column end)
+      |> Enum.map(fn {column, _definition} -> {table, column} end)
+    end)
+  end
+
+  @doc """
   Returns the physical schema term derived from the given mapping, holding the indexes of the
   given index plan (see `Hologram.DB.IndexPlan.select/2`) beside the model's own - none by default,
   which is what a migration renders and the drift check compares.
@@ -372,17 +389,6 @@ defmodule Hologram.DB.Schema do
       end)
 
     drops ++ creates ++ changes
-  end
-
-  defp enum_type_columns(name, tables) do
-    tables
-    |> Enum.sort_by(fn {table, _definition} -> table end)
-    |> Enum.flat_map(fn {table, definition} ->
-      definition.columns
-      |> Enum.filter(fn {_column, column_definition} -> column_definition.type == name end)
-      |> Enum.sort_by(fn {column, _definition} -> column end)
-      |> Enum.map(fn {column, _definition} -> {table, column} end)
-    end)
   end
 
   defp enum_value_add_ops(name, actual_values, target_values) do

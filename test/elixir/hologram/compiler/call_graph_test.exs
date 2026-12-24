@@ -78,7 +78,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # data layer's, which defines the functions of Hologram.Auth, DB, Entity, Job and Query.
   @runtime_js_paths [
     Path.join([Reflection.root_dir(), "assets", "js", "data_layer.mjs"]),
-    Path.join([Reflection.root_dir(), "assets", "js", "hologram.mjs"])
+    Path.join([Reflection.root_dir(), "assets", "js", "ported_functions.mjs"])
   ]
 
   @tmp_dir Reflection.tmp_dir()
@@ -7577,11 +7577,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   # Registering an MFA here takes the transpiled original OUT of every bundle, and the client
-  # runtime is where the replacement is put in - by hand, in hologram.mjs or, for the data layer's
-  # modules, in data_layer.mjs. Miss that half and the function is simply gone: the browser answers
-  # a call to it with UndefinedFunctionError, which no Elixir test and no JavaScript test of the
-  # port itself can see, because both call the port directly rather than through the interpreter's
-  # registry.
+  # runtime is where the replacement is put in - by hand, in ported_functions.mjs or, for the data
+  # layer's modules, in data_layer.mjs. Miss that half and the function is simply gone: the
+  # browser answers a call to it with UndefinedFunctionError, which no Elixir test and no
+  # JavaScript test of the port itself can see, because both call the port directly rather than
+  # through the interpreter's registry.
   #
   # Matched over ANY whitespace between the two arguments rather than over the newline and indent
   # the formatter happens to write: a Windows checkout reads that file with CRLF, and a run there

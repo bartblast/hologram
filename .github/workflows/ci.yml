@@ -273,12 +273,17 @@ jobs:
       #
       # --partitions deals out whole files, so it can't split the module itself. Every tier
       # splits it by tag instead, into the kept compile state tests (tagged :kept_compile_state)
-      # and the rest. Each part pays for its own setup_all compile. In one job the module took
-      # about 10 to 20 minutes on Ubuntu with Elixir 1.20.5 and was often the slowest job of a
-      # run, while a part of a split tier takes about 5 to 14 minutes. Every job takes a slot of
-      # the 40-job limit. When a part becomes the slowest job of a run, tag another big describe
-      # (for example "data layer") and run it as a third part on that tier. The other tests part
-      # is the one that grows.
+      # and the rest. Each part pays for its own setup_all compile. A part takes about 6 to 14
+      # minutes: the kept compile state tests 6 to 10 and the other tests 12 to 14, with Windows
+      # the slowest tier for both.
+      #
+      # A part's time follows the number of full builds its tests make, not the number of tests.
+      # When a part becomes much slower than the other jobs of a run, first look for tests that
+      # make a full build they don't need, and for modules the tests don't need that the module's
+      # @ignored_modules could leave out.
+      # Only then add a part, since every job takes a slot of the 40-job limit: tag another big
+      # describe (for example "data layer") and run it as a third part on that tier. The other
+      # tests part is the one that grows.
       #
       # Every tier must list both parts: a missing one runs its tests in no job and nothing
       # fails. The other tests part excludes the tag, so a new describe lands there.
@@ -680,9 +685,21 @@ jobs:
           # Postgres refuses to run under an administrative account, and the runner's is one:
           # pg_ctl and initdb start it under a restricted token. A refused start leaves its
           # reason in the server's log, printed here.
-          & "$pgsql\bin\pg_ctl.exe" -D $pgdata -l "$diagnostics\postgres.log" -o "-p 5432" start -w
+          #
+          # It runs in a hidden cmd with a console and an output file of its own. Started
+          # directly, the server keeps this step's output pipes and shares the console all
+          # steps run in. The runner then waits 5 seconds and kills what is left of the step,
+          # and in rare runs every later step failed to start (exit code 0xC0000142). The
+          # redirect is inside cmd, since Start-Process's own redirects would pass the pipes on.
+          $command = "$pgsql\bin\pg_ctl.exe -D $pgdata -l $diagnostics\postgres.log -o `"-p 5432`" start -w > $diagnostics\pg_ctl.log 2>&1"
+          $starter = Start-Process cmd -WindowStyle Hidden -PassThru -ArgumentList "/d /c $command"
 
-          if ($LASTEXITCODE -ne 0) {
+          # Not Start-Process -Wait: it waits for the server too, so it would never return.
+          $starter.WaitForExit()
+
+          Get-Content "$diagnostics\pg_ctl.log" -ErrorAction SilentlyContinue
+
+          if ($starter.ExitCode -ne 0) {
             Get-Content "$diagnostics\postgres.log" -ErrorAction SilentlyContinue
             throw "Postgres 16 did not start - its log is above"
           }
