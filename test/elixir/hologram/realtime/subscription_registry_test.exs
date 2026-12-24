@@ -637,7 +637,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "attach_connection/6" do
+  describe "attach_connection/7" do
     test "creates a fresh entry whose bindings field equals the supplied validated_bindings" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -870,6 +870,85 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       attach_connection("test-instance-id", nil, nil, new_pid, [], 20)
 
       assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "attaches onto an entry handed over from another node as onto a prior one" do
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => "old-user", {:room_b, "page"} => nil},
+        replaced_at: 1_234,
+        switch_number: 10
+      }
+
+      validated_channels =
+        attach_connection(
+          "test-instance-id",
+          "new-session",
+          "new-user",
+          self(),
+          [{{:room_c, "page"}, nil}],
+          20,
+          handed_over
+        )
+
+      assert Enum.sort(validated_channels) == [:room_a, :room_b]
+      assert bindings_of("test-instance-id") == handed_over.bindings
+      assert withheld_of("test-instance-id") == MapSet.new([{:room_a, "page"}])
+      assert replaced_at_of("test-instance-id") == 1_234
+      assert switch_number_of("test-instance-id") == 10
+      assert identity_of("test-instance-id") == {"new-session", "new-user"}
+    end
+
+    test "takes the given switch number when the entry handed over has none" do
+      handed_over = %{bindings: %{}, replaced_at: nil, switch_number: nil}
+
+      attach_connection("test-instance-id", nil, nil, self(), [], 20, handed_over)
+
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "attaches onto the entry of this node rather than onto one handed over" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, prior_pid, [{{:room_a, "page"}, nil}])
+
+      handed_over = %{
+        bindings: %{{:room_b, "page"} => nil},
+        replaced_at: 1_234,
+        switch_number: 10
+      }
+
+      attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
+      assert replaced_at_of("test-instance-id") == nil
+    end
+
+    @tag attach_wait_ms: @parked_wait_ms
+    test "refuses a parked command that started before the page swap of an entry handed over" do
+      task =
+        Task.async(fn ->
+          apply_deltas("test-instance-id", [{:room_b, "page"}], [], nil, 1_233)
+        end)
+
+      wait_until(fn ->
+        SubscriptionRegistry
+        |> :sys.get_state()
+        |> Map.fetch!(:waiters)
+        |> Map.has_key?("test-instance-id")
+      end)
+
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => nil},
+        replaced_at: 1_234,
+        switch_number: nil
+      }
+
+      capture_log(fn ->
+        attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+        assert Task.await(task) == :stale
+      end)
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
     end
 
     @tag attach_wait_ms: @parked_wait_ms
@@ -1217,6 +1296,68 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
+  describe "hand_over/2" do
+    test "removes the caller's entry and returns what the next attach needs" do
+      supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}])
+      sse_pid = sse_pid_of("test-instance-id")
+
+      :ok = replace_bindings("test-instance-id", [{:room_a, "page"}], "old-user", 10)
+      replaced_at = replaced_at_of("test-instance-id")
+
+      assert hand_over("test-instance-id", sse_pid) == %{
+               bindings: %{{:room_a, "page"} => "old-user"},
+               replaced_at: replaced_at,
+               switch_number: 10
+             }
+
+      assert bindings_of("test-instance-id") == nil
+    end
+
+    test "returns the withheld bindings too" do
+      bindings = [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}]
+      supersede("old-user", nil, bindings)
+
+      assert %{bindings: handed_bindings} =
+               hand_over("test-instance-id", sse_pid_of("test-instance-id"))
+
+      assert handed_bindings == Map.new(bindings)
+    end
+
+    test "returns no numbers for an entry that never had them" do
+      :ok = register_connection("test-instance-id", self())
+
+      assert hand_over("test-instance-id", self()) == %{
+               bindings: %{},
+               replaced_at: nil,
+               switch_number: nil
+             }
+    end
+
+    test "leaves the entry of another connection alone" do
+      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, sse_pid, [{{:room_a, "page"}, nil}])
+
+      assert hand_over("test-instance-id", self()) == nil
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
+    end
+
+    test "returns nil for an unknown instance_id" do
+      assert hand_over("test-unknown-instance-id", self()) == nil
+    end
+
+    test "stops watching the caller, whose end leaves a later entry in place" do
+      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, sse_pid, [])
+
+      hand_over("test-instance-id", sse_pid)
+
+      assert :sys.get_state(SubscriptionRegistry).refs == %{}
+
+      registry_pid = Process.whereis(SubscriptionRegistry)
+      assert Process.info(registry_pid, :monitors) == {:monitors, []}
+    end
+  end
+
   describe "identity_of/1" do
     test "returns the defaulted {nil, nil} for a freshly registered entry" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -1227,6 +1368,24 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
     test "returns nil for an unknown instance_id" do
       assert identity_of("test-unknown-instance-id") == nil
+    end
+  end
+
+  describe "other_users_keys/2" do
+    test "returns the keys of the bindings other users authorized" do
+      bindings = %{
+        {:room_a, "page"} => "user-1",
+        {:room_b, "page"} => "user-2",
+        {:room_c, "page"} => nil
+      }
+
+      assert other_users_keys(bindings, "user-1") == [{:room_b, "page"}]
+    end
+
+    test "returns the keys of all users' bindings for nobody" do
+      bindings = %{{:room_a, "page"} => "user-1", {:room_b, "page"} => nil}
+
+      assert other_users_keys(bindings, nil) == [{:room_a, "page"}]
     end
   end
 

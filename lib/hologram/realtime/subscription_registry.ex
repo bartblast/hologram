@@ -49,6 +49,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @table_name :hologram_subscriptions
 
+  @typedoc """
+  The part of an entry that goes to the node its tab moved to (see `hand_over/2`).
+  """
+  @type handed_over :: %{
+          bindings: %{{any, String.t()} => term | nil},
+          replaced_at: integer | nil,
+          switch_number: integer | nil
+        }
+
   @doc """
   Applies `adds` and `drops` deltas to the registry's bindings for
   `instance_id`. Called after a same-page `command/3` returns, to fold the
@@ -59,7 +68,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     * Re-adding an already-present key is a no-op; the existing binding's
       `authorizing_user_id` is not retagged. A withheld binding (see
-      `attach_connection/6`) is the exception: an add for it counts as new, so
+      `attach_connection/7`) is the exception: an add for it counts as new, so
       it takes the new `authorizing_user_id`, is withheld no more and is among
       the returned adds.
 
@@ -89,7 +98,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   So a parked caller is released by whichever of these resolves first:
 
-    * `attach_connection/6`, which applies the deltas against the entry it has
+    * `attach_connection/7`, which applies the deltas against the entry it has
       just created and replies with the real result. Ordering is therefore
       correct by construction: the attach establishes the handshake baseline and
       the parked deltas fold in on top of it, rather than the two racing.
@@ -132,9 +141,10 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   written, no zero-crossing messages are emitted, a warning is logged and
   `:stale` is returned. A tie applies. `nil` applies ungated.
 
-  A caller parked because no entry exists is drained ungated, since a fresh
-  attach starts with no `replaced_at`. The ask routed to the node holding the
-  connection carries `started_at`, and that node gates it.
+  A caller parked because no entry exists is gated when a connection attaches, by
+  the `replaced_at` of the entry that attach creates: none for a fresh one, so the
+  changes apply, or the one handed over from another node. The ask routed to the
+  node holding the connection carries `started_at`, and that node gates it.
   """
   @spec apply_deltas(
           String.t(),
@@ -148,7 +158,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     message = {:apply_deltas, instance_id, adds, drops, authorizing_user_id, started_at}
 
     # The server bounds this call on its own: a parked caller is released either by
-    # attach_connection/6 or by its own timer, so every path replies. A client-side
+    # attach_connection/7 or by its own timer, so every path replies. A client-side
     # timeout would be a second bound that has to track whatever wait `start_link/1`
     # was given, and would cut the caller off early whenever the two drift.
     # `GenServer.call/3` monitors the server regardless, so a dead registry still
@@ -159,13 +169,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @doc """
   Attaches a fresh SSE connection to `instance_id`. The handshake endpoint
   owns all signature / identity / tombstone verification ahead of this
-  call - `attach_connection/6` itself trusts the supplied bindings.
+  call - `attach_connection/7` itself trusts the supplied bindings.
 
   `validated_bindings` is a list of `{{channel, cid}, authorizing_user_id}`
   pairs (map-compatible). The function monitors `sse_pid` so the entry is
   cleaned up when the connection dies, and returns the deduped list of
   channels in the resulting binding set so the caller can subscribe the SSE
   process to PubSub topics.
+
+  `handed_over` is what `hand_over/2` gave of the tab's entry on another node, or
+  `nil`. It is treated as a prior entry, except that its stream isn't told to close,
+  since it ends on its own. An entry on this node wins over it.
 
   Two paths:
 
@@ -202,7 +216,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
           term | nil,
           pid,
           [{{any, String.t()}, term | nil}],
-          integer | nil
+          integer | nil,
+          handed_over | nil
         ) :: [any]
   def attach_connection(
         instance_id,
@@ -210,11 +225,12 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
         user_id,
         sse_pid,
         validated_bindings,
-        switch_number \\ nil
+        switch_number \\ nil,
+        handed_over \\ nil
       ) do
     message =
       {:attach_connection, instance_id, session_id, user_id, sse_pid, validated_bindings,
-       switch_number}
+       switch_number, handed_over}
 
     GenServer.call(__MODULE__, message)
   end
@@ -243,7 +259,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @doc """
   Returns the bindings of the entry for `instance_id` that broadcasts are delivered
-  on: all but the withheld ones (see `attach_connection/6`). Empty when no entry
+  on: all but the withheld ones (see `attach_connection/7`). Empty when no entry
   exists. Reads ETS directly to bypass the registry's GenServer mailbox.
   """
   @spec deliverable_bindings_of(String.t()) :: %{{any, String.t()} => term | nil}
@@ -337,6 +353,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   def ets_table_name, do: @table_name
 
   @doc """
+  Removes the entry for `instance_id` and returns what of it goes to the node where
+  the tab's new stream attaches (see `attach_connection/7`), or `nil`, with nothing
+  removed, when no entry exists or `sse_pid` isn't the connection that owns it.
+
+  All the bindings are returned, the withheld ones without their marks: the attach
+  works those out for its own user.
+  """
+  @spec hand_over(String.t(), pid) :: handed_over | nil
+  def hand_over(instance_id, sse_pid) do
+    GenServer.call(__MODULE__, {:hand_over, instance_id, sse_pid})
+  end
+
+  @doc """
   Returns `{session_id, user_id}` for the given `instance_id`, or `nil` if no
   entry exists. Reads ETS directly to bypass the registry's GenServer mailbox.
   """
@@ -346,6 +375,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       [{^instance_id, entry}] -> {entry.session_id, entry.user_id}
       [] -> nil
     end
+  end
+
+  @doc """
+  Returns the keys of the `bindings` authorized by a user other than `user_id`.
+  Anonymous bindings are nobody's, so they're never among them.
+  """
+  @spec other_users_keys(%{{any, String.t()} => term | nil}, term | nil) :: [{any, String.t()}]
+  def other_users_keys(bindings, user_id) do
+    for {key, authorizing_user_id} <- bindings,
+        authorizing_user_id != nil and authorizing_user_id != user_id,
+        do: key
   end
 
   @doc """
@@ -367,13 +407,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   `apply_deltas/4`. `session_id` and `user_id` are initialized to `nil` and
   populated later via the identity-update helpers.
 
-  Two more keys are absent here and set by `attach_connection/6` and
+  Two more keys are absent here and set by `attach_connection/7` and
   `replace_bindings/4`: `replaced_at`, the system time in milliseconds of the last
   replacement, and `switch_number`, the number of the last numbered one. Either can
   be `nil`.
 
   A third one, `withheld`, a `MapSet` of the keys of the withheld bindings, is set by
-  `attach_connection/6` and by every change of the bindings or the identity.
+  `attach_connection/7` and by every change of the bindings or the identity.
   """
   @spec register_connection(String.t(), pid) :: :ok
   def register_connection(instance_id, sse_pid) do
@@ -471,12 +511,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, entry}] ->
         reply =
-          if replaced_since?(entry, started_at) do
-            log_stale_deltas(instance_id, adds, drops)
-            :stale
-          else
-            apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
-          end
+          apply_gated_deltas(instance_id, entry, adds, drops, authorizing_user_id, started_at)
 
         {:reply, reply, state}
 
@@ -503,31 +538,33 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @impl GenServer
   def handle_call(
         {:attach_connection, instance_id, session_id, user_id, sse_pid, validated_bindings,
-         given_switch_number},
+         given_switch_number, handed_over},
         _from,
         state
       ) do
+    {prior, refs_without_prior, prior_pid} =
+      case :ets.lookup(@table_name, instance_id) do
+        [] ->
+          {handed_over, state.refs, nil}
+
+        [{^instance_id, %{sse_pid: prior_pid, sse_ref: prior_ref} = prior_entry}] ->
+          Process.demonitor(prior_ref, [:flush])
+
+          {prior_entry, Map.delete(state.refs, prior_ref), prior_pid}
+      end
+
     # A fresh entry has no replaced_at, so commands parked during page boot drain
     # normally. One attached onto a prior entry keeps the prior page's swap time, since
     # it keeps the prior bindings too. The same goes for the prior switch number.
-    {bindings, replaced_at, switch_number, refs_without_prior, prior_pid} =
-      case :ets.lookup(@table_name, instance_id) do
-        [] ->
-          {Map.new(validated_bindings), nil, given_switch_number, state.refs, nil}
-
-        [
-          {^instance_id,
-           %{sse_pid: prior_pid, sse_ref: prior_ref, bindings: prior_bindings} = prior_entry}
-        ] ->
-          Process.demonitor(prior_ref, [:flush])
-
-          {
-            prior_bindings,
-            Map.get(prior_entry, :replaced_at),
-            Map.get(prior_entry, :switch_number) || given_switch_number,
-            Map.delete(state.refs, prior_ref),
-            prior_pid
-          }
+    {bindings, replaced_at, switch_number} =
+      if prior do
+        {
+          prior.bindings,
+          Map.get(prior, :replaced_at),
+          Map.get(prior, :switch_number) || given_switch_number
+        }
+      else
+        {Map.new(validated_bindings), nil, given_switch_number}
       end
 
     withheld =
@@ -619,6 +656,27 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       end
 
     {:reply, reply, state}
+  end
+
+  @impl GenServer
+  def handle_call({:hand_over, instance_id, sse_pid}, _from, state) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, %{sse_pid: ^sse_pid, sse_ref: sse_ref} = entry}] ->
+        Process.demonitor(sse_ref, [:flush])
+        :ets.delete(@table_name, instance_id)
+
+        # An entry made by register_connection/2 has neither number.
+        handed_over = %{
+          bindings: entry.bindings,
+          replaced_at: Map.get(entry, :replaced_at),
+          switch_number: Map.get(entry, :switch_number)
+        }
+
+        {:reply, handed_over, %{state | refs: Map.delete(state.refs, sse_ref)}}
+
+      _no_entry_or_not_owned ->
+        {:reply, nil, state}
+    end
   end
 
   @impl GenServer
@@ -779,6 +837,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     {actually_added, actually_dropped}
   end
 
+  defp apply_gated_deltas(instance_id, entry, adds, drops, authorizing_user_id, started_at) do
+    if replaced_since?(entry, started_at) do
+      log_stale_deltas(instance_id, adds, drops)
+      :stale
+    else
+      apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
+    end
+  end
+
   defp channels_of(bindings) do
     MapSet.new(bindings, fn {{channel, _cid}, _user_id} -> channel end)
   end
@@ -788,12 +855,14 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     waiter_list
     |> Enum.reverse()
-    # Ungated: a waiter exists only while there is no entry, and the fresh entry the
-    # attach just created has no replaced_at to compare against.
-    |> Enum.each(fn {from, _timer_ref, adds, drops, authorizing_user_id, _started_at} ->
+    # Gated, as the entry the attach just created has a replaced_at when it was handed over
+    # from another node.
+    |> Enum.each(fn {from, _timer_ref, adds, drops, authorizing_user_id, started_at} ->
       # Re-read per waiter so each set of deltas folds into the result of the last.
       [{^instance_id, entry}] = :ets.lookup(@table_name, instance_id)
-      reply = apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
+
+      reply =
+        apply_gated_deltas(instance_id, entry, adds, drops, authorizing_user_id, started_at)
 
       GenServer.reply(from, reply)
     end)
@@ -839,14 +908,6 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     Logger.warning(message)
   end
 
-  # The keys of the bindings authorized by a user other than the given one. Anonymous bindings are
-  # nobody's, so they're never among them.
-  defp other_users_keys(bindings, user_id) do
-    for {key, authorizing_user_id} <- bindings,
-        authorizing_user_id != nil and authorizing_user_id != user_id,
-        do: key
-  end
-
   defp park_caller(state, instance_id, from, adds, drops, authorizing_user_id, started_at) do
     timer_ref = make_ref()
     timeout_message = {:apply_deltas_timeout, instance_id, timer_ref}
@@ -858,7 +919,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     # The timer is left to fire even when the waiter is released early. Its handler
     # matches on timer_ref, finds nothing, and returns - cheaper than tracking a
     # second reference solely to cancel it.
-    # started_at is kept only for the routed ask, which the holder gates.
+    # started_at is kept for the routed ask, which the holder gates, and for the drain.
     waiter = {from, timer_ref, adds, drops, authorizing_user_id, started_at}
 
     # Prepended for O(1) insert. The drain reverses, so deltas parked for the same

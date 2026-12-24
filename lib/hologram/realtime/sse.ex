@@ -44,6 +44,10 @@ defmodule Hologram.Realtime.SSE do
   # Read only when the host app enables the test seams - see maybe_delay_subscribe/1.
   @subscribe_delay_cookie "hologram_sse_subscribe_delay_ms"
 
+  # How long a new stream waits for the tab's previous one, on another node, to hand over its
+  # subscriptions. No answer comes from a node on an earlier release, or when that stream is gone.
+  @hand_over_wait_ms 500
+
   @heartbeat_interval_ms 15_000
   @max_heap_size_words 1_000_000
 
@@ -332,22 +336,56 @@ defmodule Hologram.Realtime.SSE do
   # The client may have become somebody else with the new stream, so a broadcast is left out for the
   # entry's identities as well as for this stream's.
   #
+  # A stream that handed its entry over to another node finds none here. The `:handed_over` option
+  # then holds the bindings to deliver on and the identities of the stream that took the entry.
+  # Those bindings are this stream's own copy, which nothing else keeps current, so a subscription
+  # dropped since is taken out of it here, and the new `:handed_over` is returned for the next step.
+  #
   # Public so tests can step the loop one message at a time.
   @doc false
   @spec process_drain_message(Plug.Conn.t(), term | nil, term | nil, keyword) ::
-          {:cont, Plug.Conn.t()} | {:halt, Plug.Conn.t()}
+          {:cont, Plug.Conn.t()} | {:cont, Plug.Conn.t(), map} | {:halt, Plug.Conn.t()}
   def process_drain_message(conn, session_id, user_id, opts \\ []) do
     adapter = Keyword.get(opts, :adapter, Adapters.Passive)
+    handed_over = Keyword.get(opts, :handed_over)
 
     receive do
       {:broadcast_action, channel, action_name, params, excluded_identities} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
 
-        identities =
-          own_identities(instance_id, session_id, user_id) ++ entry_identities(instance_id)
+        {bindings, new_identities} =
+          case handed_over do
+            nil ->
+              {SubscriptionRegistry.deliverable_bindings_of(instance_id),
+               entry_identities(instance_id)}
 
-        deliver_broadcast(conn, identities, channel, action_name, params, excluded_identities)
+            %{bindings: bindings, session_id: new_session_id, user_id: new_user_id} ->
+              {bindings, own_identities(instance_id, new_session_id, new_user_id)}
+          end
+
+        identities = own_identities(instance_id, session_id, user_id) ++ new_identities
+
+        deliver_broadcast(
+          conn,
+          identities,
+          bindings,
+          channel,
+          action_name,
+          params,
+          excluded_identities
+        )
+
+      {:drop_channel, channel} when handed_over != nil ->
+        bindings =
+          Map.reject(handed_over.bindings, fn {{ch, _cid}, _authorizing_user_id} ->
+            ch == channel
+          end)
+
+        {:cont, conn, %{handed_over | bindings: bindings}}
+
+      {:drop_sub_receipts, keys} when handed_over != nil ->
+        {:cont, conn, %{handed_over | bindings: Map.drop(handed_over.bindings, keys)}}
 
       # A message rather than a time to compare with, so that every broadcast that arrived before
       # it is delivered, however slow the client is, and a steady run of them can't put the end off.
@@ -366,6 +404,7 @@ defmodule Hologram.Realtime.SSE do
           {:cont, Plug.Conn.t()}
           | {:cont, Plug.Conn.t(), term | nil, term | nil, pid | {:held, boolean} | nil}
           | {:drain, Plug.Conn.t()}
+          | {:drain, Plug.Conn.t(), map}
           | {:halt, Plug.Conn.t()}
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def process_message(conn, session_id, user_id, opts \\ []) do
@@ -524,8 +563,17 @@ defmodule Hologram.Realtime.SSE do
         instance_id = conn.query_params["instance_id"]
 
         identities = own_identities(instance_id, session_id, user_id)
+        bindings = SubscriptionRegistry.deliverable_bindings_of(instance_id)
 
-        deliver_broadcast(conn, identities, channel, action_name, params, excluded_identities)
+        deliver_broadcast(
+          conn,
+          identities,
+          bindings,
+          channel,
+          action_name,
+          params,
+          excluded_identities
+        )
 
       # Another stream of the same tab attached. This one still delivers broadcasts for a moment,
       # as the new one isn't subscribed to the channels yet (see drain/4). It syncs no more: the new
@@ -537,6 +585,34 @@ defmodule Hologram.Realtime.SSE do
 
       {:close, _reason} ->
         {:halt, conn}
+
+      # The tab's new stream attaches on another node and asks for the entry (see
+      # ask_for_hand_over/2). Only the stream that owns the entry answers. The others stay silent
+      # and go on. Once handed over, the entry is the new stream's, so this one ends the way a
+      # superseded one does, leaving out the bindings that the new stream's attach withholds.
+      {:hand_over, reply_to, ref, new_session_id, new_user_id} ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        instance_id = conn.query_params["instance_id"]
+
+        case SubscriptionRegistry.hand_over(instance_id, self()) do
+          nil ->
+            {:cont, conn}
+
+          %{bindings: bindings} = handed_over ->
+            send(reply_to, {:handed_over, ref, handed_over})
+            follow_pending_channel_changes()
+
+            if is_pid(sync_session), do: stop_sync_session(sync_session)
+
+            withheld_keys = SubscriptionRegistry.other_users_keys(bindings, new_user_id)
+
+            {:drain, conn,
+             %{
+               bindings: Map.drop(bindings, withheld_keys),
+               session_id: new_session_id,
+               user_id: new_user_id
+             }}
+        end
 
       # The sync session ended, cut for a client it can no longer speak for. The link takes the
       # stream down with it, but a server whose connection process traps exits, as Bandit's does,
@@ -1000,6 +1076,9 @@ defmodule Hologram.Realtime.SSE do
 
   ## Options
 
+    * `:hand_over_wait_ms` - milliseconds to wait for the tab's previous stream, on
+      another node, to hand over its subscriptions. Defaults to `500`.
+
     * `:heartbeat_interval_ms` - milliseconds between heartbeat events. A proxy
       keep-alive on the server side, and the client's proof that the stream is
       alive. Defaults to `15_000`.
@@ -1052,7 +1131,7 @@ defmodule Hologram.Realtime.SSE do
           |> maybe_delay_subscribe()
           |> subscribe_to_announce_topics()
           |> maybe_delay_attach()
-          |> attach_validated_subscriptions(validated_bindings)
+          |> attach_validated_subscriptions(validated_bindings, opts)
           |> prepare()
           |> watch_client(adapter)
           |> start_syncing(user_id)
@@ -1072,14 +1151,20 @@ defmodule Hologram.Realtime.SSE do
   # Public so tests can exercise the registry attach + per-channel PubSub
   # subscribes without entering the blocking message-pump loop.
   @doc false
-  @spec attach_validated_subscriptions(Plug.Conn.t(), [{{any, String.t()}, term | nil}]) ::
-          Plug.Conn.t()
-  def attach_validated_subscriptions(initial_conn, validated_bindings) do
+  @spec attach_validated_subscriptions(
+          Plug.Conn.t(),
+          [{{any, String.t()}, term | nil}],
+          keyword
+        ) :: Plug.Conn.t()
+  def attach_validated_subscriptions(initial_conn, validated_bindings, opts \\ []) do
     conn = Plug.Conn.fetch_query_params(initial_conn)
 
     instance_id = conn.query_params["instance_id"]
     session_id = Session.get_session_id(conn)
     user_id = Session.get_user_id(conn)
+
+    hand_over_wait_ms = Keyword.get(opts, :hand_over_wait_ms, @hand_over_wait_ms)
+    handed_over = ask_for_hand_over(conn, hand_over_wait_ms)
 
     validated_channels =
       SubscriptionRegistry.attach_connection(
@@ -1088,7 +1173,8 @@ defmodule Hologram.Realtime.SSE do
         user_id,
         self(),
         validated_bindings,
-        parse_switch_number(conn.query_params["switch_number"])
+        parse_switch_number(conn.query_params["switch_number"]),
+        handed_over
       )
 
     Enum.each(validated_channels, fn channel ->
@@ -1239,6 +1325,34 @@ defmodule Hologram.Realtime.SSE do
 
   defp adapter_for(_conn), do: Adapters.Passive
 
+  # The registry is local to a node, so when the client says this stream replaces another one and
+  # there is no entry here, the other one can be on another node. It is asked for its entry, which
+  # holds what the handshake's bindings may miss: a subscription added or dropped since the
+  # handshake. Nil when there is nobody to ask or no answer came in time.
+  #
+  # Asked after joining the announce topics, so that a change published from then on reaches this
+  # stream too. An answer that comes too late is ignored by the pump, like any unknown message.
+  defp ask_for_hand_over(conn, wait_ms) do
+    instance_id = conn.query_params["instance_id"]
+
+    if conn.query_params["replaces"] == "1" and
+         SubscriptionRegistry.bindings_of(instance_id) == nil do
+      ref = make_ref()
+      topic = Realtime.instance_announce_topic(instance_id)
+
+      message =
+        {:hand_over, self(), ref, Session.get_session_id(conn), Session.get_user_id(conn)}
+
+      Phoenix.PubSub.broadcast_from(Hologram.PubSub, self(), topic, message)
+
+      receive do
+        {:handed_over, ^ref, handed_over} -> handed_over
+      after
+        wait_ms -> nil
+      end
+    end
+  end
+
   # Nil for a broadcast from a node on an earlier release, which sends no id
   # (see `Hologram.Realtime.publish/4`).
   defp broadcast_id([{:broadcast, id} | _excluded_identities]), do: id
@@ -1253,14 +1367,20 @@ defmodule Hologram.Realtime.SSE do
     }
   end
 
-  # Writes a broadcast for the bindings of its channel, the withheld ones left out, unless it
-  # excludes one of the given identities.
-  defp deliver_broadcast(conn, identities, channel, action_name, params, excluded_identities) do
+  # Writes a broadcast for those of the given bindings that are of its channel, unless it excludes
+  # one of the given identities.
+  defp deliver_broadcast(
+         conn,
+         identities,
+         bindings,
+         channel,
+         action_name,
+         params,
+         excluded_identities
+       ) do
     if Enum.any?(identities, &(&1 in excluded_identities)) do
       {:cont, conn}
     else
-      bindings = SubscriptionRegistry.deliverable_bindings_of(conn.query_params["instance_id"])
-
       # One event per authorizing user, as each event names one owner.
       cids_by_authorizing_user_id =
         bindings
@@ -1333,8 +1453,14 @@ defmodule Hologram.Realtime.SSE do
   # goes (see process_drain_message/4).
   defp drain(conn, session_id, user_id, opts) do
     case process_drain_message(conn, session_id, user_id, opts) do
-      {:cont, conn} -> drain(conn, session_id, user_id, opts)
-      {:halt, conn} -> conn
+      {:cont, conn} ->
+        drain(conn, session_id, user_id, opts)
+
+      {:cont, conn, handed_over} ->
+        drain(conn, session_id, user_id, Keyword.put(opts, :handed_over, handed_over))
+
+      {:halt, conn} ->
+        conn
     end
   end
 
@@ -1362,6 +1488,23 @@ defmodule Hologram.Realtime.SSE do
     case SubscriptionRegistry.identity_of(instance_id) do
       {session_id, user_id} -> own_identities(instance_id, session_id, user_id)
       nil -> []
+    end
+  end
+
+  # A subscription added while the ask waited in the mailbox is among the bindings handed over, but
+  # the registry's message about its channel is behind the ask, where the drain would throw it away.
+  # The registry sent every such message before it answered the hand-over, so all of them are here.
+  defp follow_pending_channel_changes do
+    receive do
+      {:sub, channel} ->
+        Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(channel))
+        follow_pending_channel_changes()
+
+      {:unsub, channel} ->
+        Phoenix.PubSub.unsubscribe(Hologram.PubSub, Realtime.channel_topic(channel))
+        follow_pending_channel_changes()
+    after
+      0 -> :ok
     end
   end
 
@@ -1516,9 +1659,10 @@ defmodule Hologram.Realtime.SSE do
         message_pump(conn, new_session_id, new_user_id, opts)
 
       {:drain, conn} ->
-        Process.send_after(self(), :superseded_drain_over, opts[:superseded_drain_ms])
+        start_drain(conn, session_id, user_id, opts)
 
-        drain(conn, session_id, user_id, opts)
+      {:drain, conn, handed_over} ->
+        start_drain(conn, session_id, user_id, [{:handed_over, handed_over} | opts])
 
       {:halt, conn} ->
         conn
@@ -1664,6 +1808,12 @@ defmodule Hologram.Realtime.SSE do
 
   defp schedule_receipts_refresh(interval_ms) do
     Process.send_after(self(), :refresh_receipts, interval_ms)
+  end
+
+  defp start_drain(conn, session_id, user_id, opts) do
+    Process.send_after(self(), :superseded_drain_over, opts[:superseded_drain_ms])
+
+    drain(conn, session_id, user_id, opts)
   end
 
   # Ahead of anything the session sends: the rules first, so the client answers by the rules the
