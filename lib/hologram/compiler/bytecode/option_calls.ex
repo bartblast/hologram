@@ -179,8 +179,11 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
     args = args(known, arity)
 
     case FixedOptions.split_named({module, function, arity}, args) do
-      nil -> FixedOptions.call_signs(from, {:fixed, module}, {:fixed, function}, args)
-      named_call -> FixedOptions.named_call_signs(from, named_call, atoms)
+      nil ->
+        FixedOptions.call_signs(from, {:fixed, module}, {:fixed, function}, args)
+
+      named_calls ->
+        Enum.flat_map(named_calls, &FixedOptions.named_call_signs(from, &1, atoms))
     end
   end
 

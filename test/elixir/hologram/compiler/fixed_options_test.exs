@@ -459,6 +459,47 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       end
     end
 
+    test "written-out Task.async/3 and other functions that run a named function" do
+      for start <- ["Task.async(", ":timer.tc(", ":rpc.call(node, "] do
+        assert {start, code_signs(~s|#{start}:io, :format, ["~s", x])|)} == {start, []}
+
+        assert {start, code_signs(~s|#{start}:io, :format, ["~p", x])|)} ==
+                 {start, [option: :pretty_print]}
+      end
+    end
+
+    # Agent.get/4 puts the agent's state in front of the args list, so the format is the second arg.
+    test "written-out call of a function that puts front args before the args list" do
+      assert code_signs(~s|Agent.get(agent, :io, :format, ["~s", x])|) == []
+
+      assert code_signs(~s|Agent.get(agent, :io, :format, ["~p", x])|) == [option: :pretty_print]
+      assert code_signs(~s|Agent.get(agent, :io, :format, ["~s"])|) == [option: :pretty_print]
+    end
+
+    test "function named in a tuple" do
+      heavy = [option: :pretty_print]
+
+      assert code_signs(~s|Registry.dispatch(r, k, {:io, :format, ["~s", x]})|) == []
+      assert code_signs(~s|Registry.dispatch(r, k, {:io, :format, ["~p", x]})|) == heavy
+      assert code_signs(~s|:rpc.pmap({:io, :format}, ["~s", x], list)|) == []
+      assert code_signs(~s|:rpc.pmap({:io, :format}, ["~p", x], list)|) == heavy
+
+      light_tuple = ~s|{:io, :format, ["~s", x]}|
+      heavy_tuple = ~s|{:io, :format, ["~p", x]}|
+
+      assert code_signs(":rpc.parallel_eval([#{light_tuple}, #{light_tuple}])") == []
+      assert code_signs(":rpc.parallel_eval([#{light_tuple}, #{heavy_tuple}])") == heavy
+    end
+
+    test "function named in a tuple the call doesn't show" do
+      by_name = [option_by_name: :pretty_print]
+
+      assert code_signs("Registry.dispatch(r, k, tuple)", [:format]) == by_name
+      assert code_signs("Registry.dispatch(r, k, tuple)") == []
+      assert code_signs(":rpc.pmap(tuple, args, list)", [:format]) == by_name
+      assert code_signs(":rpc.parallel_eval([{:lists, :sort, [x]}, tuple])", [:format]) == by_name
+    end
+
     test "call on a module that isn't written out" do
       assert code_signs(~s|mod.format("~s", x)|) == []
       assert code_signs(~s|mod.format("~p", x)|) == [option_by_name: :pretty_print]
@@ -611,12 +652,12 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       apply_mfa = {:erlang, :apply, 3}
 
       assert split_named(apply_mfa, [:m, :f, {:fixed, [1, 2]}]) ==
-               {:m, :f, [{:fixed, 1}, {:fixed, 2}]}
+               [{:m, :f, [{:fixed, 1}, {:fixed, 2}]}]
 
-      assert split_named(apply_mfa, [:m, :f, {:list, [:unknown]}]) == {:m, :f, [:unknown]}
-      assert split_named(apply_mfa, [:m, :f, {:fixed, [1 | 2]}]) == {:m, :f, :unknown}
-      assert split_named(apply_mfa, [:m, :f, {:fixed, 1}]) == {:m, :f, :unknown}
-      assert split_named(apply_mfa, [:m, :f, :unknown]) == {:m, :f, :unknown}
+      assert split_named(apply_mfa, [:m, :f, {:list, [:unknown]}]) == [{:m, :f, [:unknown]}]
+      assert split_named(apply_mfa, [:m, :f, {:fixed, [1 | 2]}]) == [{:m, :f, :unknown}]
+      assert split_named(apply_mfa, [:m, :f, {:fixed, 1}]) == [{:m, :f, :unknown}]
+      assert split_named(apply_mfa, [:m, :f, :unknown]) == [{:m, :f, :unknown}]
     end
 
     test "each function that runs the function its args name" do
@@ -628,33 +669,69 @@ defmodule Hologram.Compiler.FixedOptionsTest do
             {:erlang, :spawn},
             {:proc_lib, :hibernate},
             {:proc_lib, :spawn},
-            {Process, :hibernate}
+            {Process, :hibernate},
+            {Task, :async}
           ] do
         assert {module, function, split_named({module, function, 3}, args)} ==
-                 {module, function, {:m, :f, []}}
+                 {module, function, [{:m, :f, []}]}
       end
     end
 
     test "both forms of spawn_request/4" do
       mfa = {:erlang, :spawn_request, 4}
 
-      assert split_named(mfa, [:n, :m, {:fixed, :f}, {:fixed, []}]) == {:m, {:fixed, :f}, []}
-      assert split_named(mfa, [:m, {:fixed, :f}, {:fixed, []}, :o]) == {:m, {:fixed, :f}, []}
+      assert split_named(mfa, [:n, :m, {:fixed, :f}, {:fixed, []}]) == [{:m, {:fixed, :f}, []}]
+      assert split_named(mfa, [:m, {:fixed, :f}, {:fixed, []}, :o]) == [{:m, {:fixed, :f}, []}]
     end
 
     test "timer function, whose first arg is the time" do
       for function <- [:apply_after, :apply_interval, :apply_repeatedly] do
         assert {function, split_named({:timer, function, 4}, [:t, :m, :f, {:fixed, []}])} ==
-                 {function, {:m, :f, []}}
+                 {function, [{:m, :f, []}]}
       end
     end
 
     test "a function that makes a fun" do
       mfa = {:erlang, :make_fun, 3}
 
-      assert split_named(mfa, [:m, :f, {:fixed, 2}]) == {:m, :f, [:unknown, :unknown]}
-      assert split_named(mfa, [:m, :f, {:fixed, 256}]) == {:m, :f, :unknown}
-      assert split_named(mfa, [:m, :f, :unknown]) == {:m, :f, :unknown}
+      assert split_named(mfa, [:m, :f, {:fixed, 2}]) == [{:m, :f, [:unknown, :unknown]}]
+      assert split_named(mfa, [:m, :f, {:fixed, 256}]) == [{:m, :f, :unknown}]
+      assert split_named(mfa, [:m, :f, :unknown]) == [{:m, :f, :unknown}]
+    end
+
+    test "a function that puts front args before the args list" do
+      mfa = {Agent, :get, 4}
+
+      assert split_named(mfa, [:a, :m, :f, {:fixed, [1]}]) == [{:m, :f, [:unknown, {:fixed, 1}]}]
+      assert split_named(mfa, [:a, :m, :f, :unknown]) == [{:m, :f, :unknown}]
+    end
+
+    test "a function that takes a tuple" do
+      mfa = {Registry, :dispatch, 3}
+      named_calls = [{{:fixed, :m}, {:fixed, :f}, [:unknown, {:fixed, 1}]}]
+
+      assert split_named(mfa, [:r, :k, {:fixed, {:m, :f, [1]}}]) == named_calls
+
+      assert split_named(mfa, [:r, :k, {:tuple, [{:fixed, :m}, {:fixed, :f}, {:fixed, [1]}]}]) ==
+               named_calls
+
+      assert split_named(mfa, [:r, :k, :unknown]) == [{:unknown, :unknown, :unknown}]
+
+      assert split_named({:rpc, :pmap, 3}, [{:tuple, [:m, :f]}, {:fixed, [1]}, :l]) ==
+               [{:m, :f, [:unknown, {:fixed, 1}]}]
+    end
+
+    test "a function that takes a list of tuples" do
+      mfa = {:rpc, :parallel_eval, 1}
+      tuple_1 = {:tuple, [:m1, :f1, {:fixed, []}]}
+      tuple_2 = {:tuple, [:m2, :f2, :unknown]}
+      unknown_call = {:unknown, :unknown, :unknown}
+
+      assert split_named(mfa, [{:list, [tuple_1, tuple_2]}]) ==
+               [{:m1, :f1, []}, {:m2, :f2, :unknown}]
+
+      assert split_named(mfa, [{:list, [tuple_1, :unknown]}]) == [unknown_call, {:m1, :f1, []}]
+      assert split_named(mfa, [:unknown]) == [unknown_call]
     end
 
     test "any other function" do

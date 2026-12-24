@@ -199,6 +199,21 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
                [option_by_name: :pretty_print, option: :pretty_print]
     end
 
+    test "other functions that run a named function" do
+      heavy = [option_by_name: :pretty_print, option: :pretty_print]
+
+      assert erlang_signs(~S|f() -> timer:tc(io, format, ["~s", []]).|) ==
+               [option_by_name: :pretty_print]
+
+      assert erlang_signs(~S|f() -> timer:tc(io, format, ["~p", []]).|) == heavy
+      assert erlang_signs(~S|f() -> rpc:parallel_eval([{io, format, ["~p", []]}]).|) == heavy
+    end
+
+    test "function named in a tuple the instructions don't show" do
+      code = ~S|f(M, X) -> rpc:parallel_eval([{M, format, [X]}]).|
+      assert erlang_signs(code) == [option_by_name: :pretty_print]
+    end
+
     test "module that isn't written out" do
       by_name = [option_by_name: :pretty_print]
 

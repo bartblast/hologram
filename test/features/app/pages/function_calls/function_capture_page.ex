@@ -6,6 +6,7 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
   import Kernel, except: [inspect: 1]
 
   alias HologramFeatureTests.ModuleFixture1
+  alias HologramFeatureTests.NamedCallsFixture
 
   @dialyzer {:no_fail_call, action: 3}
   @dialyzer {:no_return, action: 3}
@@ -30,6 +31,7 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
       <button $click="remote_private_elixir_function_capture"> Remote private Elixir function capture </button>
       <button $click="remote_public_elixir_function_capture"> Remote public Elixir function capture </button>
       <button $click="remote_erlang_function_capture"> Remote Erlang function capture </button>
+      <button $click="function_capture_3"> Function.capture/3 </button>
       <button $click="partially_applied_local_function_capture"> Partially applied local function capture </button>
       <button $click="partially_applied_remote_elixir_function_capture"> Partially applied remote Elixir function capture </button>
       <button $click="partially_applied_remote_erlang_function_capture"> Partially applied remote Erlang function capture </button>
@@ -95,6 +97,13 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCapturePage do
   def action(:remote_erlang_function_capture, _params, component) do
     fun = &:lists.member/2
     result = fun.(:b, [:a, :b])
+
+    put_state(component, :result, result)
+  end
+
+  def action(:function_capture_3, _params, component) do
+    fun = Function.capture(NamedCallsFixture, :captured, 1)
+    result = fun.(:a)
 
     put_state(component, :result, result)
   end

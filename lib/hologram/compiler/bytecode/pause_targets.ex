@@ -5,8 +5,10 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
   # Hologram.Compiler.PausableFunctions).
   #
   # Bytecode.list_calls/2 doesn't fit here: it also lists what a function only names, like the
-  # lambdas it makes funs of, the functions its spawn/3 and hibernate/3 calls name and the formatters
-  # of its errors. None of them runs as a part of the function.
+  # lambdas it makes funs of, the formatters of its errors and the functions its calls of timer:tc/3,
+  # spawn/3 and the like name. The function itself calls none of them. The ones named in such calls are
+  # called by the function that runs them (see Hologram.Compiler.MFARunners), so that one decides
+  # whether the call can pause.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.UnicodeTables

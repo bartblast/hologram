@@ -20,9 +20,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). So is every :erlang.hibernate/3 that
-  # names its function: a bytecode-built module runs that function when the process wakes up, but
-  # the graph of a module built from its IR has no edge to it. When the callers the graph has keep a
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). When the callers the graph has keep a
   # call closed, the reached indirect calls that can land on the function are followed too: those
   # with its name and arity, or with an argument list the code does not write out, on its module or
   # on one the code does not name. Such a call may never run the function, so following it can open

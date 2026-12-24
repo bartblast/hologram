@@ -1657,6 +1657,77 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "task, rpc and timer:tc calls with the module, the function and the args list written out" do
+      assert calls("""
+             -export([task/1, rpc/1, rpc_nodes/2, rpc_timeout/1, erpc/2, tc/1, start/1, args/1]).
+             task(X) -> 'Elixir.Task':async(m, w, [X]).
+             rpc(X) -> [rpc:call(node(), m, w, [X])].
+             rpc_nodes(Nodes, X) -> rpc:multicall(Nodes, m, w, [X]).
+             rpc_timeout(X) -> rpc:multicall(m, w, [X], 5000).
+             erpc(Node, X) -> erpc:call(Node, m, w, [X, a], 5000).
+             tc(X) -> timer:tc(m, w, [X]).
+             start(X) -> proc_lib:start_link(m, w, [X], infinity, []).
+             args(Args) -> rpc:call(node(), m, w, Args).
+             """) == %{
+               {:task, 1} => [{Task, :async, 3}, {:m, :w, 1}],
+               {:rpc, 1} => [{:erlang, :node, 0}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:rpc_nodes, 2} => [{:m, :w, 1}, {:rpc, :multicall, 4}],
+               {:rpc_timeout, 1} => [{:m, :w, 1}, {:rpc, :multicall, 4}],
+               {:erpc, 2} => [{:erpc, :call, 5}, {:m, :w, 2}],
+               {:tc, 1} => [{:m, :w, 1}, {:timer, :tc, 3}],
+               {:start, 1} => [{:m, :w, 1}, {:proc_lib, :start_link, 5}],
+               {:args, 1} => [{:erlang, :node, 0}, {:rpc, :call, 4}]
+             }
+    end
+
+    # erlc reads or computes the other arg after it builds the args list.
+    test "calls with the args list written out and another arg from a tuple, a list, a map or a BIF" do
+      assert calls("""
+             -export([tuple/2, late_tuple/2, late_list/2, late_map/2, late_bif/2, late_gc_bif/2]).
+             tuple(X, {_, N}) -> rpc:call(N, m, w, [X]).
+             late_tuple(X, T) -> A = [X], {N, _} = T, rpc:call(N, m, w, A).
+             late_list(X, L) -> A = [X], [_, N] = L, rpc:call(N, m, w, A).
+             late_map(X, M) -> A = [X], \#{n := N} = M, rpc:call(N, m, w, A).
+             late_bif(X, L) -> A = [X], rpc:call(hd(L), m, w, A).
+             late_gc_bif(X, T) -> A = [X], timer:apply_after(T * 2, m, w, A).
+             """) == %{
+               {:tuple, 2} => [{:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_tuple, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_list, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_map, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_bif, 2} => [{:erlang, :hd, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_gc_bif, 2} => [{:erlang, :*, 2}, {:m, :w, 1}, {:timer, :apply_after, 4}]
+             }
+    end
+
+    test "calls that take the module, the function and the args list in a tuple" do
+      assert calls("""
+             -export([dispatch/2, dispatch_swapped/3, literal/1, dispatch_fun/2, pmap/2, pmap_args/2, eval/1]).
+             dispatch(R, X) -> 'Elixir.Registry':dispatch(R, k, {m, w, [X]}).
+             dispatch_swapped(K, R, X) -> 'Elixir.Registry':dispatch(R, K, {m, w, [X]}).
+             literal(R) -> 'Elixir.Registry':dispatch(R, k, {m, w, [a]}, []).
+             dispatch_fun(R, F) -> 'Elixir.Registry':dispatch(R, k, F).
+             pmap(X, L) -> rpc:pmap({m, w}, [X, a], L).
+             pmap_args(Args, L) -> rpc:pmap({m, w}, Args, L).
+             eval(X) -> rpc:parallel_eval([{m, w, [X]}, {m, v, [X, {X}]}, {m, u, []}]).
+             """) == %{
+               {:dispatch, 2} => [{Registry, :dispatch, 3}, {:m, :w, 2}],
+               {:dispatch_swapped, 3} => [{Registry, :dispatch, 3}, {:m, :w, 2}],
+               {:literal, 1} => [{Registry, :dispatch, 4}, {:m, :w, 2}],
+               {:dispatch_fun, 2} => [{Registry, :dispatch, 3}],
+               {:pmap, 2} => [{:m, :w, 3}, {:rpc, :pmap, 3}],
+               {:pmap_args, 2} => [{:rpc, :pmap, 3}],
+               {:eval, 1} => [{:m, :u, 0}, {:m, :v, 2}, {:m, :w, 1}, {:rpc, :parallel_eval, 1}]
+             }
+    end
+
+    test "the functions gen starts OTP's servers in" do
+      gen_calls = stdlib_calls(:gen)
+
+      assert {:gen, :init_it, 6} in gen_calls[{:do_spawn, 5}]
+      assert {:gen, :init_it, 7} in gen_calls[{:do_spawn, 6}]
+    end
+
     test "the function proc_lib:hibernate/3 wakes up in" do
       assert stdlib_calls(:proc_lib)[{:hibernate, 3}] ==
                MapSet.new([{:erlang, :hibernate, 3}, {:proc_lib, :wake_up, 3}])

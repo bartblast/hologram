@@ -33,7 +33,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.FixedOptions
-  alias Hologram.Compiler.SpawnFunctions
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -73,11 +73,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     FixedOptions,
+    MFARunners,
     NativeRecord,
     HologramRegex,
     HologramRegex.AstFormat,
     HologramRegex.Parser,
-    SpawnFunctions,
     StringUnicode,
     UnicodeDifferences,
     UnicodeRuns
