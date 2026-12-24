@@ -2513,6 +2513,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang fun_to_list: not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "fun_to_list",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a fun")]]),
+      );
+    });
+
     it("erlang function_exported: bad args", () => {
       const stacktrace = erlangStacktrace(
         "function_exported",

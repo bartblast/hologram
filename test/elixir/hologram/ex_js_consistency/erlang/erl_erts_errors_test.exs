@@ -1153,6 +1153,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a fun"}
     end
 
+    test "erlang fun_to_list: not a fun" do
+      stacktrace = [{:erlang, :fun_to_list, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a fun"}
+    end
+
     test "erlang function_exported: bad args" do
       stacktrace = [{:erlang, :function_exported, [1, 2, :a], @error_info}]
 
