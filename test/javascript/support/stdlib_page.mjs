@@ -50,19 +50,23 @@ function clearProcessState() {
   ERTS.etsTables.reset();
 }
 
-// Whether the init callback returned a config, which is a proper list of tuples, and of pairs for
-// init_per_suite. typeOf comes first, since it takes a value that isn't a term too, like one a broken
-// port returns.
+// Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
+// init_per_group, of tuples for init_per_testcase and of pairs for init_per_suite. typeOf comes first,
+// since it takes a value that isn't a term too, like one a broken port returns.
 function isConfig(value, callbackName) {
-  return (
-    Type.typeOf(value) === "list" &&
-    Type.isProperList(value) &&
-    Type.listToArray(value).every(
-      (item) =>
-        Type.isTuple(item) &&
-        (callbackName !== "init_per_suite" ||
-          Type.tupleToArray(item).length === 2),
-    )
+  if (Type.typeOf(value) !== "list" || !Type.isProperList(value)) {
+    return false;
+  }
+
+  if (callbackName === "init_per_group") {
+    return true;
+  }
+
+  return Type.listToArray(value).every(
+    (item) =>
+      Type.isTuple(item) &&
+      (callbackName !== "init_per_suite" ||
+        Type.tupleToArray(item).length === 2),
   );
 }
 
