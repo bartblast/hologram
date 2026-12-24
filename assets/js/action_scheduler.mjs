@@ -178,6 +178,25 @@ export default class ActionScheduler {
     }
   }
 
+  // Readies the actions the page of the given epoch still waits for to be saved with it. The ones
+  // that may not run any more, since the logged-in user changed, are dropped, by the check the queue
+  // makes. The others are for the user of now, so they take the count of changes of now: once the
+  // page is left, nothing tells any more which changes its mount made (see PageUser.isCurrent), and
+  // the count says nothing to another document, which puts its own in place (see
+  // PageMount.restorePageState).
+  static refreshPendingActions(epoch) {
+    const list = PendingActions.list(epoch);
+
+    for (const entry of [...list]) {
+      if (!PageUser.isCurrent(epoch, entry.actorKeyChanges, entry.isPushed)) {
+        PendingActions.remove(epoch, entry);
+        ActionRunner.warnUserChanged(entry.action);
+      }
+    }
+
+    PendingActions.stamp(list, PageUser.actorKeyChanges());
+  }
+
   // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
   // can paint before the action runs, with no delay too. Until it runs, the action is on the list of
   // what its page waits for, so when the page is left first, the action runs once Back or Forward

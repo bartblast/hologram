@@ -4,10 +4,10 @@
 // epoch. A page restored from history gets a new epoch, but takes over the list its snapshot saved,
 // so what it was waiting for when it was left still runs once it's back.
 //
-// An entry holds the action, how many times the logged-in user had changed when it was scheduled,
-// the wall-clock time its delay runs out at, and whether the server pushed it. It's told apart by
-// identity, and stays in its list until ActionRunner runs its action, or drops it because the user
-// changed.
+// An entry holds the action, how many times the logged-in user had changed when it was scheduled, or
+// when its page was last saved or restored (see stamp), the wall-clock time its delay runs out at,
+// and whether the server pushed it. It's told apart by identity, and stays in its list until
+// ActionRunner runs its action, or until it's dropped because the user changed.
 export default class PendingActions {
   // Made public to make tests easier
   // The list of each epoch, created on first use. A page's visit and its restore name the same
@@ -61,6 +61,14 @@ export default class PendingActions {
   static restore(epoch, list) {
     list.push(...$.list(epoch));
     $.lists.set(epoch, list);
+  }
+
+  // Records the entries of the given list as scheduled under the given count of changes of the
+  // logged-in user. In place, since the timers find their entries by identity.
+  static stamp(list, actorKeyChanges) {
+    for (const entry of list) {
+      entry.actorKeyChanges = actorKeyChanges;
+    }
   }
 }
 

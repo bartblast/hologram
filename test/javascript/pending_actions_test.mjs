@@ -122,4 +122,19 @@ describe("PendingActions", () => {
       assert.strictEqual(list[2], entry3);
     });
   });
+
+  describe("stamp()", () => {
+    it("sets the count of changes of the logged-in user on the entries in place", () => {
+      const entry1 = PendingActions.add(3, action1, 0, 0, false);
+      const entry2 = PendingActions.add(3, action2, 1, 0, true);
+      const list = PendingActions.list(3);
+
+      PendingActions.stamp(list, 2);
+
+      assert.strictEqual(list[0], entry1);
+      assert.strictEqual(list[1], entry2);
+      assert.equal(entry1.actorKeyChanges, 2);
+      assert.equal(entry2.actorKeyChanges, 2);
+    });
+  });
 });

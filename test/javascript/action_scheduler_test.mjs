@@ -695,6 +695,67 @@ describe("ActionScheduler", () => {
     });
   });
 
+  describe("refreshPendingActions()", () => {
+    const actionNamed = (name) =>
+      Type.actionStruct({name: Type.atom(name), target: cid1});
+
+    let changesStub, warnStub;
+
+    beforeEach(() => {
+      changesStub = sinon.stub(PageUser, "actorKeyChanges").returns(1);
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      PageUser.noteMountEpochStart(0);
+      changesStub.restore();
+      warnStub.restore();
+    });
+
+    it("drops the actions of an earlier user with a warning and keeps the others", () => {
+      PendingActions.add(3, actionNamed("action_1"), 0, 100, false);
+
+      const entry2 = PendingActions.add(
+        3,
+        actionNamed("action_2"),
+        1,
+        100,
+        false,
+      );
+
+      ActionScheduler.refreshPendingActions(3);
+
+      assert.deepStrictEqual(PendingActions.list(3), [entry2]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        ":action_1",
+      );
+    });
+
+    it("stamps an action the page's own mount changed the user after, unless the server pushed it", () => {
+      PageUser.noteMount(3, 0);
+
+      const entry1 = PendingActions.add(
+        3,
+        actionNamed("action_1"),
+        0,
+        100,
+        false,
+      );
+
+      PendingActions.add(3, actionNamed("action_2"), 0, 100, true);
+
+      ActionScheduler.refreshPendingActions(3);
+
+      assert.equal(PendingActions.list(3).length, 1);
+      assert.strictEqual(PendingActions.list(3)[0], entry1);
+      assert.equal(entry1.actorKeyChanges, 1);
+      sinon.assert.calledOnce(warnStub);
+    });
+  });
+
   describe("schedule()", () => {
     let clock, executeActionStub;
 

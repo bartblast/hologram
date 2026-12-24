@@ -132,15 +132,17 @@ export default class PageMount {
     ComponentRegistry.populate(componentRegistryEntries);
     PageEpochs.takeComponents();
 
-    // The counts of changes of the logged-in user the actions are stamped with are a document's own,
-    // so those of another document's snapshot are not taken up. A snapshot taken before snapshots
-    // saved the actions has none.
-    PendingActions.restore(
-      PageEpochs.registryEpoch,
-      IdentityTracker.isOwnPeriod(pageSnapshot.identityPeriod)
-        ? (pendingActions ?? [])
-        : [],
-    );
+    // A snapshot taken before snapshots saved the actions has none.
+    const restoredActions = pendingActions ?? [];
+
+    // The count of changes of the logged-in user the actions are stamped with is a document's own.
+    // Another document saved only the actions of the user its snapshot was taken for, and the
+    // snapshot is restored only for that user, so they take this document's count.
+    if (!IdentityTracker.isOwnPeriod(pageSnapshot.identityPeriod)) {
+      PendingActions.stamp(restoredActions, PageUser.actorKeyChanges());
+    }
+
+    PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {

@@ -2920,6 +2920,7 @@ describe("BackForward", () => {
         const originalDataLayer = Hologram.dataLayer;
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: sinon.stub().resolves(null),

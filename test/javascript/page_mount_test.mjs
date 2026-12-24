@@ -36,6 +36,7 @@ import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import EtsStorage from "../../assets/js/ets_storage.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
@@ -1892,11 +1893,12 @@ describe("PageMount", () => {
     };
 
     // All the pages stand under one URL, since nothing moves the address bar back in a test.
-    const mountPage = async (name) => {
+    const mountPage = async (name, beforeMount = () => null) => {
       const payload = pagePayload(name);
 
       await Navigation.loadNewPage("/target", payload);
       runFrame();
+      beforeMount();
 
       globalThis.Hologram.pendingScripts = [
         {define: () => null, digest: payload.pageDigest},
@@ -1928,6 +1930,32 @@ describe("PageMount", () => {
 
     const schedule = (name, delay) =>
       ActionScheduler.schedule(actionNamed(name, delay));
+
+    // The tests have no OPFS, so the snapshots are stored in session storage.
+    const storedSnapshot = (historyId) =>
+      Deserializer.deserialize(
+        sessionStorage.getItem(snapshotKeyOf(historyId)),
+      );
+
+    const storedActions = (historyId) =>
+      storedSnapshot(historyId).pendingActions;
+
+    const storedActionNames = (historyId) =>
+      storedActions(historyId).map((entry) => nameOf(entry.action));
+
+    // Puts the tab in a document that has nothing of the earlier one but what it stored: a period of
+    // its own under the same identity, and the entry's snapshot as read back from storage.
+    const startAnotherDocument = async (
+      historyId,
+      changeSnapshot = () => null,
+    ) => {
+      const snapshot = storedSnapshot(historyId);
+      changeSnapshot(snapshot);
+
+      IdentityTracker.init("tag-1");
+      PageUser.identityPeriod = IdentityTracker.period;
+      await PageSnapshots.put(historyId, snapshot.url, snapshot, true);
+    };
 
     // The names of the actions that ran, each with the page it ran on.
     let ran;
@@ -2245,28 +2273,345 @@ describe("PageMount", () => {
       );
     });
 
-    it("are taken up only from a snapshot of this document", async () => {
+    // An action of the page's own script, dispatched while the page's code loaded, before the mount
+    // took up the page's user.
+    it("run when their own page's mount changed the logged-in user after they were scheduled", async () => {
+      const changes = PageUser.actorKeyChanges();
+      const changesStub = sinon.stub(PageUser, "actorKeyChanges");
+      changesStub.returns(changes);
+
+      try {
+        const historyId = await mountPage("PageA", () => {
+          ActionScheduler.schedule(
+            actionNamed("my_action", 100),
+            PageEpochs.domEpoch,
+          );
+
+          changesStub.returns(changes + 1);
+        });
+
+        await mountPage("PageB");
+        clock.tick(1000);
+        await goToAndRender(historyId);
+      } finally {
+        changesStub.restore();
+      }
+
+      assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("leave the page's snapshot when the logged-in user changed since", async () => {
       const historyId = await mountPage("PageA");
-      schedule("my_action", 100);
+      schedule("old_action", 100);
 
-      const epoch = PageEpochs.registryEpoch;
-      const list = PendingActions.list(epoch);
-      await BackForward.savePageSnapshot();
-      const snapshot = await PageSnapshots.get(historyId, BackForward.pageUrl);
+      const changes = PageUser.actorKeyChanges();
 
-      PageEpochs.beginInRegistry();
+      const changesStub = sinon
+        .stub(PageUser, "actorKeyChanges")
+        .returns(changes + 1);
 
-      PageMount.restorePageState(
-        {...snapshot, identityPeriod: "another-document-period"},
-        IdentityTracker.period,
+      try {
+        schedule("new_action", 100);
+        await BackForward.savePageSnapshot();
+      } finally {
+        changesStub.restore();
+      }
+
+      assert.deepStrictEqual(storedActionNames(historyId), ["new_action"]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        ":old_action",
       );
+    });
 
-      assert.deepStrictEqual(PendingActions.list(epoch + 1), []);
+    describe("in another document", () => {
+      it("run from the page's stored snapshot", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("later_action", 5000);
+        schedule("overdue_action", 100);
+        await mountPage("PageB");
 
-      PageEpochs.beginInRegistry();
-      PageMount.restorePageState(snapshot, IdentityTracker.period);
+        await startAnotherDocument(historyId);
+        clock.tick(1000);
+        await goTo(historyId);
+        assert.deepStrictEqual(ran, []);
 
-      assert.strictEqual(PendingActions.list(epoch + 2), list);
+        runFrame();
+        assert.deepStrictEqual(ran, ["overdue_action on PageA"]);
+
+        clock.tick(3999);
+        assert.deepStrictEqual(ran, ["overdue_action on PageA"]);
+
+        clock.tick(1);
+
+        assert.deepStrictEqual(ran, [
+          "overdue_action on PageA",
+          "later_action on PageA",
+        ]);
+
+        clock.tick(10_000);
+        assert.equal(ran.length, 2);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("take that document's count of changes of the logged-in user", async () => {
+        const changesStub = sinon.stub(PageUser, "actorKeyChanges").returns(5);
+
+        try {
+          const historyId = await mountPage("PageA");
+          schedule("my_action", 100);
+          await mountPage("PageB");
+
+          assert.deepStrictEqual(
+            storedActions(historyId).map((entry) => entry.actorKeyChanges),
+            [5],
+          );
+
+          await startAnotherDocument(historyId);
+          changesStub.returns(0);
+          clock.tick(1000);
+          await goToAndRender(historyId);
+        } finally {
+          changesStub.restore();
+        }
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("wait no longer than their own delay when the clock went back", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+        await mountPage("PageB");
+
+        await startAnotherDocument(historyId);
+        clock.setSystemTime(500_000);
+        await goToAndRender(historyId);
+
+        clock.tick(99);
+        assert.deepStrictEqual(ran, []);
+
+        clock.tick(1);
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      });
+
+      it("are none when the snapshot was taken before snapshots saved them", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+        await mountPage("PageB");
+
+        await startAnotherDocument(historyId, (snapshot) => {
+          delete snapshot.pendingActions;
+        });
+
+        clock.tick(1000);
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageA");
+        assert.deepStrictEqual(ran, []);
+
+        assert.deepStrictEqual(
+          PendingActions.list(PageEpochs.registryEpoch),
+          [],
+        );
+      });
+    });
+
+    // The page goes on running between its save and the moment it's left.
+    describe("are stored as they are when the page is left", () => {
+      let etsSaveStub;
+
+      const hidePage = () => {
+        const listenStub = sinon.stub(window, "addEventListener");
+        BackForward.listenForPagehide();
+        const handlePagehide = listenStub.firstCall.args[1];
+        listenStub.restore();
+
+        handlePagehide();
+      };
+
+      beforeEach(() => {
+        etsSaveStub = sinon.stub(EtsStorage, "save");
+        EtsStorage.isRestored = true;
+      });
+
+      afterEach(() => {
+        etsSaveStub.restore();
+        EtsStorage.isRestored = false;
+        BackForward.untaggedEntriesMayBeStale = false;
+      });
+
+      it("for a page of a navigation", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+        await Navigation.loadNewPage("/target", pagePayload("PageB"));
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        clock.tick(100);
+        schedule("next_action", 100);
+        runFrame();
+        await clock.tickAsync(0);
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        assert.deepStrictEqual(storedActionNames(historyId), ["next_action"]);
+      });
+
+      it("for Back", async () => {
+        const otherHistoryId = await mountPage("PageA");
+        const historyId = await mountPage("PageB");
+        schedule("my_action", 100);
+
+        const get = PageSnapshots.get;
+
+        const getStub = sinon
+          .stub(PageSnapshots, "get")
+          .callsFake((...args) => {
+            assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+            clock.tick(100);
+
+            return get(...args);
+          });
+
+        try {
+          await goTo(otherHistoryId);
+          await clock.tickAsync(0);
+        } finally {
+          getStub.restore();
+        }
+
+        assert.deepStrictEqual(ran, ["my_action on PageB"]);
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      // The browser can scroll to the position of the entry it went to while the snapshot is read.
+      it("for Back, with the scroll position the page was left at", async () => {
+        const otherHistoryId = await mountPage("PageA");
+        const historyId = await mountPage("PageB");
+        schedule("my_action", 100);
+
+        const scrollY = window.scrollY;
+        window.scrollY = 2000;
+
+        const get = PageSnapshots.get;
+
+        const getStub = sinon
+          .stub(PageSnapshots, "get")
+          .callsFake((...args) => {
+            window.scrollY = 0;
+            clock.tick(100);
+
+            return get(...args);
+          });
+
+        try {
+          await goTo(otherHistoryId);
+          await clock.tickAsync(0);
+        } finally {
+          getStub.restore();
+          window.scrollY = scrollY;
+        }
+
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+        assert.equal(storedSnapshot(historyId).scrollPosition[1], 2000);
+      });
+
+      it("for a page left through a document load", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+
+        BackForward.savePageSnapshot(true);
+        clock.tick(100);
+        hidePage();
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+        sinon.assert.calledOnce(etsSaveStub);
+      });
+
+      // Some browsers don't fire beforeunload, which saves the page.
+      it("for a restored page left through a document load with no save before", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+        await mountPage("PageB");
+
+        await startAnotherDocument(historyId);
+        clock.tick(1000);
+        await goToAndRender(historyId);
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        hidePage();
+
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      it("for a page restored in the same document and left through a document load with no save before", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+        await mountPage("PageB");
+
+        clock.tick(1000);
+        await goToAndRender(historyId);
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        hidePage();
+
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      it("for a page reloaded and left through a document load with no save before", async () => {
+        const historyId = await mountPage("PageA");
+        schedule("my_action", 100);
+        await mountPage("PageB");
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        // The reload keeps the entry's id, and its page starts afresh.
+        await mountPage("PageA");
+        BackForward.historyId = historyId;
+        schedule("my_action", 100);
+        clock.tick(100);
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+        hidePage();
+
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      it("with no second save for a document load when none ran or was scheduled meanwhile", async () => {
+        await mountPage("PageA");
+        schedule("my_action", 100);
+        BackForward.savePageSnapshot(true);
+
+        const saveSpy = sinon.spy(BackForward, "savePageSnapshot");
+
+        try {
+          hidePage();
+          sinon.assert.notCalled(saveSpy);
+        } finally {
+          saveSpy.restore();
+        }
+
+        sinon.assert.notCalled(etsSaveStub);
+      });
+
+      it("with no second save when none ran or was scheduled meanwhile", async () => {
+        await mountPage("PageA");
+        schedule("my_action", 100);
+        await Navigation.loadNewPage("/target", pagePayload("PageB"));
+
+        const saveSpy = sinon.spy(BackForward, "savePageSnapshot");
+
+        try {
+          runFrame();
+          sinon.assert.notCalled(saveSpy);
+        } finally {
+          saveSpy.restore();
+        }
+      });
     });
 
     // A click on the left page's markup, which stays up until the restored page's first render.
