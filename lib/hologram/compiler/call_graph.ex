@@ -4085,7 +4085,7 @@ defmodule Hologram.Compiler.CallGraph do
   defp expand_state_of_all_pages(graph, state, templatables, server_vertices, module_info_plt) do
     new_server_vertices =
       Digraph.reachable(graph, Enum.flat_map(templatables, &server_entries/1),
-        opaque_vertex?: &protocol_function_mfa?(&1, module_info_plt),
+        opaque_vertex?: &server_opaque_vertex?(&1, module_info_plt),
         visited_vertices: MapSet.new(server_vertices)
       )
 

@@ -449,8 +449,8 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   # The graph every module of the given ones builds, which the walk's graph must answer every
   # listing the same as.
-  defp reach_full(modules) do
-    call_graph = reach_start(modules)
+  defp reach_full(modules, pausable_execution? \\ false) do
+    call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
     reach_build(call_graph, modules, Map.keys(modules))
     call_graph
   end
@@ -6986,7 +6986,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     # Lists on the graph of reach_modules_with_format/2 with the given callees of the page's
     # template, of TypeB's implementation and of the pretty printer, and the given modules put in.
     # Returns the rules that are off, and whether TypeB's chunks and the page have the pretty printer.
-    defp list_with_off_rules(callees, runtime_mfas \\ [], other_modules \\ %{}) do
+    defp list_with_off_rules(
+           callees,
+           runtime_mfas \\ [],
+           other_modules \\ %{},
+           pausable_execution? \\ false
+         ) do
       call_graph =
         callees
         |> Keyword.get(:page, [])
@@ -6996,7 +7001,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           reach_impl(ReachTest.TypeB, Keyword.get(callees, :chunk, []))
         )
         |> Map.merge(other_modules)
-        |> reach_full()
+        |> reach_full(pausable_execution?)
 
       {mfas_by_type, off_rules} =
         list_chunk_mfas_with_off_rules(
@@ -7074,6 +7079,22 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result.chunk?
       assert result.chunk_rules == [:pretty_print]
+      assert result.page_rules == []
+    end
+
+    # The page's init/3 leads to the code that names the server, whose init/1 names the component.
+    test "a call by name in a component only the callbacks of a server name doesn't count" do
+      modules = %{
+        ReachTest.GenServer =>
+          {%{otp_callbacks: [init: 1]}, [{:init, 1, [ReachTest.ServerComponent]}]},
+        ReachTest.Server => {%{}, [{:load, 0, [ReachTest.GenServer]}]},
+        ReachTest.ServerComponent => {%{component?: true}, [{:template, 0, [@format_by_name]}]}
+      }
+
+      result = list_with_off_rules([chunk: [@light_format]], [], modules, true)
+
+      refute result.chunk?
+      assert result.chunk_rules == []
       assert result.page_rules == []
     end
 
