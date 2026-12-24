@@ -9,9 +9,18 @@ defmodule Hologram.Commons.TaskUtils do
   raised again in the caller, with the task's stacktrace, as soon as it happens, and the tasks still
   running are stopped. The caller's `rescue` and `after` clauses then run as for a failure of its
   own, which is what lets the compiler release its lock when a bundle fails.
+
+  A list of one element is mapped in the caller's process: a task would run nothing concurrently, and
+  what the function captures would be copied to it.
   """
   @spec map_concurrently(Enum.t(), (term -> term), keyword) :: list(term)
-  def map_concurrently(enumerable, fun, opts \\ []) do
+  def map_concurrently(enumerable, fun, opts \\ [])
+
+  def map_concurrently([], _fun, _opts), do: []
+
+  def map_concurrently([elem], fun, _opts), do: [fun.(elem)]
+
+  def map_concurrently(enumerable, fun, opts) do
     max_concurrency = Keyword.get(opts, :max_concurrency, System.schedulers_online())
 
     # Taken as they finish rather than in order: in order, a failure would wait behind every

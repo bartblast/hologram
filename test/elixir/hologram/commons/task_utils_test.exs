@@ -7,6 +7,21 @@ defmodule Hologram.Commons.TaskUtilsTest do
       assert map_concurrently(1..5, &(&1 * 10)) == [10, 20, 30, 40, 50]
     end
 
+    test "returns an empty list for an empty list" do
+      assert map_concurrently([], fn _elem -> raise "called" end) == []
+    end
+
+    test "runs a list of one element in the caller's process" do
+      assert map_concurrently([1], &{&1, self()}) == [{1, self()}]
+    end
+
+    test "runs a list of more elements in tasks" do
+      pids = map_concurrently([1, 2], fn _elem -> self() end)
+
+      refute self() in pids
+      assert length(Enum.uniq(pids)) == 2
+    end
+
     test "runs at most max_concurrency tasks at once" do
       counter = :counters.new(2, [:atomics])
 
@@ -40,7 +55,7 @@ defmodule Hologram.Commons.TaskUtilsTest do
     test "a task's raise keeps the task's stacktrace" do
       stacktrace =
         try do
-          map_concurrently([1], fn _elem -> raise "boom" end)
+          map_concurrently([1, 2], fn _elem -> raise "boom" end)
         rescue
           RuntimeError -> __STACKTRACE__
         end
@@ -51,18 +66,18 @@ defmodule Hologram.Commons.TaskUtilsTest do
     end
 
     test "a task's throw is thrown in the caller" do
-      assert catch_throw(map_concurrently([1], fn _elem -> throw(:boom) end)) == :boom
+      assert catch_throw(map_concurrently([1, 2], fn _elem -> throw(:boom) end)) == :boom
     end
 
     test "a task's exit is an exit in the caller" do
-      assert catch_exit(map_concurrently([1], fn _elem -> exit(:boom) end)) == :boom
+      assert catch_exit(map_concurrently([1, 2], fn _elem -> exit(:boom) end)) == :boom
     end
 
     test "the caller's after clause runs when a task fails" do
       test_pid = self()
 
       try do
-        map_concurrently([1], fn _elem -> raise "boom" end)
+        map_concurrently([1, 2], fn _elem -> raise "boom" end)
       rescue
         RuntimeError -> :ok
       after
@@ -70,6 +85,22 @@ defmodule Hologram.Commons.TaskUtilsTest do
       end
 
       assert_received :after_ran
+    end
+
+    test "the failure of a list's one element keeps its kind and stacktrace" do
+      stacktrace =
+        try do
+          map_concurrently([1], fn _elem -> raise "boom" end)
+        rescue
+          RuntimeError -> __STACKTRACE__
+        end
+
+      assert Enum.any?(stacktrace, fn {module, _function, _arity, _location} ->
+               module == __MODULE__
+             end)
+
+      assert catch_throw(map_concurrently([1], fn _elem -> throw(:boom) end)) == :boom
+      assert catch_exit(map_concurrently([1], fn _elem -> exit(:boom) end)) == :boom
     end
 
     test "the tasks after a failure are not all run" do

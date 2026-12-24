@@ -4474,7 +4474,7 @@ defmodule Hologram.Compiler do
   # Builds the modules of the IR PLT into the started call graph from their IR, except its BEAM-built
   # Elixir modules, and adds the edges that can't be discovered.
   defp build_ir_modules(call_graph, ir_plt) do
-    # Each task reads its own module's IR: a caller holding every module's IR can stall while
+    # Each module's IR is read where it is built: a caller holding every module's IR can stall while
     # erased persistent terms are being freed, since the VM checks each process before freeing them.
     ir_plt
     |> PLT.keys()
