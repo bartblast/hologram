@@ -524,6 +524,54 @@ describe("LocalDatabase", () => {
       });
     });
 
+    describe("worked out at the marker", () => {
+      const wait = () =>
+        LocalDatabase.workOutPutInverses({[TAG]: [{id: "g1"}]});
+
+      it("move changes() when they gain a member", () => {
+        for (const id of ["p1", "p2"]) {
+          LocalDatabase.putRow(POST, {id});
+          LocalDatabase.replaceFacts(POST, "tags", id, ["g1"]);
+        }
+
+        wait();
+        const before = LocalDatabase.changes();
+        LocalDatabase.markAllSynced();
+
+        assert.deepStrictEqual(posts("g1"), ["p1", "p2"]);
+        assert.notEqual(LocalDatabase.changes(), before);
+      });
+
+      it("move changes() when they lose a member", () => {
+        wait();
+        const before = LocalDatabase.changes();
+        LocalDatabase.markAllSynced();
+
+        assert.deepStrictEqual(posts("g1"), []);
+        assert.notEqual(LocalDatabase.changes(), before);
+      });
+
+      // The row is stored with the set worked out, so the stored one has no other member by then.
+      it("drop the members only the stored set had", () => {
+        LocalDatabase.noteCarriedPoint("100", "digest-1");
+
+        LocalDatabase.restore(
+          [{facts: {posts: ["p9"]}, id: "g1", row: {id: "g1"}, type: TAG}],
+          null,
+          "90.1",
+          true,
+          "digest-1",
+        );
+
+        assert.include(LocalDatabase.heldOrNamedIds(POST), "p9");
+
+        wait();
+        LocalDatabase.markAllSynced();
+
+        assert.notInclude(LocalDatabase.heldOrNamedIds(POST), "p9");
+      });
+    });
+
     it("are worked out for every held row by workOutAddedInverses()", () => {
       LocalDatabase.putRow(TAG, {id: "g2"});
       LocalDatabase.putRow(POST, {id: "p2"});

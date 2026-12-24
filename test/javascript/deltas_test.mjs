@@ -1925,8 +1925,12 @@ describe("Deltas", () => {
         put({[TASK]: [{id: "t1"}]});
         forget();
         LocalDatabase.putRow(TASK, {id: "t1"});
+
+        // The marker takes a carried row away, and its sets with it.
+        LocalDatabase.unmarkCarried(TASK, "t1");
         LocalDatabase.markAllSynced();
 
+        assert.isNotNull(LocalDatabase.baseRow(TASK, "t1"));
         assert.isFalse(hasOwners("t1"));
       });
     }

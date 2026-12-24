@@ -2335,7 +2335,6 @@ export default class LocalDatabase {
       );
 
       if (!sources.has(sourceId)) {
-        LocalDatabase.#filings += 1;
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
         sources.add(sourceId);
@@ -2353,7 +2352,6 @@ export default class LocalDatabase {
         LocalDatabase.#facts[inverse.type]?.[inverse.name]?.[targetId];
 
       if (sources?.delete(sourceId)) {
-        LocalDatabase.#removals += 1;
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
       } else if (
@@ -2530,8 +2528,10 @@ export default class LocalDatabase {
 
   // Makes the given sources the whole set of the given inverse under the given row. A member the set
   // had besides them goes, since a page can have filed it without its pair, but for one of a lazy type
-  // (see #workOutInverses). What it does to the row's log seq and to what is stored is what a moved pair
-  // does (see #addToInverses).
+  // (see #workOutInverses). A row whose set changed forgets its log seq and is noted to be stored, as
+  // when a pair moves the set (see #addToInverses). One an answer changed needs no note: the rows a
+  // frame puts or confirms are stored anyway, and the marker notes the ones that waited for it (see
+  // #workOutWaiting).
   //
   // An empty set of an eager type is filed too, since only a filed one gains the pairs told later. It
   // holds nothing the row's seq doesn't cover. One of a lazy type is left to the first of its pairs.
@@ -2568,13 +2568,8 @@ export default class LocalDatabase {
       LocalDatabase.#removals += 1;
     }
 
-    const isChanged = added.length > 0 || lost.length > 0;
-
-    if (isChanged) {
+    if (added.length > 0 || lost.length > 0) {
       LocalDatabase.#forgetLogSeq(type, id);
-    }
-
-    if (isChanged || LocalDatabase.#isAnswered(type, id)) {
       LocalDatabase.#movedInverseKeys.add(`${type} ${id}`);
     }
   }

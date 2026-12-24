@@ -2667,6 +2667,25 @@ describe("SyncStream", () => {
           assert.isFalse(LocalDatabase.hasFacts(PROJECT, "holders", "p2"));
         });
 
+        // No marker comes for a lazy type, so a set left waiting for one would never be stored.
+        it("stores a confirmed row with its set", () => {
+          LocalDatabase.markAllSynced();
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1"]);
+
+          query({
+            ids: {[PROJECT]: ["p1"]},
+            links: {[TASK]: {projects: {t1: ["p1"]}}},
+            scope: "held",
+          });
+
+          const [records] = persisting.firstCall.args;
+
+          assert.deepStrictEqual(
+            records.find(({id}) => id === "p1").facts.holders,
+            ["t1"],
+          );
+        });
+
         it("stores a row whose set the links changed, beside the ones told", () => {
           LocalDatabase.replaceFacts(PROJECT, "holders", "p1", []);
 
