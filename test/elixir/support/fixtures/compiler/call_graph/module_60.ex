@@ -1,7 +1,15 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# A module with child_spec/1 and no OTP behaviour.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module60 do
-  use Agent
+  use GenServer
 
-  def start_link(arg), do: Agent.start_link(fn -> arg end)
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module4
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
+
+  def my_fun, do: :ok
+
+  @impl GenServer
+  def init(_arg), do: {:ok, %Struct1{}}
+
+  @impl GenServer
+  def handle_call(task, _from, state), do: {:reply, {Task.await(task), Module4}, state}
 end

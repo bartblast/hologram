@@ -10062,6 +10062,40 @@ Hologram doesn't detect a call on `:re` through a module known only at runtime, 
 
 A page mounts once the chunks its state needs have loaded, and an action the server sends runs once its chunks have loaded. The development server speaks HTTP/1.1, so the browser fetches six chunks at a time there. A deployment served over HTTP/2 fetches them in parallel on one connection.
 
+#### Format Strings
+
+Erlang's `:io_lib.format/2` and `:io.format/2` need a pretty printer for the `~p` and `~P` control sequences. It adds about 40 KB gzipped. The compiler reads the format in each call and leaves the pretty printer out of a page's bundle when no call can need it:
+
+```elixir
+# Leaves the pretty printer out: the format is written here and has no ~p.
+:io_lib.format("~s: ~w", [name, value])
+
+# Needs the pretty printer for ~p.
+:io_lib.format("~s: ~p", [name, value])
+
+# Gets the pretty printer too: the format is known only at runtime.
+:io_lib.format(component.state.format, [name, value])
+```
+
+The bundle of a small page that calls `:io_lib.format/2` is about 30 KB gzipped without the pretty printer and about 69 KB with it.
+
+When the compiler can't tell which format a call gets, it ships the pretty printer, so the page is larger but the call works. Besides a format with `~p` or `~P`, these bring it in, in the page's client code or in a library function that code calls:
+
+- A format that isn't written in the call, like one from a variable or the state
+- A function capture, like `&:io_lib.format/2`
+- A call with options, like `:io_lib.format/3`
+- A call that names only the function, like `mod.format(format, args)` or `apply(mod, :format, args)`, unless its format is written there and has no `~p` or `~P`
+- `:io` or `:io_lib` used as a value, like `mod = :io_lib`
+
+The last two can also call a function that another bundle holds. When the runtime bundle or a chunk has one of them, every page that calls `:io_lib.format/2` or `:io.format/2` gets the pretty printer.
+
+Hologram doesn't detect two kinds of calls:
+
+- `apply(mod, fun, args)`, when the client code names neither the module nor the function
+- A call of a function the server sends, like `&:io_lib.format/2` that `init/3` puts in the state. The server sends only the function's name, not its code
+
+If nothing else on the page brings the pretty printer in, such a call raises an `UndefinedFunctionError` when its format has `~p` or `~P`. Write the call in client code instead, like `:io_lib.format(format, args)`.
+
 #### Reflection Functions
 
 An Ecto schema's `__changeset__/0` and `__schema__/1,2` are reflection functions. A call that names the module, like `User.__changeset__()`, reaches them like any other function. A call on a module the code does not name reaches them only at runtime:

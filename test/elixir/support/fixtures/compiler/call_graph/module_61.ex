@@ -1,5 +1,22 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# A module with neither child_spec/1 nor an OTP behaviour, started by a child spec only.
+# A supervisor with a child in each form: a module, a {module, arg} tuple and a child spec map.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module61 do
-  def start(arg, step), do: Agent.start_link(fn -> arg + step end)
+  use Supervisor
+
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module60
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module62
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
+
+  @impl Supervisor
+  def init(arg) do
+    children = [
+      Module60,
+      Module65,
+      {Module62, arg},
+      %{id: :my_child, start: {Module63, :start, [arg, 1]}}
+    ]
+
+    Supervisor.init(children, strategy: :one_for_one)
+  end
 end

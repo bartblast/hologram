@@ -1,7 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Like Module60, for a child listed as a bare module.
+# A module with neither child_spec/1 nor an OTP behaviour, started by a child spec only.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module63 do
-  use Task
-
-  def start_link(arg), do: Task.start_link(fn -> arg end)
+  def start(arg, step), do: Agent.start_link(fn -> arg + step end)
 end

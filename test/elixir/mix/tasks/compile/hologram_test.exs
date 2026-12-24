@@ -2412,6 +2412,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
+  # Puts the given code in the implementation that goes into Struct1's chunk.
+  defp edit_struct_impl(text_code) do
+    edit_incremental_source(String.Chars.Hologram.Test.IncrementalBuild.Struct1, """
+    defimpl String.Chars, for: Hologram.Test.IncrementalBuild.Struct1 do
+      def to_string(_struct), do: #{text_code}
+    end
+    """)
+  end
+
   # Adds a protocol, its implementation for a struct no page names, which doesn't wait for a task,
   # and a page whose action runs the given code, to the fake app.
   defp write_waiting_sources(page_text_code) do
@@ -10139,6 +10148,76 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       differences = list_differences(:running_vm, built_bundles, record, build_from_scratch(opts))
       assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
+    end
+
+    # LightPage and Struct1's chunks write a term, which reaches :erl_features, but not the code for
+    # the errors of unknown features. Any other code that calls info/1 by its name alone may call the
+    # :erl_features of their bundles.
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a call by name turns an option rule off or on again",
+         %{opts: opts} do
+      on_exit(fn ->
+        Enum.each([IncrementalBuild.LightPage, IncrementalBuild.OtherPage], &unload/1)
+      end)
+
+      edit_page = fn name, text_code ->
+        IncrementalBuild
+        |> Module.safe_concat(name)
+        |> edit_incremental_source(waiting_page_source(name, "page", text_code))
+      end
+
+      call_by_name = "Process.get(:my_module).info(Process.get(:my_feature))"
+      write_term = ~s|IO.iodata_to_binary(:io_lib.format("~w", [1]))|
+
+      struct1_chunk? = fn bundle ->
+        match?({:chunk, _types}, bundle) and IncrementalBuild.Struct1 in elem(bundle, 1)
+      end
+
+      # Whether LightPage and Struct1's chunks have the code for the errors. Code that other struct
+      # types need too is in a chunk they share with Struct1.
+      find_error_code = fn record ->
+        error_bundles =
+          for {bundle, mfas} <- record.mfas_by_bundle,
+              {:erl_features, :format_error, 2} in mfas,
+              do: bundle
+
+        %{
+          chunk?: Enum.any?(error_bundles, struct1_chunk?),
+          page?: {:page, IncrementalBuild.LightPage} in error_bundles
+        }
+      end
+
+      edit_page.("LightPage", "{params.value, #{write_term}}")
+      edit_page.("OtherPage", "params.value")
+      opts = put_incremental_pages(opts)
+
+      edit_struct_impl(write_term)
+
+      initial_record = build_from_scratch(opts)
+      assert find_error_code.(initial_record) == %{chunk?: false, page?: false}
+
+      # Each edit that adds a call by name, the edit that removes it, and the bundles that get the
+      # code meanwhile.
+      steps = [
+        {fn -> edit_struct_impl(call_by_name <> " <> " <> write_term) end,
+         fn -> edit_struct_impl(write_term) end, %{chunk?: true, page?: true}},
+        {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
+         fn -> edit_page.("OtherPage", "params.value") end, %{chunk?: true, page?: false}}
+      ]
+
+      for {add_call, remove_call, expected} <- steps do
+        add_call.()
+        added_record = build_incrementally(opts)
+        added_scratch_record = build_from_scratch(opts)
+
+        # A build from scratch lists all of its pages, and an incremental one only the ones it built.
+        assert find_error_code.(added_scratch_record) == expected
+        assert list_changed_bundles(added_record, added_scratch_record) == []
+
+        remove_call.()
+        removed_record = build_incrementally(opts)
+        assert list_changed_bundles(removed_record, initial_record) == []
+      end
     end
 
     @tag timeout: 600_000
