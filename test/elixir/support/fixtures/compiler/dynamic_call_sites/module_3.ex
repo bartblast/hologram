@@ -46,6 +46,24 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def remote_call(fields), do: __MODULE__.target(Module2, fields)
 
+  # The state of the agent and the elements of the streams come before the args written out.
+  def spawn_functions_adding_arg(module) do
+    {
+      Agent.update(:my_agent, __MODULE__, :target, [module]),
+      Task.async_stream([], __MODULE__, :target, [module]),
+      Task.Supervisor.async_stream(:my_supervisor, [], __MODULE__, :target, [module])
+    }
+  end
+
+  def spawn_functions_of_agent_and_task(module) do
+    {
+      Agent.start_link(__MODULE__, :target, [module, []]),
+      Task.async(__MODULE__, :target, [module, []]),
+      Task.Supervisor.start_child(:my_supervisor, __MODULE__, :target, [module, []]),
+      :proc_lib.start_link(__MODULE__, :target, [module, []])
+    }
+  end
+
   def spawn_call_after_local_call(module) do
     {target(Module2, []), spawn(__MODULE__, :target, [module, []])}
   end

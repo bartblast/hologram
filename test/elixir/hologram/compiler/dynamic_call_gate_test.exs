@@ -453,6 +453,29 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a function that a task or an agent runs is followed to the args it's named with" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:in_task_with_state_value, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:in_task_with_literal, 0) == [MapSet.new(), MapSet.new()]
+
+      assert open_from_ir_and_beam(:in_agent_with_state_value, 2) == [opened, opened]
+      assert open_from_ir_and_beam(:in_agent_with_literal, 1) == [MapSet.new(), MapSet.new()]
+    end
+
+    test "a site on the state an agent gives the function it runs opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:in_agent_with_unknown_state, 1) == [opened, opened]
+    end
+
+    test "a function that only a task calls is reached and followed" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:in_only_task_with_state_value, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:in_only_task_with_literal, 0) == [MapSet.new(), MapSet.new()]
+    end
+
     test "a hibernate/3 on a named module is followed through the edge to its function" do
       opened = MapSet.new([{:__changeset__, 0}])
 

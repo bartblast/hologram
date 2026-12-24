@@ -5286,6 +5286,36 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    @tag :tmp_dir
+    test "renders nothing for the OTP vertex of an Erlang module", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_otp
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_otp).
+        -behaviour(supervisor).
+        -export([init/1]).
+        init(X) -> {ok, X}.
+        """,
+        module,
+        tmp_dir
+      )
+
+      result = render.([CallGraph.otp_vertex(module), {module, :init, 1}], [module], ir_plt)
+
+      assert [module_js] = erlang_iifes(result)
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "init", 1,/
+
+      refute result =~ "$otp"
+      refute result =~ "defineNotImplementedErlangFunction"
+    end
+
     test "compiles nothing without the Erlang infos", %{ir_plt: ir_plt} do
       mfas = [{:queue, :peek, 1}]
       result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
