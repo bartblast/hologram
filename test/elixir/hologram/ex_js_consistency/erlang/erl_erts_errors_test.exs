@@ -922,6 +922,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
+    test "erlang external_size/2: bad option" do
+      stacktrace = [{:erlang, :external_size, [1, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang external_size/2: options not a list" do
+      stacktrace = [{:erlang, :external_size, [1, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang external_size/2: improper options" do
+      stacktrace = [{:erlang, :external_size, [1, [:a | :b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
     test "erlang is_function/2: non-integer arity" do
       stacktrace = [{:erlang, :is_function, [:f, :x], @error_info}]
 
@@ -2979,6 +2999,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
 
     test "erlang term_to_binary/2: improper options" do
       stacktrace = [{:erlang, :term_to_binary, [1, [:a | :b]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
+    test "erlang term_to_iovec/2: bad option" do
+      stacktrace = [{:erlang, :term_to_iovec, [1, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang term_to_iovec/2: options not a list" do
+      stacktrace = [{:erlang, :term_to_iovec, [1, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang term_to_iovec/2: improper options" do
+      stacktrace = [{:erlang, :term_to_iovec, [1, [:a | :b]], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
     end

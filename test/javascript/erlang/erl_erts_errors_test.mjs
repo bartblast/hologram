@@ -1961,6 +1961,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang external_size/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "external_size",
+        Type.list([Type.integer(1), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang external_size/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "external_size",
+        Type.list([Type.integer(1), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang external_size/2: improper options", () => {
+      const stacktrace = erlangStacktrace(
+        "external_size",
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
     it("erlang is_function/2: non-integer arity", () => {
       const stacktrace = erlangStacktrace(
         "is_function",
@@ -6454,6 +6499,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
     it("erlang term_to_binary/2: improper options", () => {
       const stacktrace = erlangStacktrace(
         "term_to_binary",
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang term_to_iovec/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_iovec",
+        Type.list([Type.integer(1), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang term_to_iovec/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_iovec",
+        Type.list([Type.integer(1), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang term_to_iovec/2: improper options", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_iovec",
         Type.list([
           Type.integer(1),
           Type.improperList([Type.atom("a"), Type.atom("b")]),

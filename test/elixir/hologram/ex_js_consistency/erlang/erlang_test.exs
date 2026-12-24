@@ -8269,6 +8269,83 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "external_size/1" do
+    test "small term" do
+      assert :erlang.external_size(1) == 3
+    end
+
+    test "nested term" do
+      assert :erlang.external_size({1.5, String.duplicate("a", 200)}) == 217
+    end
+  end
+
+  describe "external_size/2" do
+    setup do
+      [term: {1.5, String.duplicate("a", 200)}]
+    end
+
+    test "no options", %{term: term} do
+      assert :erlang.external_size(term, []) == 217
+    end
+
+    test "compressed doesn't change the size", %{term: term} do
+      assert :erlang.external_size(term, [:compressed]) == 217
+      assert :erlang.external_size(term, compressed: 9) == 217
+    end
+
+    test "compressed with minor_version 0", %{term: term} do
+      assert :erlang.external_size(term, [:compressed, {:minor_version, 0}]) == 240
+    end
+
+    test "deterministic", %{term: term} do
+      assert :erlang.external_size(term, [:deterministic]) == 217
+    end
+
+    test "local", %{term: term} do
+      assert :erlang.external_size(term, [:local]) == 222
+    end
+
+    test "raises ArgumentError on an invalid option" do
+      for opts <- [
+            [:bad],
+            [:deterministic, :local],
+            [minor_version: 3],
+            [compressed: 10],
+            [compressed: -1],
+            [{:minor_version, 1, 2}]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :external_size, [1, opts]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :external_size, [1, :compressed]}
+    end
+
+    test "raises ArgumentError if the options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :external_size, [1, [:compressed | :local]]}
+    end
+
+    test "error frame carries args and error_info" do
+      opts = wrap_term([:bad])
+
+      top_frame =
+        try do
+          :erlang.external_size(1, opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :external_size, [1, [:bad]], @erts_info}
+    end
+  end
+
   describe "float/1" do
     test "converts integer to float" do
       assert :erlang.float(1) == 1.0
@@ -20527,6 +20604,98 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a proper list"),
                    {:erlang, :term_to_binary, [1, [:compressed | :local]]}
+    end
+  end
+
+  # The BEAM may give several binaries, the client always gives one, so only the joined bytes of
+  # larger terms are compared.
+  describe "term_to_iovec/1" do
+    test "small term" do
+      assert :erlang.term_to_iovec(1) == [<<131, 97, 1>>]
+    end
+
+    test "joins to the bytes of term_to_binary/1 for a term with a large binary" do
+      term = {1, String.duplicate("a", 200)}
+
+      result =
+        term
+        |> :erlang.term_to_iovec()
+        |> IO.iodata_to_binary()
+
+      assert result == :erlang.term_to_binary(term)
+    end
+  end
+
+  describe "term_to_iovec/2" do
+    test "no options" do
+      assert :erlang.term_to_iovec(1, []) == [<<131, 97, 1>>]
+    end
+
+    test "minor_version" do
+      assert :erlang.term_to_iovec(:é, minor_version: 1) == [<<131, 100, 1::16, 233>>]
+    end
+
+    test "compressed" do
+      term = String.duplicate("a", 200)
+
+      result =
+        term
+        |> :erlang.term_to_iovec([:compressed])
+        |> IO.iodata_to_binary()
+
+      assert <<131, 80, _rest::binary>> = result
+      assert result == :erlang.term_to_binary(term, [:compressed])
+    end
+
+    test "local" do
+      term = {self(), 1}
+
+      result =
+        term
+        |> :erlang.term_to_iovec([:local])
+        |> IO.iodata_to_binary()
+
+      assert result == :erlang.term_to_binary(term, [:local])
+    end
+
+    test "raises ArgumentError on an invalid option" do
+      for opts <- [
+            [:bad],
+            [:deterministic, :local],
+            [minor_version: 3],
+            [compressed: 10],
+            [compressed: -1],
+            [{:minor_version, 1, 2}]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :term_to_iovec, [1, opts]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :term_to_iovec, [1, :compressed]}
+    end
+
+    test "raises ArgumentError if the options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :term_to_iovec, [1, [:compressed | :local]]}
+    end
+
+    test "error frame carries args and error_info" do
+      opts = wrap_term([:bad])
+
+      top_frame =
+        try do
+          :erlang.term_to_iovec(1, opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :term_to_iovec, [1, [:bad]], @erts_info}
     end
   end
 

@@ -784,6 +784,70 @@ const Erlang = {
   // End _exit/4
   // Deps: []
 
+  // Parses the boxed options that term_to_binary/2, external_size/2 and term_to_iovec/2 share. Returns
+  // the options of _encode_external_term/2 together with the compression level, where 0 means no
+  // compression, or JS null when the options are invalid.
+  // Start _external_term_options/1
+  "_external_term_options/1": (opts) => {
+    const DEFAULT_COMPRESSION_LEVEL = 6;
+    const MAX_COMPRESSION_LEVEL = 9;
+    const MAX_MINOR_VERSION = 2;
+
+    const parseNumber = (value, max) => {
+      if (!Type.isInteger(value)) {
+        return null;
+      }
+
+      const number = Type.integerToBigInt(value);
+
+      return number < 0n || number > BigInt(max) ? null : Number(number);
+    };
+
+    if (!Type.isProperList(opts)) {
+      return null;
+    }
+
+    let level = 0;
+    let minorVersion = MAX_MINOR_VERSION;
+    let deterministic = false;
+    let local = false;
+
+    // A repeated option overrides the earlier one.
+    for (const opt of Type.listItems(opts)) {
+      if (Interpreter.isStrictlyEqual(opt, Type.atom("compressed"))) {
+        level = DEFAULT_COMPRESSION_LEVEL;
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("deterministic"))) {
+        deterministic = true;
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("local"))) {
+        local = true;
+      } else if (Type.isTuple(opt) && Type.tupleSize(opt) === 2) {
+        const [key, value] = Type.tupleToArray(opt);
+
+        if (Interpreter.isStrictlyEqual(key, Type.atom("compressed"))) {
+          level = parseNumber(value, MAX_COMPRESSION_LEVEL);
+        } else if (
+          Interpreter.isStrictlyEqual(key, Type.atom("minor_version"))
+        ) {
+          minorVersion = parseNumber(value, MAX_MINOR_VERSION);
+        } else {
+          return null;
+        }
+
+        if (level === null || minorVersion === null) {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    }
+
+    return deterministic && local
+      ? null
+      : {level, minorVersion, deterministic, local};
+  },
+  // End _external_term_options/1
+  // Deps: []
+
   // Returns what identifies a local fun besides its arity: the module as an atom term, index,
   // oldIndex and oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of
   // terms. oldIndex is the index unless the fun was decoded with another old index.
@@ -5168,6 +5232,32 @@ const Erlang = {
   // End exit_signal/3
   // Deps: [:erlang._exit/4]
 
+  // Start external_size/1
+  "external_size/1": (term) => {
+    return Type.integer(Erlang["_encode_external_term/2"](term, {}).length);
+  },
+  // End external_size/1
+  // Deps: [:erlang._encode_external_term/2]
+
+  // As in OTP, the size is that of the uncompressed form, also with the compressed option.
+  // Start external_size/2
+  "external_size/2": (term, opts) => {
+    const options = Erlang["_external_term_options/1"](opts);
+
+    if (options === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "external_size", [
+        term,
+        opts,
+      ]);
+    }
+
+    return Type.integer(
+      Erlang["_encode_external_term/2"](term, options).length,
+    );
+  },
+  // End external_size/2
+  // Deps: [:erlang._encode_external_term/2, :erlang._external_term_options/1]
+
   // Start float/1
   "float/1": (number) => {
     if (Type.isInteger(number)) {
@@ -8572,76 +8662,18 @@ const Erlang = {
     // The version byte, the COMPRESSED tag and the payload size.
     const COMPRESSED_HEADER_SIZE = 6;
 
-    const DEFAULT_COMPRESSION_LEVEL = 6;
-    const MAX_COMPRESSION_LEVEL = 9;
-    const MAX_MINOR_VERSION = 2;
+    const options = Erlang["_external_term_options/1"](opts);
 
-    const raiseBadarg = () => {
+    if (options === null) {
       Interpreter.raiseBifError("badarg", "erlang", "term_to_binary", [
         term,
         opts,
       ]);
-    };
-
-    const parseNumber = (value, max) => {
-      if (!Type.isInteger(value)) {
-        raiseBadarg();
-      }
-
-      const number = Type.integerToBigInt(value);
-
-      if (number < 0n || number > BigInt(max)) {
-        raiseBadarg();
-      }
-
-      return Number(number);
-    };
-
-    if (!Type.isProperList(opts)) {
-      raiseBadarg();
     }
 
-    let level = 0;
-    let minorVersion = MAX_MINOR_VERSION;
-    let deterministic = false;
-    let local = false;
+    const encoded = Erlang["_encode_external_term/2"](term, options);
 
-    // A repeated option overrides the earlier one.
-    for (const opt of Type.listItems(opts)) {
-      if (Interpreter.isStrictlyEqual(opt, Type.atom("compressed"))) {
-        level = DEFAULT_COMPRESSION_LEVEL;
-      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("deterministic"))) {
-        deterministic = true;
-      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("local"))) {
-        local = true;
-      } else if (Type.isTuple(opt) && Type.tupleSize(opt) === 2) {
-        const [key, value] = Type.tupleToArray(opt);
-
-        if (Interpreter.isStrictlyEqual(key, Type.atom("compressed"))) {
-          level = parseNumber(value, MAX_COMPRESSION_LEVEL);
-        } else if (
-          Interpreter.isStrictlyEqual(key, Type.atom("minor_version"))
-        ) {
-          minorVersion = parseNumber(value, MAX_MINOR_VERSION);
-        } else {
-          raiseBadarg();
-        }
-      } else {
-        raiseBadarg();
-      }
-    }
-
-    if (deterministic && local) {
-      raiseBadarg();
-    }
-
-    const encoded = Erlang["_encode_external_term/2"](term, {
-      minorVersion,
-      deterministic,
-      local,
-    });
-
-    if (level === 0) {
+    if (options.level === 0) {
       return Bitstring.fromBytes(encoded);
     }
 
@@ -8652,7 +8684,7 @@ const Erlang = {
     }
 
     const payload = encoded.subarray(1);
-    const stream = Erlang_Zlib["_deflate/2"](payload, level);
+    const stream = Erlang_Zlib["_deflate/2"](payload, options.level);
 
     // As in OTP, the term stays uncompressed when compressing it would make it larger.
     if (COMPRESSED_HEADER_SIZE + stream.length > encoded.length) {
@@ -8669,7 +8701,37 @@ const Erlang = {
     return Bitstring.fromBytes(compressed);
   },
   // End term_to_binary/2
-  // Deps: [:erlang._encode_external_term/2, :zlib._deflate/2]
+  // Deps: [:erlang._encode_external_term/2, :erlang._external_term_options/1, :zlib._deflate/2]
+
+  // The BEAM splits the bytes into several binaries to avoid copying the large ones. Its docs promise
+  // only that the list joins to what term_to_binary/1 gives, so here it's always one binary.
+  // Start term_to_iovec/1
+  "term_to_iovec/1": (term) => {
+    return Type.list([Erlang["term_to_binary/1"](term)]);
+  },
+  // End term_to_iovec/1
+  // Deps: [:erlang.term_to_binary/1]
+
+  // Gives one binary, see term_to_iovec/1.
+  // Start term_to_iovec/2
+  "term_to_iovec/2": (term, opts) => {
+    try {
+      return Type.list([Erlang["term_to_binary/2"](term, opts)]);
+    } catch (error) {
+      if (error.struct) {
+        // Re-raise with this function's own identity - the BEAM reports the
+        // called function's frame, not the delegate's.
+        Interpreter.raiseBifError("badarg", "erlang", "term_to_iovec", [
+          term,
+          opts,
+        ]);
+      }
+
+      throw error;
+    }
+  },
+  // End term_to_iovec/2
+  // Deps: [:erlang.term_to_binary/2]
 
   // Start throw/1
   "throw/1": (value) => {

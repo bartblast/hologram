@@ -1372,7 +1372,9 @@ const Erlang_Erl_Erts_Errors = {
         return [checkMd5Context(args[0]), mustBeIodata(args[1])];
       }
 
-      case "term_to_binary": {
+      case "external_size":
+      case "term_to_binary":
+      case "term_to_iovec": {
         if (args?.length !== 2) {
           return [];
         }

@@ -1882,6 +1882,48 @@ describe("Erlang", () => {
     });
   });
 
+  // The accepted options and their errors are covered by the term_to_binary/2 tests.
+  describe("_external_term_options/1", () => {
+    const externalTermOptions = Erlang["_external_term_options/1"];
+
+    it("no options", () => {
+      assert.deepStrictEqual(externalTermOptions(Type.list()), {
+        level: 0,
+        minorVersion: 2,
+        deterministic: false,
+        local: false,
+      });
+    });
+
+    it("all kinds of options", () => {
+      const opts = Type.list([
+        Type.atom("compressed"),
+        Type.tuple([Type.atom("minor_version"), integer1]),
+        Type.atom("deterministic"),
+      ]);
+
+      assert.deepStrictEqual(externalTermOptions(opts), {
+        level: 6,
+        minorVersion: 1,
+        deterministic: true,
+        local: false,
+      });
+    });
+
+    it("gives null for invalid options", () => {
+      const badLevel = Type.tuple([Type.atom("compressed"), Type.integer(10)]);
+
+      for (const opts of [
+        Type.atom("compressed"),
+        Type.list([Type.atom("bad")]),
+        Type.list([badLevel, Type.atom("compressed")]),
+        Type.list([Type.atom("local"), Type.atom("deterministic")]),
+      ]) {
+        assert.isNull(externalTermOptions(opts));
+      }
+    });
+  });
+
   describe("_local_term_hash/1", () => {
     const localTermHash = Erlang["_local_term_hash/1"];
     const seed = ERTS.localTermHashSeed;
@@ -15151,6 +15193,109 @@ describe("Erlang", () => {
         HologramInterpreterError,
         "client processes need pausable execution, which is off",
       );
+    });
+  });
+
+  describe("external_size/1", () => {
+    // The encoding itself is covered by the _encode_external_term/2 tests.
+
+    const external_size = Erlang["external_size/1"];
+
+    it("small term", () => {
+      assertBoxedStrictEqual(external_size(integer1), Type.integer(3));
+    });
+
+    it("nested term", () => {
+      const term = Type.tuple([
+        Type.float(1.5),
+        Type.bitstring("a".repeat(200)),
+      ]);
+
+      assertBoxedStrictEqual(external_size(term), Type.integer(217));
+    });
+  });
+
+  describe("external_size/2", () => {
+    const external_size = Erlang["external_size/2"];
+
+    const compressed = Type.atom("compressed");
+    const local = Type.atom("local");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.integer(value)]);
+
+    const term = Type.tuple([Type.float(1.5), Type.bitstring("a".repeat(200))]);
+
+    const assertSize = (opts, expected) =>
+      assertBoxedStrictEqual(
+        external_size(term, Type.list(opts)),
+        Type.integer(expected),
+      );
+
+    it("no options", () => {
+      assertSize([], 217);
+    });
+
+    it("compressed doesn't change the size", () => {
+      assertSize([compressed], 217);
+      assertSize([option("compressed", 9)], 217);
+    });
+
+    it("compressed with minor_version 0", () => {
+      assertSize([compressed, option("minor_version", 0)], 240);
+    });
+
+    it("deterministic", () => {
+      assertSize([Type.atom("deterministic")], 217);
+    });
+
+    it("local", () => {
+      assertSize([local], 222);
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => external_size(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["deterministic with local", [Type.atom("deterministic"), local]],
+        ["minor version above 2", [option("minor_version", 3)]],
+        ["compression level above 9", [option("compressed", 10)]],
+        ["compression level below 0", [option("compressed", -1)]],
+        [
+          "a tuple of another size",
+          [Type.tuple([Type.atom("minor_version"), integer1, integer2])],
+        ],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [integer1, Type.list([Type.atom("bad")])];
+
+        assert.deepStrictEqual(
+          catchError(() => external_size(...args)).stacktrace,
+          [ertsErrorFrame("external_size", Type.list(args))],
+        );
+      });
     });
   });
 
@@ -36441,6 +36586,126 @@ describe("Erlang", () => {
         assert.deepStrictEqual(caught.stacktrace, [
           ertsErrorFrame("term_to_binary", Type.list([integer1, opts])),
         ]);
+      });
+    });
+  });
+
+  describe("term_to_iovec/1", () => {
+    const term_to_iovec = Erlang["term_to_iovec/1"];
+
+    it("small term", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(integer1),
+        Type.list([Bitstring.fromBytes([131, 97, 1])]),
+      );
+    });
+
+    it("joins to the bytes of term_to_binary/1 for a term with a large binary", () => {
+      const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
+
+      assertBoxedStrictEqual(
+        Erlang["iolist_to_binary/1"](term_to_iovec(term)),
+        Erlang["term_to_binary/1"](term),
+      );
+    });
+
+    // The BEAM gives several binaries here.
+    // Client-only
+    it("gives one binary for a term with a large binary", () => {
+      const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
+
+      assertBoxedStrictEqual(
+        term_to_iovec(term),
+        Type.list([Erlang["term_to_binary/1"](term)]),
+      );
+    });
+  });
+
+  describe("term_to_iovec/2", () => {
+    // The options themselves are covered by the term_to_binary/2 tests.
+
+    const term_to_iovec = Erlang["term_to_iovec/2"];
+
+    const compressed = Type.atom("compressed");
+    const local = Type.atom("local");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.integer(value)]);
+
+    const assertSameBytes = (term, opts) =>
+      assertBoxedStrictEqual(
+        term_to_iovec(term, Type.list(opts)),
+        Type.list([Erlang["term_to_binary/2"](term, Type.list(opts))]),
+      );
+
+    it("no options", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(integer1, Type.list()),
+        Type.list([Bitstring.fromBytes([131, 97, 1])]),
+      );
+    });
+
+    it("minor_version", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(Type.atom("é"), Type.list([option("minor_version", 1)])),
+        Type.list([Bitstring.fromBytes([131, 100, 0, 1, 233])]),
+      );
+    });
+
+    it("compressed", () => {
+      const term = Type.bitstring("a".repeat(200));
+      const result = term_to_iovec(term, Type.list([compressed]));
+
+      assert.equal(Bitstring.toBytes(Type.listToArray(result)[0])[1], 80);
+      assertSameBytes(term, [compressed]);
+    });
+
+    it("local", () => {
+      assertSameBytes(Type.tuple([ERTS.INIT_PID, integer1]), [local]);
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => term_to_iovec(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["deterministic with local", [Type.atom("deterministic"), local]],
+        ["minor version above 2", [option("minor_version", 3)]],
+        ["compression level above 9", [option("compressed", 10)]],
+        ["compression level below 0", [option("compressed", -1)]],
+        [
+          "a tuple of another size",
+          [Type.tuple([Type.atom("minor_version"), integer1, integer2])],
+        ],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [integer1, Type.list([Type.atom("bad")])];
+
+        assert.deepStrictEqual(
+          catchError(() => term_to_iovec(...args)).stacktrace,
+          [ertsErrorFrame("term_to_iovec", Type.list(args))],
+        );
       });
     });
   });
