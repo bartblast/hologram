@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
   use Hologram.Page
 
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
+  import Hologram.Commons.TestUtils, only: [wrap_term: 1]
   import Kernel, except: [inspect: 1]
 
   alias HologramFeatureTests.StructFixture1
@@ -28,7 +29,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="binding_filter"> Binding filter </button>
       <button $click="dependent_generator"> Dependent generator </button>
       <button $click="generator_after_binding_filter"> Generator after binding filter </button>
+      <button $click="generator_with_guard_reading_field_of_nil"> Generator with guard reading a field of nil </button>
+      <button $click="generator_with_holding_guard"> Generator with holding guard before raising one </button>
       <button $click="generator_with_matching_source"> Generator with matching source </button>
+      <button $click="generator_with_non_boolean_guard"> Generator with single non-boolean guard </button>
+      <button $click="generator_with_non_boolean_guard_before_another"> Generator with non-boolean guard before another </button>
+      <button $click="generator_with_non_boolean_last_guard"> Generator with non-boolean last guard </button>
+      <button $click="generator_with_raising_guard"> Generator with raising guard </button>
       <button $click="guarding_filter"> Guarding filter </button>
       <button $click="later_generator_with_matching_source"> Later generator with matching source </button>
       <button $click="match_in_into_option"> Match in into option </button>
@@ -43,6 +50,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="reducer_with_multiple_generators"> Reducer with multiple generators </button>
       <button $click="reducer_with_non_matching_bitstring_element"> Reducer with non-matching bitstring element </button>
       <button $click="reducer_with_outer_scope_access"> Reducer with outer scope access </button>
+      <button $click="reducer_with_raising_guard"> Reducer with raising guard </button>
       <button $click="reducer_with_selective_filter"> Reducer with selective filter </button>
       <button $click="reducer_with_single_generator"> Reducer with single generator </button>
       <button $click="reducer_with_unmatched_accumulator"> Reducer with unmatched accumulator </button>
@@ -114,10 +122,36 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     put_state(component, :result, result)
   end
 
+  def action(:generator_with_guard_reading_field_of_nil, _params, _component) do
+    for x when x.my_field === 1 <- wrap_term([nil]), do: x
+  end
+
+  def action(:generator_with_holding_guard, _params, component) do
+    result = for x when is_atom(x) when hd(x) <- wrap_term([nil]), do: x
+
+    put_state(component, :result, result)
+  end
+
   def action(:generator_with_matching_source, _params, component) do
     result = for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
 
     put_state(component, :result, result)
+  end
+
+  def action(:generator_with_non_boolean_guard, _params, _component) do
+    for x when x <- wrap_term([nil]), do: x
+  end
+
+  def action(:generator_with_non_boolean_guard_before_another, _params, _component) do
+    for x when x when is_atom(x) <- wrap_term([nil]), do: x
+  end
+
+  def action(:generator_with_non_boolean_last_guard, _params, _component) do
+    for x when is_integer(x) when x <- wrap_term([nil]), do: x
+  end
+
+  def action(:generator_with_raising_guard, _params, _component) do
+    for x when hd(x) === 1 <- wrap_term([[], [1]]), do: x
   end
 
   def action(:guarding_filter, _params, component) do
@@ -235,6 +269,16 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     result =
       for x <- [10, 20], reduce: 0 do
         acc -> acc + x + a
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:reducer_with_raising_guard, _params, component) do
+    result =
+      for x <- [1, 2], reduce: wrap_term([]) do
+        acc when hd(acc) === 2 -> :first
+        acc -> [x | acc]
       end
 
     put_state(component, :result, result)
