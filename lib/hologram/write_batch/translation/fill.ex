@@ -42,11 +42,11 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   #
   # A fill that doesn't settle, a create's included, reads the log only for the fields of other rows deleted
   # since, under the same rules, and the value made is merged as any other. So a new row gets what the
-  # migration gave the rows at rest, whatever became of the other row's values since. But when the batch is
-  # refused, a nil in it that had to be filled stays one, or a value in it breaks a rule its field checks on the
-  # value alone, with no field settled either, the whole batch is filled again without what the log says of
-  # those fields. A create or a nil reads a value of the batch that lost then, or one sent back unchanged, or
-  # can't read its source. A nil is also filled from what a value of its own row lost to.
+  # migration gave the rows at rest, whatever became of the other row's values since. But the whole batch is
+  # filled again without what the log says of those fields when, with no field settled either, it's refused as
+  # it's rewritten or applied, a nil in it that had to be filled stays one, or a value in it breaks a rule its
+  # field checks on the value alone. A create or a nil reads a value of the batch that lost then, or one sent
+  # back unchanged, or can't read its source. A nil is also filled from what a value of its own row lost to.
   #
   # What a batch settled a field with goes with the value: the edits of deleted fields it was made from, which
   # a later old batch filling the same field of the row counts beside what the log says of them.
@@ -119,7 +119,8 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # of the write whose values can't be known: one a fill couldn't give it, and one holding a value no cast
   # took. The superseded fields are those no fill gave the write's row, as a newer edit had replaced what
   # they'd be made from. The log is nil when no step deletes a field an update of the batch sets, or one of
-  # another row that a fill reads, or when its point can't be read in the oplog. The logs_elsewhere? flag says
+  # another row that a fill reads with logs_elsewhere? set, or when its point can't be read in the oplog, and
+  # in the last way a batch is rewritten. The logs_elsewhere? flag says
   # whether a fill that doesn't settle reads the log for the fields of other rows, and the step is how many
   # steps lead to the model. The write settles when it's an update of the batch's own whose own field is
   # filled. The fields given as as_filled are those an earlier translation of the batch settled in its row,
