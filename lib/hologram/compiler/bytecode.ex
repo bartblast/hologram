@@ -16,9 +16,10 @@ defmodule Hologram.Compiler.Bytecode do
   terms, and also binary match contexts and match positions, which aren't terms and never reach user
   code. A function without labels, jumps or a catch block is straight code. Any other function runs
   a labeled loop around a switch on `label`, one case per label, consecutive cases falling through
-  like BEAM code, wrapped in `try` when it has a catch block. BEAM labels run through the whole
-  module, but the output numbers each function's labels as if it were the module's first, from its
-  entry label 2 on, so similar functions give the same text, which compresses better. The table
+  like BEAM code, wrapped in `try` when it has a catch block. Around the loop of such a function,
+  another `try` puts off the error reports (see `HologramBoxedError`). BEAM labels run through the
+  whole module, but the output numbers each function's labels as if it were the module's first, from
+  its entry label 2 on, so similar functions give the same text, which compresses better. The table
   lookups of `:unicode_util` aren't compiled from their code: each one is a call on the module's
   instance of the `StringUnicode` class, `unicode`, declared after the constants (see
   `Hologram.Compiler.Bytecode.UnicodeTables`).
@@ -990,7 +991,13 @@ defmodule Hologram.Compiler.Bytecode do
 
     loop_js =
       if context.catch do
-        ["body: for (;;) try {\n", switch_js, "} catch (error) {\n", context.catch, "\n}\n"]
+        defer_reports(context, [
+          "body: for (;;) try {\n",
+          switch_js,
+          "} catch (error) {\n",
+          context.catch,
+          "\n}\n"
+        ])
       else
         ["body: for (;;) {\n", switch_js, "}\n"]
       end
@@ -1000,6 +1007,28 @@ defmodule Hologram.Compiler.Bytecode do
       do: loop_js,
       else: ["let label = #{entry_label};\n", loop_js]
   end
+
+  # Runs the loop of a function that catches errors with the deferring flag of HologramBoxedError on,
+  # so an error the function catches doesn't build its report, and one that leaves it does, unless a
+  # catcher further up has the flag on too. The flag is written directly in the finally block, since a
+  # call there could overflow the JS stack and leave it on. In pausable mode the scheduler turns the
+  # flag on around the blocks, and in waiting mode it stays off, as it must never be on across an
+  # await.
+  defp defer_reports(%Context{mode: :plain}, loop_js) do
+    [
+      "const previous = HologramBoxedError.deferring;\n",
+      "HologramBoxedError.deferring = true;\n",
+      "try {\n",
+      loop_js,
+      "} catch (error) {\n",
+      "throw HologramBoxedError.settle(error, previous);\n",
+      "} finally {\n",
+      "HologramBoxedError.deferring = previous;\n",
+      "}\n"
+    ]
+  end
+
+  defp defer_reports(_context, loop_js), do: loop_js
 
   defp encode_atom(atom) do
     atom

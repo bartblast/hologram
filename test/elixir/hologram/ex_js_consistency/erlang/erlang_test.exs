@@ -17658,6 +17658,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "raise/3" do
+    # The client-only test has no counterpart here:
+    # "cuts the given stacktrace to 8 entries, keeping equal ones" (ExUnit raises the limit)
+
     test "raises with the given kind and reason" do
       reason = :my_reason
 
@@ -17768,6 +17771,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns :badarg when a stacktrace entry is not a tuple" do
       stacktrace = [:not_a_tuple]
+
+      result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
+
+      assert result == :badarg
+    end
+
+    test "returns :badarg when an entry past the depth limit isn't valid" do
+      entries = List.duplicate({:my_mod, :my_fun, 2, []}, 100)
+      stacktrace = Enum.concat(entries, [:not_a_tuple])
 
       result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
 
