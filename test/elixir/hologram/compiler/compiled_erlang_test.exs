@@ -14,6 +14,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.MFARunners
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -520,6 +521,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex,
                Hologram.Regex.AstFormat,
                Hologram.Regex.Parser,
+               OtpBehaviours,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns
@@ -1000,11 +1002,47 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert info.digest == digest(module, @erlang_js_dir)
     end
 
+    @tag :tmp_dir
+    test "OTP callbacks of a module with an OTP behaviour, in either spelling", %{
+      tmp_dir: tmp_dir
+    } do
+      for {module, attribute} <- [
+            compiled_erlang_test_behaviour: "behaviour",
+            compiled_erlang_test_behavior: "behavior"
+          ] do
+        write_beam(
+          """
+          -module(#{module}).
+          -#{attribute}(gen_server).
+          -export([handle_call/3, handle_cast/2, init/1, start_link/0]).
+          start_link() -> gen_server:start_link(#{module}, [], []).
+          init(X) -> {ok, X}.
+          handle_call(_, _, X) -> {reply, X, X}.
+          handle_cast(_, X) -> {noreply, X}.
+          terminate(_, X) -> X.
+          """,
+          module,
+          tmp_dir
+        )
+
+        assert info(module, @erlang_js_dir).otp_callbacks == [
+                 handle_call: 3,
+                 handle_cast: 2,
+                 init: 1
+               ]
+      end
+    end
+
+    test "no OTP callbacks of a module with no OTP behaviour" do
+      assert info(:lists, @erlang_js_dir).otp_callbacks == []
+    end
+
     test "missing module" do
       assert info(:compiled_erlang_test_nonexistent, @erlang_js_dir) == %{
                beam_path: nil,
                compiled: %{},
                digest: :missing,
+               otp_callbacks: [],
                pause_targets: %{},
                records?: false,
                skipped: MapSet.new()

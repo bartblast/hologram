@@ -1,0 +1,306 @@
+defmodule Hologram.Compiler.OtpChildrenTest do
+  use Hologram.Test.BasicCase, async: true
+
+  import Hologram.Compiler.CallGraph, only: [otp_vertex: 1]
+  import Hologram.Compiler.OtpChildren
+
+  alias Hologram.Compiler.Context
+  alias Hologram.Compiler.IR
+  alias Hologram.Compiler.OtpBehaviours
+
+  defp children(code) do
+    code
+    |> IR.for_code(%Context{})
+    |> list()
+  end
+
+  describe "list/1, modules" do
+    test "element of a list" do
+      assert children("[MyServer, x]") == [otp_vertex(MyServer)]
+    end
+
+    test "element of a list with a tail" do
+      assert children("[A, B | rest]") == [otp_vertex(A), otp_vertex(B)]
+    end
+
+    test "module with an arg" do
+      assert children("[{MyServer, x}]") == [otp_vertex(MyServer)]
+      assert children("{MyServer, x}") == [otp_vertex(MyServer)]
+    end
+
+    test "Task and Agent with a function" do
+      assert children("[{Task, fn -> :ok end}, {Agent, fn -> 0 end}]") == [
+               otp_vertex(Agent),
+               otp_vertex(Task)
+             ]
+    end
+
+    test "argument of a function that takes a child or a supervisor's module" do
+      for code <- [
+            "DynamicSupervisor.start_child(x, MyModule)",
+            "DynamicSupervisor.start_link(MyModule, x)",
+            "DynamicSupervisor.start_link(MyModule, x, y)",
+            "Supervisor.child_spec(MyModule, x)",
+            "Supervisor.start_child(x, MyModule)",
+            "Supervisor.start_link(MyModule, x)",
+            "Supervisor.start_link(MyModule, x, y)"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(MyModule)]}
+      end
+    end
+
+    test "children in a list or in options of a supervisor's function" do
+      for code <- [
+            "PartitionSupervisor.child_spec(child_spec: MyModule)",
+            "PartitionSupervisor.start_link(child_spec: MyModule)",
+            "Supervisor.init([MyModule], x)",
+            "Supervisor.start_link([MyModule], x)"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(MyModule)]}
+      end
+    end
+
+    test "other argument of a supervisor's function" do
+      for code <- [
+            "DynamicSupervisor.start_child(MyModule, x)",
+            "DynamicSupervisor.stop(MyModule)",
+            "PartitionSupervisor.which_children(MyModule)",
+            "Supervisor.start_child(MyModule, x)",
+            "Supervisor.stop(MyModule)",
+            "Supervisor.terminate_child(x, MyModule)",
+            "Supervisor.which_children(MyModule)",
+            "Task.Supervisor.async(x, MyModule, :run, [y])",
+            "Task.Supervisor.start_child(x, MyModule, :run, [y])"
+          ] do
+        assert {code, children(code)} == {code, []}
+      end
+    end
+
+    test "value of a :child_spec key" do
+      assert children("[child_spec: MyServer, name: :my_name]") == [otp_vertex(MyServer)]
+      assert children("%{child_spec: MyServer, name: :my_name}") == [otp_vertex(MyServer)]
+
+      assert children("{PartitionSupervisor, child_spec: {MyServer, x}, name: :my_name}") == [
+               otp_vertex(MyServer),
+               otp_vertex(PartitionSupervisor)
+             ]
+    end
+
+    test "module named for another reason" do
+      assert children("%Task{owner: x, pid: x, ref: x, mfa: x}") == []
+      assert children("x = MyServer") == []
+      assert children("GenServer.start_link(MyServer, x)") == []
+      assert children("%{MyServer => 1, server: MyServer}") == []
+      assert children("{:ok, MyServer}") == []
+      assert children("{MyServer, x, y}") == []
+    end
+
+    test "label of a log report" do
+      assert children("%{label: {Task.Supervisor, :terminating}, report: x}") == []
+      assert children("[label: {Task.Supervisor, :terminating}]") == []
+    end
+
+    test "label that isn't the one of a log report" do
+      assert children("%{label: Supervisor.child_spec(MyServer, [])}") == [otp_vertex(MyServer)]
+      assert children("[label: fn -> [{MyServer, x}] end]") == [otp_vertex(MyServer)]
+    end
+
+    test "atom that isn't an alias" do
+      assert children("[:my_server, {:my_server, x}]") == []
+      assert children("Supervisor.start_child(:my_supervisor, x)") == []
+    end
+  end
+
+  describe "list/1, start functions" do
+    test "child spec map" do
+      assert children("%{id: 1, start: {MyServer, :start_link, [x, y]}}") == [
+               {MyServer, :start_link, 2}
+             ]
+    end
+
+    test "child spec map with no args" do
+      assert children("%{id: 1, start: {MyServer, :start_link, []}}") == [
+               {MyServer, :start_link, 0}
+             ]
+    end
+
+    test "Erlang module" do
+      assert children("%{id: 1, start: {:my_server, :start_link, [x]}}") == [
+               {:my_server, :start_link, 1}
+             ]
+    end
+
+    test "map update" do
+      assert children("%{spec | start: {MyServer, :start_link, [x]}}") == [
+               {MyServer, :start_link, 1}
+             ]
+    end
+
+    test "overrides of Supervisor.child_spec/2" do
+      assert children(
+               "Supervisor.child_spec(MyServer, id: 1, start: {MyServer, :start_link, [x, y]})"
+             ) == [otp_vertex(MyServer), {MyServer, :start_link, 2}]
+    end
+
+    test "6-tuple" do
+      for restart <- [:permanent, :temporary, :transient] do
+        code = "{1, {MyServer, :start_link, [x]}, #{inspect(restart)}, 5000, :worker, :dynamic}"
+
+        assert children(code) == [{MyServer, :start_link, 1}]
+      end
+    end
+
+    test "6-tuple that isn't a child spec" do
+      assert children("{1, {MyServer, :start_link, [x]}, :other, 5000, :worker, :dynamic}") == []
+    end
+
+    test "not written out" do
+      assert children("%{id: 1, start: {MyServer, :start_link, args}}") == []
+      assert children("%{id: 1, start: {MyServer, :start_link, [x | args]}}") == []
+      assert children("%{id: 1, start: {MyServer, fun, [x]}}") == []
+      assert children("%{id: 1, start: {module, :start_link, [x]}}") == []
+      assert children("%{id: 1, start: start}") == []
+    end
+
+    test "that runs the function its args name" do
+      for {start, expected} <- [
+            {"{Agent, :start_link, [:my_agent, :init, [x]]}",
+             [{Agent, :start_link, 3}, {:my_agent, :init, 1}]},
+            {"{Agent, :update, [x, :my_agent, :change, [y]]}",
+             [{Agent, :update, 4}, {:my_agent, :change, 2}]},
+            {"{Task, :start_link, [:my_task, :run, []]}",
+             [{Task, :start_link, 3}, {:my_task, :run, 0}]},
+            {"{:proc_lib, :start_link, [:my_server, :init, [x, y], 5_000]}",
+             [{:my_server, :init, 2}, {:proc_lib, :start_link, 4}]}
+          ] do
+        assert children("%{id: 1, start: #{start}}") == expected
+        assert children("{1, #{start}, :permanent, 5_000, :worker, []}") == expected
+      end
+    end
+
+    test "whose args don't name the function to run" do
+      for args <- [
+            "[module, :run, [x]]",
+            "[:my_task, fun, [x]]",
+            "[:my_task, :run, args]",
+            "[:my_task, :run, [x | args]]"
+          ] do
+        assert children("%{id: 1, start: {:proc_lib, :start_link, #{args}}}") == [
+                 {:proc_lib, :start_link, 3}
+               ]
+      end
+    end
+
+    test "call that runs the function its args name" do
+      assert children("Task.start_link(:my_task, :run, [x])") == []
+    end
+
+    test "under another key" do
+      assert children("%{id: 1, stop: {MyServer, :stop, [x]}}") == []
+    end
+  end
+
+  describe "list/1, servers written in Erlang" do
+    test "each start function" do
+      for {{module, function, arity} = mfa, {index, kind}} <- OtpBehaviours.start_functions() do
+        argument = if kind == :new_handler, do: "{:my_server, y}", else: ":my_server"
+
+        args =
+          "x"
+          |> List.duplicate(arity)
+          |> List.replace_at(index, argument)
+          |> Enum.join(", ")
+
+        result = children("#{inspect(module)}.#{function}(#{args})")
+        assert {mfa, result} == {mfa, [otp_vertex(:my_server)]}
+      end
+    end
+
+    test "server with a registered name" do
+      assert children(":gen_server.start_link({:local, :my_name}, :my_server, x, [])") ==
+               [otp_vertex(:my_server)]
+    end
+
+    test "gen_event handler with an id" do
+      assert children(":gen_event.add_handler(x, {:my_handler, 1}, y)") ==
+               [otp_vertex(:my_handler)]
+
+      assert children(":gen_event.swap_handler(x, {:old, y}, {{:my_handler, 1}, z})") ==
+               [otp_vertex(:my_handler)]
+    end
+
+    test "Elixir module" do
+      assert children(":gen_server.start_link(MyServer, x, [])") == []
+      assert children(":gen_statem.start_link({:local, :my_name}, MyServer, x, [])") == []
+    end
+
+    test "module from a variable" do
+      assert children("GenServer.start_link(x, :my_arg)") == []
+      assert children(":gen_event.swap_handler(x, {:old, y}, z)") == []
+    end
+
+    test "atom that only names a server module" do
+      assert children(":my_server") == []
+      assert children("{:my_server, x}") == []
+      assert children("GenServer.call(:my_server, x)") == []
+      assert children("GenServer.start_link(x, y, name: :my_server)") == []
+      assert children(":my_module.start_link(:my_server, x, [])") == []
+    end
+
+    test "start function of a child spec" do
+      expected = [{GenServer, :start_link, 2}, otp_vertex(:my_server)]
+
+      assert children("%{id: 1, start: {GenServer, :start_link, [:my_server, x]}}") == expected
+
+      assert children(
+               "{1, {GenServer, :start_link, [:my_server, x]}, :permanent, 5_000, :worker, []}"
+             ) == expected
+
+      assert children("%{id: 1, start: {GenServer, :start_link, [x, :my_arg]}}") ==
+               [{GenServer, :start_link, 2}]
+    end
+
+    test "child in the argument of a start function" do
+      assert children("GenServer.start_link(:my_server, [MyChild])") ==
+               [otp_vertex(MyChild), otp_vertex(:my_server)]
+    end
+  end
+
+  describe "list/1, places" do
+    test "nested code" do
+      code = """
+      case x do
+        1 -> fn -> [A] end
+        2 -> for y <- [B], do: y
+        3 -> with {:ok, y} <- fun([C]), do: y
+        4 -> try do x catch :exit, _y -> [D] end
+        5 -> y = [E]
+        6 -> for y <- x, reduce: [F] do z -> [{G, y} | z] end
+      end
+      """
+
+      assert children(code) == Enum.map([A, B, C, D, E, F, G], &otp_vertex/1)
+    end
+
+    test "patterns and guards" do
+      code = """
+      case x do
+        {MyServer, _y} -> 1
+        y when y == {MyServer, 1} -> 2
+        z -> [MyServer] = z
+        z -> fn {MyServer, _y} -> z end
+        z -> for {MyServer, y} <- z, do: y
+        z -> for y <- z, reduce: z do {MyServer, _y} -> y end
+        z -> with {MyServer, y} <- z, do: y
+        z -> try do z catch :exit, {MyServer, _y} -> z end
+      end
+      """
+
+      assert children(code) == []
+    end
+
+    test "sorts the vertices and lists each once" do
+      assert children("[B, A, {B, x}]") == [otp_vertex(A), otp_vertex(B)]
+    end
+  end
+end
