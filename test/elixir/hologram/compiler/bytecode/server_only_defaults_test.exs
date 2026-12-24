@@ -444,6 +444,145 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     """
   end
 
+  describe "hidden_match?/3" do
+    @hidden [{Module1, @defaults}, {Module2, %{count: 7}}]
+
+    test "matches equal terms" do
+      for term <- [5, nil, "abc", [a: 1], {1, [2 | 3]}, %{a: 1}, sentinel(:count), %ServerOnly{}] do
+        assert hidden_match?(term, term, [])
+      end
+    end
+
+    test "doesn't match terms that differ in a value that isn't hidden" do
+      refute hidden_match?(1, 2, @hidden)
+      refute hidden_match?(1, 1.0, @hidden)
+      refute hidden_match?(0.0, -0.0, @hidden)
+      refute hidden_match?([1, 2], [1], @hidden)
+      refute hidden_match?([1], [1, 2], @hidden)
+      refute hidden_match?({1, 2}, {1, 2, 3}, @hidden)
+      refute hidden_match?({1, 2}, [1, 2], @hidden)
+      refute hidden_match?(%{a: 1}, %{b: 1}, @hidden)
+      refute hidden_match?(%{a: 1}, %{a: 1, b: 2}, @hidden)
+      refute hidden_match?(%{1 => :a}, %{1.0 => :a}, @hidden)
+    end
+
+    test "matches a struct with the default of a server-only field hidden" do
+      original = %{__struct__: Module1, count: 4242, label: "x", note: nil}
+      rewritten = %{original | count: sentinel(:count), note: sentinel(:note)}
+
+      assert hidden_match?(original, rewritten, @hidden)
+      refute hidden_match?(original, %{rewritten | label: "y"}, @hidden)
+    end
+
+    test "matches a field's placeholder with the default any of the types has for it" do
+      assert hidden_match?(4242, sentinel(:count), @hidden)
+      assert hidden_match?(7, sentinel(:count), @hidden)
+      assert hidden_match?(nil, sentinel(:note), @hidden)
+      assert hidden_match?(~D[2031-02-03], sentinel(:expires_on), @hidden)
+    end
+
+    test "doesn't match a field's placeholder with another value" do
+      refute hidden_match?(4243, sentinel(:count), @hidden)
+      refute hidden_match?(4242.0, sentinel(:count), @hidden)
+      refute hidden_match?(-0.0, sentinel(:ratio), @hidden)
+      refute hidden_match?(4242, sentinel(:token), @hidden)
+      refute hidden_match?(nil, sentinel(:label), @hidden)
+      refute hidden_match?(4242, sentinel(:count), [])
+      refute hidden_match?(sentinel(:count), 4242, @hidden)
+    end
+
+    test "doesn't match a value that isn't the default in a server-only field" do
+      original = %{__struct__: Module1, count: 1}
+
+      refute hidden_match?(original, %{original | count: sentinel(:count)}, @hidden)
+    end
+
+    test "matches options hidden in a list and in a map" do
+      original = [default: 5, max: 9, server_only: true, values: [1]]
+      rewritten = [default: %ServerOnly{}, server_only: true, values: [1]]
+
+      assert hidden_match?(original, rewritten, [])
+      assert hidden_match?(Map.new(original), Map.new(rewritten), [])
+    end
+
+    test "matches options hidden in an attribute's tuple, which its placeholder names" do
+      original = {:code, :string, [default: "a", max_length: 9, server_only: true]}
+
+      assert hidden_match?(
+               original,
+               {:code, :string, [default: sentinel(:code), server_only: true]},
+               []
+             )
+
+      refute hidden_match?(
+               original,
+               {:code, :string, [default: sentinel(:other), server_only: true]},
+               []
+             )
+
+      refute hidden_match?(
+               original,
+               {:code, :string, [default: %ServerOnly{}, server_only: true]},
+               []
+             )
+    end
+
+    test "doesn't match options with another value changed" do
+      original = [default: 5, max: 9, server_only: true, values: [1]]
+
+      refute hidden_match?(
+               original,
+               [default: %ServerOnly{}, server_only: true, values: [2]],
+               []
+             )
+
+      refute hidden_match?(original, [default: %ServerOnly{}, server_only: true], [])
+      refute hidden_match?(original, [default: 6, max: 9, server_only: true, values: [1]], [])
+    end
+
+    test "doesn't match options without server_only: true" do
+      refute hidden_match?([default: 5], [default: %ServerOnly{}], [])
+      refute hidden_match?([max: 9, server_only: false], [server_only: false], [])
+    end
+
+    test "doesn't match an option's placeholder outside of options" do
+      refute hidden_match?(5, %ServerOnly{}, @hidden)
+      refute hidden_match?(4242, %ServerOnly{}, @hidden)
+    end
+
+    test "matches hidden values nested in other terms" do
+      original =
+        {:ok, [%{a: {%{__struct__: Module1, count: 4242}, [default: 5, server_only: true]}}, 1]}
+
+      rewritten =
+        {:ok,
+         [
+           %{
+             a:
+               {%{__struct__: Module1, count: sentinel(:count)},
+                [default: %ServerOnly{}, server_only: true]}
+           },
+           1
+         ]}
+
+      assert hidden_match?(original, rewritten, @hidden)
+      refute hidden_match?(original, put_elem(rewritten, 0, :error), @hidden)
+    end
+
+    test "matches hidden values in an improper list" do
+      assert hidden_match?([1, 4242 | 7], [1, sentinel(:count) | sentinel(:count)], @hidden)
+
+      assert hidden_match?(
+               [1 | %{default: 5, server_only: true}],
+               [1 | %{default: %ServerOnly{}, server_only: true}],
+               @hidden
+             )
+
+      refute hidden_match?([1, 2 | 3], [1, 2 | 4], @hidden)
+      refute hidden_match?([1, 2 | 3], [1, 2], @hidden)
+    end
+  end
+
   describe "hide/1" do
     test "puts the sentinel in each server-only attribute of an entity type's own struct" do
       type = unique_module("Type")

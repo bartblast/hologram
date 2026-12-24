@@ -166,6 +166,38 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
              ]
     end
 
+    test "make_fun3 of a lambda with an MD5 of its own passes that one as the new uniq" do
+      body = [
+        {:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, [{:atom, :a}]}},
+        {:make_fun3, {:m, :h, 3}, 0, 456, {:x, 0}, {:list, [{:atom, :a}]}},
+        :return
+      ]
+
+      functions = [
+        function(:f, 1, 2, body),
+        function(:g, 3, 4, [:return]),
+        function(:h, 3, 6, [:return])
+      ]
+
+      js =
+        Bytecode.compile(
+          %{
+            beam_file(:m, functions)
+            | md5: Base.decode16!("00112233445566778899AABBCCDDEEFF"),
+              lambda_md5s: %{{:h, 3} => Base.decode16!("FFEEDDCCBBAA99887766554433221100")}
+          },
+          @families
+        )
+
+      assert js =~ ~s/c0 = Bitstring.fromHex("00112233445566778899aabbccddeeff", 0)/
+      assert js =~ ~s/c2 = Bitstring.fromHex("ffeeddccbbaa99887766554433221100", 0)/
+
+      assert registrations(js) == [
+               ~s/const l0 = Interpreter.defineCompiledLambda(m, "g", 3, 0, 123, f1, c0);/,
+               ~s/const l1 = Interpreter.defineCompiledLambda(m, "h", 3, 0, 456, f2, c2);/
+             ]
+    end
+
     test "call_fun takes the fun from the register after the args" do
       assert compile([{:call_fun, 2}, :return]) =~
                ~s/(x0) => {\nlet x1, x2;\nreturn Interpreter.callFun(x2, [x0, x1]);\n/
