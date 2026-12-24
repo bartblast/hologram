@@ -25,6 +25,8 @@ defmodule HologramFeatureTests.CompiledElixirPage do
     <p>
       <button $click="run_upcase_modes"> Run upcase modes </button>
       <button $click="run_downcase_modes"> Run downcase modes </button>
+      <button $click="run_downcase"> Run downcase/1 </button>
+      <button $click="run_trim"> Run trim/1 </button>
       <button $click="run_uri_encode"> Run URI encode </button>
       <button $click="run_binary_comprehensions"> Run binary comprehensions </button>
       <button $click="read_field"> Read field </button>
@@ -43,6 +45,14 @@ defmodule HologramFeatureTests.CompiledElixirPage do
 
   def action(:run_downcase_modes, _params, component) do
     put_state(component, :result, downcase_modes_result())
+  end
+
+  def action(:run_downcase, _params, component) do
+    put_state(component, :result, downcase_result())
+  end
+
+  def action(:run_trim, _params, component) do
+    put_state(component, :result, trim_result())
   end
 
   # URI.encode/1 runs a binary comprehension of the standard library.
@@ -97,6 +107,19 @@ defmodule HologramFeatureTests.CompiledElixirPage do
   def downcase_modes_result do
     for mode <- [:default, :ascii, :greek, :turkic] do
       {mode, String.downcase("ΑΣ ΌΣΟΣ ΣΑΣ Σ Iİ É", mode)}
+    end
+  end
+
+  def downcase_result do
+    String.downcase("ΑΣ ΌΣΟΣ")
+  end
+
+  # The results are lists of bytes, since U+FEFF and U+0085 can't be seen in text.
+  def trim_result do
+    for string <- ["\uFEFFabc\uFEFF", "\u0085abc\u0085"] do
+      string
+      |> String.trim()
+      |> :binary.bin_to_list()
     end
   end
 
