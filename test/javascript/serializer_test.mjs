@@ -340,6 +340,13 @@ describe("Serializer", () => {
             assert.equal(serialize(fun, "server"), expected);
           });
 
+          it("server destination, capture of a local function whose name starts with -", () => {
+            const fun = compiledFun(Type.alias("MyModule"), "--");
+            const expected = `[4,"cMyModule${DELIMITER}--${DELIMITER}2"]`;
+
+            assert.equal(serialize(fun, "server"), expected);
+          });
+
           it("server destination, nested capture of a local function", () => {
             const fun = compiledFun(Type.alias("MyModule"), "my_fun");
             const expected = `[4,{"t":"l","d":["cMyModule${DELIMITER}my_fun${DELIMITER}2"]}]`;
@@ -351,6 +358,10 @@ describe("Serializer", () => {
             assertRefused(
               compiledFun(Type.atom("my_module"), "-my_fun/1-fun-0-"),
             );
+          });
+
+          it("server destination, anonymous function of a function whose name starts with -", () => {
+            assertRefused(compiledFun(Type.atom("my_module"), "---/2-fun-0-"));
           });
 
           it("server destination, with captured values", () => {

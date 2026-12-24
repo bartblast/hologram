@@ -325,8 +325,9 @@ export default class Serializer {
   }
 
   // A capture of a function of the module it's written in, &my_fun/2, is a compiled fun in compiled
-  // code, named after that function. The names of the other compiled funs start with "-", and a fun
-  // whose code the page doesn't hold has none (see Interpreter.resolveCompiledFun()).
+  // code, named after that function. The other compiled funs have names like "-my_fun/2-fun-0-", so a
+  // "-" alone isn't enough to tell them apart from a function like --/2. A fun whose code the page
+  // doesn't hold has no name (see Interpreter.resolveCompiledFun()).
   static #serializeFunctionCapture(term) {
     let module = term.capturedModule;
     let functionName = term.capturedFunction;
@@ -335,7 +336,7 @@ export default class Serializer {
       module === null &&
       term.lambda !== null &&
       term.name !== null &&
-      !term.name.startsWith("-") &&
+      !(term.name.startsWith("-") && term.name.includes("/")) &&
       term.env.length === 0
     ) {
       module = Type.capturedModuleName(term.context.module);
