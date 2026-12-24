@@ -1072,6 +1072,8 @@ defmodule Hologram.Compiler.CacheTest do
 
   describe "reset/0" do
     test "starts a call graph that builds every Elixir module from its BEAM file" do
+      assert reset() == :ok
+
       assert get().call_graph.beam_elixir_modules == :all
     end
 
