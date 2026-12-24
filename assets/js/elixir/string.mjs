@@ -5,6 +5,14 @@ import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
+// The characters Elixir's String.trim/1 removes. JavaScript's trim() has the same ones, except that
+// it also removes U+FEFF and keeps U+0085. Each of them is a single UTF-16 code unit.
+const WHITESPACE = new Set(
+  "\t\n\v\f\r \u0085\u00a0\u1680" +
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+    "\u2028\u2029\u202f\u205f\u3000",
+);
+
 // Whether the subject binary contains the pattern binary. Compares text when both are valid UTF-8,
 // bytes otherwise.
 function includes(subject, pattern) {
@@ -43,6 +51,28 @@ function replaceBytes(subject, pattern, replacement) {
   parts.push(Bitstring.fromBytes(bytes.subarray(from)));
 
   return Bitstring.concat(parts);
+}
+
+// Removes the characters Elixir takes for whitespace from the end of the text.
+function trimEnd(text) {
+  let end = text.length;
+
+  while (end > 0 && WHITESPACE.has(text[end - 1])) {
+    end--;
+  }
+
+  return text.slice(0, end);
+}
+
+// Removes the characters Elixir takes for whitespace from the start of the text.
+function trimStart(text) {
+  let start = 0;
+
+  while (start < text.length && WHITESPACE.has(text[start])) {
+    start++;
+  }
+
+  return text.slice(start);
 }
 
 const Elixir_String = {
@@ -147,7 +177,7 @@ const Elixir_String = {
     }
 
     if (Bitstring.isText(string)) {
-      return Type.bitstring(Bitstring.toText(string).trim());
+      return Type.bitstring(trimEnd(trimStart(Bitstring.toText(string))));
     }
 
     // A binary that isn't valid UTF-8 always has a byte run, which stops trimming at its end.
@@ -155,11 +185,11 @@ const Elixir_String = {
     const lastIndex = runs.length - 1;
 
     if (typeof runs[0] === "string") {
-      runs[0] = runs[0].trimStart();
+      runs[0] = trimStart(runs[0]);
     }
 
     if (typeof runs[lastIndex] === "string") {
-      runs[lastIndex] = runs[lastIndex].trimEnd();
+      runs[lastIndex] = trimEnd(runs[lastIndex]);
     }
 
     return Bitstring.fromUtf8Runs(runs);

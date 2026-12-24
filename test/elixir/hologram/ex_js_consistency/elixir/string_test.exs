@@ -307,6 +307,55 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       assert String.trim("  \n\tabc\t\n  ") == "abc"
     end
 
+    test "trims every whitespace character at both ends" do
+      whitespace =
+        List.to_string([
+          0x0009,
+          0x000A,
+          0x000B,
+          0x000C,
+          0x000D,
+          0x0020,
+          0x0085,
+          0x00A0,
+          0x1680,
+          0x2000,
+          0x2001,
+          0x2002,
+          0x2003,
+          0x2004,
+          0x2005,
+          0x2006,
+          0x2007,
+          0x2008,
+          0x2009,
+          0x200A,
+          0x2028,
+          0x2029,
+          0x202F,
+          0x205F,
+          0x3000
+        ])
+
+      assert String.trim(whitespace <> "abc" <> whitespace) == "abc"
+    end
+
+    test "keeps U+FEFF at both ends" do
+      assert String.trim(" \uFEFFabc\uFEFF ") == "\uFEFFabc\uFEFF"
+    end
+
+    test "keeps whitespace inside the text" do
+      assert String.trim(" a \n\u0085 b ") == "a \n\u0085 b"
+    end
+
+    test "spaces only" do
+      assert String.trim("   ") == ""
+    end
+
+    test "U+0085 only" do
+      assert String.trim("\u0085") == ""
+    end
+
     test "invalid bytes only, never read as text" do
       assert String.trim(<<255, 254>>) == <<255, 254>>
     end
@@ -325,6 +374,14 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
 
     test "invalid byte between text" do
       assert String.trim(<<" AbÉ", 255, "Cd ">>) == <<"AbÉ", 255, "Cd">>
+    end
+
+    test "U+0085 next to an invalid byte" do
+      assert String.trim(<<"\u0085", 255, "\u0085">>) == <<255>>
+    end
+
+    test "U+FEFF next to an invalid byte" do
+      assert String.trim(<<"\uFEFF", 255, "\uFEFF">>) == <<"\uFEFF", 255, "\uFEFF">>
     end
 
     # The attempted function clauses come from the clause heads the runtime script

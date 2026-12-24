@@ -723,6 +723,66 @@ describe("Elixir_String", () => {
       assert.deepStrictEqual(result, Type.bitstring("abc"));
     });
 
+    it("trims every whitespace character at both ends", () => {
+      const whitespace = String.fromCodePoint(
+        0x0009,
+        0x000a,
+        0x000b,
+        0x000c,
+        0x000d,
+        0x0020,
+        0x0085,
+        0x00a0,
+        0x1680,
+        0x2000,
+        0x2001,
+        0x2002,
+        0x2003,
+        0x2004,
+        0x2005,
+        0x2006,
+        0x2007,
+        0x2008,
+        0x2009,
+        0x200a,
+        0x2028,
+        0x2029,
+        0x202f,
+        0x205f,
+        0x3000,
+      );
+
+      const result = trim(Type.bitstring(`${whitespace}abc${whitespace}`));
+
+      assert.deepStrictEqual(result, Type.bitstring("abc"));
+    });
+
+    it("keeps U+FEFF at both ends", () => {
+      const bitstring = Type.bitstring(" \ufeffabc\ufeff ");
+      const result = trim(bitstring);
+
+      assert.deepStrictEqual(result, Type.bitstring("\ufeffabc\ufeff"));
+    });
+
+    it("keeps whitespace inside the text", () => {
+      const bitstring = Type.bitstring(" a \n\u0085 b ");
+      const result = trim(bitstring);
+
+      assert.deepStrictEqual(result, Type.bitstring("a \n\u0085 b"));
+    });
+
+    it("spaces only", () => {
+      const result = trim(Type.bitstring("   "));
+
+      assert.deepStrictEqual(result, Type.bitstring(""));
+    });
+
+    it("U+0085 only", () => {
+      const result = trim(Type.bitstring("\u0085"));
+
+      assert.deepStrictEqual(result, Type.bitstring(""));
+    });
+
     const assertTrim = (bytes, expectedBytes, readAsText = false) => {
       const bitstring = Bitstring.fromBytes(bytes);
 
@@ -758,6 +818,19 @@ describe("Elixir_String", () => {
       assertTrim(
         [32, 65, 98, 0xc3, 0x89, 255, 67, 100, 32],
         [65, 98, 0xc3, 0x89, 255, 67, 100],
+      );
+    });
+
+    it("U+0085 next to an invalid byte", () => {
+      // "\u0085" <> <<255>> <> "\u0085"
+      assertTrim([0xc2, 0x85, 255, 0xc2, 0x85], [255]);
+    });
+
+    it("U+FEFF next to an invalid byte", () => {
+      // "\uFEFF" <> <<255>> <> "\uFEFF"
+      assertTrim(
+        [0xef, 0xbb, 0xbf, 255, 0xef, 0xbb, 0xbf],
+        [0xef, 0xbb, 0xbf, 255, 0xef, 0xbb, 0xbf],
       );
     });
 
