@@ -8,9 +8,11 @@ import {
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
+  buildBadMapErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildKeyErrorMsg,
   buildMatchErrorMsg,
   buildUndefinedFunctionErrorMsg,
   buildWithClauseErrorMsg,
@@ -7867,6 +7869,60 @@ describe("Interpreter", () => {
       const result = Interpreter.dotOperator(left, key);
 
       assert.deepStrictEqual(result, value);
+    });
+  });
+
+  describe("guardDotOperator()", () => {
+    const key = Type.atom("my_fun");
+
+    it("reads a map key", () => {
+      const value = Type.integer(2);
+
+      const left = Type.map([
+        [Type.atom("a"), Type.integer(1)],
+        [key, value],
+      ]);
+
+      const result = Interpreter.guardDotOperator(left, key);
+
+      assert.deepStrictEqual(result, value);
+    });
+
+    it("raises BadMapError for nil", () => {
+      assertBoxedError(
+        () => Interpreter.guardDotOperator(Type.nil(), key),
+        "BadMapError",
+        buildBadMapErrorMsg(Type.nil()),
+      );
+    });
+
+    it("raises BadMapError for a module that has the function, without calling it", () => {
+      const myFun = sinon.stub().returns(Type.integer(123));
+      globalThis.Elixir_MyModule = {"my_fun/0": myFun};
+
+      try {
+        const left = Type.alias("MyModule");
+
+        assertBoxedError(
+          () => Interpreter.guardDotOperator(left, key),
+          "BadMapError",
+          buildBadMapErrorMsg(left),
+        );
+
+        sinon.assert.notCalled(myFun);
+      } finally {
+        delete globalThis.Elixir_MyModule;
+      }
+    });
+
+    it("raises KeyError for a missing key", () => {
+      const left = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      assertBoxedError(
+        () => Interpreter.guardDotOperator(left, key),
+        "KeyError",
+        buildKeyErrorMsg(key, left),
+      );
     });
   });
 

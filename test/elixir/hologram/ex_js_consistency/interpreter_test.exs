@@ -195,7 +195,8 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
   # IMPORTANT!
   # Keep consistent with:
-  # * guard tests in test/javascript/interpreter_test.mjs (asyncCase() and defineElixirFunction() sections)
+  # * guard tests in test/javascript/interpreter_test.mjs (asyncCase(), defineElixirFunction()
+  #   and guardDotOperator() sections)
   # * feature tests in test/features/test/guards_test.exs
   # Failing guards of with, try and comprehensions are covered in with_test.exs, try_test.exs
   # and comprehension_test.exs.
@@ -243,6 +244,24 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       arg = wrap_term([])
 
       assert Module2.raising_left_side_of_or(arg) == :second
+    end
+
+    test "function moves on to the next clause when a guard reads a field of nil" do
+      arg = wrap_term(nil)
+
+      assert Module2.field_in_guard(arg) == :second
+    end
+
+    test "function moves on to the next clause when a guard reads a field of a module that has such a function" do
+      arg = wrap_term(Module2)
+
+      assert Module2.field_in_guard(arg) == :second
+    end
+
+    test "function moves on to the next clause when a guard reads a field the map doesn't have" do
+      arg = wrap_term(%{})
+
+      assert Module2.field_in_guard(arg) == :second
     end
 
     test "anonymous function moves on to the next clause when a guard raises" do

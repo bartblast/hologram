@@ -38,6 +38,7 @@ defmodule HologramFeatureTests.GuardsPage do
     <p>
       <button $click="raising_guard_anonymous_function"> Raising guard - anonymous function </button>
       <button $click="raising_guard_case_expression"> Raising guard - case expression </button>
+      <button $click="raising_guard_field_of_nil"> Raising guard - field of nil </button>
       <button $click="raising_guard_function_next_clause"> Raising guard - function next clause </button>
       <button $click="raising_guard_function_next_guard"> Raising guard - function next guard </button>
       <button $click="raising_guard_non_boolean_left_side_of_and"> Raising guard - non-boolean left side of and </button>
@@ -154,6 +155,15 @@ defmodule HologramFeatureTests.GuardsPage do
     put_state(component, :result, result)
   end
 
+  def action(:raising_guard_field_of_nil, _params, component) do
+    result =
+      nil
+      |> wrap_term()
+      |> field_in_guard()
+
+    put_state(component, :result, result)
+  end
+
   def action(:raising_guard_function_next_clause, _params, component) do
     result =
       []
@@ -188,6 +198,14 @@ defmodule HologramFeatureTests.GuardsPage do
       |> non_boolean_left_side_of_or()
 
     put_state(component, :result, result)
+  end
+
+  def field_in_guard(x) when x.my_field === 1 do
+    :first
+  end
+
+  def field_in_guard(_x) do
+    :second
   end
 
   def non_boolean_left_side_of_and(x) when x and is_atom(x) do

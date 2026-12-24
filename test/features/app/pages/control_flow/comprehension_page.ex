@@ -29,6 +29,7 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
       <button $click="binding_filter"> Binding filter </button>
       <button $click="dependent_generator"> Dependent generator </button>
       <button $click="generator_after_binding_filter"> Generator after binding filter </button>
+      <button $click="generator_with_guard_reading_field_of_nil"> Generator with guard reading a field of nil </button>
       <button $click="generator_with_holding_guard"> Generator with holding guard before raising one </button>
       <button $click="generator_with_matching_source"> Generator with matching source </button>
       <button $click="generator_with_non_boolean_guard"> Generator with single non-boolean guard </button>
@@ -119,6 +120,10 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionPage do
     result = for x <- [1, 2], y = x, z <- [y], do: z
 
     put_state(component, :result, result)
+  end
+
+  def action(:generator_with_guard_reading_field_of_nil, _params, _component) do
+    for x when x.my_field === 1 <- wrap_term([nil]), do: x
   end
 
   def action(:generator_with_holding_guard, _params, component) do

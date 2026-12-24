@@ -153,6 +153,17 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
                           end
     end
 
+    feature "raises BadMapError when a guard reads a field of nil", %{session: session} do
+      assert_client_error session,
+                          BadMapError,
+                          "expected a map, got:\n\n    nil\n",
+                          fn ->
+                            session
+                            |> visit(ComprehensionPage)
+                            |> click(button("Generator with guard reading a field of nil"))
+                          end
+    end
+
     feature "raises CaseClauseError when a single guard is not a boolean", %{session: session} do
       assert_client_error session,
                           CaseClauseError,

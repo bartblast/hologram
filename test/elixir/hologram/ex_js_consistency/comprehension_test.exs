@@ -244,6 +244,12 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
       end
     end
 
+    test "raises BadMapError when a guard reads a field of nil" do
+      assert_error BadMapError, build_bad_map_error_msg(nil), fn ->
+        for x when x.my_field === 1 <- wrap_term([nil]), do: x
+      end
+    end
+
     test "raises CaseClauseError when a single guard is not a boolean" do
       assert_error CaseClauseError, build_case_clause_error_msg(nil), fn ->
         for x when x <- wrap_term([nil]), do: x

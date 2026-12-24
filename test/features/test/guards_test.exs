@@ -86,6 +86,13 @@ defmodule HologramFeatureTests.GuardsTest do
       |> assert_text(css("#result"), ":second")
     end
 
+    feature "moves on to the next clause when the guard reads a field of nil", %{session: session} do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - field of nil"))
+      |> assert_text(css("#result"), ":second")
+    end
+
     feature "public function moves on to the next clause", %{session: session} do
       session
       |> visit(GuardsPage)

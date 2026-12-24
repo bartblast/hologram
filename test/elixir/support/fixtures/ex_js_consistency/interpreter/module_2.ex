@@ -1,5 +1,11 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module2 do
+  def field_in_guard(x) when x.my_field === 1, do: :first
+
+  def field_in_guard(_x), do: :second
+
+  def my_field, do: 1
+
   def non_boolean_left_side_of_and(x) when x and is_atom(x), do: :first
 
   def non_boolean_left_side_of_and(_x), do: :second

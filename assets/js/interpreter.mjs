@@ -808,6 +808,13 @@ export default class Interpreter {
     return Erlang_Maps["get/2"](right, left);
   }
 
+  // The dotOperator() guards make: as on the BEAM, it only reads a map key, so an atom is a term
+  // that isn't a map, even when it names a module that has such a function.
+  // Deps: [:maps.get/2]
+  static guardDotOperator(left, right) {
+    return Erlang_Maps["get/2"](right, left);
+  }
+
   // Runs JavaScript code given as a string, with context, Type and Interpreter in scope. The code
   // is compiled through a script element rather than eval() or new Function(), so it runs under a
   // Content Security Policy without 'unsafe-eval' (see ScriptEvaluator).
