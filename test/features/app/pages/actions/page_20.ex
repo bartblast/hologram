@@ -37,6 +37,7 @@ defmodule HologramFeatureTests.Actions.Page20 do
       </button>
     </p>
     <Link to={Page21}>Page 21 link</Link>
+    <a href="/external">External link</a>
     """
   end
 
