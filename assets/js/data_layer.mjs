@@ -885,6 +885,14 @@ export default class DataLayer {
         syncTokensDigest,
       });
 
+      // Before the store is read, the batches of an earlier page load aren't here to be judged, and
+      // neither is the replica they were numbered under (see #landKept).
+      if ($.isStoreRestored) {
+        Batches.landIncluded(mountData.syncApplied, filed);
+      } else {
+        LocalDatabase.keepApplied(mountData.syncApplied, filed);
+      }
+
       if (SyncStream.syncCursor === null) {
         $.#markFiledRefilled(filed);
       }
@@ -1372,6 +1380,12 @@ export default class DataLayer {
     return [...LocalDatabase.countEntries($.#shownCounts), ...$.#unfiledCounts];
   }
 
+  // The replica to name when asking for a page, or null with no write queued: the page then says up to
+  // which of the replica's batches its rows include (see Batches.landIncluded).
+  static queuedReplicaId() {
+    return Batches.pendingCount() > 0 ? Replica.id : null;
+  }
+
   // Why the given normalized term can't be a derived field's query, or null (see QueryCheck): what it
   // asks for that the browser may not hold, then a type it reads that sync never sends - in the
   // order the server refuses them.
@@ -1550,8 +1564,28 @@ export default class DataLayer {
 
     $.reconnectIfFollowed();
 
-    if (resumed !== null) {
+    if (resumed === null) {
+      $.#landKept();
+    } else {
       $.#resume(resumed);
+    }
+  }
+
+  // Judges the queue by what the pages mounted before the store was read said of their rows, for those
+  // whose page's copy still stands (see LocalDatabase.keepApplied).
+  static #landKept() {
+    const rowKeysByApplied = new Map();
+
+    for (const [rowKey, syncApplied] of LocalDatabase.takeApplied()) {
+      if (!rowKeysByApplied.has(syncApplied)) {
+        rowKeysByApplied.set(syncApplied, new Set());
+      }
+
+      rowKeysByApplied.get(syncApplied).add(rowKey);
+    }
+
+    for (const [syncApplied, rowKeys] of rowKeysByApplied) {
+      Batches.landIncluded(syncApplied, rowKeys);
     }
   }
 
@@ -1566,6 +1600,7 @@ export default class DataLayer {
 
     Batches.resumeFrom(resumed.seq);
     Batches.adopt(resumed.batches);
+    $.#landKept();
 
     // The rows just taken up can hold writes of a batch this tab holds unlanded, filed before the
     // move to another user's group, which promoted again would count a move twice.
@@ -1589,6 +1624,8 @@ export default class DataLayer {
 
     // And the sender of what older bundles left queued for this user.
     OldDatabases.drain();
+
+    Batches.clearReplicaCookie();
   }
 
   // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see

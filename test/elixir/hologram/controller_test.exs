@@ -1340,6 +1340,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{key: "value"},
+          sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
@@ -1391,6 +1392,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncApplied,
                :syncCountTypes,
                :syncCounts,
                :syncLazyKeys,
@@ -1409,6 +1411,12 @@ defmodule Hologram.ControllerTest do
 
       assert boot_data.actorEntityId == nil
       assert boot_data.actorKey == "i7"
+    end
+
+    test "sends no applied batches as null", %{fields: fields} do
+      boot_data = build_boot_data(put_in(fields.mount_data.sync_applied, nil))
+
+      assert Map.fetch!(boot_data, :syncApplied) == nil
     end
 
     test "sends no digest of the sync tokens as null", %{fields: fields} do
@@ -1478,6 +1486,12 @@ defmodule Hologram.ControllerTest do
       assert decoded["pageParams"] == serialized_term(%{key: "value"})
       assert decoded["replicaId"] == "my_replica_id"
       assert decoded["replicaToken"] == "my_replica_token"
+
+      assert decoded["syncApplied"] == %{
+               "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
+               "seq" => 3
+             }
+
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
@@ -1499,6 +1513,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{},
+          sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
@@ -1572,6 +1587,11 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
+      assert decoded["syncApplied"] == %{
+               "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
+               "seq" => 3
+             }
+
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
@@ -1644,6 +1664,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncApplied,
                :syncCountTypes,
                :syncCounts,
                :syncLazyKeys,

@@ -308,9 +308,9 @@ defmodule Hologram.Server do
   header is dropped from `request_headers` since cookies are exposed via the cookie
   functions, and a request header sent multiple times is comma-joined.
 
-  Excludes "hologram_session" cookie, and leaves out a cookie that can't be decoded or holds a
-  refused value, with a warning logged. The name of such a cookie is kept in the metadata, so that
-  delete_cookie/2 can delete it. Populates `session_id` and `user_id`
+  Excludes the "hologram_replica" and "hologram_session" cookies, and leaves out a cookie that can't
+  be decoded or holds a refused value, with a warning logged. The name of such a cookie is kept in
+  the metadata, so that delete_cookie/2 can delete it. Populates `session_id` and `user_id`
   from the Phoenix session (each `nil` when the underlying entry is absent),
   and strips those Hologram-managed keys from the `session` map so it
   contains only application-level entries.
@@ -942,10 +942,10 @@ defmodule Hologram.Server do
     ArgumentError -> false
   end
 
-  # The names of the cookies that extracting left out, other than Hologram's own session cookie.
+  # The names of the cookies that extracting left out, other than Hologram's own cookies.
   defp unreadable_cookies(conn, extracted_cookies) do
     conn.cookies
-    |> Map.drop(["hologram_session" | Map.keys(extracted_cookies)])
+    |> Map.drop(["hologram_replica", "hologram_session" | Map.keys(extracted_cookies)])
     |> Map.keys()
   end
 

@@ -5399,6 +5399,7 @@ describe("BackForward", () => {
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
         actorKey: "02x9QDX4pOzriCIlt0xKjn",
         identityPeriod: IdentityTracker.documentPeriod,
+        syncApplied: undefined,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},

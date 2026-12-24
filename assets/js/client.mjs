@@ -200,6 +200,9 @@ export default class Client {
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
   // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
+  //
+  // The replica is named while writes of it are queued, so that the page says which of them its rows
+  // include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
@@ -219,14 +222,19 @@ export default class Client {
       );
     }
 
+    // String keys from here on, since a server of an earlier release, which a rolling deploy can still
+    // be running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+    const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
+
+    if (replicaId !== null) {
+      entries.push([Type.bitstring("replica_id"), Type.bitstring(replicaId)]);
+    }
+
     if (isPrefetch) {
-      // A string key, since a server of an earlier release, which a rolling deploy can still be
-      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
     }
 
     if (switchNumber !== null) {
-      // A string key for the same reason.
       entries.push([
         Type.bitstring("switch_number"),
         Type.integer(switchNumber),

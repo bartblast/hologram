@@ -48,6 +48,7 @@ describe("MountData", () => {
   const dataLayerFields = {
     actorEntityId: "actor-entity-id",
     actorKey: "actor-key",
+    syncApplied: {replicaId: "replica-id", seq: 5},
     syncCountTypes: {count: "integer"},
     syncCounts: {count: 3},
     syncLazyKeys: {lazy: ["key"]},
