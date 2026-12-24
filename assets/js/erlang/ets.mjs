@@ -211,15 +211,16 @@ const Erlang_Ets = {
   // Start _ms_compile/1
   "_ms_compile/1": (spec) => {
     // Compiles a match specification in the table dialect, the way OTP's db_match_set_lint() and
-    // db_match_compile() in erl_db_util.c do. Returns {errors}, each error text as an array of
-    // bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
-    // the first clause that matches the term, or undefined when none does. The spec is checked and
+    // db_match_compile() in erl_db_util.c do. Returns {errors, reason}, each error text as an array
+    // of bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
+    // the first clause that matches the term, or undefined when none does, and whose
+    // candidates(table) gives the objects of the table to run it on. The spec is checked and
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses.
-    // On the BEAM, ets:select/2 and the other functions that compile a spec raise by its first error:
-    // system_limit when it's the one for excessive nesting, badarg when it's any other. The errors
-    // given here don't tell the two apart yet.
+    // The reason is what ets:select/2 and the other functions that compile a spec raise with. It goes
+    // by the first error: "system_limit" when it's the one for excessive nesting, "badarg" when it's
+    // any other.
 
     // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
     // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
@@ -358,18 +359,21 @@ const Erlang_Ets = {
     ];
 
     const errors = [];
+    let reason = null;
 
-    const addError = (text) =>
+    const addError = (text) => {
+      reason ??= "badarg";
       errors.push(Array.from(ERTS.utf8Encoder.encode(text)));
+    };
 
     if (!Type.isList(spec) || Type.isEmptyList(spec)) {
       addError("Match programs are not in a list.");
-      return {errors};
+      return {errors, reason};
     }
 
     if (!Type.isProperList(spec)) {
       addError("Match programs are not in a proper list.");
-      return {errors};
+      return {errors, reason};
     }
 
     const clauses = Type.listToArray(spec);
@@ -378,7 +382,7 @@ const Erlang_Ets = {
     for (const clause of clauses) {
       if (!Type.isTuple(clause) || Type.tupleSize(clause) !== 3) {
         addError("Match program part is not a tuple of arity 3.");
-        return {errors};
+        return {errors, reason};
       }
     }
 
@@ -932,7 +936,7 @@ const Erlang_Ets = {
       // Adds an error whose text has a term in it, printed with its variables renumbered. They're
       // renamed while printing, since the BEAM renames them in place, so a map keeps the order of
       // its keys, and the keys that became equal.
-      const addTermError = (prefix, term, suffix) => {
+      const addTermError = (prefix, term, suffix, errorReason = "badarg") => {
         const printedTerm = Erlang_Ets["_ms_print_term/3"](
           term,
           MAX_ERROR_BYTE_COUNT,
@@ -945,6 +949,7 @@ const Erlang_Ets = {
           ...ERTS.utf8Encoder.encode(suffix),
         ];
 
+        reason ??= errorReason;
         errors.push(bytes.slice(0, MAX_ERROR_BYTE_COUNT));
       };
 
@@ -961,7 +966,7 @@ const Erlang_Ets = {
         // A head error ends the clause, and the BEAM compiles no clause after it.
         if (compiledHead.error) {
           addError(compiledHead.error);
-          return {errors};
+          return {errors, reason};
         }
 
         // The head's variables in the order of their numbers, the order '$$' lists their values in.
@@ -1040,6 +1045,7 @@ const Erlang_Ets = {
                 "Excessive nesting; system limit reached near: ",
                 expression,
                 "",
+                "system_limit",
               );
 
               addPlaceholder();
@@ -1259,7 +1265,7 @@ const Erlang_Ets = {
 
         // The BEAM compiles no clause after one with errors.
         if (errors.length > 0) {
-          return {errors};
+          return {errors, reason};
         }
 
         compiledClauses.push({
@@ -1273,9 +1279,11 @@ const Erlang_Ets = {
     };
 
     let compiledClauses = compileClauses(null);
+    let renamed = null;
 
     if (compiledClauses === RESTART) {
-      compiledClauses = compileClauses(renumberVariables());
+      renamed = renumberVariables();
+      compiledClauses = compileClauses(renamed);
     }
 
     if (compiledClauses.errors) {
@@ -1319,7 +1327,216 @@ const Erlang_Ets = {
       return undefined;
     };
 
-    return {program: {run}};
+    const isWildcard = (term) =>
+      isAtomNamed(term, "_") || variableNumber(term) >= 0;
+
+    // Returns whether the predicate holds for the key or any term nested in it. Like db_has_map() and
+    // db_is_fully_bound(), it doesn't look into native records.
+    const holdsTerm = (key, predicate) => {
+      const stack = [key];
+
+      while (stack.length > 0) {
+        const term = stack.pop();
+
+        if (predicate(term)) {
+          return true;
+        }
+
+        if (!Type.isNativeRecord(term)) {
+          for (const child of childrenOf(term) ?? []) {
+            stack.push(child);
+          }
+        }
+      }
+
+      return false;
+    };
+
+    // Puts the pairs of parts of two tuples of the same size, or of two list cells, on the stack, the
+    // first pair on top. Returns false for any other two terms, which are compared as a whole. The
+    // BEAM takes two tails that are the same wildcard as equal, before it looks for wildcards.
+    const pushPartPairs = (term1, term2, stack) => {
+      if (Type.isTuple(term1) && Type.isTuple(term2)) {
+        const size = Type.tupleSize(term1);
+
+        if (size !== Type.tupleSize(term2)) {
+          return false;
+        }
+
+        for (let i = size - 1; i >= 0; --i) {
+          stack.push([Type.tupleGet(term1, i), Type.tupleGet(term2, i)]);
+        }
+
+        return true;
+      }
+
+      if (Type.isNonemptyList(term1) && Type.isNonemptyList(term2)) {
+        const tail1 = Type.listTail(term1);
+        const tail2 = Type.listTail(term2);
+
+        if (!isWildcard(tail1) || !Interpreter.isStrictlyEqual(tail1, tail2)) {
+          stack.push([tail1, tail2]);
+        }
+
+        stack.push([Type.listHead(term1), Type.listHead(term2)]);
+
+        return true;
+      }
+
+      return false;
+    };
+
+    // Returns whether the key of a head replaces the given end of the key range: the lower end when
+    // the sign is -1, the upper one when it's 1. Mirrors partly_bound_can_match_lesser() and
+    // partly_bound_can_match_greater().
+    const replacesRangeEnd = (key, end, sign) => {
+      const stack = [[key, end]];
+
+      while (stack.length > 0) {
+        const [term1, term2] = stack.pop();
+
+        if (isWildcard(term1)) {
+          return !isWildcard(term2);
+        }
+
+        if (isWildcard(term2)) {
+          return false;
+        }
+
+        if (pushPartPairs(term1, term2, stack)) {
+          continue;
+        }
+
+        const order = Interpreter.compareTerms(term1, term2);
+
+        if (order === sign) {
+          return true;
+        }
+
+        // The BEAM should go on after an equal integer and float, and stop after two tuples of
+        // different sizes, but it does the opposite.
+        const isSettled =
+          order === 0
+            ? Type.isInteger(term1) !== Type.isInteger(term2)
+            : !(Type.isTuple(term1) && Type.isTuple(term2));
+
+        if (isSettled) {
+          return false;
+        }
+      }
+
+      return false;
+    };
+
+    // Compares an end of the key range with the key of an object, up to the first wildcard in the
+    // end. Mirrors cmp_partly_bound().
+    const compareRangeEnd = (end, objectKey) => {
+      const stack = [[end, objectKey]];
+
+      while (stack.length > 0) {
+        const [term1, term2] = stack.pop();
+
+        if (isWildcard(term1)) {
+          return 0;
+        }
+
+        if (!pushPartPairs(term1, term2, stack)) {
+          const order = Interpreter.compareTerms(term1, term2);
+
+          if (order !== 0) {
+            return order;
+          }
+        }
+      }
+
+      return 0;
+    };
+
+    // Returns a JS array of the objects of the table to run the program on, in key order for an
+    // ordered set. When each head that can match names one exact key, only the objects with those
+    // keys are read. An object given here can still not match, and each clause must be tried on it, so
+    // it goes through run().
+    const candidates = (table) => {
+      const keys = [];
+      let areKeysBound = true;
+
+      for (const clause of clauses) {
+        const head = Type.tupleGet(clause, 0);
+
+        // The BEAM also scans for an atom whose number wraps to a negative one other than -1, which
+        // isn't a variable.
+        if (isAtomNamed(head, "_") || variableNumber(head) !== -1) {
+          return table.allObjects();
+        }
+
+        // A head that no object of the table can match names no key.
+        if (!table.isStorable(head)) {
+          continue;
+        }
+
+        const key = table.keyOf(head);
+
+        // A map matches any map with its entries, so a key with one in it can match many keys.
+        if (isWildcard(key) || holdsTerm(key, Type.isMap)) {
+          return table.allObjects();
+        }
+
+        areKeysBound &&= !holdsTerm(key, isWildcard);
+        keys.push(key);
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const isOrdered = table.type === "ordered_set";
+
+      // The BEAM looks for the keys as they were before the variables in their native records were
+      // renumbered, so it can miss objects that match. In an ordered set it finds the ones in the
+      // range of the keys.
+      const needsRange =
+        isOrdered &&
+        renamed !== null &&
+        keys.some(
+          (key) =>
+            !Interpreter.isStrictlyEqual(key, renameVariables(key, renamed)),
+        );
+
+      const objects =
+        areKeysBound && !needsRange
+          ? table.lookupAll(keys)
+          : table.allObjects();
+
+      if (!isOrdered || keys.length === 0) {
+        return objects;
+      }
+
+      // TODO: drop the range once OTP fixes this bug (see: https://github.com/erlang/otp/issues/12489).
+      // In an ordered set the BEAM only visits the keys between the lowest and the highest key of
+      // the heads. In OTP 29 analyze_pattern() picks the wrong ends when two keys have an equal
+      // integer and float, or nested tuples of different sizes, in the same place, so a select can
+      // miss objects that match. The client copies that on purpose, but not the misses that depend
+      // on how the BEAM shares terms in memory or on the shape of its tree.
+      let least = keys[0];
+      let most = keys[0];
+
+      for (const key of keys.slice(1)) {
+        if (replacesRangeEnd(key, least, -1)) {
+          least = key;
+        }
+
+        if (replacesRangeEnd(key, most, 1)) {
+          most = key;
+        }
+      }
+
+      return objects.filter((object) => {
+        const key = table.keyOf(object);
+
+        return (
+          compareRangeEnd(least, key) <= 0 && compareRangeEnd(most, key) >= 0
+        );
+      });
+    };
+
+    return {program: {run, candidates}};
   },
   // End _ms_compile/1
   // Deps: [:erlang.*/2, :erlang.+/1, :erlang.+/2, :erlang.-/1, :erlang.-/2, :erlang.//2, :erlang./=/2, :erlang.</2, :erlang.=/=/2, :erlang.=:=/2, :erlang.=</2, :erlang.==/2, :erlang.>/2, :erlang.>=/2, :erlang.abs/1, :erlang.band/2, :erlang.binary_part/2, :erlang.binary_part/3, :erlang.bit_size/1, :erlang.bnot/1, :erlang.bor/2, :erlang.bsl/2, :erlang.bsr/2, :erlang.bxor/2, :erlang.byte_size/1, :erlang.ceil/1, :erlang.div/2, :erlang.element/2, :erlang.float/1, :erlang.floor/1, :erlang.hd/1, :erlang.is_atom/1, :erlang.is_binary/1, :erlang.is_bitstring/1, :erlang.is_boolean/1, :erlang.is_float/1, :erlang.is_function/1, :erlang.is_function/2, :erlang.is_integer/1, :erlang.is_integer/3, :erlang.is_list/1, :erlang.is_map/1, :erlang.is_map_key/2, :erlang.is_number/1, :erlang.is_pid/1, :erlang.is_port/1, :erlang.is_record/3, :erlang.is_reference/1, :erlang.is_tuple/1, :erlang.length/1, :erlang.map_get/2, :erlang.map_size/1, :erlang.max/2, :erlang.min/2, :erlang.node/0, :erlang.node/1, :erlang.not/1, :erlang.rem/2, :erlang.round/1, :erlang.self/0, :erlang.size/1, :erlang.tl/1, :erlang.trunc/1, :erlang.tuple_size/1, :erlang.xor/2, :ets._ms_print_term/3]
@@ -1654,6 +1871,50 @@ const Erlang_Ets = {
   },
   // End _ms_print_term/3
   // Deps: []
+
+  // Start _select/2
+  "_select/2": (functionName, args) => {
+    // Takes the name and the args of the function it runs for, which gets a bad table or spec
+    // reported as its own. Returns {table, results}, with a JS array of the results of the objects
+    // that match, in the order of the objects.
+
+    const [tableId, spec] = args;
+
+    const raise = (reason, cause) =>
+      Interpreter.raiseBifError(
+        reason,
+        "ets",
+        functionName,
+        args,
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raise("badarg", table);
+    }
+
+    if (Type.isEmptyList(spec)) {
+      return {table, results: []};
+    }
+
+    const {errors, program, reason} = Erlang_Ets["_ms_compile/1"](spec);
+
+    if (errors) {
+      raise(reason);
+    }
+
+    const results = program
+      .candidates(table)
+      .map((object) => program.run(object))
+      .filter((result) => result !== undefined);
+
+    return {table, results};
+  },
+  // End _select/2
+  // Deps: [:ets._ms_compile/1]
 
   // Start _update_counter/1
   "_update_counter/1": (args) => {
@@ -2767,6 +3028,12 @@ const Erlang_Ets = {
   },
   // End safe_fixtable/2
   // Deps: [:erlang.monotonic_time/0, :erlang.timestamp/0]
+
+  // Start select/2
+  "select/2": (tableId, spec) =>
+    Type.list(Erlang_Ets["_select/2"]("select", [tableId, spec]).results),
+  // End select/2
+  // Deps: [:ets._select/2]
 
   // Start setopts/2
   "setopts/2": (tableId, optionOrOptions) => {
