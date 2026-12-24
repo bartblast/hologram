@@ -2362,92 +2362,33 @@ export default class Bitstring {
       };
     }
 
-    // Fast path for byte-aligned BigInts (no leftover bits)
-    if (leftoverBits === 0) {
-      const byteMask = 0xffn;
+    // The leftover bits are the value's lowest bits in big endian, and its highest ones in little
+    // endian. They go to the most significant bits of the last byte.
+    const leftoverBitCount = BigInt(leftoverBits);
+    const leftoverMask = (1n << leftoverBitCount) - 1n;
 
-      if (isLittleEndian) {
-        // Little endian: LSB first
-
-        let remainingValue = value;
-
-        for (let i = 0; i < completeBytes; i++) {
-          bytesArray[i] = Number(remainingValue & byteMask);
-          remainingValue = remainingValue >> 8n;
-        }
-      } else {
-        // Big endian: MSB first
-
-        const totalBits = BigInt(completeBytes * 8);
-
-        for (let i = 0; i < completeBytes; i++) {
-          const shift = totalBits - BigInt((i + 1) * 8);
-          bytesArray[i] = Number((value >> shift) & byteMask);
-        }
-      }
-
-      return {
-        type: "bitstring",
-        text: null,
-        bytes: bytesArray,
-        bitOffset: 0,
-        leftoverBitCount: leftoverBits,
-        hex: null,
-      };
-    }
-
-    // Handle cases with leftover bits (not byte-aligned)
-    const byteMask = 0xffn;
+    let leftoverValue = value;
 
     if (isLittleEndian) {
-      // Little endian: LSB first
-
-      let remainingValue = value;
-
-      // Process complete bytes
-      for (let i = 0; i < completeBytes; i++) {
-        bytesArray[i] = Number(remainingValue & byteMask);
-        remainingValue = remainingValue >> 8n;
-      }
-
-      // Handle leftover bits - shift to the most significant bits of the byte
-      if (leftoverBits > 0) {
-        const leftoverMask = (1n << BigInt(leftoverBits)) - 1n;
-        const shiftAmount = BigInt(8 - leftoverBits);
-
-        bytesArray[completeBytes] = Number(
-          (remainingValue & leftoverMask) << shiftAmount,
-        );
-      }
+      leftoverValue = $.#writeIntegerBytes(
+        bytesArray,
+        value,
+        completeBytes,
+        true,
+      );
     } else {
-      // Big endian: MSB first
+      $.#writeIntegerBytes(
+        bytesArray,
+        value >> leftoverBitCount,
+        completeBytes,
+        false,
+      );
+    }
 
-      // Calculate total bits needed
-      const totalBits = BigInt(completeBytes * 8 + leftoverBits);
-
-      let remainingValue = value;
-
-      // Process complete bytes
-      for (let i = 0; i < completeBytes; i++) {
-        // Calculate how many bits we still need to shift right to get the current byte
-        const shift = totalBits - BigInt((i + 1) * 8);
-
-        bytesArray[i] = Number((remainingValue >> shift) & byteMask);
-      }
-
-      // Handle leftover bits
-      if (leftoverBits > 0) {
-        // For leftover bits, we need to:
-        // 1. Get the remaining value (last bits)
-        // 2. Shift it left to align with MSB of the last byte
-
-        const remainingBits =
-          remainingValue & ((1n << BigInt(leftoverBits)) - 1n);
-
-        bytesArray[completeBytes] = Number(
-          remainingBits << BigInt(8 - leftoverBits),
-        );
-      }
+    if (leftoverBits > 0) {
+      bytesArray[completeBytes] = Number(
+        (leftoverValue & leftoverMask) << (8n - leftoverBitCount),
+      );
     }
 
     return {
@@ -2817,6 +2758,30 @@ export default class Bitstring {
     if (offset !== -1) {
       $.validateSegment(segments[offset], offset + 1);
     }
+  }
+
+  // Writes the lowest byteCount bytes of the BigInt to the start of the zeroed bytes, and returns what
+  // is left of the value above them. Once only the sign is left, it fills the other bytes at once,
+  // since a small value in a very wide segment would otherwise take a BigInt operation per byte.
+  static #writeIntegerBytes(bytes, value, byteCount, isLittleEndian) {
+    let written = 0;
+
+    while (written < byteCount && value !== 0n && value !== -1n) {
+      const index = isLittleEndian ? written : byteCount - 1 - written;
+      bytes[index] = Number(value & 0xffn);
+      value >>= 8n;
+      written++;
+    }
+
+    if (value === -1n) {
+      if (isLittleEndian) {
+        bytes.fill(0xff, written, byteCount);
+      } else {
+        bytes.fill(0xff, 0, byteCount - written);
+      }
+    }
+
+    return value;
   }
 }
 

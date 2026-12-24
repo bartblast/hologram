@@ -16,9 +16,10 @@ defmodule Hologram.Compiler.Bytecode do
   terms, and also binary match contexts and match positions, which aren't terms and never reach user
   code. A function without labels, jumps or a catch block is straight code. Any other function runs
   a labeled loop around a switch on `label`, one case per label, consecutive cases falling through
-  like BEAM code, wrapped in `try` when it has a catch block. BEAM labels run through the whole
-  module, but the output numbers each function's labels as if it were the module's first, from its
-  entry label 2 on, so similar functions give the same text, which compresses better. The table
+  like BEAM code, wrapped in `try` when it has a catch block. Around the loop of such a function,
+  another `try` puts off the error reports (see `HologramBoxedError`). BEAM labels run through the
+  whole module, but the output numbers each function's labels as if it were the module's first, from
+  its entry label 2 on, so similar functions give the same text, which compresses better. The table
   lookups of `:unicode_util` aren't compiled from their code: each one is a call on the module's
   instance of the `StringUnicode` class, `unicode`, declared after the constants (see
   `Hologram.Compiler.Bytecode.UnicodeTables`).
@@ -132,12 +133,13 @@ defmodule Hologram.Compiler.Bytecode do
        what a constant holds). `list_calls/2` adds the formatter each error_info option names, in
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
-       `erlang:error/3`, the function each spawn or `hibernate/3` call names (see
-       `Hologram.Compiler.Bytecode.NamedTargets`), and the function that starts `kernel_sup` to the
-       ones of a function that names it (see `Hologram.Compiler.Bytecode.KernelSupervisor`). An
-       atom operand a family reads itself instead of through `Context.operand/2`, like a select_val
-       value, goes through `Context.put_alias/2`, which records the Elixir module an Elixir-named
-       module's code names by its alias atom,
+       `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names (see
+       `Hologram.Compiler.Bytecode.NamedTargets`), the function that starts `kernel_sup` to the ones
+       of a function that names it (see `Hologram.Compiler.Bytecode.KernelSupervisor`), and the
+       rules whose option code the function can need (see
+       `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads itself instead of
+       through `Context.operand/2`, like a select_val value, goes through `Context.put_alias/2`,
+       which records the Elixir module an Elixir-named module's code names by its alias atom,
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
        writing it to `X[0]` and returning `S.pop()`, or, when its JS function calls itself, by
        going on in place when the caller is in the same JS function. `return` alone stands only
@@ -155,6 +157,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.KernelSupervisor
   alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.Bytecode.OptionCalls
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -191,12 +194,12 @@ defmodule Hologram.Compiler.Bytecode do
       async JS function that awaits the functions of the set it calls, the waiting versions of
       other functions (see `Hologram.Compiler.Encoder.encode_waiting_remote_call/4`), funs and
       apply. Outside waiting mode, apply raises when the function it calls returns a promise.
-    * `:copy_mfas` - the build's copy set, the functions that also get a waiting version (default:
-      none). Each function of the output in it and not in the async set gets a waiting copy, an
-      async JS function named wN after its plain function fN, compiled in waiting mode. Waiting
-      code calls a local function's copy when it has one, and a fun it makes of a local function
-      carries the function's copy, or its waiting version looked up at run time when the function
-      is left out of the output.
+    * `:copy_mfas` - the functions the bundle holds a waiting version of besides their plain one,
+      from the build's copy set (default: none). Each function of the output in it and not in the
+      async set gets a waiting copy, an async JS function named wN after its plain function fN,
+      compiled in waiting mode. Waiting code calls a local function's copy when it has one, and a
+      fun it makes of a local function carries the function's copy, or its waiting version looked
+      up at run time when the function is left out of the output.
     * `:pausable_mfas` - the build's pausable set, the functions that run as blocks of the
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
       (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
@@ -262,13 +265,15 @@ defmodule Hologram.Compiler.Bytecode do
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
   for a function holding an instruction or a literal that can't be compiled yet. A function that
-  calls a spawn function (see `Hologram.Compiler.SpawnFunctions`) or `hibernate/3` (of `erlang`,
-  `proc_lib` or `Process`) with the module, the function and the args list written out also calls
-  the function it names, when the instructions show it (see
+  calls one that runs the function its args name, like a spawn or a `hibernate/3` (see
+  `Hologram.Compiler.MFARunners`), with the module, the function and the args list written out also
+  calls each function it names, when the instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
-  formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). With pausable execution on, a
-  function that names `kernel_sup` also calls the function that starts it on the client (see
+  formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that can need the
+  code only some option values need has a sign of it among its calls (see
+  `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names
+  `kernel_sup` also calls the function that starts it on the client (see
   `Hologram.Compiler.Bytecode.KernelSupervisor`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
@@ -286,7 +291,12 @@ defmodule Hologram.Compiler.Bytecode do
       |> compiled_functions(module_context)
       |> Enum.map_reduce(module_context, &function_calls(&1, &2, beam_file.exports, table))
 
-    Map.new(calls)
+    option_signs = OptionCalls.list(beam_file.functions, beam_file.module)
+
+    Map.new(calls, fn
+      {function, :unsupported} -> {function, :unsupported}
+      {function, calls} -> {function, Enum.into(Map.get(option_signs, function, []), calls)}
+    end)
   end
 
   defp build_table(families) do
@@ -459,8 +469,8 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # The function a spawn names runs in the new process, and the one a hibernate/3 call names
-  # runs when the process wakes up.
+  # The functions this function names in its calls of the ones in Hologram.Compiler.MFARunners, which
+  # run them.
   defp named_targets(function, context) do
     if Enum.any?(NamedTargets.naming_mfas(), &MapSet.member?(context.calls, &1)) do
       function.body
@@ -982,7 +992,13 @@ defmodule Hologram.Compiler.Bytecode do
 
     loop_js =
       if context.catch do
-        ["body: for (;;) try {\n", switch_js, "} catch (error) {\n", context.catch, "\n}\n"]
+        defer_reports(context, [
+          "body: for (;;) try {\n",
+          switch_js,
+          "} catch (error) {\n",
+          context.catch,
+          "\n}\n"
+        ])
       else
         ["body: for (;;) {\n", switch_js, "}\n"]
       end
@@ -992,6 +1008,28 @@ defmodule Hologram.Compiler.Bytecode do
       do: loop_js,
       else: ["let label = #{entry_label};\n", loop_js]
   end
+
+  # Runs the loop of a function that catches errors with the deferring flag of HologramBoxedError on,
+  # so an error the function catches doesn't build its report, and one that leaves it does, unless a
+  # catcher further up has the flag on too. The flag is written directly in the finally block, since a
+  # call there could overflow the JS stack and leave it on. In pausable mode the scheduler turns the
+  # flag on around the blocks, and in waiting mode it stays off, as it must never be on across an
+  # await.
+  defp defer_reports(%Context{mode: :plain}, loop_js) do
+    [
+      "const previous = HologramBoxedError.deferring;\n",
+      "HologramBoxedError.deferring = true;\n",
+      "try {\n",
+      loop_js,
+      "} catch (error) {\n",
+      "throw HologramBoxedError.settle(error, previous);\n",
+      "} finally {\n",
+      "HologramBoxedError.deferring = previous;\n",
+      "}\n"
+    ]
+  end
+
+  defp defer_reports(_context, loop_js), do: loop_js
 
   defp encode_atom(atom) do
     atom

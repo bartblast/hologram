@@ -563,7 +563,7 @@ const Erlang_Binary = {
     try {
       return Erlang["list_to_binary/1"](ioList);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "binary", "list_to_bin", [ioList]);
@@ -649,7 +649,7 @@ const Erlang_Binary = {
     } catch (error) {
       // Re-raise with this arity's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         Interpreter.raiseBifError("badarg", "binary", "match", [
           subject,
           pattern,
@@ -726,7 +726,7 @@ const Erlang_Binary = {
         : Erlang_Binary["compile_pattern/1"](pattern);
     } catch (error) {
       // Re-raise pattern compilation errors with this function's identity
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         raiseBadarg();
       }
 
@@ -794,7 +794,7 @@ const Erlang_Binary = {
     } catch (error) {
       // Re-raise with this arity's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         Interpreter.raiseBifError("badarg", "binary", "matches", [
           subject,
           pattern,
@@ -853,7 +853,7 @@ const Erlang_Binary = {
         : Erlang_Binary["compile_pattern/1"](pattern);
     } catch (error) {
       // Re-raise pattern compilation errors with this function's identity
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         raiseBadarg();
       }
 
@@ -939,7 +939,7 @@ const Erlang_Binary = {
         Type.tupleGet(posLen, 1),
       );
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "binary", "part", [
@@ -959,7 +959,7 @@ const Erlang_Binary = {
     try {
       return Erlang["binary_part/3"](subject, pos, len);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "binary", "part", [
@@ -1007,7 +1007,7 @@ const Erlang_Binary = {
         return isCompiled ? pat : Erlang_Binary["compile_pattern/1"](pat);
       } catch (error) {
         // Re-raise pattern compilation errors with this function's identity
-        if (error.struct) {
+        if (HologramBoxedError.isError(error)) {
           raiseBadarg();
         }
 
@@ -1231,8 +1231,9 @@ const Erlang_Binary = {
           if (
             error instanceof HologramBoxedError &&
             !(
-              error.struct &&
-              Type.isStruct(error.struct, "Hologram.MisuseError")
+              HologramBoxedError.isError(error) &&
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              Type.isStruct(error.value, "Hologram.MisuseError")
             )
           ) {
             if (
@@ -1504,7 +1505,11 @@ const Erlang_Binary = {
         // error, as in the sync version.
         if (
           error instanceof HologramBoxedError &&
-          !(error.struct && Type.isStruct(error.struct, "Hologram.MisuseError"))
+          !(
+            HologramBoxedError.isError(error) &&
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            Type.isStruct(error.value, "Hologram.MisuseError")
+          )
         ) {
           if (
             Interpreter.isStrictlyEqual(error.kind, Type.atom("throw")) &&
@@ -1551,7 +1556,7 @@ const Erlang_Binary = {
     } catch (error) {
       // Re-raise with this arity's own identity - the BEAM reports the
       // called function's frame, not the delegate's.
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         Interpreter.raiseBifError("badarg", "binary", "split", [
           subject,
           pattern,

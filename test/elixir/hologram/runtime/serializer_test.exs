@@ -12,6 +12,8 @@ defmodule Hologram.Runtime.SerializerTest do
   # A module no code declares.
   @missing_module Hologram.Test.SerializerMissing
 
+  defp left --- right, do: {left, right}
+
   defp captured_function(value), do: value
 
   # A map serializes its entries in the order it iterates them, and atom keys iterate in the order
@@ -142,6 +144,11 @@ defmodule Hologram.Runtime.SerializerTest do
     test "function capture, local" do
       assert serialize!(&captured_function/1) ==
                ~s'[4,"cHologram.Runtime.SerializerTest#{@delimiter}captured_function#{@delimiter}1"]'
+    end
+
+    test "function capture, local, whose name starts with -" do
+      assert serialize!(&---/2) ==
+               ~s'[4,"cHologram.Runtime.SerializerTest#{@delimiter}---#{@delimiter}2"]'
     end
 
     test "integer" do

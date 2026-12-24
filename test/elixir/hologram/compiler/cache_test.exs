@@ -1094,15 +1094,10 @@ defmodule Hologram.Compiler.CacheTest do
   end
 
   describe "reset/0" do
-    test "starts a call graph with the modules the setting picks" do
-      on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
-      std_lib_modules = Reflection.list_std_lib_elixir_modules()
-      assert get().call_graph.beam_elixir_modules == MapSet.new(std_lib_modules)
+    test "starts a call graph that builds every Elixir module from its BEAM file" do
+      assert reset() == :ok
 
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Module1])
-      reset()
-
-      assert get().call_graph.beam_elixir_modules == MapSet.new([Module1 | std_lib_modules])
+      assert get().call_graph.beam_elixir_modules == :all
     end
 
     test "stops the kept call graph and starts an empty one" do

@@ -230,6 +230,17 @@ export default class Type {
     return Type.atom(value.toString());
   }
 
+  // Returns the module's name as a function capture keeps it: without the "Elixir." prefix, or with a
+  // leading colon for an Erlang module.
+  static capturedModuleName(module) {
+    const name = Type.atomToString(module);
+
+    // A name like Elixir.:foo keeps its full spelling, since :foo would mean the atom :foo.
+    return name.startsWith("Elixir.") && !name.startsWith("Elixir.:")
+      ? name.slice(7)
+      : `:${name}`;
+  }
+
   static charlist(string) {
     return Type.list(
       Array.from(string, (char) => Type.integer(char.codePointAt(0))),

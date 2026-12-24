@@ -9,6 +9,7 @@
     map_through_lambda/2,
     multiplier/1,
     run/1,
+    run_timed/2,
     shift_guard_clause/1
 ]).
 
@@ -45,6 +46,11 @@ run(Items) ->
     Multiply = fun(Item) -> Item * Factor end,
     Order = add_items(Items, Multiply, #order{items = []}),
     {Order#order.total, lists:reverse(Order#order.items)}.
+
+run_timed(A, B) ->
+    {_Time, Result} =
+        timer:tc('Elixir.HologramFeatureTests.NamedCallsFixture', timed_from_erlang, [A, B]),
+    Result.
 
 shift_guard_clause(Shift) when 1 bsl Shift > 0 ->
     guard_held;

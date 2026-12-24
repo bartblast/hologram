@@ -713,6 +713,44 @@ defmodule Hologram.Test.TermGeneratorTest do
     end
   end
 
+  test "args of several functions are the same as generated one by one" do
+    functions = [
+      {:two, 2},
+      {:chardata, 1},
+      {:set, 1},
+      {:pid_arg, 1},
+      {:unknown_remote, 1},
+      {:no_spec, 3},
+      {:point, 1},
+      {:tree, 1},
+      {:qualified, 1}
+    ]
+
+    for opts <- [[], [wrong_args: false]] do
+      expected =
+        Map.new(functions, &{&1, generate_args(@forms_binary, &1, 50, 2284, opts)})
+
+      assert {:ok, [_args | _rest]} = expected[{:chardata, 1}]
+      assert expected[{:pid_arg, 1}] == {:unsupported, :pid}
+
+      assert generate_args_by_function(@forms_binary, functions, 50, 2284, opts) == expected
+    end
+  end
+
+  test "no functions give an empty map, also for a module without debug info" do
+    binary = compile_erlang(@forms_source)
+
+    assert generate_args_by_function(binary, [], 10, 2284) == %{}
+  end
+
+  test "generating args of several functions of a module without debug info raises" do
+    binary = compile_erlang(@forms_source)
+
+    assert_raise ArgumentError, "can't read the specs of the binary, it has no debug info", fn ->
+      generate_args_by_function(binary, [{:two, 2}, {:chardata, 1}], 10, 2284)
+    end
+  end
+
   test "a user type's params are bound to its args" do
     values = values(:pair)
 

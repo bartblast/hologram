@@ -33,6 +33,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.FixedOptions
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -64,6 +66,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.KernelSupervisor,
     LambdaMatching,
     Bytecode.NamedTargets,
+    Bytecode.OptionCalls,
     PauseTargets,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
@@ -71,6 +74,8 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.SmallIntegers,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
+    FixedOptions,
+    MFARunners,
     NativeRecord,
     HologramRegex,
     HologramRegex.AstFormat,

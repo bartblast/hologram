@@ -5402,6 +5402,44 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    it("passes on Hologram's own misuse error", () => {
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Interpreter.raiseMisuseError("my message"),
+      );
+
+      assertBoxedError(
+        () =>
+          replace(
+            Type.bitstring("abc"),
+            Type.bitstring("b"),
+            replacement,
+            Type.list(),
+          ),
+        "Hologram.MisuseError",
+        "my message",
+      );
+    });
+
+    it("raises ArgumentError if the replacement function throws a misuse error struct", () => {
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Erlang["throw/1"](
+          Type.errorStruct("Hologram.MisuseError", "my message"),
+        ),
+      );
+
+      assertBoxedError(
+        () =>
+          replace(
+            Type.bitstring("abc"),
+            Type.bitstring("b"),
+            replacement,
+            Type.list(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
     it("error frame carries no cause for a replacement function that exits with :badopt", () => {
       const subject = Type.bitstring("abc");
       const pattern = Type.bitstring("b");
@@ -5852,6 +5890,20 @@ describe("Erlang_Binary", () => {
           "the anonymous function in MyModule",
           "it was called from code that can't wait for it",
         ),
+      );
+    });
+
+    it("raises ArgumentError if the callback throws a misuse error struct", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Erlang["throw/1"](
+          Type.errorStruct("Hologram.MisuseError", "my message"),
+        ),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
       );
     });
 

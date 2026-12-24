@@ -67,6 +67,14 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @type call :: {atom, [term | {:js, String.t()}]}
 
+  # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
+  # names, and the functions the modules import or call without defining them.
+  @type prepared_other_modules :: %{
+          imports: [mfa],
+          js: [String.t()],
+          names: MapSet.t(SharedNames.name())
+        }
+
   @type result :: {:ok, term} | {:error, atom, term}
 
   @type js_result :: result | {:crash, String.t()} | {:missing, mfa}
@@ -93,25 +101,6 @@ defmodule Hologram.Test.BytecodeRunner do
   """
   @spec families() :: [module]
   def families, do: @families
-
-  @doc """
-  Returns the given JS of compiled modules with the names they share declared before it, as a build
-  puts it in a bundle (see `Hologram.Compiler.Bytecode.SharedNames`).
-  """
-  @spec with_shared_names([String.t()]) :: String.t()
-  def with_shared_names(modules_js) do
-    {extracted_js, names} =
-      modules_js
-      |> Enum.map(&SharedNames.extract/1)
-      |> Enum.unzip()
-
-    declarations_js =
-      names
-      |> Enum.reduce(MapSet.new(), &MapSet.union/2)
-      |> SharedNames.declarations_js()
-
-    Enum.join([declarations_js | extracted_js], "\n")
-  end
 
   @doc """
   Whether the given script, minified by esbuild, defines the given function from its bytecode with the
@@ -245,8 +234,9 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
-    * `:other_modules_js` - the JS `other_modules_js/2` gives for the `:other_modules`, used in place
-      of compiling them (default: compile them)
+    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
+      run's `:families`, in place of `:other_modules`. Raises together with `:other_modules`,
+      `:pausable`, `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
       compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -294,6 +284,7 @@ defmodule Hologram.Test.BytecodeRunner do
   defp run_passes(binary_or_beam_file, calls, tmp_dir, opts, pausables) do
     # Checked before node starts, since a bad timeout would leave node running.
     timeout = timeout!(opts)
+    validate_prepared_other_modules!(opts, pausables)
 
     beam_file = without_module_info(beam_file(binary_or_beam_file))
 
@@ -302,12 +293,15 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Keyword.get(:other_modules, [])
       |> Enum.map(&without_module_info(beam_file(&1)))
 
-    beam_files = [beam_file | other_beam_files]
     made_fun? = Enum.any?(calls, fn {_name, args} -> holds_made_fun?(args) end)
 
-    imports =
-      Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++
-        Keyword.get(opts, :missing, [])
+    other_imports =
+      case opts[:prepared_other_modules] do
+        nil -> imports(other_beam_files)
+        prepared -> prepared.imports
+      end
+
+    imports = imports([beam_file]) ++ other_imports ++ Keyword.get(opts, :missing, [])
 
     script_path = Path.join(tmp_dir, "run.mjs")
 
@@ -348,6 +342,23 @@ defmodule Hologram.Test.BytecodeRunner do
         do: Enum.slice(results, index * call_count, call_count)
   end
 
+  # The prepared JS is compiled with none of these options, so it would quietly ignore them.
+  defp validate_prepared_other_modules!(opts, pausables) do
+    if opts[:prepared_other_modules] do
+      given =
+        Enum.filter([:other_modules, :ported, :stacktraces?], &Keyword.has_key?(opts, &1)) ++
+          if(Enum.any?(pausables), do: [:pausable], else: [])
+
+      if given != [] do
+        raise ArgumentError,
+              ":prepared_other_modules can't be given together with " <>
+                Enum.map_join(given, ", ", &inspect/1)
+      end
+    end
+
+    :ok
+  end
+
   # The JS of every module of a run, all compiled with one pausable set, since a module enters or
   # calls another one's function by it. As in a build, one block declares the names the modules share.
   # It's in braces with the modules, since a run can hold the code of more than one pass.
@@ -371,19 +382,25 @@ defmodule Hologram.Test.BytecodeRunner do
 
     main_js = opts[:main_js] || Bytecode.compile(beam_file, families, main_opts)
 
-    other_js =
-      opts[:other_modules_js] ||
-        compile_other_modules(
-          other_beam_files,
-          families,
-          Keyword.get(opts, :ported, []),
-          other_opts
-        )
+    {own_js, own_names} =
+      made_fun_js
+      |> Enum.concat([main_js])
+      |> extract_shared_names()
 
-    made_fun_js
-    |> Enum.concat([main_js | other_js])
-    |> with_shared_names()
-    |> then(&"{\n#{&1}\n}")
+    {other_js, other_names} =
+      case opts[:prepared_other_modules] do
+        nil ->
+          other_beam_files
+          |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
+          |> extract_shared_names()
+
+        prepared ->
+          {prepared.js, prepared.names}
+      end
+
+    js = declare_shared_names(own_js ++ other_js, MapSet.union(own_names, other_names))
+
+    "{\n#{js}\n}"
   end
 
   defp compile_other_modules(beam_files, families, ported, opts) do
@@ -395,14 +412,20 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
-  Compiles the BEAM files as `run_js/4` compiles its `:other_modules` with no `:pausable`, `:ported` or
-  `:stacktraces?` option, for the `:other_modules_js` option of several runs with the same modules.
+  Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
+  `:pausable`, `:ported` or `:stacktraces?` option, for the `:prepared_other_modules` option of several
+  runs with the same modules.
   """
-  @spec other_modules_js([BeamFile.t()], [module]) :: [String.t()]
-  def other_modules_js(beam_files, families) do
-    beam_files
-    |> Enum.map(&without_module_info/1)
-    |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
+  @spec prepare_other_modules([BeamFile.t()], [module]) :: prepared_other_modules
+  def prepare_other_modules(beam_files, families) do
+    own_beam_files = Enum.map(beam_files, &without_module_info/1)
+
+    {js, names} =
+      own_beam_files
+      |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
+      |> extract_shared_names()
+
+    %{imports: imports(own_beam_files), js: js, names: names}
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
@@ -872,6 +895,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp without_stacktrace(result), do: result
 
+  defp imports(beam_files), do: Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1)))
+
   # The local functions the module's instructions refer to and the module doesn't define, as
   # {module, name, arity} anywhere in an instruction outside a literal. The compiled code calls
   # them through the module global, like the functions the BEAM implements in C.
@@ -925,6 +950,22 @@ defmodule Hologram.Test.BytecodeRunner do
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
 
   defp beam_file(binary) when is_binary(binary), do: BeamFile.read(binary)
+
+  # The JS of each module with short names, and the names of all of them.
+  defp extract_shared_names(modules_js) do
+    {extracted_js, names} =
+      modules_js
+      |> Enum.map(&SharedNames.extract/1)
+      |> Enum.unzip()
+
+    {extracted_js, Enum.reduce(names, MapSet.new(), &MapSet.union/2)}
+  end
+
+  # The given JS of modules after the declarations of the names they share, as a build puts it in a
+  # bundle (see Hologram.Compiler.Bytecode.SharedNames).
+  defp declare_shared_names(extracted_js, names) do
+    Enum.join([SharedNames.declarations_js(names) | extracted_js], "\n")
+  end
 
   defp without_module_info(beam_file) do
     module_info? = &(&1 in [{:module_info, 0}, {:module_info, 1}])

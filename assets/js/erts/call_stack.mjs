@@ -23,6 +23,10 @@ import Type from "../type.mjs";
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
 // scheduler loop it is the root process's stack.
 export default class CallStack {
+  // The most entries a stacktrace that code gets has: the default of the BEAM's backtrace_depth
+  // system flag.
+  static MAX_TRACE_DEPTH = 8;
+
   static #frames = [];
 
   // Converts a frame to the boxed Erlang stacktrace entry tuple
@@ -82,6 +86,28 @@ export default class CallStack {
       arityOrArgsTerm,
       Type.list(location),
     ]);
+  }
+
+  // Boxes frames, given innermost first, to the stacktrace the BEAM gives code: at most
+  // MAX_TRACE_DEPTH entries, and one entry for the frames in a row that the same recursive call
+  // made. Equal frames are merged here, so two such calls on one line give one entry too, while the
+  // BEAM keeps both. Only the frames that get an entry are boxed.
+  static boxFrames(frames) {
+    const entries = [];
+
+    for (let i = 0; i < frames.length; ++i) {
+      if (i > 0 && $.#isSameFrame(frames[i], frames[i - 1])) {
+        continue;
+      }
+
+      entries.push($.boxFrame(frames[i]));
+
+      if (entries.length === $.MAX_TRACE_DEPTH) {
+        break;
+      }
+    }
+
+    return Type.list(entries);
   }
 
   // Returns the array of the current frames itself, innermost last, not a copy.
@@ -182,6 +208,21 @@ export default class CallStack {
 
   static #isErlangFrame(frame, functionName) {
     return frame.module === "erlang" && frame.function === functionName;
+  }
+
+  // Whether two frames box to the same entry. Terms are compared by identity, as only a raising
+  // frame carries any.
+  static #isSameFrame(frame1, frame2) {
+    return (
+      frame1.line === frame2.line &&
+      frame1.function === frame2.function &&
+      frame1.module === frame2.module &&
+      Boolean(frame1.moduleIsAtom) === Boolean(frame2.moduleIsAtom) &&
+      frame1.arityOrArgs === frame2.arityOrArgs &&
+      frame1.file === frame2.file &&
+      frame1.errorInfo === frame2.errorInfo &&
+      frame1.fun === frame2.fun
+    );
   }
 
   // Returns the map of the first {:error_info, map} entry in a location list, or null when there

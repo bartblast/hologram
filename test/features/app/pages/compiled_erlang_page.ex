@@ -4,6 +4,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
 
+  alias HologramFeatureTests.NamedCallsFixture
+
   route "/compiled-erlang"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -41,6 +43,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_error_details"> Run error details </button>
       <button $click="run_parser_errors"> Run parser errors </button>
       <button $click="run_integer_limit"> Run integer limit </button>
+      <button $click="run_timer_tc_from_elixir"> Run timer tc from Elixir </button>
+      <button $click="run_timer_tc_from_erlang"> Run timer tc from Erlang </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -152,6 +156,16 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, integer_limit_result())
   end
 
+  def action(:run_timer_tc_from_elixir, _params, component) do
+    {_time, result} = :timer.tc(NamedCallsFixture, :timed_from_elixir, [1, 2])
+
+    put_state(component, :result, result)
+  end
+
+  def action(:run_timer_tc_from_erlang, _params, component) do
+    put_state(component, :result, :compiled_fixture.run_timed(3, 4))
+  end
+
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
   # has enough matches to overflow the JavaScript stack in a compiled replace/4.
   def binary_result do
@@ -239,9 +253,11 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   end
 
   # Maps that would overflow the JavaScript stack in code that takes a stack frame per entry.
+  # TODO: in #2304, build the lists with for again. Until then a for over this many elements
+  # overflows the stack itself.
   def large_maps_result do
-    large_pairs = for key <- 1..20_000, do: {key, key}
-    other_pairs = for key <- 10_001..30_000, do: {key, 1}
+    large_pairs = :lists.map(fn key -> {key, key} end, :lists.seq(1, 20_000))
+    other_pairs = :lists.map(fn key -> {key, 1} end, :lists.seq(10_001, 30_000))
 
     large_map = :maps.from_list(large_pairs)
     other_map = :maps.from_list(other_pairs)

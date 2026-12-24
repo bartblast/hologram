@@ -21,7 +21,6 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def calling_inlined_with_literal, do: __MODULE__.inlined(Module2)
 
-  # Only the graph built from the BEAM file has an edge from a hibernate/3 to the function it names.
   def hibernating_with_literal do
     {Module1.with_literal(), :erlang.hibernate(Module1, :build, [Module2])}
   end

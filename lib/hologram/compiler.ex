@@ -371,35 +371,30 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Builds the call graph the mix tasks that list bundle contents read: the graph of all modules in the
-  given IR PLT (see `build_call_graph/1`), grown by the Erlang modules the runtime, the broadcast
-  callers and the given pages reach, as the compile task grows its graph. The Elixir modules compiled
-  from bytecode (see `Hologram.bytecode_elixir_modules/0`) are built from their BEAM files, and only
-  the reached ones, like the Erlang modules.
+  Builds the call graph the mix tasks that list bundle contents read: the graph of the Elixir and
+  Erlang modules the runtime, the broadcast callers and the given pages reach, each built from its
+  BEAM file, as the compile task grows its graph. The IR of the Elixir ones is built into the given
+  IR PLT when it doesn't hold it.
   """
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
     module_info_plt = build_module_info_plt!(PLT.start(), nil)
 
-    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
-
     call_graph =
       [
-        beam_elixir_modules: beam_elixir_modules,
+        beam_elixir_modules: :all,
         erlang_info_plt: PLT.start(),
         erlang_js_dir: Path.join([hologram_dir(), "assets", "js", "erlang"]),
         module_info_plt: module_info_plt
       ]
       |> CallGraph.start()
-      |> build_ir_modules(ir_plt)
+      |> CallGraph.add_non_discoverable_edges()
 
     broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
     entry_modules = Enum.uniq(page_modules ++ broadcast_callers)
 
     # Built before the walk, which reads the edges of a broadcast caller to know where to start.
-    entry_beam_modules = Enum.filter(entry_modules, &MapSet.member?(beam_elixir_modules, &1))
-    build_graph_modules!(call_graph, ir_plt, entry_beam_modules)
+    build_graph_modules!(call_graph, ir_plt, entry_modules)
 
     build_reach!(call_graph, ir_plt, %{
       added_modules: entry_modules,
@@ -412,9 +407,8 @@ defmodule Hologram.Compiler do
 
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
-  modules (see `build_bundle_inputs/2`): the Elixir modules compiled from their BEAM files, sorted
-  (see `Hologram.bytecode_elixir_modules/0`), the client stack traces setting (bundles built with it
-  on register module metadata and app versions), the pausable execution setting (the runtime bundle
+  modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
+  register module metadata and app versions), the pausable execution setting (the runtime bundle
   ships the scheduler only with it on), the version of esbuild, the version of PCRE2 (the runtime
   bundle carries it), and the mtime and size of each of Hologram's JavaScript sources under the
   `:js_dir` opt (esbuild copies them into every bundle).
@@ -423,7 +417,6 @@ defmodule Hologram.Compiler do
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
   """
   @spec build_bundle_inputs(T.opts()) :: %{
-          bytecode_elixir_modules: [module],
           client_stacktraces?: boolean,
           pausable_execution?: boolean,
           esbuild_version: String.t(),
@@ -431,14 +424,7 @@ defmodule Hologram.Compiler do
           pcre2: String.t()
         }
   def build_bundle_inputs(opts) do
-    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    bytecode_elixir_modules =
-      Hologram.bytecode_elixir_modules()
-      |> Enum.uniq()
-      |> Enum.sort()
-
     %{
-      bytecode_elixir_modules: bytecode_elixir_modules,
       client_stacktraces?: Hologram.client_stacktraces?(),
       pausable_execution?: Hologram.pausable_execution?(),
       esbuild_version: Esbuild.version(),
@@ -456,7 +442,6 @@ defmodule Hologram.Compiler do
   bundles were built with (see `Hologram.Compiler.Cache.forget_bundles/0`).
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
-          bytecode_elixir_modules: [module],
           client_stacktraces?: boolean,
           pausable_execution?: boolean,
           esbuild_version: String.t(),
@@ -468,6 +453,53 @@ defmodule Hologram.Compiler do
     opts
     |> build_bundle_inputs()
     |> Map.put(:hologram_modules, list_hologram_module_digests(module_info_plt))
+  end
+
+  @doc """
+  Builds the call graph the mix tasks that list a page's bundle contents read, the one the compile task
+  lists the pages on: the graph of `build_bundle_call_graph!/2` without the manually ported MFAs and the
+  runtime's, with the option rules that are off for the pages (see
+  `CallGraph.list_chunk_mfas_with_off_rules/5`). Returns it with the gate the pages are listed with (see
+  `Hologram.Compiler.DynamicCallGate`). The gate's held types leave out the ones only synced rows bring,
+  since no data layer is derived here.
+
+  It takes all pages of the project, since the code of any of them can turn a rule off.
+  """
+  @spec build_bundle_pages_graph!(PLT.t()) :: {CallGraph.t(), DynamicCallGate.t()}
+  def build_bundle_pages_graph!(ir_plt) do
+    pages = Reflection.list_pages()
+    call_graph = build_bundle_call_graph!(ir_plt, pages)
+    chunk_reach = build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
+
+    CallGraph.remove_manually_ported_mfas(call_graph)
+    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+
+    # The gate and the rules are taken while the graph still holds the runtime's MFAs.
+    gate = %{
+      beam_elixir_modules: call_graph.beam_elixir_modules,
+      held_types:
+        list_types_with_impl(
+          CallGraph.page_impl_seeds(call_graph).types,
+          CallGraph.module_info_plt(call_graph)
+        ),
+      ir_plt: ir_plt,
+      runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+    }
+
+    {_mfas_by_type, off_rules} =
+      CallGraph.list_chunk_mfas_with_off_rules(
+        call_graph,
+        pages,
+        chunk_reach.entries_by_type,
+        chunk_reach.client_protocols,
+        runtime_mfas
+      )
+
+    call_graph
+    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.turn_off_option_rules(off_rules.pages)
+
+    {call_graph, gate}
   end
 
   @doc """
@@ -938,6 +970,7 @@ defmodule Hologram.Compiler do
   any module holds a default of a server-only attribute in the IR, and nor does a pattern of the whole
   struct. The type's attribute list and the copies of it in module attributes hold neither the default nor
   the attribute's validation options. See `hide_server_only_defaults/2`.
+  Raises `Hologram.CompileError` naming the module when a module has no debug info, which its IR is read from.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_ir_plt_0/README.md
   """
@@ -972,7 +1005,7 @@ defmodule Hologram.Compiler do
           if beam_source do
             ir =
               module
-              |> IR.for_module(beam_source)
+              |> read_module_ir!(beam_source)
               |> hide_server_only_defaults(hidden_values_plt)
 
             PLT.put(ir_plt, module, ir)
@@ -1220,20 +1253,22 @@ defmodule Hologram.Compiler do
   was loaded from, in posix seconds), reuses that entry without reading the BEAM. Pass nil as `dumped_at` to
   read every BEAM. A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is
   read from it, whatever beam the VM loaded the module from, and whether or not the consolidated directory is
-  on the code path yet.
+  on the code path yet. The modules in the `:ignored_modules` option, a `MapSet`, get no entry.
   """
   @spec build_module_info_plt!(PLT.t(), non_neg_integer | nil, T.opts()) :: PLT.t()
   def build_module_info_plt!(old_plt, dumped_at, opts \\ []) do
     new_plt = PLT.start(opts)
     consolidated_beams = Reflection.list_consolidated_beams()
+    ignored_modules = opts[:ignored_modules] || MapSet.new()
 
     # TODO: Remove this flag and the argument it feeds to
     # rebuild_module_info_plt_entry!/6 when resolve_beam_source/2 goes (see
     # the removal note there).
     umbrella? = Reflection.umbrella?()
 
-    TaskUtils.map_concurrently(
-      Reflection.list_candidate_modules(),
+    Reflection.list_candidate_modules()
+    |> Enum.reject(&MapSet.member?(ignored_modules, &1))
+    |> TaskUtils.map_concurrently(
       &rebuild_module_info_plt_entry!(
         &1,
         old_plt,
@@ -1324,8 +1359,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
-      for one build, shared by its bundles, which all have the same MFA sets (default: none, which
-      compiles them for each bundle).
+      for one build, shared by its bundles, which all have the same MFA sets but for the copies a
+      page holds (default: none, which compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/3`), which say
       which functions are compiled from a BEAM file; without it none is (default: none). An Elixir
       module with an entry in it is compiled from its BEAM file too, instead of from its IR.
@@ -1440,8 +1475,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
-      for one build, shared by its bundles, which all have the same MFA sets (default: none, which
-      compiles them for each bundle).
+      for one build, shared by its bundles, which all have the same MFA sets but for the copies a
+      page holds (default: none, which compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/3`), which say
       which functions are compiled from a BEAM file; without it none is (default: none). An Elixir
       module with an entry in it is compiled from its BEAM file too, instead of from its IR.
@@ -2344,7 +2379,7 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Groups the MFAs of the given types' chunks (see `CallGraph.list_chunk_mfas_by_type/4`) by their
+  Groups the MFAs of the given types' chunks (see `CallGraph.list_chunk_mfas_by_type/5`) by their
   signature: the set of types whose MFAs hold them. Each group is the MFAs of one chunk, sorted, so
   that an MFA several types need is in one chunk those types share, and in no other.
 
@@ -2758,12 +2793,14 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the functions whose waiting copy the bundle of a page with the given MFAs holds: the ones
-  of its MFAs its own waiting code, the async MFAs among them, reaches in the given waiting graph
-  (see `CallGraph.build_waiting_graph/2`), which leads through the runtime's and the chunks'
-  functions too. A page with no waiting code holds no copy, and one waiting action leaves out the
-  copies only another page's waiting code needs. The runtime and the chunks hold every copy of
-  their functions.
+  Returns the functions whose waiting copy the bundle of a page with the given MFAs holds: the
+  functions of its modules that its own waiting code, the async MFAs among the given ones, reaches in
+  the given waiting graph (see `CallGraph.build_waiting_graph/2`), which leads through the runtime's
+  and the chunks' functions too. A page with no waiting code holds no copy, and one waiting action
+  leaves out the copies only another page's waiting code needs. A function of its modules that isn't
+  among its MFAs is listed too, since a module compiled from its BEAM file holds each local function
+  its listed ones call, even when another bundle has it. The runtime and the chunks hold every copy
+  of their functions.
   """
   @spec list_page_copy_mfas([mfa], mfa_sets, Digraph.t()) :: MapSet.t(mfa)
   def list_page_copy_mfas(mfas, mfa_sets, waiting_graph) do
@@ -2772,12 +2809,8 @@ defmodule Hologram.Compiler do
         MapSet.new()
 
       waiting_mfas ->
-        page_mfas = MapSet.new(mfas)
-
-        waiting_mfas
-        |> walk_waiting_copies(mfa_sets, waiting_graph)
-        |> Enum.filter(&MapSet.member?(page_mfas, &1))
-        |> MapSet.new()
+        modules = MapSet.new(mfas, fn {module, _function, _arity} -> module end)
+        list_reached_copy_mfas(waiting_mfas, modules, mfa_sets, waiting_graph)
     end
   end
 
@@ -3375,10 +3408,13 @@ defmodule Hologram.Compiler do
       rebuilt. Defaults to none, which only a page that recorded no input matches.
     * `:static_dir` - the dir this compile writes its bundles to; a kept bundle must live there.
     * `:relist_all?` - when the runtime bundle's MFA set, what its dynamic calls open or its
-      indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed. A kept page's MFAs can then
+      indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed, or the option
+      rules that are off for the pages (see
+      `Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5`). A kept page's MFAs can then
       have moved although nothing it reaches was edited: a function that joined the runtime's set
       leaves the page's bundle, and one that left it enters, and a reflection function the runtime
-      opens or closes enters or leaves it. The otherwise kept pages are listed again and those whose
+      opens or closes enters or leaves it, and so does the code a rule that goes off or on again
+      gates. The otherwise kept pages are listed again and those whose
       list differs from the one their bundle was built from are rebuilt, and listed again with their
       batch: few pages move, and a page's list is taken when the page is built.
     * `:rebuild_all?` - when the JS import modules the runtime registers changed. Page bundles leave
@@ -3453,13 +3489,12 @@ defmodule Hologram.Compiler do
       )
       |> Map.new()
 
-    # The compile builds the IR of the edited modules the graph holds, but not of a BEAM-built module
-    # whose BEAM file is back after it was deleted: the graph no longer holds it, yet it keeps its
-    # entry, so it's changed here. One whose BEAM file is gone has no IR to build.
+    # After the infos, since reading an info is what reports a module without debug info. A module
+    # whose BEAM file is gone has no IR to build.
     ir_modules =
       for {module, info} <- infos,
           info.digest != :missing,
-          MapSet.member?(call_graph.beam_elixir_modules, module),
+          CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, module),
           do: module
 
     build_missing_ir!(ir_plt, ir_modules)
@@ -4036,7 +4071,7 @@ defmodule Hologram.Compiler do
       end
 
       callees =
-        if MapSet.member?(beam_elixir_modules, module),
+        if CallGraph.beam_elixir_module?(beam_elixir_modules, module),
           do: ir_local_callees(ir_plt, module),
           else: %{}
 
@@ -4107,7 +4142,7 @@ defmodule Hologram.Compiler do
   defp put_beam_module_functions(callers, beam_elixir_modules, ir_plt) do
     {beam_callers, ir_callers} =
       Enum.split_with(callers, fn {module, _function, _arity} ->
-        MapSet.member?(beam_elixir_modules, module)
+        CallGraph.beam_elixir_module?(beam_elixir_modules, module)
       end)
 
     beam_modules = MapSet.new(beam_callers, fn {module, _function, _arity} -> module end)
@@ -4450,11 +4485,10 @@ defmodule Hologram.Compiler do
       "like {#{inspect(name)}, item.id} for the items of a loop"
   end
 
-  # Builds a module into the call graph from its info, with its definition IR from the IR PLT when
-  # it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
+  # Builds a module into the call graph from the given info, with its definition IR from the IR PLT
+  # when it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
   # order since the walk never asks again for a module with an entry.
-  defp build_erlang_graph_module!(call_graph, ir_plt, module, consolidated_beams) do
-    info = CompiledErlang.info(module, call_graph.erlang_js_dir, consolidated_beams)
+  defp build_erlang_graph_module!(call_graph, ir_plt, module, info) do
     module_def = CallGraph.beam_module_def(call_graph, ir_plt, module)
 
     CallGraph.build_beam_module(call_graph, module, info, module_def)
@@ -4463,30 +4497,35 @@ defmodule Hologram.Compiler do
 
   # Builds the given modules into the call graph: the Elixir ones from their IR, the Erlang ones and
   # the call graph's BEAM-built Elixir modules from their BEAM files. The IR of every Elixir module is
-  # built into the IR PLT first, since a BEAM-built one takes its dynamic calls from it.
+  # built into the IR PLT first, since a BEAM-built one takes its dynamic calls from it. The BEAM files
+  # are read before that, so that a module without debug info fails with the error that says how to
+  # compile it (see ServerOnlyDefaults.hide/1), not with the one of the IR build.
   defp build_graph_modules!(call_graph, ir_plt, modules) do
     {beam_modules, ir_modules} = Enum.split_with(modules, &built_from_beam?(&1, call_graph))
+    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
+
+    infos =
+      TaskUtils.map_concurrently(
+        beam_modules,
+        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
+      )
 
     build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
 
     TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
 
-    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
-
-    TaskUtils.map_concurrently(
-      beam_modules,
-      &build_erlang_graph_module!(call_graph, ir_plt, &1, consolidated_beams)
-    )
+    TaskUtils.map_concurrently(infos, fn {module, info} ->
+      build_erlang_graph_module!(call_graph, ir_plt, module, info)
+    end)
   end
 
-  # Builds the modules of the IR PLT into the started call graph from their IR, except its BEAM-built
-  # Elixir modules, and adds the edges that can't be discovered.
+  # Builds the modules of the IR PLT into the started call graph, which has no BEAM-built Elixir
+  # modules, from their IR, and adds the edges that can't be discovered.
   defp build_ir_modules(call_graph, ir_plt) do
     # Each task reads its own module's IR: a caller holding every module's IR can stall while
     # erased persistent terms are being freed, since the VM checks each process before freeing them.
     ir_plt
     |> PLT.keys()
-    |> Enum.reject(&MapSet.member?(call_graph.beam_elixir_modules, &1))
     |> TaskUtils.map_concurrently(&CallGraph.build_for_module(call_graph, ir_plt, &1))
 
     CallGraph.add_non_discoverable_edges(call_graph)
@@ -4497,7 +4536,8 @@ defmodule Hologram.Compiler do
   # under a name without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an
   # Erlang one here.
   defp built_from_beam?(module, call_graph) do
-    not Reflection.alias?(module) or MapSet.member?(call_graph.beam_elixir_modules, module)
+    not Reflection.alias?(module) or
+      CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, module)
   end
 
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
@@ -6232,8 +6272,9 @@ defmodule Hologram.Compiler do
   end
 
   # A module that left the listing without its beam being deleted, as the full scan would see it. A
-  # path the VM still names for a module whose file is gone, or for one compiled in memory, has
-  # nothing to read, so the module loses its entry, as a deleted one.
+  # path the VM still names for a module whose file is gone has nothing to read, so the module loses
+  # its entry, as a deleted one, and so does a module compiled in memory with no file in the code
+  # path.
   defp patch_vanished_module_info!(plt, module, dumped_at, umbrella?) do
     beam_source = resolve_beam_source(module, umbrella?)
     old_info = get_module_info(plt, module)
@@ -6646,6 +6687,29 @@ defmodule Hologram.Compiler do
       {:ok, token} -> token
       {:error, _reason} -> nil
     end
+  end
+
+  # Without this, a module with no debug info would fail with BeamFile's error, which holds the BEAM
+  # path or binary and doesn't say what to change. Checked only after a failure, since a check up front
+  # would decode the debug info of every module twice.
+  defp read_module_ir!(module, beam_source) do
+    IR.for_module(module, beam_source)
+  rescue
+    error in BeamFile.Error ->
+      case BeamFile.debug_info(beam_source) do
+        {:error, :no_debug_info} ->
+          reraise Hologram.CompileError,
+                  [
+                    message:
+                      "#{inspect(module)} has no debug info, so its code can't be read. Compile it with " <>
+                        "debug info, which Mix does unless the :debug_info compiler option is turned " <>
+                        "off, and don't strip it from the BEAM file."
+                  ],
+                  __STACKTRACE__
+
+        _other ->
+          reraise error, __STACKTRACE__
+      end
   end
 
   # The types a checked rule reads rows of through relationships - a path in a condition, the chain
@@ -7938,25 +8002,27 @@ defmodule Hologram.Compiler do
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
   # from the module's BEAM file, with the module's native records, the ones in the given async set
   # compiled in waiting mode, the ones in the given pausable set in pausable mode and the ones in the
-  # given copy set followed by their waiting copies. The whole copy set is given rather than a page's,
-  # since a page's copy can call a local function the page holds only because another bundle owns it.
+  # given copy set, the bundle's, followed by their waiting copies.
   # An Elixir module's code is followed by the clause heads of the given functions (see
   # render_compiled_clause_heads/4).
   # A build passes a PLT to keep the read BEAM files and the JS in, since many bundles hold the same
   # functions. A protocol's dispatcher names no implementation among the given dropped ones, which
-  # differ from bundle to bundle, so they are a part of the keys. The external functions follow from
-  # the listed ones (see prepare_dispatch/3), which are in the JS's key. The MFA sets and the client
-  # stacktraces option aren't part of the JS's key, because they're fixed for one build, the PLT's
-  # lifetime. Returns the JS with the names it needs declared before it (see SharedNames.extract/1).
+  # differ from bundle to bundle, so they are a part of the keys. The functions of the module in the
+  # copy set differ from page to page (see list_page_copy_mfas/3), so they're in the JS's key too. The
+  # external functions follow from the listed ones (see prepare_dispatch/3), which are in that key. The
+  # other MFA sets and the client stacktraces option aren't, because they're fixed for one build, the
+  # PLT's lifetime. Returns the JS with the names it needs declared before it (see SharedNames.extract/1).
   defp render_compiled_erlang_module(
          {module, source, functions, external, dropped_impls},
          ir_plt,
          mfa_sets,
+         module_copy_mfas,
          compiled_erlang_plt
        ) do
     dropped_key = Enum.sort(dropped_impls)
+    js_key = {:js, module, Enum.sort(functions), dropped_key, Enum.sort(module_copy_mfas)}
 
-    fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions), dropped_key}, fn ->
+    fetch_or_put(compiled_erlang_plt, js_key, fn ->
       clause_heads = render_compiled_clause_heads(module, functions, dropped_impls, ir_plt)
 
       compiled_erlang_plt
@@ -7967,7 +8033,7 @@ defmodule Hologram.Compiler do
       end)
       |> Bytecode.compile(Bytecode.families(),
         async_mfas: mfa_sets.async_mfas,
-        copy_mfas: mfa_sets.copy_mfas,
+        copy_mfas: MapSet.new(module_copy_mfas),
         external: external,
         functions: MapSet.new(functions),
         pausable_mfas: mfa_sets.pausable_mfas,
@@ -8044,7 +8110,7 @@ defmodule Hologram.Compiler do
   # maybe_prune_protocol_dispatcher_function_defs/4, so their JavaScript depends on the entry
   # file being built and cannot be keyed by MFA alone. The same goes for a protocol compiled from
   # its BEAM file, whose JavaScript is keyed by the dropped implementations too (see
-  # render_compiled_erlang_module/4). Every other module's functions encode the same wherever they
+  # render_compiled_erlang_module/5). Every other module's functions encode the same wherever they
   # are reached from, so each is encoded once per compile in the common case, and never
   # differently. The module info PLT answers whether a module is a protocol and which protocol a
   # module implements, so no module is asked, or loaded, once per entry file.
@@ -8236,12 +8302,24 @@ defmodule Hologram.Compiler do
       |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt])
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
+    copy_mfas_by_module =
+      Enum.group_by(mfa_sets.copy_mfas, fn {module, _function, _arity} -> module end)
+
     {compiled_defs, names} =
       compiled_modules
-      |> Enum.map(&prepare_dispatch(&1, reachable_modules, opts[:module_info_plt]))
-      |> TaskUtils.map_concurrently(
-        &render_compiled_erlang_module(&1, ir_plt, mfa_sets, compiled_erlang_plt)
-      )
+      |> Enum.map(fn {module, _source, _functions} = compiled_module ->
+        {prepare_dispatch(compiled_module, reachable_modules, opts[:module_info_plt]),
+         Map.get(copy_mfas_by_module, module, [])}
+      end)
+      |> TaskUtils.map_concurrently(fn {compiled_module, module_copy_mfas} ->
+        render_compiled_erlang_module(
+          compiled_module,
+          ir_plt,
+          mfa_sets,
+          module_copy_mfas,
+          compiled_erlang_plt
+        )
+      end)
       |> Enum.unzip()
 
     declarations =
@@ -8258,14 +8336,22 @@ defmodule Hologram.Compiler do
   # BEAM files (see rendered_from_beam?/2), then the ones rendered from IR, each a block of its own.
   # Both compilers prune protocol dispatchers by the same reachable modules, so a dispatcher keeps the
   # same implementations with both. Without an Erlang info PLT nothing is compiled from a BEAM file.
+  # The given copy MFAs are the bundle's (see list_page_copy_mfas/3).
   defp render_function_defs(mfas, ir_plt, encode_plt, mfa_sets, copy_mfas, opts) do
+    bundle_mfa_sets = %{mfa_sets | copy_mfas: copy_mfas}
     erlang_mfas = filter_erlang_mfas(mfas, opts[:erlang_info_plt])
     compiled_modules = list_compiled_erlang_modules(erlang_mfas, opts[:erlang_info_plt])
     reachable_modules = list_shipped_elixir_modules(mfas, compiled_modules, ir_plt)
 
     erlang_function_defs =
       erlang_mfas
-      |> render_erlang_function_defs(compiled_modules, reachable_modules, ir_plt, mfa_sets, opts)
+      |> render_erlang_function_defs(
+        compiled_modules,
+        reachable_modules,
+        ir_plt,
+        bundle_mfa_sets,
+        opts
+      )
       |> render_block()
 
     elixir_function_defs =
@@ -8324,7 +8410,9 @@ defmodule Hologram.Compiler do
   # purges its modules, a protocol the compiler calls in that window is loaded from its own beam
   # again and stays so, and :code.which/1 then names that beam: another digest, mtime and size
   # than the consolidated beam every other compile reads, so every page reaching the protocol
-  # would be rebuilt. A cover-compiled module is read from the beam its object code names.
+  # would be rebuilt. A cover-compiled module is read from the beam its object code names, and a
+  # module recompiled in memory, which :code.which/1 names no beam for, from its beam in the code
+  # path, as CompiledErlang.info/3 reads it.
   defp resolve_beam_source(module, consolidated_beams, umbrella?) do
     consolidated_beams[module] || resolve_beam_source(module, umbrella?)
   end
@@ -8344,13 +8432,15 @@ defmodule Hologram.Compiler do
   # them by then), plus unwinding the umbrella? flag threaded through
   # build_ir_plt/1, build_module_info_plt!/3 and
   # rebuild_module_info_plt_entry!/6 - resolve_beam_source/3 stays, with
-  # :code.which/1 as its fallback.
+  # the lookup of the single-app clause below as its fallback, the cases for a
+  # cover-compiled module and one recompiled in memory included.
   defp resolve_beam_source(module, true), do: Reflection.beam_source(module)
 
   defp resolve_beam_source(module, false) do
     case :code.which(module) do
       :non_existing -> nil
       :cover_compiled -> cover_compiled_beam_path(module)
+      [] -> CompiledErlang.beam_path(module)
       beam_path -> beam_path
     end
   end

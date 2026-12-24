@@ -13,6 +13,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.FixedOptions
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -730,6 +732,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     assert Enum.sort(compiler_modules()) ==
              Enum.sort([
                CompiledErlang,
+               FixedOptions,
+               MFARunners,
                NativeRecord,
                Hologram.Regex,
                Hologram.Regex.AstFormat,

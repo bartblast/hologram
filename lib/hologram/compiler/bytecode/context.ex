@@ -9,15 +9,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.FixedOptions
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
   # md5, lambda_md5s, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas
   # are module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
   # BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have another
-  # one (see BeamFile). async_mfas holds the functions of the build that wait for what they
-  # call (the async set), which are compiled as async JS functions. copy_mfas holds the functions of
-  # the build that get a waiting copy besides their plain version (the copy set). pausable_mfas
+  # one (see BeamFile). async_mfas holds the functions of the build that wait for what they call
+  # (the async set), which are compiled as async JS functions. copy_mfas holds the functions the
+  # bundle has a waiting copy of besides their plain version (from the copy set). pausable_mfas
   # holds the functions of the build that run as blocks of the scheduler loop (the pausable set).
   # mode is :waiting for the code of a function of the async set or of a waiting copy, which awaits
   # what may wait, :pausable for the code of a function of the pausable set, and :plain otherwise.
@@ -86,10 +87,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
-  # run time, the native record definitions of a module, or an Elixir module its code names by its
-  # alias atom.
+  # run time, the native record definitions of a module, an Elixir module its code names by its
+  # alias atom, or the code that only some option values of the functions it calls need (see
+  # Hologram.Compiler.FixedOptions).
   @type call ::
-          {:local, {atom, arity}} | mfa | :callback | {:records, module} | {:module, module}
+          {:local, {atom, arity}}
+          | mfa
+          | :callback
+          | {:records, module}
+          | {:module, module}
+          | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
   # and old uniq erlc gave it.

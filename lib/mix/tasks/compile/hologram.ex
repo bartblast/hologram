@@ -284,6 +284,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       # credo:disable-for-next-line Credo.Check.Warning.MixEnv
       env: Mix.env(),
       esbuild_dir: Reflection.esbuild_dir(),
+      # The modules the build takes no notice of. Here so this project's own test suite can leave
+      # modules out, like with :component_modules and :page_modules.
+      ignored_modules: MapSet.new(),
       index_needs_ready: fn -> :ok end,
       js_dir: Path.join([Reflection.hologram_dep_dir(), "assets", "js"]),
       # TODO: Remove together with the removal in compile/1.
@@ -377,7 +380,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Listed with the scan, so that the modules kept as editable and the module infos kept with
       # them describe the same moment.
-      editable_beams = Reflection.list_editable_beams()
+      ignored_modules = opts[:ignored_modules]
+      editable_beams = list_editable_beams(ignored_modules)
       editable_modules = MapSet.new(editable_beams, fn {module, _beam_path} -> module end)
 
       # Read on a cold compile too, so that the modules its full scan covers are forgotten.
@@ -393,6 +397,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           before_dumped_at,
           editable_beams,
           compiled_modules,
+          ignored_modules,
           sup
         )
 
@@ -516,7 +521,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         )
 
       # The walk below starts from the pages and reads each page's layout.
-      page_modules = Compiler.list_pages(new_module_info_plt)
+      page_modules = list_page_modules(new_module_info_plt, opts)
       Compiler.validate_page_modules(page_modules, new_module_info_plt)
 
       component_modules = list_component_modules(new_module_info_plt, opts)
@@ -525,15 +530,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       # entity type's struct among them, whether or not the graph holds the module: the IR PLT keeps
       # the templatables' IR between compiles, and an edited component no page reaches is read again
       # by the prop usage validation. The IR this compile reads is built as it is asked for: the
-      # modules the patch rebuilds first, then the ones the walk reaches, then the templatables and
-      # what the entry files read.
+      # modules the patch rebuilds first, once their BEAM files are read, since that is what reports
+      # a module without debug info, then the ones the walk reaches, then the templatables and what
+      # the entry files read.
       ir_plt =
         Compiler.delete_module_ir(
           cache.ir_plt,
           ir_diff.removed_modules ++ ir_diff.edited_modules
         )
-
-      Compiler.build_missing_ir!(ir_plt, graph_diff.edited_modules ++ graph_diff.added_modules)
 
       # The edited and added modules built from their BEAM files (see CallGraph.start/1), which the
       # patch leaves out. Built before the walk, which reads the edges of a broadcast caller to know
@@ -542,7 +546,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       patched_beam_modules =
         Enum.filter(
           graph_diff.edited_modules ++ graph_diff.added_modules,
-          &MapSet.member?(call_graph.beam_elixir_modules, &1)
+          &CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, &1)
         )
 
       call_graph
@@ -778,18 +782,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       runtime_mfas = runtime_analysis.mfas
 
       # The MFAs of each chunk, by its signature, listed while the runtime graph still holds the
-      # runtime's MFAs (build_pages_graph/2 below takes them out), and kept when the analysis is.
-      chunk_mfas_by_signature =
-        list_chunk_mfas_by_signature(
-          cache.chunks,
-          chunk_reach,
-          call_graph_for_runtime,
-          runtime_mfas,
-          held_types
-        )
+      # runtime's MFAs (build_pages_graph/3 below takes them out), and kept when the analysis is.
+      #
+      # They come with the option rules that are off (see
+      # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), which the pages are listed with.
+      {chunk_mfas_by_signature, off_rules} =
+        list_chunk_mfas_by_signature(cache.chunks, chunk_reach, call_graph_for_runtime, %{
+          held_types: held_types,
+          page_modules: page_modules,
+          runtime_mfas: runtime_mfas
+        })
 
       # What the runtime's dynamic calls open for every page, taken while the runtime graph still
-      # holds the runtime's MFAs (build_pages_graph/2 below takes them out), and kept when they are.
+      # holds the runtime's MFAs (build_pages_graph/3 below takes them out), and kept when they are.
       runtime_dynamic_calls =
         list_runtime_dynamic_calls(
           cache.runtime,
@@ -828,7 +833,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           built_modules ++ chunk_built_modules(chunk_reach) ++ changed_erlang_modules
         )
 
-      call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas)
+      call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules)
 
       # Every page loads the runtime script, so the JS bindings it registers are available
       # app-wide. A page bundle registering them again would only bundle a second copy of the
@@ -861,15 +866,22 @@ defmodule Mix.Tasks.Compile.Hologram do
           static_dir: opts[:static_dir],
           rebuild_all?: runtime_js_bindings_changed?(cache.runtime, runtime_js_binding_modules),
           relist_all?:
-            runtime_mfas_changed?(cache.runtime, runtime_mfas) or
-              runtime_dynamic_calls_changed?(cache.runtime, runtime_dynamic_calls),
+            relist_all_pages?(cache, %{
+              off_rules: off_rules,
+              runtime_dynamic_calls: runtime_dynamic_calls,
+              runtime_mfas: runtime_mfas
+            }),
           waiting_graph: checked_waiting_graph
         )
 
       # A compile that kept the runtime's MFAs has no pages graph yet: it lists no kept page, so it
       # needs one only for pages to rebuild, and one that rebuilds none makes none.
       call_graph_for_pages =
-        ensure_pages_graph(call_graph_for_pages, call_graph, runtime_mfas, pages_to_rebuild, sup)
+        ensure_pages_graph(call_graph_for_pages, call_graph, pages_to_rebuild, %{
+          off_rules: off_rules,
+          runtime_mfas: runtime_mfas,
+          supervisor: sup
+        })
 
       # Pending until their bundles are built, so that the pages this compile does not get to are
       # rebuilt by the next one, whether or not its own edit reaches them.
@@ -1067,9 +1079,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       Cache.put_template_modules(template_modules)
       Cache.put_template_refs(template_refs)
 
-      chunk_types = %{held_types: held_types, impl_types: impl_types}
+      chunk_analysis = %{held_types: held_types, impl_types: impl_types, off_rules: off_rules}
 
-      keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_types)
+      keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
       keep_runtime_state(cache.runtime, runtime_entry_files_info, runtime_dynamic_calls)
       keep_page_states(kept_pages, cache.pages_plt)
 
@@ -1168,7 +1180,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         call_graph: call_graph_for_pages,
         chunk_entry_files_info: chunk_entry_files_info,
         chunk_sizes: chunk_sizes,
-        chunk_types: chunk_types,
+        chunk_analysis: chunk_analysis,
         chunks: chunks,
         client_config: client_config,
         data_model_bundle: data_model_bundle,
@@ -1353,9 +1365,15 @@ defmodule Mix.Tasks.Compile.Hologram do
          dumped_at,
          _editable_beams,
          _compiled_modules,
+         ignored_modules,
          sup
        ) do
-    new_plt = Compiler.build_module_info_plt!(old_plt, dumped_at, supervisor: sup)
+    new_plt =
+      Compiler.build_module_info_plt!(old_plt, dumped_at,
+        ignored_modules: ignored_modules,
+        supervisor: sup
+      )
+
     module_digests_diff = Compiler.diff_module_info_plts(old_plt, new_plt)
     new_infos = PLT.get_all(new_plt)
 
@@ -1366,7 +1384,16 @@ defmodule Mix.Tasks.Compile.Hologram do
     {cache.module_info_plt, module_digests_diff, new_infos != PLT.get_all(old_plt), %{}}
   end
 
-  defp build_module_info_plt(cache, _old_plt, dumped_at, editable_beams, compiled_modules, _sup) do
+  # The editable beams come without the ignored modules (see list_editable_beams/1).
+  defp build_module_info_plt(
+         cache,
+         _old_plt,
+         dumped_at,
+         editable_beams,
+         compiled_modules,
+         _ignored_modules,
+         _sup
+       ) do
     {module_digests_diff, infos_changed?, previous_infos} =
       Compiler.patch_module_info_plt!(
         cache.module_info_plt,
@@ -1439,12 +1466,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     do: waiting_graph
 
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
-  # leaves out what the runtime bundle carries. None while there is no runtime copy (see
-  # build_runtime_graph/3 and ensure_pages_graph/5).
-  defp build_pages_graph(nil, _runtime_mfas), do: nil
+  # leaves out what the runtime bundle carries, with the option rules that are off for the pages. None
+  # while there is no runtime copy (see build_runtime_graph/3 and ensure_pages_graph/4).
+  defp build_pages_graph(nil, _runtime_mfas, _off_rules), do: nil
 
-  defp build_pages_graph(call_graph_for_runtime, runtime_mfas) do
-    CallGraph.remove_runtime_mfas!(call_graph_for_runtime, runtime_mfas)
+  defp build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules) do
+    call_graph_for_runtime
+    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.turn_off_option_rules(off_rules.pages)
   end
 
   # Grows the graph to hold the chunks' code (see Hologram.Compiler.build_chunk_reach!/4) and returns
@@ -1884,7 +1913,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # A page's reach is listed again only when the edit can have moved it (see
   # partition_kept_page_reach/4); every other page keeps what the last derivation listed. It is
   # listed on the runtime's copy of the graph: without the manually ported MFAs, which is what the
-  # bundles are derived from, and with the runtime's MFAs still in it (see build_pages_graph/2), so
+  # bundles are derived from, and with the runtime's MFAs still in it (see build_pages_graph/3), so
   # that a component reached through a runtime MFA is still one the page can reach.
   #
   # The derived definitions are put where the build reads them before anything is derived, since the
@@ -2072,15 +2101,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The pages graph of a compile that kept the runtime's MFAs, made once a page is left to rebuild.
-  defp ensure_pages_graph(nil, _call_graph, _runtime_mfas, [], _sup), do: nil
+  defp ensure_pages_graph(nil, _call_graph, [], _context), do: nil
 
-  defp ensure_pages_graph(nil, call_graph, runtime_mfas, _pages_to_rebuild, sup) do
+  defp ensure_pages_graph(nil, call_graph, _pages_to_rebuild, context) do
     call_graph
-    |> build_runtime_graph(false, sup)
-    |> build_pages_graph(runtime_mfas)
+    |> build_runtime_graph(false, context.supervisor)
+    |> build_pages_graph(context.runtime_mfas, context.off_rules)
   end
 
-  defp ensure_pages_graph(call_graph_for_pages, _call_graph, _runtime_mfas, _pages, _sup) do
+  defp ensure_pages_graph(call_graph_for_pages, _call_graph, _pages_to_rebuild, _context) do
     call_graph_for_pages
   end
 
@@ -2208,7 +2237,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       Map.merge(context.kept_chunk_bundles_info, built_chunk_bundles_info),
       context.chunks,
       context.chunk_sizes,
-      context.chunk_types
+      context.chunk_analysis
     )
   end
 
@@ -2269,8 +2298,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The kept chunk state is replaced before the batches by one that names the kept bundles alone: a
   # compile that fails while bundling leaves the next one keeping those and rebuilding the rest.
   # The batch that builds the rest records them next to the kept ones.
-  defp keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_types) do
-    put_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_types)
+  defp keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis) do
+    put_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
   end
 
   # The states of the kept pages the partition refreshed (see
@@ -2523,7 +2552,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # Records the given chunk bundles with the chunks they were built from, the sizes those were
   # folded by, and the types they were grouped with.
-  defp put_chunk_state(bundle_infos, chunks, chunk_sizes, chunk_types) do
+  defp put_chunk_state(bundle_infos, chunks, chunk_sizes, chunk_analysis) do
     modules =
       chunks
       |> chunk_mfas()
@@ -2531,10 +2560,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     Cache.put_chunks(%{
       bundle_infos: bundle_infos,
-      held_types: chunk_types.held_types,
-      impl_types: chunk_types.impl_types,
+      held_types: chunk_analysis.held_types,
+      impl_types: chunk_analysis.impl_types,
       mfas_by_signature: chunks,
       modules: modules,
+      off_rules: chunk_analysis.off_rules,
       sizes: chunk_sizes
     })
   end
@@ -2576,6 +2606,19 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sweep.
   defp list_component_modules(module_info_plt, opts) do
     opts[:component_modules] || Compiler.list_components(module_info_plt)
+  end
+
+  # The beams a save can rewrite, without the ignored modules' (see the :ignored_modules option).
+  defp list_editable_beams(ignored_modules) do
+    Enum.reject(Reflection.list_editable_beams(), fn {module, _beam_path} ->
+      MapSet.member?(ignored_modules, module)
+    end)
+  end
+
+  # The pages of the build. Overridable so this project's own test suite can choose them. Defaulted
+  # here rather than in build_default_opts/0 so a run that skips compilation does not pay the sweep.
+  defp list_page_modules(module_info_plt, opts) do
+    opts[:page_modules] || Compiler.list_pages(module_info_plt)
   end
 
   # The shapes of the queries server code writes, by module (see Hologram.Query.Shape): the ones the
@@ -2820,6 +2863,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     Map.delete(kept_inputs, :async_copy_mfas) == Map.delete(inputs, :async_copy_mfas)
   end
 
+  # Whether the kept pages are listed again although nothing they reach was edited: what every page is
+  # listed with changed.
+  defp relist_all_pages?(cache, listing_inputs) do
+    runtime_mfas_changed?(cache.runtime, listing_inputs.runtime_mfas) or
+      runtime_dynamic_calls_changed?(cache.runtime, listing_inputs.runtime_dynamic_calls) or
+      page_off_rules_changed?(cache.chunks, listing_inputs.off_rules)
+  end
+
   # The kept chunk sizes a compile can fold with again: a size holds while the chunk's functions are
   # the ones it was sized with, which the key says, and their JavaScript is what it was, which the
   # encoding inputs say for every module and an edit denies for the edited ones and the ones that
@@ -2959,16 +3010,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
   # call is between them, its own module and its callers' reach that edit too, so their bundles are
   # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
-  # at protocol functions, but a protocol's dispatcher always counts as able to pause, so through a
+  # at protocol functions, but a protocol's dispatcher always counts as able to pause, also one with
+  # its only implementation hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so through a
   # protocol the set changes only as functions start or stop waiting for a task, and the bundles
   # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
   # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
-  # TODO: in #2300, check that a dispatcher whose callee Erlang hard-codes, like the one of a
-  # consolidated protocol with a single implementation, still counts as able to pause. Most
-  # dispatchers apply the implementation, which counts as pausing by itself (see
-  # Hologram.Compiler.Bytecode.PauseTargets). One with a hard-coded callee has no apply, and counts
-  # only because impl_for!/1 calls Protocol.UndefinedError.exception/1, a function with no compiled
-  # Erlang version, which can stop holding when every module compiles from bytecode.
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),
@@ -3097,28 +3143,38 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The MFAs of each chunk by its signature (see Hologram.Compiler.group_mfas_by_signature/1): each
-  # chunked type's MFAs without the runtime's, regrouped. A compile that did not grow the graph for
-  # the chunks (see build_chunk_reach/5) finds the ones the chunk bundles on disk were built from,
-  # as folded.
-  defp list_chunk_mfas_by_signature(kept_chunks, nil, _graph, _runtime_mfas, _held_types) do
-    kept_chunks.mfas_by_signature
+  # chunked type's MFAs without the runtime's, regrouped, with the option rules that are off. A
+  # compile that did not grow the graph for the chunks (see build_chunk_reach/5) finds the ones the
+  # chunk bundles on disk were built from, as folded, and the rules that were off then.
+  defp list_chunk_mfas_by_signature(kept_chunks, nil, _call_graph_for_runtime, _context) do
+    {kept_chunks.mfas_by_signature, kept_chunks.off_rules}
   end
 
-  defp list_chunk_mfas_by_signature(
-         _kept_chunks,
-         chunk_reach,
-         call_graph_for_runtime,
-         runtime_mfas,
-         held_types
-       ) do
-    call_graph_for_runtime
-    |> CallGraph.list_chunk_mfas_by_type(
-      chunk_reach.entries_by_type,
-      chunk_reach.client_protocols,
-      runtime_mfas
-    )
-    |> Compiler.group_mfas_by_signature()
-    |> Compiler.merge_held_chunks(held_types)
+  defp list_chunk_mfas_by_signature(_kept_chunks, chunk_reach, call_graph_for_runtime, context) do
+    {mfas_by_type, off_rules} =
+      CallGraph.list_chunk_mfas_with_off_rules(
+        call_graph_for_runtime,
+        context.page_modules,
+        chunk_reach.entries_by_type,
+        chunk_reach.client_protocols,
+        context.runtime_mfas
+      )
+
+    mfas_by_signature =
+      mfas_by_type
+      |> Compiler.group_mfas_by_signature()
+      |> Compiler.merge_held_chunks(context.held_types)
+
+    {mfas_by_signature, off_rules}
+  end
+
+  # Whether the option rules that are off for the pages differ from the ones the kept pages were listed
+  # with. They are kept with the chunks, which replace them in every compile that lists them again,
+  # after the pages to rebuild are recorded as pending.
+  defp page_off_rules_changed?(nil, _off_rules), do: true
+
+  defp page_off_rules_changed?(kept_chunks, off_rules) do
+    kept_chunks.off_rules.pages != off_rules.pages
   end
 
   # What the runtime's dynamic calls open is taken from the runtime's MFAs, so a compile that kept
@@ -3174,32 +3230,26 @@ defmodule Mix.Tasks.Compile.Hologram do
   # info reuse guard takes. The kept module infos are the proof that the kept IR PLT and call graph
   # are exactly in line with them, whatever another VM wrote to the build dir since, and they are
   # trusted only between two finished compiles (the cache keeps the editable modules then). Without
-  # them (the first compile in a VM, or after a failed one), or when the setting that picks the
-  # compiler per module or the pausable execution one is no longer the one the kept graph was built
-  # with, the cache is emptied and the build dir is the before picture: the graph comes from its dump
-  # and the module info dump written next to it says what changed. The compile state dump next to them
-  # is the after picture, what the bundles on disk were built from.
+  # them (the first compile in a VM, or after a failed one), or when the pausable execution setting
+  # is no longer the one the kept graph was built with, the cache is emptied and the build dir is the
+  # before picture: the graph comes from its dump and the module info dump written next to it says
+  # what changed. The compile state dump next to them is the after picture, what the bundles on disk
+  # were built from.
   defp load_before_state(build_dir, paths, sup) do
     kept_cache = Cache.get()
-
-    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    compiler_setting_changed? =
-      kept_cache.call_graph.beam_elixir_modules !=
-        MapSet.new(Hologram.bytecode_elixir_modules())
 
     pausable_setting_changed? =
       kept_cache.call_graph.pausable_execution? != Hologram.pausable_execution?()
 
-    if kept_cache.editable_modules == nil or compiler_setting_changed? or
-         pausable_setting_changed? do
+    if kept_cache.editable_modules == nil or pausable_setting_changed? do
       :ok = Cache.reset_kept_state()
       cache = Cache.get()
 
       # The two dumps are one before picture, and the graph dump is never written without the
       # module info dump, so a module info dump without a graph dump is not a before picture:
       # diffing against it would report no changes and leave the empty graph with nothing to
-      # patch. Neither is a graph dump of another dump version, of another setting of the compiler
-      # per module or of the other pausable execution setting, which the graph does not load (see
+      # patch. Neither is a graph dump of another dump version, of a graph with other BEAM-built
+      # Elixir modules or of the other pausable execution setting, which the graph does not load (see
       # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages and
       # the broadcast callers are patched in, and the graph is grown from them (see
       # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing

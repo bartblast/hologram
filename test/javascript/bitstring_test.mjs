@@ -5503,6 +5503,79 @@ describe("Bitstring", () => {
 
   describe("fromSegmentWithIntegerValue()", () => {
     describe("integer type segment", () => {
+      describe("segment much wider than its value", () => {
+        const build = (value, size, endianness) => {
+          const segment = Type.bitstringSegment(Type.integer(value), {
+            type: "integer",
+            size: Type.integer(size),
+            endianness,
+          });
+
+          return Bitstring.fromSegmentWithIntegerValue(segment);
+        };
+
+        const assertBuilds = (value, size, endianness, bytes) => {
+          const expected = {
+            type: "bitstring",
+            text: null,
+            bytes: new Uint8Array(bytes),
+            bitOffset: 0,
+            leftoverBitCount: size % 8,
+            hex: null,
+          };
+
+          assert.deepStrictEqual(build(value, size, endianness), expected);
+        };
+
+        it("positive, big-endian", () => {
+          assertBuilds(258, 80, "big", [0, 0, 0, 0, 0, 0, 0, 0, 1, 2]);
+        });
+
+        it("positive, little-endian", () => {
+          assertBuilds(258, 80, "little", [2, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        });
+
+        it("negative, big-endian", () => {
+          const bytes = [255, 255, 255, 255, 255, 255, 255, 255, 254, 254];
+
+          assertBuilds(-258, 80, "big", bytes);
+        });
+
+        it("negative, little-endian", () => {
+          const bytes = [254, 254, 255, 255, 255, 255, 255, 255, 255, 255];
+
+          assertBuilds(-258, 80, "little", bytes);
+        });
+
+        it("positive, big-endian, with leftover bits", () => {
+          assertBuilds(258, 76, "big", [0, 0, 0, 0, 0, 0, 0, 0, 16, 32]);
+        });
+
+        it("positive, little-endian, with leftover bits", () => {
+          assertBuilds(258, 76, "little", [2, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        });
+
+        it("negative, big-endian, with leftover bits", () => {
+          const bytes = [255, 255, 255, 255, 255, 255, 255, 255, 239, 224];
+
+          assertBuilds(-258, 76, "big", bytes);
+        });
+
+        it("negative, little-endian, with leftover bits", () => {
+          const bytes = [254, 254, 255, 255, 255, 255, 255, 255, 255, 240];
+
+          assertBuilds(-258, 76, "little", bytes);
+        });
+
+        // Runs past the timeout when each byte takes a BigInt operation.
+        it("doesn't work out each byte of a 128 MB segment", () => {
+          const result = build(1, 2 ** 30, "big");
+
+          assert.equal(result.bytes.length, 2 ** 27);
+          assert.equal(result.bytes.at(-1), 1);
+        });
+      });
+
       describe("integers within Number range", () => {
         describe("byte-aligned", () => {
           describe("stored in 8 bits", () => {

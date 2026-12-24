@@ -87,6 +87,17 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     |> CallGraph.get_graph()
   end
 
+  # The graph of Module1 where the given caller's edge to build/1 goes through a gated call.
+  defp module_1_graph_with_gated_call(caller) do
+    graph = module_1_graph()
+    gated_call = CallGraph.gated_call_vertex(:pretty_print, caller, @build)
+
+    edges =
+      for {from, to} <- Digraph.edges(graph), {from, to} != {caller, @build}, do: {from, to}
+
+    Digraph.add_edges(Digraph.new(), [{caller, gated_call}, {gated_call, @build} | edges])
+  end
+
   # What the gate opens for with_literal/0, which keeps the site of build/1 closed, when the given
   # function also makes an indirect call with the given target and argument kinds.
   defp open_with_indirect_call(target, arg_kinds, caller \\ {Module1, :with_literal, 0}) do
@@ -170,12 +181,21 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert open_from(:forwarding_with_state_value, 1) == MapSet.new([{:__changeset__, 0}])
     end
 
+    test "a parameter passed through Agent.get/4 is followed at its index after the state" do
+      assert open_from(:in_agent_with_literal, 0) == MapSet.new()
+      assert open_from(:in_agent_with_state_value, 1) == MapSet.new([{:__changeset__, 0}])
+    end
+
     test "a recursive chain is followed to an end" do
       assert open_from(:recursive_with_literal, 0) == MapSet.new()
     end
 
     test "a capture of the function opens a site on its parameter" do
       assert open_from(:capturing, 0) == MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "a Function.capture/3 of the function next to a call with a written module opens a site on its parameter" do
+      assert open_from(:capturing_by_name, 0) == MapSet.new([{:__changeset__, 0}])
     end
 
     test "an entry opens a site on its parameter" do
@@ -199,6 +219,28 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       graph = Digraph.add_edge(module_1_graph(), {Module1, :no_call, 0}, @build)
 
       assert open_from(:no_call, 0, graph) == MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "the function that makes a gated call is followed like any caller" do
+      literal_graph = module_1_graph_with_gated_call({Module1, :with_literal, 0})
+      state_value_graph = module_1_graph_with_gated_call({Module1, :with_state_value, 1})
+
+      assert open_from(:with_literal, 0, literal_graph) == MapSet.new()
+
+      assert open_from(:with_state_value, 1, state_value_graph) ==
+               MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "a gated call opens a site another caller keeps closed" do
+      caller = {Module1, :with_state_value, 1}
+      entries = [caller, {Module1, :with_literal, 0}]
+
+      # The gated call is not among the reached vertices when the walk that listed them left it out.
+      graph = module_1_graph_with_gated_call(caller)
+      reached_vertices = entries ++ [@build, @site]
+
+      assert open_functions(graph, reached_vertices, entries, gate()) ==
+               MapSet.new([{:__changeset__, 0}])
     end
 
     test "puts the IR of a module it reads into the gate's IR PLT" do
@@ -411,7 +453,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
-    test "a hibernate/3 on a named module is followed, with or without an edge to its function" do
+    test "a hibernate/3 on a named module is followed through the edge to its function" do
       opened = MapSet.new([{:__changeset__, 0}])
 
       assert open_from_ir_and_beam(:hibernating_with_state_value, 1) == [opened, opened]
@@ -460,6 +502,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                page_callers: %{
                  @build => [
                    {Module1, :capturing, 0},
+                   {Module1, :capturing_by_name, 0},
                    {Module1, :forwarding, 1},
                    {Module1, :recursive, 2},
                    {Module1, :with_state_value, 1}
@@ -479,6 +522,41 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
       assert result.exposed == %{}
+    end
+
+    test "a runtime function that makes a gated call is followed like any caller" do
+      caller = {Module1, :with_state_value, 1}
+
+      result =
+        runtime_dynamic_calls(
+          module_1_graph_with_gated_call(caller),
+          [@build, {Module1, :with_literal, 0}, caller],
+          PLT.start(),
+          MapSet.new()
+        )
+
+      assert result.open == MapSet.new([{:__changeset__, 0}])
+      assert result.exposed == %{}
+    end
+
+    test "the page caller in a gated call is the function that makes it" do
+      result =
+        runtime_dynamic_calls(
+          module_1_graph_with_gated_call({Module1, :with_state_value, 1}),
+          [@build, {Module1, :with_literal, 0}],
+          PLT.start(),
+          MapSet.new()
+        )
+
+      assert result.page_callers == %{
+               @build => [
+                 {Module1, :capturing, 0},
+                 {Module1, :capturing_by_name, 0},
+                 {Module1, :forwarding, 1},
+                 {Module1, :recursive, 2},
+                 {Module1, :with_state_value, 1}
+               ]
+             }
     end
 
     # The runtime's MFAs hold no module vertex, and the runtime calls a component's functions through
