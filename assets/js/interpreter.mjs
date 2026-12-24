@@ -1127,12 +1127,12 @@ export default class Interpreter {
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
-  // derives oldUniq from the module's code. newUniq is a binary term: the MD5 of the server's module
-  // for a lambda that can run the server's funs, and the MD5 of the module as rewritten for the
-  // client for any other one (see Hologram.Compiler.CompiledErlang.beam_file/2). It's null when it
-  // isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a lambda again replaces it, as every bundle
-  // holding the module registers its own copy. Returns the entry, which the module's code makes its
-  // funs from (see Type.compiledFunctionOf()).
+  // derives oldUniq from the module's code. newUniq is a binary term: the MD5 of the server's
+  // module for a lambda that can run the server's funs, and the MD5 of the module as rewritten for
+  // the client for any other one (see Hologram.Compiler.CompiledErlang.beam_file/2). It's null when
+  // it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
+  // lambda again replaces it, as every bundle holding the module registers its own copy. Returns
+  // the entry, which the module's code makes its funs from (see Type.compiledFunctionOf()).
   static defineCompiledLambda(
     module,
     name,

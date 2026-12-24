@@ -44,16 +44,18 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
   isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
   `Hologram.Compiler.CompiledErlang.beam_file/2` puts the server's back, for each lambda the
-  server makes a fun of whose code is still the server's apart from the hidden values it holds. A fun the server makes of any other
-  lambda has no code on the client, so calling it there fails: the rewrite dropped the lambda, like
-  one in a branch taken only for a default, or changed its code, what it captures or a private
-  function it reaches, by changing which branches run. The client's own funs of such a lambda work
-  there, and the server can't call them.
+  server makes a fun of whose code is still the server's apart from the hidden values it holds. A
+  fun the server makes of any other lambda has no code on the client, so calling it there fails:
+  the rewrite dropped the lambda, like one in a branch taken only for a default, or changed its
+  code, what it captures or a private function it reaches, by changing which branches run. The
+  client's own funs of such a lambda work there, and the server can't call them.
 
   A fun the server makes never runs code made for other values on the client, but it can give
   another result than on the server, the same one as when the client makes the fun: its code reads
   `%ServerOnly{}` in place of a hidden value, whatever it does with it, and it calls the client's
-  version of a public function, in which a hidden value can pick another branch.
+  version of a public function, in which a hidden value can pick another branch. A sent local
+  capture of such a function itself, like `&limit/1`, fails instead when a hidden value picks
+  another branch in it, because the Erlang compiler makes the fun of the function's own code.
 
   The grant type (`Hologram.Auth.RoleGrant`) is left out: it declares no server-only attribute, and
   listing its attributes reads the compiled data model.
