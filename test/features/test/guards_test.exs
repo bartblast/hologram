@@ -66,4 +66,56 @@ defmodule HologramFeatureTests.GuardsTest do
       |> assert_text(css("#result"), ":c")
     end
   end
+
+  # Each test has a related Elixir consistency test in the "guards" section
+  # of test/elixir/hologram/ex_js_consistency/interpreter_test.exs.
+  # Raising guards of with, try and comprehensions are covered in with_test.exs, try_test.exs
+  # and comprehension_test.exs in test/features/test/control_flow.
+  describe "guard that raises" do
+    feature "anonymous function moves on to the next clause", %{session: session} do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - anonymous function"))
+      |> assert_text(css("#result"), ":second")
+    end
+
+    feature "case expression moves on to the next clause", %{session: session} do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - case expression"))
+      |> assert_text(css("#result"), ":second")
+    end
+
+    feature "public function moves on to the next clause", %{session: session} do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - function next clause"))
+      |> assert_text(css("#result"), ":second")
+    end
+
+    feature "public function moves on to the next guard of the clause", %{session: session} do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - function next guard"))
+      |> assert_text(css("#result"), ":first")
+    end
+
+    feature "moves on to the next clause when the left side of and is not a boolean", %{
+      session: session
+    } do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - non-boolean left side of and"))
+      |> assert_text(css("#result"), ":second")
+    end
+
+    feature "moves on to the next clause when the left side of or is not a boolean", %{
+      session: session
+    } do
+      session
+      |> visit(GuardsPage)
+      |> click(button("Raising guard - non-boolean left side of or"))
+      |> assert_text(css("#result"), ":second")
+    end
+  end
 end
