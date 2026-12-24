@@ -2645,6 +2645,8 @@ Common use cases include:
 
 Note: The delay parameter is only available for actions, not commands.
 
+If the visitor leaves the page before the delay runs out, the action doesn't run on the page they moved to. It runs on its own page, once Back or Forward restores it. The delay keeps running while the visitor is away, so an action whose time has passed runs right after the page is back, even if it navigates or sends a command. When the page loads fresh instead, like through a link or after a login, the action doesn't run. See the Browser History section of the Navigation documentation for when Hologram restores a page.
+
 #### Execution Order
 
 A component's actions run one at a time, in the order they were dispatched. Each action sees the state the previous one left, so two clicks in quick succession never overwrite each other's updates.
@@ -2884,7 +2886,11 @@ By default, commands are executed on the component that contains them. If the co
 
 #### Leaving the Page Before the Reply
 
-The action a command puts with `put_action` runs on the page the command was sent from. If the visitor navigates to another page before that action runs, it is dropped and the browser console notes it. The command's server-side effects, such as session and cookie changes, database writes and broadcasts to other tabs, still apply.
+The action a command puts with `put_action` runs on the page the command was sent from, never on another one. If the visitor navigates to another page before that action runs, it runs once Back or Forward restores its page. If the action has a delay, the delay starts when the reply arrives and keeps running while the visitor is away. When the page loads fresh instead, like through a link or after a login, the action doesn't run. See the Browser History section of the Navigation documentation for when Hologram restores a page.
+
+A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action.
+
+The command's server-side effects, such as session and cookie changes, database writes and broadcasts to other tabs, still apply in every case.
 
 ### Navigation
 
@@ -2959,6 +2965,8 @@ Hologram properly maintains the browser's history stack, ensuring that:
 - Jumps to a `#fragment` within a page are left to the browser, so the page keeps its state
 
 Hologram restores a page only under the URL it was left at, query string included. Your own JavaScript can push history entries for a query string of the page's own, like `?tab=2`. Moving between those entries leaves the page on screen as it is. When the visitor comes back to one of them from another page, Hologram restores the state saved under that entry's URL, or renders the page fresh if there is none.
+
+A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. See the Actions and Commands documentation for the details.
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
