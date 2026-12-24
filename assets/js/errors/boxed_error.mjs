@@ -15,7 +15,14 @@ export default class HologramBoxedError extends Error {
   // same reasoning the shadow call stack rests on.
   static #isDeriving = false;
 
-  constructor(value, kind = Type.atom("error")) {
+  // Builds an error whose struct, message and the parts of it are left out for the kind error, as
+  // deriving them runs transpiled Elixir. It's for a raise that sets the stacktrace itself, which
+  // has to call rederive() with it before throwing the error. A throw or an exit is built in full.
+  static underived(value, kind = Type.atom("error")) {
+    return new $(value, kind, false);
+  }
+
+  constructor(value, kind = Type.atom("error"), isDerived = true) {
     super("");
 
     this.name = "HologramBoxedError";
@@ -80,7 +87,9 @@ export default class HologramBoxedError extends Error {
         configurable: true,
       });
 
-      this.rederive(Type.list());
+      if (isDerived) {
+        this.rederive(Type.list());
+      }
     } else {
       this.type = Type.atomToString(kind);
       this.text = Interpreter.inspect(value);
@@ -88,7 +97,7 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // Re-derives the normalized struct, its blamed counterpart and the display
+  // Derives, or derives again, the normalized struct, its blamed counterpart and the display
   // message using the given boxed stacktrace. Both derivations may depend on
   // the raising frame's args and error_info, which :erlang.error/3 attaches
   // only after construction. The struct is what rescue gets, so it's given the
