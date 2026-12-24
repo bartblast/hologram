@@ -8,7 +8,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
-  alias Hologram.Compiler.Bytecode.KernelSupervisor
+  alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
@@ -26,8 +26,8 @@ defmodule Hologram.Compiler.CallGraph do
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
-  # built with, since only then code that names kernel_sup and the dynamic calls of OTP's servers get
-  # edges.
+  # built with, since only then code that names a server started on demand and the dynamic calls of
+  # OTP's servers get edges.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
@@ -286,7 +286,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
-    {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+    {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},
@@ -1194,20 +1194,18 @@ defmodule Hologram.Compiler.CallGraph do
   @spec build(t, IR.t() | list | map | tuple, vertex | nil) :: t
   def build(call_graph, ir, from_vertex \\ nil)
 
-  # The client starts kernel_sup when something asks for its name, and no code calls the function that
-  # starts it (see Hologram.Compiler.Bytecode.KernelSupervisor).
-  def build(call_graph, %IR.AtomType{value: :kernel_sup}, from_vertex) do
-    if call_graph.pausable_execution? do
-      add_edge(call_graph, from_vertex, KernelSupervisor.starter())
-    end
-
-    call_graph
-  end
-
   def build(call_graph, %IR.AtomType{value: value}, from_vertex) do
     if Reflection.alias?(value) &&
          !protocol_metadata_mfa?(from_vertex, call_graph.module_info_plt) do
       add_edge(call_graph, from_vertex, value)
+    end
+
+    # The client starts some servers when something asks for their name, and no code calls the
+    # functions that start them (see Hologram.Compiler.Bytecode.OnDemandServers).
+    starter = OnDemandServers.starter(value)
+
+    if starter && call_graph.pausable_execution? do
+      add_edge(call_graph, from_vertex, starter)
     end
 
     call_graph

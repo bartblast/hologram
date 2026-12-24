@@ -128,7 +128,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     } do
       enable_pausable_execution()
       calls = list_calls(beam_file)
-      starter = {:hologram_kernel, :start, 1}
+      starter = {:hologram_kernel, :start_kernel_sup, 1}
 
       assert calls[{:operand, 0}] == MapSet.new([starter, {:supervisor, :which_children, 1}])
       assert calls[{:literal, 0}] == MapSet.new([starter])

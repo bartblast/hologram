@@ -1004,7 +1004,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
@@ -1273,7 +1273,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       pausable_call_graph = %{call_graph | pausable_execution?: true}
 
       assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
-      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start, 1}}]
+      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start_kernel_sup, 1}}]
     end
 
     test "atom type IR, which as an alias of a non-existing module", %{

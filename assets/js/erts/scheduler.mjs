@@ -184,12 +184,13 @@ import Type from "../type.mjs";
 // BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
 // a message. The sender of a message timer's message is the root process here.
 //
-// OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
-// code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
-// registeredNames() and unregister() goes through lookupName(), so each of them starts it. When it
-// ends, the next ask starts a new one, because the BEAM stops the whole node then, which a page can't
-// do. While it lives without its name, nothing starts another. Its group leader is user, whoever asked
-// for it, since on the BEAM its output doesn't go to the asker's group leader either.
+// Some of OTP's servers, the ones in ON_DEMAND_SERVERS, start when something first asks for their
+// name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the page. Every
+// use of a name but registeredNames() and unregister() goes through lookupName(), so each of them
+// starts it. When it ends, the next ask starts a new one. For kernel_sup that's because the BEAM stops
+// the whole node then, which a page can't do. While a server lives without its name, nothing starts
+// another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't go to
+// the asker's group leader either.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -238,6 +239,10 @@ const PID_ID_LIMIT = 2 ** 28;
 // The numbers below are the root process's and the ones of the standard output devices.
 const FIRST_SPAWNED_NUMBER = 3;
 
+// The servers that start when something asks for their name (see the header): the key of the
+// function in the hologram_kernel module that starts each, by the name's string.
+const ON_DEMAND_SERVERS = new Map([["kernel_sup", "start_kernel_sup/1"]]);
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes and the standard output devices by their number. The root process isn't
@@ -262,8 +267,9 @@ let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 // Null until then and after reset().
 let rootProcess = null;
 
-// The last kernel_sup started, or null before the first.
-let kernelSupervisor = null;
+// The last process started for each name in ON_DEMAND_SERVERS, by the name's string. A name has none
+// before the first.
+const onDemandProcesses = new Map();
 
 // The active message timers by the map key of their reference. An entry is {timer, process, key}:
 // the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
@@ -1040,25 +1046,34 @@ function signalEndReason({from, process, reason, kind}) {
   return reason;
 }
 
-// Starts OTP's kernel_sup, registered from the start, so what's sent to it before it runs waits in
-// its mailbox. Returns its process, or null when the page doesn't have its code. The key has to be the
-// module's own, since a module gives a stub for a function it doesn't have. Returns null too when the
-// last one still lives, so when unregister() took its name.
-function startKernelSupervisor() {
-  if (kernelSupervisor !== null && kernelSupervisor.exitReason === null) {
+// Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
+// what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
+// such server or the page doesn't have its code. The key has to be the module's own, since a module
+// gives a stub for a function it doesn't have. Returns null too when the last one still lives, so when
+// unregister() took its name.
+function startOnDemand(nameText) {
+  const startKey = ON_DEMAND_SERVERS.get(nameText);
+
+  if (startKey === undefined) {
+    return null;
+  }
+
+  const lastProcess = onDemandProcesses.get(nameText);
+
+  if (lastProcess !== undefined && lastProcess.exitReason === null) {
     return null;
   }
 
   const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
 
-  if (module === undefined || !Object.hasOwn(module, "start/1")) {
+  if (module === undefined || !Object.hasOwn(module, startKey)) {
     return null;
   }
 
-  const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
+  const process = Scheduler.spawn(module[startKey].entry, [ERTS.INIT_PID]);
   process.groupLeader = ERTS.standardDevices.userPid;
-  Scheduler.register(Type.atom("kernel_sup"), process);
-  kernelSupervisor = process;
+  Scheduler.register(Type.atom(nameText), process);
+  onDemandProcesses.set(nameText, process);
 
   return process;
 }
@@ -1474,7 +1489,7 @@ export default class Scheduler {
   }
 
   // The live process registered under the name (an atom), or null when nobody has it. Starts
-  // kernel_sup when it's asked for and doesn't run (see the header).
+  // the server when the name is of one started on demand that doesn't run (see the header).
   static lookupName(name) {
     installDevices();
 
@@ -1485,7 +1500,7 @@ export default class Scheduler {
       return process;
     }
 
-    return nameText === "kernel_sup" ? startKernelSupervisor() : null;
+    return startOnDemand(nameText);
   }
 
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
@@ -1621,7 +1636,7 @@ export default class Scheduler {
     processAliases.clear();
     nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
-    kernelSupervisor = null;
+    onDemandProcesses.clear();
     queue.length = 0;
     queueHead = 0;
     running = false;

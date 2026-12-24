@@ -130,7 +130,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     mfas = [
       {:gen_server, :stop, 1},
-      {:hologram_kernel, :start, 1},
+      {:hologram_kernel, :start_kernel_sup, 1},
       {:supervisor, :which_children, 1},
       {:sys, :get_state, 2},
       {:sys, :replace_state, 3}

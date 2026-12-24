@@ -134,12 +134,13 @@ defmodule Hologram.Compiler.Bytecode do
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
        `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names (see
-       `Hologram.Compiler.Bytecode.NamedTargets`), the function that starts `kernel_sup` to the ones
-       of a function that names it (see `Hologram.Compiler.Bytecode.KernelSupervisor`), and the
-       rules whose option code the function can need (see
-       `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads itself instead of
-       through `Context.operand/2`, like a select_val value, goes through `Context.put_alias/2`,
-       which records the Elixir module an Elixir-named module's code names by its alias atom,
+       `Hologram.Compiler.Bytecode.NamedTargets`), the function that starts each server the
+       function names that the client starts on demand, like `kernel_sup` (see
+       `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
+       can need (see `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads
+       itself instead of through `Context.operand/2`, like a select_val value, goes through
+       `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
+       by its alias atom,
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
        writing it to `X[0]` and returning `S.pop()`, or, when its JS function calls itself, by
        going on in place when the caller is in the same JS function. `return` alone stands only
@@ -155,8 +156,8 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
-  alias Hologram.Compiler.Bytecode.KernelSupervisor
   alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.Bytecode.OptionCalls
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
@@ -272,9 +273,9 @@ defmodule Hologram.Compiler.Bytecode do
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that can need the
   code only some option values need has a sign of it among its calls (see
-  `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names
-  `kernel_sup` also calls the function that starts it on the client (see
-  `Hologram.Compiler.Bytecode.KernelSupervisor`).
+  `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
+  server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
+  `Hologram.Compiler.Bytecode.OnDemandServers`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -450,7 +451,7 @@ defmodule Hologram.Compiler.Bytecode do
       context.calls
       |> MapSet.union(error_info_formatters(function, context))
       |> MapSet.union(named_targets(function, context))
-      |> MapSet.union(kernel_supervisor_starter(function))
+      |> MapSet.union(server_starters(function))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
@@ -481,11 +482,15 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # Without pausable execution there's no scheduler to start the process.
-  defp kernel_supervisor_starter(function) do
-    if Hologram.pausable_execution?() and KernelSupervisor.named?(function.body),
-      do: MapSet.new([KernelSupervisor.starter()]),
-      else: MapSet.new()
+  # Without pausable execution there's no scheduler to start the servers.
+  defp server_starters(function) do
+    if Hologram.pausable_execution?() do
+      function.body
+      |> OnDemandServers.starters()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
   end
 
   # The functions in the order they are compiled, as lists: the members of a group, at the place of

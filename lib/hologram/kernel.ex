@@ -3,13 +3,16 @@
 defmodule :hologram_kernel do
   @moduledoc false
 
-  # The client's kernel_sup, OTP's top supervisor of the kernel application. The client scheduler
-  # starts it the first time something asks for the name kernel_sup, and registers it right away, so
-  # the messages sent before it's initialized wait in its mailbox (see Scheduler.lookupName()). That's
-  # why it isn't started with :supervisor.start_link/3, which registers the name itself and fails when
-  # the name is taken.
+  # The servers the client starts on demand. The client scheduler starts one the first time something
+  # asks for its name, and registers it right away, so the messages sent before it's initialized wait
+  # in its mailbox (see Scheduler.lookupName()). That's why none is started with a function like
+  # :supervisor.start_link/3, which registers the name itself and fails when the name is taken. Each
+  # server has its own start function, so a page ships only the ones it can reach (see
+  # Hologram.Compiler.Bytecode.OnDemandServers).
   #
-  # Only the client runs it. The server has OTP's own kernel_sup.
+  # kernel_sup is OTP's top supervisor of the kernel application.
+  #
+  # Only the client runs them. The server has OTP's own.
 
   @behaviour :supervisor
 
@@ -38,8 +41,8 @@ defmodule :hologram_kernel do
   The first function of the kernel_sup process: runs the supervisor as a process that proc_lib
   started from the given parent.
   """
-  @spec start(pid) :: no_return
-  def start(parent) do
+  @spec start_kernel_sup(pid) :: no_return
+  def start_kernel_sup(parent) do
     :proc_lib.init_p(parent, [], :hologram_kernel, :run, [])
   end
 end
