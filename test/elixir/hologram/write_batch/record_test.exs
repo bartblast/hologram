@@ -350,6 +350,7 @@ defmodule Hologram.WriteBatch.RecordTest do
                matched_by: :batch_id,
                replica_id: @replica_id,
                result: @confirmed,
+               seq: 1,
                translation: nil
              }
     end
@@ -393,6 +394,7 @@ defmodule Hologram.WriteBatch.RecordTest do
                matched_by: :batch_id,
                replica_id: @replica_id,
                result: nil,
+               seq: 1,
                translation: nil
              }
     end
@@ -408,6 +410,7 @@ defmodule Hologram.WriteBatch.RecordTest do
                matched_by: :batch_id,
                replica_id: @replica_id,
                result: @answer,
+               seq: 1,
                translation: nil
              }
     end
@@ -441,6 +444,7 @@ defmodule Hologram.WriteBatch.RecordTest do
                matched_by: :batch_id,
                replica_id: @replica_id,
                result: @confirmed,
+               seq: 1,
                translation: nil
              }
     end
@@ -454,6 +458,7 @@ defmodule Hologram.WriteBatch.RecordTest do
                matched_by: :pair,
                replica_id: @replica_id,
                result: @confirmed,
+               seq: 1,
                translation: nil
              }
     end

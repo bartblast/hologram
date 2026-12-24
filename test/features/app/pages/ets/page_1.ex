@@ -34,6 +34,8 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <button $click="update_missing_counter"> Update missing counter </button>
       <button $click="use_table_settings"> Use table settings </button>
       <button $click="test_give_away_errors"> Test give away errors </button>
+      <button $click="select_objects"> Select objects </button>
+      <button $click="test_select_errors"> Test select errors </button>
       <Link to={Page2}>Page 2 link</Link>
     </p>
     <p>
@@ -53,6 +55,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
     put_state(component, :result, missing_table_message())
   end
 
+  def action(:select_objects, _params, component) do
+    put_state(component, :result, select_objects())
+  end
+
   def action(:test_give_away_errors, _params, component) do
     put_state(component, :result, test_give_away_errors())
   end
@@ -63,6 +69,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
   def action(:test_match_specs, _params, component) do
     put_state(component, :result, test_match_specs())
+  end
+
+  def action(:test_select_errors, _params, component) do
+    put_state(component, :result, test_select_errors())
   end
 
   def action(:update_missing_counter, _params, component) do
@@ -107,6 +117,11 @@ defmodule HologramFeatureTests.Ets.Page1 do
     :ets.lookup(:missing_table, :my_key)
   rescue
     error -> Exception.message(error)
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def select_objects do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &select_objects/1)
   end
 
   # Public, so that the tests can run it on the server, too.
@@ -170,6 +185,26 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def test_select_errors do
+    # Well past the nesting limit of any server. The levels are a list, because reducing a range
+    # this long overflows the stack in the browser.
+    levels = :lists.seq(1, 100_000)
+    deep_body = Enum.reduce(levels, :a, fn _level, acc -> {{acc}} end)
+
+    table = :ets.new(:my_table, [:set])
+
+    result = [
+      select_message(table, [{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]),
+      select_message(table, [{{:a, :"$1"}, [], [deep_body]}]),
+      select_message(:missing_table, [{{:a, :"$1"}, [], [:"$1"]}])
+    ]
+
+    :ets.delete(table)
+
+    result
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def use_single_objects do
     Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &use_single_objects/1)
   end
@@ -227,6 +262,51 @@ defmodule HologramFeatureTests.Ets.Page1 do
       :"$end_of_table" -> []
       objects -> [objects | read_slots(table, index + 1)]
     end
+  end
+
+  defp select_message(table, match_spec) do
+    :ets.select(table, match_spec)
+  rescue
+    error -> Exception.message(error)
+  end
+
+  defp select_objects(type) do
+    table = :ets.new(:my_table, [type])
+
+    :ets.insert(table, [
+      {{:user, 2}, "Bob", 25},
+      {{:user, 1}, "Alice", 30},
+      {{:user, 1}, "Alicia", 31},
+      {{:user, 3}, "Carol", 41},
+      {{:post, 1}, "Hello", nil}
+    ])
+
+    match_specs = [
+      # All objects
+      [{:_, [], [:"$_"]}],
+      # A guard and a built result
+      [{{{:user, :"$1"}, :"$2", :"$3"}, [{:>, :"$3", 28}], [{{:"$1", :"$2"}}]}],
+      # Whole keys, out of order
+      [
+        {{{:user, 3}, :"$1", :_}, [], [:"$1"]},
+        {{{:user, 1}, :"$1", :_}, [], [:"$1"]}
+      ],
+      # The first clause that matches gives the result
+      [
+        {{{:user, 1}, :_, :_}, [], [:first]},
+        {{{:user, :_}, :_, :_}, [], [:second]}
+      ],
+      # A body that fails for one of the objects
+      [{{:_, :_, :"$1"}, [], [{:+, :"$1", 1}]}],
+      # No match
+      [{{{:comment, :_}, :_, :_}, [], [:"$_"]}]
+    ]
+
+    results = Enum.map(match_specs, &maybe_sort(:ets.select(table, &1), type))
+
+    :ets.delete(table)
+
+    {type, results}
   end
 
   defp take_keys(_table, :"$end_of_table"), do: []

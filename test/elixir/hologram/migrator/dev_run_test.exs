@@ -1698,8 +1698,42 @@ defmodule Hologram.Migrator.DevRunTest do
     } do
       opts = opts!("whole_draft_refused")
 
+      # The whole draft creates the type without :old, which the backfill fills with, while the
+      # delete alone applies to a table with no rows.
+      grade = grade_attribute([:fresh, :old], 3)
+      applied_ops = [%{grade | opts: Keyword.put(grade.opts, :backfill, :old)}]
+
+      delete_old = %{
+        op: :delete_enum_value,
+        entity_type: MyApp.Task,
+        attribute: :grade,
+        value: :old,
+        line: 4
+      }
+
+      ops = Enum.concat(applied_ops, [delete_old])
+
+      route(scratch, fn ->
+        apply_whole_draft(applied_ops, model)
+
+        draft = saved_draft(opts, ops)
+
+        assert {:failed, reason} = run([@create], draft, model_after(ops), @context, opts)
+        assert reason =~ ~s{the value "old" filling column "grade"}
+
+        # The comparison of the rows renders the whole draft too, but only after this refusal.
+        refute reason =~ "can't compare the values"
+
+        assert length(Migrator.draft_row().ops) == length(applied_ops)
+      end)
+    end
+
+    test "applies the draft ops past the applied ones using an enum value the draft added",
+         %{model: model, scratch: scratch} do
+      opts = opts!("whole_draft_added_value")
+
       # The computed fill cuts the draft, so its whole render adds :fresh to the type with ALTER
-      # TYPE, where the default making grade required can't use it in the same transaction.
+      # TYPE, and the default making grade required uses it in the same transaction.
       applied_ops = [
         grade_attribute([:a], 3),
         add_attribute(:title, 4),
@@ -1725,10 +1759,9 @@ defmodule Hologram.Migrator.DevRunTest do
 
         draft = saved_draft(opts, ops)
 
-        assert {:failed, reason} = run([@create], draft, model_after(ops), @context, opts)
-        assert reason =~ ~s{the default "fresh" of column "grade"}
-        assert length(Migrator.draft_row().ops) == length(applied_ops)
-        assert null_grades() == 1
+        assert run([@create], draft, model_after(ops), @context, opts) == :done
+        assert length(Migrator.draft_row().ops) == length(ops)
+        assert null_grades() == 0
       end)
     end
 

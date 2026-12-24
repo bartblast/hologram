@@ -22,6 +22,7 @@ import {
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
+  collectGarbage,
   contextFixture,
   DEEP_NESTING,
   deepIolistFixture,
@@ -29,6 +30,7 @@ import {
   defineRuntimeGlobals,
   nativeRecordFixture,
   raiseWithFrames,
+  resetNodeTable,
   sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
@@ -5037,6 +5039,35 @@ describe("Erlang", () => {
       );
     });
 
+    it("appends an element when the result has the max tuple size", () => {
+      const result = append_element(new Array(16_777_214), Type.atom("b"));
+
+      assert.equal(Type.tupleSize(result), 16_777_215);
+      assert.equal(Type.tupleGet(result, 16_777_214), Type.atom("b"));
+    });
+
+    it("raises ArgumentError if the result would be past the max tuple size", () => {
+      const tuple = new Array(16_777_215);
+      const inspect = Interpreter.inspect;
+
+      // The error's report prints the args, which takes seconds for a tuple this big.
+      const inspectStub = sinon
+        .stub(Interpreter, "inspect")
+        .callsFake((term, ...rest) =>
+          term === tuple ? "{...}" : inspect(term, ...rest),
+        );
+
+      try {
+        assertBoxedError(
+          () => append_element(tuple, Type.atom("b")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a tuple"),
+        );
+      } finally {
+        inspectStub.restore();
+      }
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -8676,6 +8707,40 @@ describe("Erlang", () => {
         const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+      });
+
+      // Client-only mechanics, no Elixir consistency test counterpart
+      it("keeps the native object of a decoded reference after the first reference is gone", async () => {
+        const object = {a: 1};
+
+        // Term to binary, by hand: 131 - VERSION_NUMBER, 90 - NEWER_REFERENCE_EXT, 0, 3 - number of
+        // ID words, 119 - SMALL_ATOM_UTF8_EXT, node name length, node name, creation (4 bytes), ID
+        // words (4 bytes each)
+        const binary = (() => {
+          const ref = ERTS.registerNativeObject(object);
+          const nodeName = new TextEncoder().encode(ref.node);
+          const numbers = new DataView(new ArrayBuffer(16));
+
+          [ref.creation, ...ref.idWords].forEach((number, index) =>
+            numbers.setUint32(index * 4, number),
+          );
+
+          return Bitstring.fromBytes([
+            131,
+            90,
+            0,
+            3,
+            119,
+            nodeName.length,
+            ...nodeName,
+            ...new Uint8Array(numbers.buffer),
+          ]);
+        })();
+
+        const copy = await binary_to_term(binary);
+        await collectGarbage();
+
+        assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
       });
 
       it("raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node", () => {
@@ -21000,7 +21065,7 @@ describe("Erlang", () => {
     const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("valid textual representation of PID", () => {
@@ -21253,7 +21318,7 @@ describe("Erlang", () => {
     const list_to_port = Erlang["list_to_port/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("valid textual representation of port", () => {
@@ -21483,7 +21548,7 @@ describe("Erlang", () => {
     const charlist = (text) => Bitstring.toCodepoints(Type.bitstring(text));
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("valid textual representation of reference for local node", () => {
@@ -21744,6 +21809,20 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only mechanics, no Elixir consistency test counterpart
+    it("keeps the native object after the first reference is gone", async () => {
+      const object = {a: 1};
+
+      const copy = (() =>
+        list_to_ref(
+          Erlang["ref_to_list/1"](ERTS.registerNativeObject(object)),
+        ))();
+
+      await collectGarbage();
+
+      assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+    });
+
     it("invalid textual representation of reference (missing parts)", () => {
       // prettier-ignore
       // ~c"#Ref<0>"
@@ -21888,6 +21967,32 @@ describe("Erlang", () => {
         Type.integer(2),
         Type.integer(3),
       ]);
+
+      assertBoxedError(
+        () => list_to_tuple(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("accepts a list as long as the max tuple size", () => {
+      // Only the cached length is at the limit, since building a list this long takes seconds.
+      const list = Type.list([Type.atom("a")]);
+      // eslint-disable-next-line hologram/no-term-field-access -- fakes the cached length
+      list.itemCount = 16_777_215;
+
+      const result = list_to_tuple(list);
+
+      assert.equal(Type.tupleSize(result), 16_777_215);
+      assert.equal(Type.tupleGet(result, 0), Type.atom("a"));
+    });
+
+    it("raises ArgumentError if the list is longer than the max tuple size", () => {
+      // Only the cached length is past the limit, since building and printing a list this long
+      // takes seconds.
+      const list = Type.list([Type.atom("a")]);
+      // eslint-disable-next-line hologram/no-term-field-access -- fakes the cached length
+      list.itemCount = 16_777_216;
 
       assertBoxedError(
         () => list_to_tuple(list),
@@ -22905,6 +23010,183 @@ describe("Erlang", () => {
         ertsErrorFrame(
           "make_tuple",
           Type.list([Type.atom("a"), Type.atom("x")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("make_tuple/3", () => {
+    const make_tuple = Erlang["make_tuple/3"];
+
+    it("creates tuple with all elements set to the default value when there are no pairs", () => {
+      const tuple = make_tuple(integer3, atomA, Type.list());
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomA, atomA, atomA]));
+    });
+
+    it("sets the elements at the given positions", () => {
+      const tuple = make_tuple(
+        integer3,
+        atomA,
+        Type.list([
+          Type.tuple([integer3, Type.atom("c")]),
+          Type.tuple([integer1, Type.atom("b")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomB, atomA, atomC]));
+    });
+
+    it("uses the last pair when a position is repeated", () => {
+      const tuple = make_tuple(
+        integer3,
+        atomA,
+        Type.list([
+          Type.tuple([integer2, Type.atom("b")]),
+          Type.tuple([integer2, Type.atom("c")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomA, atomC, atomA]));
+    });
+
+    it("creates an empty tuple when arity is zero", () => {
+      const tuple = make_tuple(integer0, atomA, Type.list());
+
+      assert.deepStrictEqual(tuple, Type.tuple([]));
+    });
+
+    it("raises ArgumentError when arity is negative", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(-1), atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when arity is not an integer", () => {
+      assertBoxedError(
+        () => make_tuple(float2, atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when arity is one past the max tuple size", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(16_777_216), atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when the third argument is not a list", () => {
+      assertBoxedError(
+        () => make_tuple(integer3, atomA, atomB),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError when the third argument is an improper list", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.improperList([Type.tuple([integer1, Type.atom("b")]), atomC]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError when a list item is not a tuple", () => {
+      assertBoxedError(
+        () => make_tuple(integer3, atomA, Type.list([atomB])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a list item is not a pair", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer1, atomB, atomC])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is not an integer", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([Type.float(1.0), Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is zero", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer0, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is one past the arity", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer4, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is given for arity zero", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer0,
+            atomA,
+            Type.list([Type.tuple([integer1, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["make_tuple/3"](Type.atom("a"), Type.atom("x"), Type.list());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "make_tuple",
+          Type.list([Type.atom("a"), Type.atom("x"), Type.list()]),
         ),
       ]);
     });
@@ -27265,7 +27547,7 @@ describe("Erlang", () => {
     const localNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("visible", () => {
@@ -27400,7 +27682,7 @@ describe("Erlang", () => {
     const undefinedAtom = Type.atom("undefined");
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("empty options", () => {
@@ -28892,7 +29174,7 @@ describe("Erlang", () => {
     const testedFun = Erlang["pid_to_list/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("single digit segments", () => {
@@ -29752,7 +30034,7 @@ describe("Erlang", () => {
     const port_to_list = Erlang["port_to_list/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("local port", () => {
@@ -31645,7 +31927,7 @@ describe("Erlang", () => {
     const ref_to_list = Erlang["ref_to_list/1"];
 
     beforeEach(() => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
     });
 
     it("reference for local node", () => {

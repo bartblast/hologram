@@ -47,6 +47,15 @@ defmodule Hologram.DB.Preflight do
   many aren't. Counted against the tables as they stand right before the op, so the renames,
   creates and deletes the file made above it are seen. The mark carries the file's path, which
   the migrator puts in, and the op's line.
+
+  An enum rebuild the renderer marks with :renamed_role_of renames an entity type's role to a label
+  the role grant store can already hold. An older `delete_role` left the role's grants behind,
+  so a user can hold both labels on one entity, and the rename is refused naming the leftover
+  grants. They are named by the labels they hold right before the op, which are the ones the
+  database holds once the refusal takes the file back, unless a rename above it in the file moved
+  grants to other labels. The renderer marks an op below any such rename with :grants_relabeled
+  too, and the refusal then says the rows may go by earlier names, since deleting by the ones it
+  gives could take live grants.
   """
   @spec check!(%{atom => any}) :: :ok
   def check!(%{retarget: retarget} = op) do
@@ -474,6 +483,8 @@ defmodule Hologram.DB.Preflight do
         check_removed_enum_values!(actual, table, column, removed_values)
       end)
     end
+
+    if Map.has_key?(op, :renamed_role_of), do: check_grant_clashes!(op)
   end
 
   defp check_op!(_op, _actual, _mapping), do: :ok
@@ -550,6 +561,32 @@ defmodule Hologram.DB.Preflight do
   end
 
   defp check_default_bytes!(_op, _indexes), do: :ok
+
+  defp check_grant_clashes!(op) do
+    %{
+      columns: [{table, column}],
+      remap: [%{from: from, to: to, scope: scope}],
+      renamed_role_of: {entity_type_column, entity_type}
+    } = op
+
+    statement = DDL.grant_clash_check_statement(table, column, entity_type_column)
+
+    scoped_entity_type =
+      case scope do
+        {^entity_type_column, scoped_entity_type} -> scoped_entity_type
+        nil -> nil
+      end
+
+    {:ok, %{rows: clashes}} = Connection.query(statement, [from, to, scoped_entity_type])
+
+    if clashes != [] do
+      leftovers = Enum.map_join(clashes, ", ", &leftover_grants(&1, op))
+
+      raise ~s(cannot rename role "#{from}" of #{entity_type} to "#{to}" - it would give a user ) <>
+              "the same role twice on one entity - grants left over from deleted roles are in " <>
+              ~s(the way in "#{table}": #{leftovers} - #{grant_clash_way_out(op)})
+    end
+  end
 
   defp check_key_bytes!(op, key_columns, columns) do
     max_bytes =
@@ -739,12 +776,33 @@ defmodule Hologram.DB.Preflight do
 
   defp goes_through?(_written_rows, %{ready?: ready?}, _index_columns), do: ready?
 
+  defp grant_clash_way_out(%{grants_relabeled: true}) do
+    "these are the names after the renames above it in this file - the renames this run made " <>
+      "are now undone, so find the rows by the names they had before, if one of those changed " <>
+      "them, and delete them before this migration runs"
+  end
+
+  defp grant_clash_way_out(_op), do: "delete those rows before this migration runs"
+
   # The invalid indexes of the data schema, by name, with whether they take writes and are
   # live.
   defp invalid_indexes do
     {:ok, %{rows: rows}} = Connection.query(DDL.invalid_indexes_statement())
 
     Map.new(rows, fn [index, ready?, live?] -> {index, %{ready?: ready?, live?: live?}} end)
+  end
+
+  # Which of the two clashing grants is the leftover one. The entity type whose role is renamed
+  # still declares the old name, so it deleted the new one. An unscoped rename moves the old name's
+  # grants of every entity type, since none declares that name after it, so any other type deleted
+  # the old name, and its grants of the new one can be live.
+  defp leftover_grants([entity_type, count], op) do
+    %{remap: [%{from: from, to: to}], renamed_role_of: {column, renamed_entity_type}} = op
+
+    role = if entity_type == renamed_entity_type, do: to, else: from
+    held_on = if entity_type, do: ~s(#{column} "#{entity_type}"), else: "no #{column}"
+
+    ~s(#{count} with role "#{role}" and #{held_on})
   end
 
   # The index's name when its key repeats and the caller lets it go, nothing when no key

@@ -1697,6 +1697,28 @@ defmodule Hologram.DB.SchemaTest do
     end
   end
 
+  describe "enum_type_columns/2" do
+    test "returns the columns of the type, sorted by table and column" do
+      status = %{type: "status_$enum", collation: nil, null: true}
+      kind = %{type: "kind_$enum", collation: nil, null: true}
+
+      tables = %{
+        "task" => %{@task_table | columns: %{"b" => status, "a" => status, "kind" => kind}},
+        "project" => %{@project_table | columns: %{"status" => status}}
+      }
+
+      assert enum_type_columns("status_$enum", tables) == [
+               {"project", "status"},
+               {"task", "a"},
+               {"task", "b"}
+             ]
+    end
+
+    test "returns an empty list for a type no column has" do
+      assert enum_type_columns("status_$enum", %{"task" => @task_table}) == []
+    end
+  end
+
   describe "from_mapping/1" do
     test "derives a table with columns and primary key per entity type" do
       assert from_mapping(app_mapping([Module1])) == %{

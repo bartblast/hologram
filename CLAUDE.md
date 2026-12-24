@@ -28,7 +28,7 @@ Run these for each project a change touches: the library from the repo root, a t
 - Elixir lint: `mix credo --strict <files>`.
 - JavaScript lint: `mix eslint`, from the repo root. It lints the whole tree, which takes a few seconds.
 - Dialyzer: `mix dialyzer`, when the change touches the project's Elixir code. It always checks the whole project. In a test app, run `mix dialyzer --force-check`, since a plain run keeps the old Hologram in its PLT while `mix.lock` is unchanged.
-- New Elixir test files: `mix holo.check.test_file_names test/elixir` in the library, `mix holo.check.test_file_names test` in a test app.
+- New Elixir test files: `mix holo.check.test_file_names test/elixir` in the library, or `mix holo.check.test_file_names test/conformance` for the suites of OTP and Elixir, `mix holo.check.test_file_names test` in a test app.
 
 ## Bug fixes
 
@@ -46,4 +46,4 @@ Write a special case by hand to save bundle size only when it saves at least 1 K
 Docs for a change live in two repos:
 
 - Hologram repo: update `llms-full.txt`, `llms.txt` and `usage-rules.md`.
-- Hologram website repo (`/Users/bartblast/Projects/hologram_website`): update the related docs pages, and carry the `llms-full.txt` and `llms.txt` changes over to `priv/static/llms-full.txt` and `priv/static/llms.txt` edit for edit, without rewording anything. Don't use `mix sync_llms_txts`, it syncs the whole files, not just your changes.
+- Hologram website repo: update the related docs pages, and carry the `llms-full.txt` and `llms.txt` changes over to `priv/static/llms-full.txt` and `priv/static/llms.txt` edit for edit, without rewording anything. Don't use `mix sync_llms_txts`, it syncs the whole files, not just your changes.

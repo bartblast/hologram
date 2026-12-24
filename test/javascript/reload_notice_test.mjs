@@ -8,6 +8,7 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 
@@ -105,7 +106,7 @@ describe("ReloadNotice", () => {
       let record, reloading;
 
       beforeEach(() => {
-        reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloading = sinon.stub(BrowserLocation, "reload");
 
         Hologram.dataLayer = {
           saved: () =>
@@ -167,7 +168,7 @@ describe("ReloadNotice", () => {
 
     // The framework never reloads a page on its own.
     it("leaves the page where it is until the person asks", () => {
-      const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+      const reloading = sinon.stub(BrowserLocation, "reload");
 
       ReloadNotice.update(true);
 

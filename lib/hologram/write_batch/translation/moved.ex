@@ -27,9 +27,19 @@ defmodule Hologram.WriteBatch.Translation.Moved do
 
   @fill_ops [:add_attribute, :add_relationship, :update_attribute, :update_relationship]
 
+  # A `most_common` that took a value over a to-one: its place among the steps, and the to-one with the type
+  # it's on, as the model before that step names them.
+  @type fill :: %{place: non_neg_integer, reference: {module, atom}}
+
   # Where the value of a deleted member lives: the to-ones to go through from its row, each with the type
-  # it's on, and the field of the row they lead to, as the model right after the delete names them.
-  @type route :: %{field: String.t(), hops: list({module, atom}), target: module}
+  # it's on, and the field of the row they lead to, as the model right after the delete names them. The fills
+  # go with the to-ones, nil for one a `create(...)` moved the value over, or a step before the given ones.
+  @type route :: %{
+          field: String.t(),
+          fills: list(fill | nil),
+          hops: list({module, atom}),
+          target: module
+        }
 
   # What the steps moved: by the place of the step deleting the member, where its value lives, and by the
   # place of a step whose `create(...)` moved values, the fields they were moved from. The rows a
@@ -59,6 +69,7 @@ defmodule Hologram.WriteBatch.Translation.Moved do
   # it was made from.
   @typep copy :: %{
            create: {non_neg_integer, String.t()} | nil,
+           fills: list(fill | nil),
            hops: list({module, atom}),
            member: member
          }
@@ -84,19 +95,20 @@ defmodule Hologram.WriteBatch.Translation.Moved do
   end
 
   @doc """
-  Returns the id of the row the given route leads to from the given update's, as the batch leaves it once
-  the update is made, given the batch's writes before it, the last one first. Returns `:none` when a
+  Returns the ids of the rows the given route goes through from the given update's, one for each of its
+  to-ones, the last being the one it leads to, as the batch leaves them once the update is made, given the
+  batch's writes before it, the last one first. Returns `:none` when a
   to-one on the way is nil, or was changed after the update, and when the acting user may not read a row
   on the way at rest, the update's own and the last one included. A to-one a later update set to the row
   made for its own moved values is followed, as it had no row before.
   """
   @spec target({map, BatchRows.key()}, list({any, BatchRows.key()}), route, context) ::
-          {:ok, Entity.id()} | :none
+          {:ok, list(Entity.id())} | :none
   def target({entry, _key} = write, earlier, %{hops: hops, target: target}, context) do
     context =
       Map.merge(context, %{at_rest?: false, stamp: entry["stamp"], writes: [write | earlier]})
 
-    read(context, &follow_hops(entry["entity_id"], hops, target, &1))
+    read(context, &follow_hops(entry["entity_id"], hops, target, &1, []))
   end
 
   @doc """
@@ -167,15 +179,21 @@ defmodule Hologram.WriteBatch.Translation.Moved do
     end
   end
 
-  defp follow_hops(id, [], target, context) do
+  defp follow_hops(id, [], target, context, reached) do
     case life(target, id, context) do
-      %{gone: true} -> :none
-      %{base: :created} -> {:ok, id}
-      %{base: :rest} -> with {:ok, _stored, _type} <- stored(id, target, context), do: {:ok, id}
+      %{gone: true} ->
+        :none
+
+      %{base: :created} ->
+        {:ok, Enum.reverse(reached)}
+
+      %{base: :rest} ->
+        with {:ok, _stored, _type} <- stored(id, target, context),
+             do: {:ok, Enum.reverse(reached)}
     end
   end
 
-  defp follow_hops(id, [{type, _name} = hop | hops], target, context) do
+  defp follow_hops(id, [{type, _name} = hop | hops], target, context, reached) do
     life = life(type, id, context)
 
     case reference(life, id, hop, context) do
@@ -184,7 +202,7 @@ defmodule Hologram.WriteBatch.Translation.Moved do
 
       {:ok, next_id} ->
         if Validator.attribute_value_valid?(next_id, :id),
-          do: follow_hops(next_id, hops, target, context),
+          do: follow_hops(next_id, hops, target, context, [next_id | reached]),
           else: :none
 
       none when none in [:at_rest, :none] ->
@@ -328,12 +346,19 @@ defmodule Hologram.WriteBatch.Translation.Moved do
         |> Enum.sort()
         |> Enum.flat_map(&before_steps(&1, earlier)),
       creates: Map.new(since, fn {create, fields} -> {create - start, fields} end),
-      deletes: Map.new(moved, fn {place, [copy | _others]} -> {place, route(copy)} end)
+      deletes: Map.new(moved, fn {place, [copy | _others]} -> {place, route(copy, start)} end)
     }
   end
 
-  defp route(%{hops: hops, member: {target, _kind, _name} = member}),
-    do: %{field: field(member), hops: hops, target: target}
+  defp route(%{fills: fills, hops: hops, member: {target, _kind, _name} = member}, start) do
+    fills =
+      Enum.map(fills, fn
+        %{place: place} = fill when place >= start -> %{fill | place: place - start}
+        _created_or_before -> nil
+      end)
+
+    %{field: field(member), fills: fills, hops: hops, target: target}
+  end
 
   # The member the step deletes, with the path its value is given from, or nil when it's given from
   # nothing or from anything but a path through a to-one.
@@ -368,7 +393,8 @@ defmodule Hologram.WriteBatch.Translation.Moved do
     {start, since} = trace_back(member, steps)
 
     copies =
-      Enum.reduce(since, [%{create: nil, hops: [], member: start}], fn {step, place}, copies ->
+      Enum.reduce(since, [%{create: nil, fills: [], hops: [], member: start}], fn {step, place},
+                                                                                  copies ->
         Enum.flat_map(copies, &follow_copy(&1, step)) ++ new_copies(copies, step, place)
       end)
 
@@ -504,7 +530,12 @@ defmodule Hologram.WriteBatch.Translation.Moved do
        when kind in @fill_ops do
     case Fill.created(step) do
       nil ->
-        copies_of(copies, most_common(step), pre_model)
+        for %{hops: hops} = copy <- copies_of(copies, most_common(step), pre_model),
+            do: %{
+              copy
+              | fills:
+                  List.replace_at(copy.fills, -1, %{place: place, reference: List.last(hops)})
+            }
 
       %{columns: columns, reference: reference} when kind == :add_relationship ->
         for %{fill: %{backfill: {:computed, {:name, [read], _type}}} = fill} <- columns,
@@ -537,7 +568,8 @@ defmodule Hologram.WriteBatch.Translation.Moved do
         not shadowed?(member, model),
         do: %{
           copy
-          | hops: Enum.concat(copy.hops, [hop]),
+          | fills: Enum.concat(copy.fills, [nil]),
+            hops: Enum.concat(copy.hops, [hop]),
             member: {fill.entity, fill.kind, fill.member}
         }
   end

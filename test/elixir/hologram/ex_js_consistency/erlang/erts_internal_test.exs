@@ -486,6 +486,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
         assert_error ArgumentError, "argument error", {:erts_internal, :garbage_collect, [mode]}
       end
     end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erts_internal.garbage_collect(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :garbage_collect, [:abc],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
   end
 
   describe "get_creation/0" do

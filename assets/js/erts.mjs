@@ -64,6 +64,7 @@ export default class ERTS {
 
   static applicationEnv = ApplicationEnv;
 
+  // Entries are released once no ref for them is in memory (see RefTable).
   static binaryPatternRegistry = BinaryPatternRegistry;
 
   // Shadow call stack backing Elixir stacktraces. Ported Erlang functions reach it through this
@@ -75,16 +76,16 @@ export default class ERTS {
     return EtsTables;
   }
 
-  // TODO: add scoped lifecycle / GC for native object registry.
-  // Entries are never released because registered objects may be global (e.g. stored on window)
-  // and must survive page navigation.
+  // Entries are released once no ref for them is in memory (see RefTable), so an object survives page
+  // navigation as long as a term that is kept, like the state of a page, holds its ref.
   static nativeObjectRegistry = NativeObjectRegistry;
 
   // The dictionary of the current process. Ported Erlang functions reach it through this facade for
   // the same reason as callStack.
   static processDictionary = ProcessDictionary;
 
-  // Entries are released via takePromise() when Task.await/1 is called.
+  // Entries are released via takePromise() when Task.await/1 is called, or once no ref for them is in
+  // memory (see RefTable), so a promise that is never awaited doesn't stay with its result.
   static promiseRegistry = PromiseRegistry;
 
   // The regex engine, set by the engine's own script (see Hologram.Compiler.build_regex_engine_js/1),
@@ -120,6 +121,7 @@ export default class ERTS {
     $.#regexCompiler = compiler;
   }
 
+  // Entries are released once no ref for them is in memory (see RefTable).
   static regexPatternRegistry = RegexPatternRegistry;
 
   // Sequence for anonymous function `uniq` field.
@@ -196,6 +198,28 @@ export default class ERTS {
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
+
+  // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
+  // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS
+  // table's ref comes back as the original object (see EtsTables.canonicalReference).
+  static copiedReference(node, creation, idWords) {
+    const ref = $.etsTables.canonicalReference(
+      Type.reference(node, creation, idWords),
+    );
+
+    // There's no entry for a node and creation not seen before, and encoding the key would give them
+    // a local incarnation ID, which changes the number other refs are printed with.
+    if ($.nodeTable.hasLocalIncarnationId(node, creation)) {
+      const key = Type.encodeMapKey(ref);
+
+      $.binaryPatternRegistry.link(ref, key);
+      $.nativeObjectRegistry.link(ref, key);
+      $.promiseRegistry.link(ref, key);
+      $.regexPatternRegistry.link(ref, key);
+    }
+
+    return ref;
+  }
 
   // Mirrors the format_error_map/3 that erl_erts_errors, erl_kernel_errors and erl_stdlib_errors
   // each define identically: fragments name argument positions in order starting at the given

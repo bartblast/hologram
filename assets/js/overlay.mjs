@@ -202,6 +202,8 @@ export default class Overlay {
         write.op === "create" &&
         LocalDatabase.baseRow(write.entity_type, write.entity_id) === null;
 
+      LocalDatabase.markAnswered(write.entity_type, write.entity_id);
+
       Overlay.#absorb(write, replacementEntry, syncTokensDigest);
 
       // A delete answered with a whole row leaves that row standing: the server dropped it, or a
@@ -367,9 +369,9 @@ export default class Overlay {
     );
 
     for (const [field, value] of columns) {
-      const revision = Overlay.#revision(revisions, field);
+      const revision = Overlay.revision(revisions, field);
 
-      if (revision > Overlay.#revision(absorbed["$revisions"], field)) {
+      if (revision > Overlay.revision(absorbed["$revisions"], field)) {
         absorbed[field] = value;
         absorbed["$revisions"][field] = revision;
       }
@@ -637,6 +639,8 @@ export default class Overlay {
         inverse.type === write.entity_type &&
         LocalDatabase.hasFacts(relationship.type, name, write.target_id)
       ) {
+        LocalDatabase.markAnswered(relationship.type, write.target_id);
+
         apply(relationship.type, name, write.target_id, write.entity_id);
       }
     }
@@ -757,12 +761,12 @@ export default class Overlay {
   // A row the server stored has a revision for every column a write can set. A column the base
   // holds no revision for is one this client received none of, and reads as revision zero.
   static #wins(row, write, field) {
-    return write.stamp > Overlay.#revision(row["$revisions"], field);
+    return write.stamp > Overlay.revision(row["$revisions"], field);
   }
 
   // The revision recorded for a column, or zero. Only an own property counts, since a column can
   // be named like something every object inherits, such as constructor.
-  static #revision(revisions, field) {
+  static revision(revisions, field) {
     return (
       (Object.hasOwn(revisions ?? {}, field) ? revisions[field] : null) ?? 0
     );

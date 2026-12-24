@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  collectGarbage,
+  defineRuntimeGlobals,
+  resetNodeTable,
+} from "../support/helpers.mjs";
 
 import BinaryPatternRegistry from "../../../assets/js/erts/binary_pattern_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -21,19 +26,18 @@ const ref2 = Type.reference(
 
 describe("BinaryPatternRegistry", () => {
   beforeEach(() => {
-    BinaryPatternRegistry.clear();
-    ERTS.nodeTable.reset();
+    resetNodeTable();
   });
 
   it("clear()", () => {
     BinaryPatternRegistry.put(ref1, "pattern_dummy_1");
     BinaryPatternRegistry.put(ref2, "pattern_dummy_2");
 
-    assert.equal(BinaryPatternRegistry.patterns.size, 2);
+    assert.equal(BinaryPatternRegistry.size, 2);
 
     BinaryPatternRegistry.clear();
 
-    assert.equal(BinaryPatternRegistry.patterns.size, 0);
+    assert.equal(BinaryPatternRegistry.size, 0);
   });
 
   describe("get()", () => {
@@ -51,12 +55,28 @@ describe("BinaryPatternRegistry", () => {
     });
   });
 
+  describe("link()", () => {
+    it("keeps the entry of an equal ref", async () => {
+      const copy = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [5, 2, 1]);
+
+      (() => {
+        const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [5, 2, 1]);
+        BinaryPatternRegistry.put(ref, "pattern_dummy");
+        BinaryPatternRegistry.link(copy, Type.encodeMapKey(copy));
+      })();
+
+      await collectGarbage();
+
+      assert.equal(BinaryPatternRegistry.get(copy), "pattern_dummy");
+    });
+  });
+
   describe("put()", () => {
     it("stores multiple patterns with different references", () => {
       BinaryPatternRegistry.put(ref1, "pattern_dummy_1");
       BinaryPatternRegistry.put(ref2, "pattern_dummy_2");
 
-      assert.equal(BinaryPatternRegistry.patterns.size, 2);
+      assert.equal(BinaryPatternRegistry.size, 2);
 
       assert.equal(BinaryPatternRegistry.get(ref1), "pattern_dummy_1");
       assert.equal(BinaryPatternRegistry.get(ref2), "pattern_dummy_2");
@@ -66,7 +86,7 @@ describe("BinaryPatternRegistry", () => {
       BinaryPatternRegistry.put(ref1, "pattern_dummy_1");
       BinaryPatternRegistry.put(ref1, "pattern_dummy_2");
 
-      assert.equal(BinaryPatternRegistry.patterns.size, 1);
+      assert.equal(BinaryPatternRegistry.size, 1);
 
       assert.equal(BinaryPatternRegistry.get(ref1), "pattern_dummy_2");
     });

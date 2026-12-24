@@ -19,7 +19,7 @@ defmodule Hologram.Router.Helpers do
 
   @doc """
   Returns the relative URL of a chunk's JavaScript bundle, named by the digest of its content.
-  Mirrored by `#chunkBundlePath` in `assets/js/hologram.mjs`.
+  Mirrored by `PageCode.chunkBundlePath` in `assets/js/page_code.mjs`.
   """
   @spec chunk_bundle_path(String.t()) :: String.t()
   def chunk_bundle_path(chunk_digest) do
@@ -28,7 +28,7 @@ defmodule Hologram.Router.Helpers do
 
   @doc """
   Returns the relative URL of a page's JavaScript bundle, named by the page module and the digest of
-  its content. Mirrored by `#pageBundlePath` in `assets/js/hologram.mjs`.
+  its content. Mirrored by `PageCode.pageBundlePath` in `assets/js/page_code.mjs`.
   """
   @spec page_bundle_path(module, String.t()) :: String.t()
   def page_bundle_path(page_module, page_digest) do
