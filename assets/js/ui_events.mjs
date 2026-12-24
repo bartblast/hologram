@@ -4,11 +4,11 @@ import ActionScheduler from "./action_scheduler.mjs";
 import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import Dispatch from "./dispatch.mjs";
-import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PagePrefetch from "./page_prefetch.mjs";
 import PageUser from "./page_user.mjs";
 import Type from "./type.mjs";
@@ -287,7 +287,7 @@ export default class UiEvents {
     if (
       PageEpochs.isLeft(epoch) ||
       !PageEpochs.isSettled() ||
-      Hologram.isMounting
+      PageMount.isMounting
     ) {
       console.warn(
         "Hologram: dropped a command dispatched on a page that has been left:",

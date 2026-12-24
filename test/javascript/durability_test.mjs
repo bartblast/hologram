@@ -3734,6 +3734,108 @@ describe("Durability", () => {
       assert.notInclude(Logger.getLogs() ?? "", "durable storage stopped");
     });
 
+    describe("with marks of a page's rows", () => {
+      const MARKS = [{indexes: [0], seq: 7}];
+
+      const storedMarks = async () =>
+        (await readAll("queue")).map(({seq, syncedWriteIndexes}) => [
+          seq,
+          syncedWriteIndexes,
+        ]);
+
+      const persist = (marks, landing = null) =>
+        Durability.persistFrame(
+          [taskRecord("t1", "Draft copy")],
+          null,
+          [],
+          null,
+          landing,
+          marks,
+        );
+
+      beforeEach(async () => {
+        await Durability.open();
+        await Durability.load();
+      });
+
+      it("adds them to the records they name, with the rows", async () => {
+        await storeBatch(7, null);
+        await storeBatch(8, null);
+
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [
+          [7, [0]],
+          [8, []],
+        ]);
+
+        assert.deepStrictEqual(await readAll("entities"), [
+          taskRecord("t1", "Draft copy"),
+        ]);
+
+        assert.equal(await readMeta("seq"), 8);
+      });
+
+      it("keeps the marks the record holds, the frame's own among them", async () => {
+        const batch = new Batch(null);
+
+        for (const id of ["t1", "t2", "t3"]) {
+          batch.append({
+            entity_id: id,
+            entity_type: "MyApp.Task",
+            op: "delete",
+          });
+        }
+
+        batch.seal(7);
+
+        await writeBatches([{...batch.record(), syncedWriteIndexes: [2]}]);
+
+        await persist(MARKS, {
+          appliedSeq: 7,
+          rowKeys: new Set(["MyApp.Task t2"]),
+        });
+
+        assert.deepStrictEqual(await storedMarks(), [[7, [0, 1, 2]]]);
+      });
+
+      it("adds them to a record that has no marks field", async () => {
+        const {syncedWriteIndexes: _syncedWriteIndexes, ...older} = batchRecord(
+          7,
+          null,
+        );
+
+        await writeBatches([older]);
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [[7, [0]]]);
+      });
+
+      it("puts no record the queue let go of back", async () => {
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await readAll("queue"), []);
+      });
+
+      it("leaves another user's record alone", async () => {
+        await storeBatch(7, "u2");
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [[7, []]]);
+      });
+
+      // They say something of the refused rows alone, unlike a frame's.
+      it("adds none when the rows are refused", async () => {
+        await storeBatch(7, null);
+        await writeMeta({actorKey: "u2"});
+
+        await persist(MARKS);
+
+        assert.deepStrictEqual(await storedMarks(), [[7, []]]);
+        assert.deepStrictEqual(await readAll("entities"), []);
+      });
+    });
+
     describe("with a landing", () => {
       const landing = (appliedSeq) => ({
         appliedSeq,
@@ -4682,6 +4784,26 @@ describe("Durability", () => {
         ]);
 
         assert.equal(await readMeta("cursor"), "place-1");
+      });
+    }
+
+    for (const [title, place, marks] of [
+      ["adds the marks of a page's rows it rewrites", "place-2", [0]],
+      ["adds no marks when it writes nothing", "place-1", []],
+    ]) {
+      it(title, async () => {
+        await seedPreviousLoad();
+        await writeBatches([batchRecord(7)]);
+        await Durability.open();
+        await Durability.load();
+
+        await Durability.repair([taskRecord("t1", "in memory")], place, null, [
+          {indexes: [0], seq: 7},
+        ]);
+
+        const [record] = await readAll("queue");
+
+        assert.deepStrictEqual(record.syncedWriteIndexes, marks);
       });
     }
 

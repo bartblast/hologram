@@ -433,6 +433,7 @@ defmodule Hologram.ServerTest do
 
       cookies = %{
         "bad_base64" => "%H!",
+        "hologram_replica" => "018f4e5c-7b1a-7c3d-9e2f-1a2b3c4d5e6f",
         "hologram_session" => "session_data_xyz789",
         "stream" => encoded_stream,
         "theme" => "dark"

@@ -10,6 +10,7 @@ defmodule Hologram.Controller do
   alias Hologram.Auth
   alias Hologram.Auth.Context
   alias Hologram.Component.Action
+  alias Hologram.Entity.Validator
   alias Hologram.LiveReload
   alias Hologram.LiveReload.Diagnostic
   alias Hologram.Migration.History
@@ -769,6 +770,7 @@ defmodule Hologram.Controller do
     csp_nonce = if csp_directives, do: ContentSecurityPolicy.generate_nonce()
 
     renderer_opts = [
+      client_replica_id: client_replica_id(conn.req_cookies["hologram_replica"]),
       csp_directives: csp_directives,
       csp_nonce: csp_nonce,
       csp_nonced_elements: ContentSecurityPolicy.nonced_elements(csp_directives),
@@ -909,7 +911,8 @@ defmodule Hologram.Controller do
   end
 
   defp handle_page_request_payload(conn, page_module, payload) do
-    {instance_id, client_claimed_sub_keys, client_build, prefetch?, switch_number} =
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id,
+     switch_number} =
       extract_page_request_payload(payload)
 
     if other_build?(client_build) do
@@ -921,6 +924,7 @@ defmodule Hologram.Controller do
         instance_id,
         client_claimed_sub_keys,
         prefetch?,
+        client_replica_id,
         switch_number
       )
     end
@@ -932,6 +936,7 @@ defmodule Hologram.Controller do
          instance_id,
          client_claimed_sub_keys,
          prefetch?,
+         client_replica_id,
          switch_number
        ) do
     # The route params travel in the query string here too, since the client asks for the page by
@@ -942,6 +947,7 @@ defmodule Hologram.Controller do
       |> Page.resolve_params(page_module)
 
     renderer_opts = [
+      client_replica_id: client_replica_id,
       initial_page?: false,
       instance_id: instance_id,
       prefetch?: prefetch?,
@@ -1423,6 +1429,13 @@ defmodule Hologram.Controller do
     end
   end
 
+  # The page's mount data says which of the browser's batches its rows include, or nil.
+  defp applied_fields(nil), do: nil
+
+  defp applied_fields(%{replica_id: replica_id, seq: seq}) do
+    %{replicaId: replica_id, seq: seq}
+  end
+
   # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
   # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
   # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
@@ -1731,6 +1744,13 @@ defmodule Hologram.Controller do
     end
   end
 
+  # The replica the request names, or nil when it names none or by anything but the spelling the server
+  # gives its replica ids. Nobody verified that the id is the browser's own: all it's used for is to
+  # read the highest number among the replica's confirmed batches.
+  defp client_replica_id(value) do
+    if Validator.attribute_value_valid?(value, :uuid), do: value
+  end
+
   # The self-echoes of a command's reply, as a list of channels and a list of actions. Self-echoes
   # reach every component on the originating instance subscribed to the
   # broadcast channel, so they are materialized against the instance-wide
@@ -1987,9 +2007,10 @@ defmodule Hologram.Controller do
   # page-render path needs from the client: the stable JS-context `instance_id`, the subscription
   # keys the client claims to currently hold in its subscription receipt registry, the build the
   # tab runs, which a tab with no data layer doesn't send, whether the page is only prefetched,
-  # which a client sends just for a prefetch, under a string key (see
-  # `Client.buildPageRequestPayload`), and the number of the subscription switch (see
-  # `extract_switch_number/1`).
+  # which a client sends just for a prefetch, the replica whose batches the page says it includes,
+  # which a client sends just while it has some queued, and the number of the subscription switch
+  # (see `extract_switch_number/1`). The last three come under string keys (see
+  # `Client.buildPageRequestPayload`).
   defp extract_page_request_payload(payload) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} = payload
 
@@ -1998,8 +2019,12 @@ defmodule Hologram.Controller do
       protocol_version: Map.get(payload, :protocol_version)
     }
 
-    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false),
-     extract_switch_number(payload)}
+    prefetch? = Map.get(payload, "prefetch?", false)
+    client_replica_id = client_replica_id(payload["replica_id"])
+    switch_number = extract_switch_number(payload)
+
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id,
+     switch_number}
   end
 
   # The number the client gave to a request that switches its subscriptions, nil when it gave none, as
@@ -2339,10 +2364,11 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the rows the render read, the point it read them at, the digest of the sync
-  # tokens the point was worked out under, how far the log went when they were read, the digest of the
-  # rules they were judged by and the node's rebuild seq are plain JSON, which the data layer reads as
-  # it is, so they are nested as they are rather than serialized as terms.
+  # The acting user, the browser's batches the rows include, the rows the render read, the point it
+  # read them at, the digest of the sync tokens the point was worked out under, how far the log went
+  # when they were read, the digest of the rules they were judged by and the node's rebuild seq are
+  # plain JSON, which the data layer reads as it is, so they are nested as they are rather than
+  # serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -2373,6 +2399,7 @@ defmodule Hologram.Controller do
       selfEchoes: serialize_to_fragment(self_echoes),
       subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+      syncApplied: applied_fields(mount_data.sync_applied),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
       syncLazyKeys: mount_data.sync_lazy_keys,

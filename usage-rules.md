@@ -285,6 +285,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Default cookie options: `http_only: true`, `path: "/"`, `same_site: :lax`, `secure: true`.
 - Custom options: `http_only`, `path`, `same_site` (`:strict`, `:lax`, `:none`), `secure`, `max_age`, `domain`.
 - Use sessions for sensitive data. Use cookies when you need client-side access or specific cookie behavior.
+- The data layer sets a cookie of its own, `hologram_replica`, while an `increment` or `decrement` waits for the server's answer. Hologram leaves it out of `server.cookies`. Don't use that name for your own cookie.
 
 ## Realtime
 

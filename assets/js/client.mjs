@@ -38,7 +38,7 @@ export default class Client {
   // Starts at the current time, not at 0: a reloaded document can take its instance id from a
   // snapshot while the previous document's stream is still registered on the server, which would
   // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
-  // when the clock went back in between (see Hologram.restorePageState).
+  // when the clock went back in between (see PageMount.restorePageState).
   static switchNumber = Date.now();
 
   // The run that binds the mounted page's subscriptions on the server, if any (see
@@ -200,6 +200,9 @@ export default class Client {
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
   // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
+  //
+  // The replica is named while writes of it are queued, so that the page says which of them its rows
+  // include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
@@ -219,14 +222,19 @@ export default class Client {
       );
     }
 
+    // String keys from here on, since a server of an earlier release, which a rolling deploy can still
+    // be running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+    const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
+
+    if (replicaId !== null) {
+      entries.push([Type.bitstring("replica_id"), Type.bitstring(replicaId)]);
+    }
+
     if (isPrefetch) {
-      // A string key, since a server of an earlier release, which a rolling deploy can still be
-      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
     }
 
     if (switchNumber !== null) {
-      // A string key for the same reason.
       entries.push([
         Type.bitstring("switch_number"),
         Type.integer(switchNumber),
@@ -390,11 +398,11 @@ export default class Client {
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
         payload.fetchedPage = toParam;
 
-        // The mount starts the registry from these (see Hologram.#mountPage).
+        // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
-        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // (see PageMount.#mount). A navigation's payload can get the mark later (see
         // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;

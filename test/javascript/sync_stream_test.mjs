@@ -19,6 +19,7 @@ import Model from "../../assets/js/model.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -102,6 +103,26 @@ describe("SyncStream", () => {
     SyncStream.stopReason = null;
     SyncStream.syncCursor = null;
   });
+
+  // A pending batch moving the likes of the given tasks, one write each, with a page mark on each.
+  const pageBatch = (seq, ...ids) => {
+    const batch = new Batch(null);
+
+    for (const id of ids) {
+      batch.append({
+        attribute_ops: {likes: {increment: 1}},
+        entity_id: id,
+        entity_type: "MyApp.Task",
+        op: "update",
+        stamp: 1,
+      });
+    }
+
+    batch.seal(seq);
+    batch.include(new Set(ids.map((id) => `MyApp.Task ${id}`)));
+
+    return batch;
+  };
 
   // What a refill does to writes this client has made and not had answered. Every case is one the
   // design had to be written out for, because a resync is where the two halves of the seam meet:
@@ -1376,12 +1397,12 @@ describe("SyncStream", () => {
 
       const rendering = sinon.stub(PageRender, "render");
 
-      Hologram.isMounting = true;
+      PageMount.isMounting = true;
 
       try {
         SyncStream.scheduleRender();
       } finally {
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
       }
 
       sinon.assert.notCalled(rendering);
@@ -1521,6 +1542,44 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(persisting.firstCall.args[4], {
         appliedSeq: 7,
         rowKeys: new Set([`${TASK} t1`]),
+      });
+    });
+
+    describe("a patch of a page's row", () => {
+      const patch = (changes) =>
+        frame({deltas: {patch_entity: {[TASK]: [{id: "t1", ...changes}]}}});
+
+      let batch, persisting;
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.model[TASK].attributes.likes = "integer";
+        Model.reset();
+
+        LocalDatabase.putRow(TASK, {id: "t1", likes: 2, title: "old"});
+        LocalDatabase.markCarried(TASK, "t1");
+
+        batch = pageBatch(7, "t1", "t2");
+        Batches.pending = [batch];
+        Overlay.push(batch);
+
+        persisting = sinon.stub(Durability, "persistFrame");
+      });
+
+      it("stores the marks standing on the row with it", () => {
+        eventSource.listeners.sync_deltas({data: patch({title: "new"})});
+
+        assert.deepStrictEqual(persisting.firstCall.args[5], [
+          {indexes: [0], seq: 7},
+        ]);
+
+        // The copy is still the page's, which a later patch can replace the counter of.
+        assert.deepStrictEqual(batch.syncedWriteIndexes, new Set());
+      });
+
+      it("stores no mark when it brings the counter", () => {
+        eventSource.listeners.sync_deltas({data: patch({likes: 1})});
+
+        assert.deepStrictEqual(persisting.firstCall.args[5], []);
       });
     });
 
@@ -2193,6 +2252,125 @@ describe("SyncStream", () => {
         );
 
         assert.strictEqual(after, persisting.firstCall.returnValue);
+      });
+
+      describe("with a move the page's copy includes", () => {
+        let batch, telling;
+
+        beforeEach(() => {
+          telling = sinon.stub(Tabs, "post");
+
+          LocalDatabase.putRow(TASK, {id: "t5"});
+          LocalDatabase.markCarried(TASK, "t5");
+
+          batch = pageBatch(7, "t5", "t1");
+          Batches.pending = [batch];
+          Overlay.push(batch);
+        });
+
+        afterEach(() => Batches.reset());
+
+        it("stores the marks on them with them, and keeps them as page marks", () => {
+          query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(persisting.firstCall.args[5], [
+            {indexes: [1], seq: 7},
+          ]);
+
+          assert.deepStrictEqual(batch.includedWriteIndexes, new Set([0, 1]));
+          assert.deepStrictEqual(batch.syncedWriteIndexes, new Set());
+        });
+
+        it("shows the move again over a patch of the counter from before it", () => {
+          globalThis.Hologram.sync.model[TASK].attributes.likes = "integer";
+          Model.reset();
+
+          LocalDatabase.putRow(TASK, {id: "t1", likes: 2});
+          batch.include(new Set([`${TASK} t1`]));
+
+          query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+          assert.equal(LocalDatabase.getRow(TASK, "t1").likes, 2);
+
+          eventSource.listeners.sync_deltas({
+            data: JSON.stringify({
+              applied_seq: null,
+              cursor: null,
+              data_model_digest: null,
+              deltas: {patch_entity: {[TASK]: [{id: "t1", likes: 1}]}},
+            }),
+          });
+
+          assert.equal(LocalDatabase.baseRow(TASK, "t1").likes, 1);
+          assert.equal(LocalDatabase.getRow(TASK, "t1").likes, 2);
+        });
+
+        it("tells the group of the marks on the rows it tells of", () => {
+          query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(telling.firstCall.args[0].landed, [
+            {indexes: [1], seq: 7},
+          ]);
+        });
+
+        it("tells the group of no marks when none is on the rows it tells of", () => {
+          batch.forgetIncluded(TASK, "t1");
+
+          query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(telling.firstCall.args[0].landed, []);
+        });
+
+        it("stores and tells no marks for a batch with no number", () => {
+          batch.seq = null;
+
+          query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(persisting.firstCall.args[5], []);
+          assert.deepStrictEqual(telling.firstCall.args[0].landed, []);
+        });
+
+        it("stores and tells no marks for a batch an open store never got", () => {
+          const mode = Durability.mode;
+          Durability.mode = "indexeddb";
+          batch.filed = false;
+
+          try {
+            query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+          } finally {
+            Durability.mode = mode;
+          }
+
+          assert.deepStrictEqual(persisting.firstCall.args[5], []);
+          assert.deepStrictEqual(telling.firstCall.args[0].landed, []);
+        });
+
+        it("stores and tells the marks of a batch still being stored", () => {
+          const mode = Durability.mode;
+          Durability.mode = "indexeddb";
+          batch.filed = null;
+
+          try {
+            query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+          } finally {
+            Durability.mode = mode;
+          }
+
+          const landed = [{indexes: [1], seq: 7}];
+
+          assert.deepStrictEqual(persisting.firstCall.args[5], landed);
+          assert.deepStrictEqual(telling.firstCall.args[0].landed, landed);
+        });
+
+        it("tells the marks of a batch never stored when there is no store", () => {
+          batch.filed = false;
+
+          query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(telling.firstCall.args[0].landed, [
+            {indexes: [1], seq: 7},
+          ]);
+        });
       });
 
       it("tells the group the write they went down with", () => {
@@ -3458,6 +3636,8 @@ describe("SyncStream", () => {
         "Nzc4LjA",
         [],
         null,
+        null,
+        [],
       ]);
     });
 
@@ -3500,7 +3680,41 @@ describe("SyncStream", () => {
       });
 
       sinon.assert.calledOnceWithExactly(reading, written);
-      sinon.assert.calledOnceWithExactly(persisting, records, null, [], null);
+      sinon.assert.calledOnceWithExactly(
+        persisting,
+        records,
+        null,
+        [],
+        null,
+        null,
+        [],
+      );
+    });
+
+    it("stores the marks standing on a page's row it stores", () => {
+      const persisting = sinon.stub(Durability, "persistFrame");
+
+      const batch = pageBatch(7, "t1");
+
+      sinon
+        .stub(LocalDatabase, "markTypesSynced")
+        .returns(new Set(["MyApp.Task t1"]));
+
+      Batches.pending = [batch];
+
+      eventSource.listeners.synced({
+        data: JSON.stringify({
+          cursor: null,
+          scope: "types",
+          types: ["MyApp.Task"],
+        }),
+      });
+
+      assert.deepStrictEqual(persisting.firstCall.args[5], [
+        {indexes: [0], seq: 7},
+      ]);
+
+      Batches.reset();
     });
 
     // A catch-up's marker can sweep a row a stored set names, with no row of its own to write. Only
@@ -3531,6 +3745,8 @@ describe("SyncStream", () => {
         null,
         [removal("swept")],
         null,
+        null,
+        [],
       );
     });
 

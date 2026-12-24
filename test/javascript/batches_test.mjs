@@ -11,6 +11,7 @@ import FDBObjectStore from "../../assets/node_modules/fake-indexeddb/build/esm/F
 import {
   assert,
   defineRuntimeGlobals,
+  registerWebApis,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -25,6 +26,7 @@ import Logger from "../../assets/js/logger.mjs";
 import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import ReplicaCookie from "../../assets/js/replica_cookie.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -33,6 +35,7 @@ import Type from "../../assets/js/type.mjs";
 import Writes from "../../assets/js/writes.mjs";
 
 defineRuntimeGlobals();
+registerWebApis();
 
 describe("Batches", () => {
   let originalSync;
@@ -1051,6 +1054,187 @@ describe("Batches", () => {
 
         return release;
       };
+
+      describe("the replica cookie", () => {
+        const COOKIE = "hologram_replica=replica-1";
+
+        const failed = {httpStatus: 502, status: "failed"};
+
+        const moving = (id) => ({
+          attribute_ops: {likes: {increment: 1}},
+          entity_id: id,
+          entity_type: TODO,
+          op: "update",
+          stamp: STAMP,
+        });
+
+        let seen;
+
+        beforeEach(() => {
+          Replica.adopt({id: "replica-1", token: "token-1"});
+
+          // The cookie as it stands when each batch goes out.
+          seen = [];
+
+          sendStub.callsFake(async () => {
+            seen.push(document.cookie);
+
+            return confirmed();
+          });
+        });
+
+        afterEach(() => {
+          ReplicaCookie.clear();
+        });
+
+        it("is set before a batch moving a counter goes out", async () => {
+          sealed(creating("t1", "first"), moving("t1"));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(seen, [COOKIE]);
+        });
+
+        it("isn't set for a batch moving no counter", async () => {
+          sealed(creating("t1", "first"));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(seen, [""]);
+        });
+
+        it("isn't set in a tab with no store", async () => {
+          await Durability.reset();
+          sealed(moving("t1"));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(seen, [""]);
+        });
+
+        it("is set for a stored batch in a tab that has lost the store since", async () => {
+          const batch = sealed(moving("t1"));
+
+          await batch.recorded;
+
+          Durability.noteStoredReplica({id: "replica-1"});
+          Durability.mode = "memory";
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(seen, [COOKIE]);
+        });
+
+        it("isn't set for a batch the store never got", async () => {
+          const batch = sealed(moving("t1"));
+
+          await batch.recorded;
+          batch.filed = false;
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(seen, [""]);
+        });
+
+        it("names the pair a batch goes out under after a switch", async () => {
+          Replica.keepFresh({id: "replica-2", token: "token-2"});
+          sinon.stub(Sse, "reconnect");
+
+          sendStub.onFirstCall().callsFake(async () => {
+            seen.push(document.cookie);
+
+            return {httpStatus: 403, status: "failed"};
+          });
+
+          sealed(moving("t1"));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(seen, [COOKIE, "hologram_replica=replica-2"]);
+        });
+
+        it("stays after a failed send", async () => {
+          sinon.stub(console, "warn");
+          sendStub.callsFake(async () => failed);
+          sealed(moving("t1"));
+
+          await Batches.flush();
+
+          assert.equal(document.cookie, COOKIE);
+        });
+
+        it("goes once the answered batch is deleted from the store, and not before", async () => {
+          const forget = Durability.forgetBatch.bind(Durability);
+          let release;
+
+          sinon.stub(Durability, "forgetBatch").callsFake(async (...args) => {
+            await new Promise((resolve) => (release = resolve));
+
+            return forget(...args);
+          });
+
+          sealed(moving("t1"));
+
+          await Batches.flush();
+
+          assert.deepStrictEqual(Batches.pending, []);
+          assert.equal(document.cookie, COOKIE);
+
+          release();
+          await Durability.forgetBatch.firstCall.returnValue;
+          await waitForEventLoop();
+
+          assert.equal(document.cookie, "");
+        });
+
+        it("stays while another batch moving a counter is queued", async () => {
+          sinon.stub(console, "warn");
+          sendStub.onSecondCall().callsFake(async () => failed);
+          sealed(moving("t1"));
+          sealed(moving("t2"));
+
+          const forgetting = sinon.spy(Durability, "forgetBatch");
+
+          await Batches.flush();
+          await forgetting.firstCall.returnValue;
+          await waitForEventLoop();
+
+          assert.equal(Batches.pending.length, 1);
+          assert.equal(document.cookie, COOKIE);
+        });
+
+        it("goes while only a batch moving no counter is queued", async () => {
+          sinon.stub(console, "warn");
+          sendStub.onSecondCall().callsFake(async () => failed);
+          sealed(moving("t1"));
+          sealed(creating("t2", "second"));
+
+          const forgetting = sinon.spy(Durability, "forgetBatch");
+
+          await Batches.flush();
+          await forgetting.firstCall.returnValue;
+          await waitForEventLoop();
+
+          assert.equal(Batches.pending.length, 1);
+          assert.equal(document.cookie, "");
+        });
+
+        it("stays when the tab stopped sending before the delete was done", async () => {
+          const forgetting = sinon
+            .stub(Durability, "forgetBatch")
+            .callsFake(async () => {
+              Tabs.leader = false;
+            });
+
+          sealed(moving("t1"));
+
+          await Batches.flush();
+          await forgetting.firstCall.returnValue;
+          await waitForEventLoop();
+
+          assert.equal(document.cookie, COOKIE);
+        });
+      });
 
       it("sends a lower batch nobody announced ahead of an announced one", async () => {
         await filedElsewhere("t1");
@@ -3843,6 +4027,20 @@ describe("Batches", () => {
           assert.isFalse(hasLandedWhileOut);
           assert.isTrue(hasRenderedBeforeAnswer);
           assert.equal(titleWhileOut, "first");
+        });
+
+        it("puts its row in the base once it is answered when a page named the number", async () => {
+          Replica.keepFresh(NEXT);
+          sealed(creating("t1", "first"));
+
+          Batches.landIncluded(
+            {replicaId: "r-page", seq: 1},
+            new Set([`${TODO} t1`]),
+          );
+
+          await Batches.flush();
+
+          assert.equal(LocalDatabase.baseRow(TODO, "t1")?.title, "first");
         });
 
         it("takes the marks off the batches behind it too", async () => {

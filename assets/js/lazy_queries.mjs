@@ -1,5 +1,6 @@
 "use strict";
 
+import Batches from "./batches.mjs";
 import Client from "./client.mjs";
 import Clock from "./clock.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -259,8 +260,16 @@ export default class LazyQueries {
   // size}], and the rows its pages carried, as LocalDatabase.records gives them. A key it didn't
   // keep open before that the session answered already is answered from here, and any when the tab
   // asks anew. A row that the session keeps current already is handed back as it stands. The given
-  // rebuild seq is that of the place the tab held, 0 for none. Answers whether the tab is a new one.
-  static takeTab(tab, queries, records, anew = false, rebuildSeq = 0) {
+  // rebuild seq is that of the place the tab held, 0 for none, and `landed` are its marks on the rows
+  // (see Batches.landedOn). Answers whether the tab is a new one.
+  static takeTab(
+    tab,
+    queries,
+    records,
+    anew = false,
+    rebuildSeq = 0,
+    landed = [],
+  ) {
     const before = $.#others.get(tab);
     const after = new Map(queries);
 
@@ -278,7 +287,7 @@ export default class LazyQueries {
       }
     }
 
-    $.#takeRows(records, rebuildSeq);
+    $.#takeRows(records, rebuildSeq, landed);
     $.#closeLeft(before ?? new Map());
     $.#send();
 
@@ -286,8 +295,12 @@ export default class LazyQueries {
   }
 
   // Takes the rows the session found this client may read, as the tab leading the group holds them.
-  // A row the group kept current in this tab already stays as it is.
-  static takeHeldRecords(records) {
+  // A row the group kept current in this tab already stays as it is. `landed` are that tab's marks on
+  // the rows, taken once the marks of the copies replaced here are gone (see
+  // LocalDatabase.forgetPageCopy).
+  static takeHeldRecords(records, landed) {
+    const taken = new Set();
+
     for (const record of records) {
       const {id, type} = record;
 
@@ -300,8 +313,11 @@ export default class LazyQueries {
         // (see LocalDatabase.noteLogSeq).
         LocalDatabase.unmarkCarried(type, id);
         $.#fileRecord(record);
+        taken.add(`${type} ${id}`);
       }
     }
+
+    Batches.takeLandedOn(taken, landed);
   }
 
   // Another tab of the group this tab leads closed, or left the group.
@@ -988,8 +1004,9 @@ export default class LazyQueries {
   // A tab of an earlier rebuild than this one's (see LocalDatabase.rebuildSeqOf) can have sent them
   // before it heard of the rebuild, and with no place here the fill under way can be one. So they
   // are presented with no number, as the ones that tab marked refilled are.
-  static #takeRows(records, rebuildSeq) {
+  static #takeRows(records, rebuildSeq, landed) {
     const current = [];
+    const taken = new Set();
 
     const isBehind =
       SyncStream.syncCursor === null ||
@@ -1007,6 +1024,7 @@ export default class LazyQueries {
         // one. The session's answer about the row brings one, or else the next frame that puts it.
         $.#fileRecord(Object.assign({}, record, {logSeq: null}));
         LocalDatabase.markCarried(type, id);
+        taken.add(`${type} ${id}`);
 
         if (record.refilled || isBehind) {
           LocalDatabase.markRefilled(type, id);
@@ -1029,10 +1047,13 @@ export default class LazyQueries {
       }
     }
 
+    Batches.takeLandedOn(taken, landed, {carried: true});
+
     if (current.length > 0) {
       Tabs.post({
         ids: {},
         kind: "held",
+        landed: Batches.landedOn(current),
         links: {},
         records: LocalDatabase.records(current),
       });
@@ -1067,6 +1088,10 @@ export default class LazyQueries {
   static #tellLeader(anew = false) {
     $.#carriedDue = false;
 
+    const rowKeys = LocalDatabase.carriedLazyRows().map(
+      ([type, id]) => `${type} ${id}`,
+    );
+
     Tabs.postShown(
       [...$.#shown, ...$.#recent]
         .filter(([_key, query]) => query.args !== null)
@@ -1074,13 +1099,12 @@ export default class LazyQueries {
           key,
           {args, field, module, size},
         ]),
-      LocalDatabase.records(
-        LocalDatabase.carriedLazyRows().map(([type, id]) => `${type} ${id}`),
-      ).map((record) => ({
+      LocalDatabase.records(rowKeys).map((record) => ({
         ...record,
         refilled: LocalDatabase.isRefilled(record.type, record.id),
       })),
       anew,
+      Batches.landedOn(rowKeys),
     );
   }
 

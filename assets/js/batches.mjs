@@ -11,6 +11,7 @@ import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
 import Replica from "./replica.mjs";
+import ReplicaCookie from "./replica_cookie.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
 import Tabs from "./tabs.mjs";
@@ -381,6 +382,28 @@ export default class Batches {
     return Batches.#setAside.has(owner ?? null);
   }
 
+  // The marks another tab sent with rows it holds (see landedOn), taken into the batches this tab
+  // holds, for the given rows only: the ones filed here as that tab holds them. A row this tab kept
+  // its own copy of can lack the write. For rows that tab's page carried they are page marks here
+  // too (see Batch.includedWriteIndexes). A message of an older bundle has none.
+  static takeLandedOn(rowKeys, landed, {carried = false} = {}) {
+    for (const {indexes, seq} of landed ?? []) {
+      const batch = Batches.pending.find((held) => held.seq === seq);
+
+      if (batch !== undefined) {
+        const marks = carried
+          ? batch.includedWriteIndexes
+          : batch.syncedWriteIndexes;
+
+        const sent = new Set(indexes);
+
+        for (const index of batch.indexesOn(rowKeys, (at) => sent.has(at))) {
+          marks.add(index);
+        }
+      }
+    }
+  }
+
   // The landed marks the store records, taken into the batches this tab holds - for a tab taking
   // up rows from the store that a stored frame already wrote a batch's writes into (see
   // Tabs.#takeStore and DataLayer.#resume). Only added, never taken away: a mark this tab set itself
@@ -674,6 +697,15 @@ export default class Batches {
         batch.mark("sending");
 
         const sentUnder = Durability.sentUnder();
+
+        // From here on a page can include the batch, and a full load of one can name the replica only
+        // in a cookie. Set by the tab that sends, whoever filed the batch, since only it knows the
+        // pair the batch goes under. Not for a batch no store holds, which a page load leaves behind.
+        // One the store holds can go out from a tab that has lost the store since.
+        if (batch.filed && batch.movesCounter()) {
+          ReplicaCookie.set(sentUnder.replicaId);
+        }
+
         const answer = await Batches.#answerForOwn(batch);
 
         // The server has another batch recorded under this one's number, and none under its id, so
@@ -878,7 +910,7 @@ export default class Batches {
         if (batch.filed !== false || Durability.mode === "memory") {
           Tabs.post({answer, kind: "answered", seq: batch.seq});
 
-          Durability.forgetBatch(batch.seq, sentUnder);
+          Batches.#forget(batch.seq, sentUnder);
         }
 
         Batches.settle(batch.seq, answer);
@@ -937,6 +969,48 @@ export default class Batches {
       if (batch.seq !== null && batch.seq <= appliedSeq) {
         batch.land(rowKeys);
       }
+    }
+  }
+
+  // The page marks standing on the given rows, as [{indexes, seq}], for the tab storing its copies of
+  // them: the next load folds the batch over those copies, and unmarked it would count a move twice.
+  static includedOn(rowKeys) {
+    return Batches.#marksOn(rowKeys, (batch, index) =>
+      batch.includedWriteIndexes.has(index),
+    );
+  }
+
+  // Every mark on the given rows, as [{indexes, seq}], for a tab handing its copies of them to
+  // another tab.
+  static landedOn(rowKeys) {
+    return Batches.#marksOn(rowKeys, (batch, index) => batch.isLanded(index));
+  }
+
+  // `land` for the rows a page filed, given what the page says of this browser's batches: a replica
+  // and the highest number of its batches the server had confirmed before the render read any row,
+  // or nothing. What makes the number enough is the sender too (see `land`).
+  //
+  // The number leaves out a batch applied while the page rendered and one sent under an earlier pair,
+  // and a page can name none, so the rows are asked about the head of the queue too (see
+  // #movedRowKeysIn). Only the head: nothing above it has been sent, so nothing above it is in any
+  // row.
+  //
+  // The marks last only while the page's copy of the row stands (see Batch.includedWriteIndexes).
+  static landIncluded(syncApplied, rowKeys) {
+    // Another replica's number counts other batches.
+    if (syncApplied && syncApplied.replicaId === Replica.id) {
+      for (const batch of Batches.pending) {
+        // One waiting for its number has not been sent - `null <= seq` is true.
+        if (batch.seq !== null && batch.seq <= syncApplied.seq) {
+          batch.include(rowKeys);
+        }
+      }
+    }
+
+    const head = Batches.pending[0];
+
+    if (head && head.seq !== null) {
+      head.include(Batches.#movedRowKeysIn(head, rowKeys));
     }
   }
 
@@ -1079,6 +1153,22 @@ export default class Batches {
   // tries of one, while the retry waits out its backoff.
   static isSending() {
     return Batches.#isRequestOut;
+  }
+
+  // Takes the replica cookie away once no batch this tab holds moves a counter. One left by a tab that
+  // closed before it could, or by a batch now sent from an old database, goes at the next load. What
+  // the store holds for other users isn't asked about.
+  //
+  // Only in the tab that sends, which is the one that sets it: another can be yet to hear of the
+  // batch the cookie was just set for. A tab with no store can't tell what the store still holds.
+  static clearReplicaCookie() {
+    if (
+      Tabs.sends() &&
+      Durability.mode !== "memory" &&
+      !Batches.pending.some((batch) => batch.movesCounter())
+    ) {
+      ReplicaCookie.clear();
+    }
   }
 
   static pendingCount() {
@@ -1247,6 +1337,70 @@ export default class Batches {
     }
 
     return Math.min(...numbered.map((batch) => batch.seq)) - 1;
+  }
+
+  // Which of the given rows, as the base holds them, the server applied the given batch to: the
+  // revision of a counter the batch moves is the stamp of the batch's last write naming the counter.
+  // One counter is enough, since a batch lands whole. For the same reason a lower revision of any
+  // field the batch writes in the row rules the batch out: a landed write leaves its own stamp or a
+  // higher revision, also where its value lost. A field with no revision tells nothing, since this
+  // client wasn't sent it.
+  //
+  // Strong evidence rather than proof. The server stores a move's stamp, or one above the stored
+  // revision where that is higher, and a browser's stamp is one above the highest revision it has
+  // seen where that is ahead of its clock. So somebody else's move can leave the same revision: one
+  // of the same millisecond, or any move of a counter whose revision a fast clock put ahead of the
+  // time. This browser's move is then hidden until the stream brings another value of the counter.
+  // And a counter somebody else moved after the batch holds a higher revision, which tells nothing:
+  // the move is counted twice until the stream brings the row.
+  static #movedRowKeysIn(batch, rowKeys) {
+    // The stamp of the last write naming each field, and the counters moved, by row.
+    const written = new Map();
+
+    for (const write of batch.writes) {
+      const rowKey = `${write.entity_type} ${write.entity_id}`;
+
+      if (!rowKeys.has(rowKey)) {
+        continue;
+      }
+
+      if (!written.has(rowKey)) {
+        written.set(rowKey, {counters: new Set(), stamps: new Map()});
+      }
+
+      const {counters, stamps} = written.get(rowKey);
+      const moved = Object.keys(write.attribute_ops ?? {});
+
+      for (const field of [...Object.keys(write.new_data ?? {}), ...moved]) {
+        stamps.set(field, write.stamp);
+      }
+
+      for (const counter of moved) {
+        counters.add(counter);
+      }
+    }
+
+    const includedRowKeys = new Set();
+
+    for (const [rowKey, {counters, stamps}] of written) {
+      const [type, id] = rowKey.split(" ");
+      const revisions = LocalDatabase.baseRow(type, id)?.["$revisions"] ?? {};
+
+      const known = Array.from(stamps).filter(([field]) =>
+        Object.hasOwn(revisions, field),
+      );
+
+      if (
+        known.some(
+          ([field, stamp]) => counters.has(field) && revisions[field] === stamp,
+        ) &&
+        known.every(([field, stamp]) => revisions[field] >= stamp)
+      ) {
+        includedRowKeys.add(rowKey);
+      }
+    }
+
+    return includedRowKeys;
   }
 
   // The number a batch ships under, and its place in the queue once it has one.
@@ -1519,9 +1673,17 @@ export default class Batches {
     }
   }
 
+  // Drops an answered batch from the store, and then the replica cookie if nothing needs it. Not
+  // before the delete is done: a reload between the two would take up the batch with no cookie sent.
+  static async #forget(seq, sentUnder) {
+    await Durability.forgetBatch(seq, sentUnder);
+
+    Batches.clearReplicaCookie();
+  }
+
   // Takes the marks off every batch this tab holds, for a pair whose numbers another load spent
-  // too: the numbers its frames and fill markers named were that load's. A batch marked by them
-  // would be off the screen, and its answer would file nothing.
+  // too: the numbers its frames, fill markers and pages named were that load's. A batch marked by
+  // them would be off the screen, and its answer would file nothing.
   //
   // One whose send under that pair did land can lose a true mark. Its answer says the record is
   // another replica's, so it isn't promoted over a row that holds it already (see settle).
@@ -1530,10 +1692,30 @@ export default class Batches {
   // brings the rows.
   static #clearLanded() {
     for (const batch of Batches.pending) {
+      batch.includedWriteIndexes.clear();
       batch.syncedWriteIndexes.clear();
     }
 
     SyncStream.scheduleRender();
+  }
+
+  // A batch with no number yet has not been sent, so it has no marks. One an open store never got is
+  // left out too: its number was never recorded, so the store and the other tabs can hold another
+  // tab's batch under it (see #sendPending).
+  static #marksOn(rowKeys, isMarked) {
+    const keys = new Set(rowKeys);
+
+    return Batches.pending
+      .filter(
+        (batch) =>
+          batch.seq !== null &&
+          (batch.filed !== false || Durability.mode === "memory"),
+      )
+      .map((batch) => ({
+        indexes: batch.indexesOn(keys, (index) => isMarked(batch, index)),
+        seq: batch.seq,
+      }))
+      .filter(({indexes}) => indexes.length > 0);
   }
 
   static #clearRetry() {
