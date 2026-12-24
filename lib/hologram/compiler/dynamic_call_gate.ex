@@ -20,9 +20,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). So is every :erlang.hibernate/3 that
-  # names its function: a bytecode-built module runs that function when the process wakes up, but
-  # the graph of a module built from its IR has no edge to it. When the callers the graph has keep a
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). When the callers the graph has keep a
   # call closed, the reached indirect calls that can land on the function are followed too: those
   # with its name and arity, or with an argument list the code does not write out, on its module or
   # on one the code does not name. Such a call may never run the function, so following it can open
@@ -62,7 +60,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # implementation that any page can hold whatever its own code names. The page's reach is walked with
   # them (see Hologram.Compiler.CallGraph.list_page_mfas/5).
   @type t :: %{
-          beam_elixir_modules: MapSet.t(module),
+          beam_elixir_modules: CallGraph.beam_elixir_modules(),
           held_types: MapSet.t(module),
           ir_plt: PLT.t(),
           runtime: CallGraph.runtime_dynamic_calls()
@@ -162,7 +160,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:page_callers` - the callers of each exposed function that are not runtime MFAs, taken
       here because the pages graph has the runtime's MFAs and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), MapSet.t(module)) ::
+  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), CallGraph.beam_elixir_modules()) ::
           runtime_calls
   def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, beam_elixir_modules) do
     runtime = MapSet.new(runtime_mfas)
@@ -249,15 +247,17 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   # The callers of a function whose arguments decide what its parameters hold: the reached ones the
-  # graph has, and in a module built from its BEAM file, those its IR shows whose code runs.
+  # graph has, and in a module built from its BEAM file, those its IR shows whose code runs. The
+  # caller in a gated call (see CallGraph.gated_call_vertex/3) is the function that makes it.
   defp callers({module, _name, _arity} = function, context, state) do
     graph_callers =
-      for {caller, _function} <- Digraph.incoming_edges(context.graph, function),
+      for {vertex, _function} <- Digraph.incoming_edges(context.graph, function),
+          caller = CallGraph.calling_vertex(vertex),
           reached_caller?(caller, context) do
         caller
       end
 
-    if MapSet.member?(context.beam_elixir_modules, module) do
+    if CallGraph.beam_elixir_module?(context.beam_elixir_modules, module) do
       new_state = put_beam_module(state, module, context)
       ir_callers = Map.get(new_state.beam_modules[module].callers, function, [])
 
@@ -285,7 +285,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # BEAM file that is the caller, or the function an anonymous function or a comprehension was
   # written in, with every function inlined into it. In any other module it's the caller alone.
   defp code_functions({module, _name, _arity} = caller, context, state) do
-    if MapSet.member?(context.beam_elixir_modules, module) do
+    if CallGraph.beam_elixir_module?(context.beam_elixir_modules, module) do
       new_state = put_beam_module(state, module, context)
 
       %{clauses: clauses, inlined: inlined} = new_state.beam_modules[module]
@@ -404,7 +404,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   defp non_runtime_callers(graph, function, runtime) do
-    for {caller, _function} <- Digraph.incoming_edges(graph, function),
+    for {vertex, _function} <- Digraph.incoming_edges(graph, function),
+        caller = CallGraph.calling_vertex(vertex),
         not MapSet.member?(runtime, caller) do
       caller
     end

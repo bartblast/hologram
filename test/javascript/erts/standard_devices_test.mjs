@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
+  assertConsoleErrorReported,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -372,6 +373,20 @@ describe("StandardDevices", () => {
         const request = tuple([atom("put_chars"), unicode, ...failingCall]);
 
         assert.throws(() => requestUser(request), "my message");
+      });
+
+      it("gives an error when the function throws a misuse error struct", () => {
+        const struct = Type.errorStruct("Hologram.MisuseError", "my message");
+
+        const request = tuple([
+          atom("put_chars"),
+          unicode,
+          atom("erlang"),
+          atom("throw"),
+          list([struct]),
+        ]);
+
+        assertBoxedStrictEqual(requestUser(request), error(atom("throw")));
       });
 
       it("passes on Hologram's own misuse error", () => {
@@ -1112,6 +1127,26 @@ describe("StandardDevices", () => {
       ["error", "E"],
       ["log", "2"],
     ]);
+  });
+
+  describe("reports of errors raised in a replaced console", () => {
+    it("are built for console.log", () => {
+      assertConsoleErrorReported(console.log, () =>
+        StandardDevices.write("user", "a\n"),
+      );
+    });
+
+    it("are built for console.error", () => {
+      assertConsoleErrorReported(console.error, () =>
+        StandardDevices.write("standard_error", "a\n"),
+      );
+    });
+
+    it("are built for console.warn", () => {
+      assertConsoleErrorReported(sinon.stub(console, "warn"), () =>
+        StandardDevices.warn("a"),
+      );
+    });
   });
 
   describe("flush()", () => {

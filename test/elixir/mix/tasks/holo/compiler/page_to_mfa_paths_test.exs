@@ -23,7 +23,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPathsTest do
         normalize_newlines("""
 
         {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module1, :template, 0} -> {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module3, :fun_3c, 0}
-        [{Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module1, :template, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module1, :fun_1a, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module2, :fun_2b, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module3, :fun_3c, 0}]
+        [{Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module1, :template, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module1, :"-template/0-fun-0-", 1}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module1, :fun_1a, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module2, :fun_2b, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module3, :fun_3c, 0}]
 
         """)
 
@@ -42,11 +42,36 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPathsTest do
         normalize_newlines("""
 
         {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4, :template, 0} -> {:queue, :get, 2}
-        [{Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4, :template, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4, :fun_4a, 1}, {:queue, :get, 1}, {:queue, :get, 2}]
+        [{Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4, :template, 0}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4, :"-template/0-fun-0-", 1}, {Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module4, :fun_4a, 1}, {:queue, :get, 1}, {:queue, :get, 2}]
 
         """)
 
       assert output == expected
+    end
+
+    test "prints nothing for a function the page leaves out, though the call graph has a path to it" do
+      page_module_arg = "Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module5"
+
+      output =
+        capture_io(fn ->
+          assert Task.run([page_module_arg, "{:io_lib_pretty, :print, 2}"]) == :ok
+        end)
+
+      assert output == ""
+    end
+
+    test "prints the path through a gated call when the page needs the function" do
+      page_module_arg = "Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module6"
+
+      output =
+        capture_io(fn ->
+          assert Task.run([page_module_arg, "{:io_lib_pretty, :print, 2}"]) == :ok
+        end)
+
+      assert output =~
+               "{Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageToMfaPaths.Module6, :template, 0} -> {:io_lib_pretty, :print, 2}"
+
+      assert output =~ "{:gated_call, "
     end
   end
 end

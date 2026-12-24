@@ -522,6 +522,19 @@ defmodule Hologram.ReflectionTest do
       assert beam_source(Hologram.Reflection) == :code.which(Hologram.Reflection)
     end
 
+    test "module recompiled in memory, with object code in the code path" do
+      module = Hologram.Test.Fixtures.Reflection.Module1
+      {^module, bytecode, _beam_path} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, [], bytecode)
+
+      on_exit(fn ->
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end)
+
+      assert beam_source(module) == bytecode
+    end
+
     # Reproduces the state Phoenix's code reloader leaves behind when it purges a
     # stale consolidated protocol beam: the module stays loaded from the removed
     # file, while its object code is still findable in the code path.

@@ -236,4 +236,22 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run integer limit"))
     |> assert_text(css("#result"), expected)
   end
+
+  feature "a function named in a :timer.tc/3 call in Elixir code runs in the browser", %{
+    session: session
+  } do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run timer tc from Elixir"))
+    |> assert_text(css("#result"), "{:timed_from_elixir, 3}")
+  end
+
+  feature "a function named in a timer:tc/3 call in Erlang code runs in the browser", %{
+    session: session
+  } do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run timer tc from Erlang"))
+    |> assert_text(css("#result"), "{:timed_from_erlang, 7}")
+  end
 end

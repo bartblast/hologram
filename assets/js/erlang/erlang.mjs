@@ -3380,7 +3380,7 @@ const Erlang = {
     try {
       return Erlang["binary_to_atom/2"](binary, encoding);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError(
@@ -5026,9 +5026,9 @@ const Erlang = {
       }
     }
 
-    const error = new HologramBoxedError(reason);
+    const error = HologramBoxedError.underived(reason);
 
-    // The constructor snapshot still contains the dispatch frames of
+    // The snapshot the error took still contains the dispatch frames of
     // :erlang.error itself - the BEAM never shows erlang:error in a trace.
     const frames = error.stacktrace;
 
@@ -5075,8 +5075,8 @@ const Erlang = {
     error.stacktrace = [raisingFrame, ...frames.slice(callerIndex + 1)];
 
     // Message derivation may read args and error_info from the raising
-    // frame, so the struct and message re-derive against the fixed trace.
-    error.rederive(Type.list(error.stacktrace.map(ERTS.callStack.boxFrame)));
+    // frame, so the struct and message derive against the fixed trace.
+    error.rederive();
 
     throw error;
   },
@@ -5153,7 +5153,7 @@ const Erlang = {
     try {
       return Bitstring.toCodepoints(Erlang["float_to_binary/2"](float, opts));
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "float_to_list", [
@@ -5744,7 +5744,7 @@ const Erlang = {
     try {
       return Erlang["integer_to_binary/2"](integer, Type.integer(10));
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "integer_to_binary", [
@@ -5786,7 +5786,7 @@ const Erlang = {
     try {
       return Erlang["integer_to_list/2"](integer, Type.integer(10));
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "integer_to_list", [
@@ -6242,7 +6242,7 @@ const Erlang = {
     try {
       return Erlang["list_to_atom/1"](codePoints);
     } catch (error) {
-      if (error.struct) {
+      if (HologramBoxedError.isError(error)) {
         // Re-raise with this function's own identity - the BEAM reports the
         // called function's frame, not the delegate's.
         Interpreter.raiseBifError("badarg", "erlang", "list_to_existing_atom", [
@@ -7844,20 +7844,7 @@ const Erlang = {
           ? ERTS.callStack.frames()
           : process.frames;
 
-        // The BEAM gives at most 8 entries (the default of the backtrace_depth system flag), and one
-        // entry for the frames in a row that the same recursive call made. Equal entries are merged
-        // here, so two such calls on one line give one entry too, while the BEAM keeps both.
-        return Type.list(
-          ERTS.callStack
-            .snapshot(frames)
-            .map(ERTS.callStack.boxFrame)
-            .filter(
-              (entry, index, entries) =>
-                index === 0 ||
-                !Interpreter.isStrictlyEqual(entry, entries[index - 1]),
-            )
-            .slice(0, 8),
-        );
+        return ERTS.callStack.boxFrames(ERTS.callStack.snapshot(frames));
       },
       dictionary: (process) =>
         Type.list(
@@ -8018,14 +8005,20 @@ const Erlang = {
       }
     }
 
-    const error = new HologramBoxedError(reason, kind);
+    const error = HologramBoxedError.underived(reason, kind);
 
-    // The given boxed trace replaces the construction-time snapshot verbatim,
-    // matching the BEAM - this is what makes reraise preserve traces. The
-    // struct and message re-derive against it, since they may read its top
-    // frame and the message shows it.
-    error.stacktrace = stacktrace;
-    error.rederive(stacktrace);
+    // The given boxed trace replaces the construction-time snapshot, cut to the
+    // depth limit but with equal entries kept, matching the BEAM - this is what
+    // makes reraise preserve traces. The struct and message derive against
+    // it, since they may read its top frame and the message shows it.
+    const maxDepth = ERTS.callStack.MAX_TRACE_DEPTH;
+
+    error.stacktrace =
+      Type.listLength(stacktrace) > maxDepth
+        ? Type.list(Type.listToArray(stacktrace).slice(0, maxDepth))
+        : stacktrace;
+
+    error.rederive();
 
     throw error;
   },

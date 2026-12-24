@@ -59,6 +59,13 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCaptureTest do
     |> assert_text(css("#result"), "true")
   end
 
+  feature "Function.capture/3", %{session: session} do
+    session
+    |> visit(FunctionCapturePage)
+    |> click(button("Function.capture/3"))
+    |> assert_text(css("#result"), "{:captured, :a}")
+  end
+
   feature "partially applied local function capture", %{session: session} do
     session
     |> visit(FunctionCapturePage)

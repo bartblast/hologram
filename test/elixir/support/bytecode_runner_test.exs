@@ -524,6 +524,71 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     )
   end
 
+  describe "the :prepared_other_modules option" do
+    setup do
+      other_binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_prepared).
+        -export([f/1, g/1]).
+        f(X) -> {prepared, [X]}.
+        g(X) -> bytecode_runner_test_prepared_absent:h(X).
+        """)
+
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_prepared).
+        -export([f/1, g/1]).
+        f(X) -> {bytecode_runner_test_prepared:f(X)}.
+        g(X) -> {bytecode_runner_test_prepared:g(X)}.
+        """)
+
+      prepared = prepare_other_modules([BeamFile.read(other_binary)], families())
+
+      [binary: binary, other_binary: other_binary, prepared: prepared]
+    end
+
+    test "gives the results and the script of :other_modules", %{
+      binary: binary,
+      other_binary: other_binary,
+      prepared: prepared,
+      tmp_dir: tmp_dir
+    } do
+      calls = [{:f, [1]}, {:g, [1]}, {:f, [MadeFun.build(1, {{:value, 1}})]}]
+      script_path = Path.join(tmp_dir, "run.mjs")
+
+      expected = run_js(binary, calls, tmp_dir, other_modules: [other_binary])
+      expected_script = File.read!(script_path)
+      File.rm!(script_path)
+
+      assert [{:ok, {{:prepared, [1]}}}, {:error, :error, _undef}, {:ok, _fun}] = expected
+      assert run_js(binary, calls, tmp_dir, prepared_other_modules: prepared) == expected
+      assert File.read!(script_path) == expected_script
+    end
+
+    test "raises together with an option it can't take", %{
+      binary: binary,
+      other_binary: other_binary,
+      prepared: prepared,
+      tmp_dir: tmp_dir
+    } do
+      for {name, value} <- [
+            other_modules: [other_binary],
+            pausable: :all,
+            ported: [{:bytecode_runner_test_prepared, :f, 1}],
+            stacktraces?: false
+          ] do
+        assert_raise ArgumentError,
+                     ":prepared_other_modules can't be given together with #{inspect(name)}",
+                     fn ->
+                       run_js(binary, [{:f, [1]}], tmp_dir, [
+                         {:prepared_other_modules, prepared},
+                         {name, value}
+                       ])
+                     end
+      end
+    end
+  end
+
   describe "the :pausable option" do
     # The module tells which way it's compiled by who runs it: JS runs a plain function as the root
     # process, and a pausable one runs as a process of its own.

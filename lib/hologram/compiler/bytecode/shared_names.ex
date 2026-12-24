@@ -96,7 +96,7 @@ defmodule Hologram.Compiler.Bytecode.SharedNames do
     ~r/
       "[^"\\]*+(?:\\.[^"\\]*+)*+"
       | \(globalThis\.([\w$]+)[ ]\?\?[ ]Interpreter\.missingModule\(("[^"\\]*+(?:\\.[^"\\]*+)*+")\)\)
-      | (?<![\w$.])(Type|Interpreter|Bitstring|Number(?=\.isSafeInteger\())\.(\w+)\(
+      | (?<![\w$.])(Type|Interpreter|Bitstring|HologramBoxedError|Number(?=\.isSafeInteger\())\.(\w+)\(
     /xs
   end
 

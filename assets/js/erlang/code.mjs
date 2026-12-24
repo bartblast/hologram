@@ -47,7 +47,8 @@ const Erlang_Code = {
       return Type.atom("ok");
     }
 
-    // OTP gives each module once, the last one in term order first.
+    // OTP gives each module once, in no fixed order. The client sorts them in descending order, the one
+    // OTP gives most often.
     const errors = Array.from(new Set(missingModules))
       .sort((module1, module2) => Interpreter.compareTerms(module2, module1))
       .map((module) => Type.tuple([module, Type.atom("nofile")]));

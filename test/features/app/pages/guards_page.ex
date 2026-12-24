@@ -36,6 +36,9 @@ defmodule HologramFeatureTests.GuardsPage do
       <button $click="public_function_multiple_guards"> Public function - multiple guards </button>
     </p>
     <p>
+      <button $click="raising_guards"> Raising guards </button>
+    </p>
+    <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     <p>
@@ -122,6 +125,34 @@ defmodule HologramFeatureTests.GuardsPage do
     put_state(component, :result, result)
   end
 
+  def action(:raising_guards, _params, component) do
+    put_state(component, :result, raising_guards_result())
+  end
+
+  # A guard that raises doesn't hold, so matching goes on with the next guard or clause.
+  def raising_guards_result do
+    empty_list = wrap_term([])
+
+    fun = fn
+      x when hd(x) === 1 -> :first
+      _other -> :second
+    end
+
+    case_result =
+      case empty_list do
+        x when hd(x) === 1 -> :first
+        _other -> :second
+      end
+
+    {
+      raising_guard(empty_list),
+      raising_guard_with_next_guard(empty_list),
+      not_boolean_guard(wrap_term(nil), wrap_term(true)),
+      fun.(empty_list),
+      case_result
+    }
+  end
+
   def public_fun_1(x) when x == 1 do
     :a
   end
@@ -150,6 +181,9 @@ defmodule HologramFeatureTests.GuardsPage do
     :d
   end
 
+  defp not_boolean_guard(x, y) when x or y, do: :first
+  defp not_boolean_guard(_x, _y), do: :second
+
   defp private_fun_1(x) when x == 1 do
     :a
   end
@@ -177,4 +211,10 @@ defmodule HologramFeatureTests.GuardsPage do
   defp private_fun_2(x) when x > 10 and x < 40 do
     :d
   end
+
+  defp raising_guard(x) when hd(x) === 1, do: :first
+  defp raising_guard(_x), do: :second
+
+  defp raising_guard_with_next_guard(x) when hd(x) === 1 when is_list(x), do: :first
+  defp raising_guard_with_next_guard(_x), do: :second
 end

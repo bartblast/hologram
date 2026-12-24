@@ -5,8 +5,10 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
   # Hologram.Compiler.PausableFunctions).
   #
   # Bytecode.list_calls/2 doesn't fit here: it also lists what a function only names, like the
-  # lambdas it makes funs of, the functions its spawn/3 and hibernate/3 calls name and the formatters
-  # of its errors. None of them runs as a part of the function.
+  # lambdas it makes funs of, the formatters of its errors and the functions its calls of timer:tc/3,
+  # spawn/3 and the like name. The function itself calls none of them. The ones named in such calls are
+  # called by the function that runs them (see Hologram.Compiler.MFARunners), so that one decides
+  # whether the call can pause.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.UnicodeTables
@@ -41,6 +43,12 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
   itself, or `:pauses` for one that can pause whatever they do: it calls a fun, applies a function,
   has a receive, hibernates or yields.
 
+  A protocol's function that dispatches to an implementation gives `:pauses` too, even when it
+  applies nothing: the Erlang compiler hard-codes the callee in a consolidated protocol with a
+  single implementation. The rebuild after an edit relies on it (see
+  `Mix.Tasks.Compile.Hologram`): the walk from an edited implementation stops at the protocol's
+  functions, so whether they can pause must not depend on the implementation.
+
   The module's functions the BEAM implements in C have no entry, but a call of one is listed like any
   other, and so is `++` or `--`. The other operators and the guards aren't, since each has an
   instruction of its own and the BEAM implements them all in C. The table lookups of `:unicode_util`
@@ -50,6 +58,7 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
   @spec list(BeamFile.t()) :: %{{atom, arity} => targets}
   def list(%BeamFile{module: module} = beam_file) do
     lookups = UnicodeTables.lookups(beam_file)
+    protocol? = MapSet.member?(beam_file.exports, {:__protocol__, 1})
 
     for %{name: name, arity: arity, body: body} <- beam_file.functions,
         not :erlang.is_builtin(module, name, arity),
@@ -59,9 +68,16 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
       targets =
         if MapSet.member?(lookups, function), do: MapSet.new(), else: function_targets(body)
 
-      {function, targets}
+      if protocol? and dispatches?(targets, module),
+        do: {function, :pauses},
+        else: {function, targets}
     end
   end
+
+  # Of a protocol's functions, only the ones that dispatch call impl_for!/1.
+  defp dispatches?(:pauses, _protocol), do: true
+
+  defp dispatches?(targets, protocol), do: MapSet.member?(targets, {protocol, :impl_for!, 1})
 
   defp function_targets(instructions) do
     Enum.reduce_while(instructions, MapSet.new(), fn instruction, targets ->

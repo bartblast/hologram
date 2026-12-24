@@ -74,7 +74,7 @@ export default class UncaughtErrorOverlay {
     ];
 
     const frames = Array.from(
-      Type.listItems(Interpreter.boxStacktrace(error)),
+      Type.listItems(Interpreter.boxFullStacktrace(error)),
       (frame) => $.#toFrameSegments(frame),
     );
 

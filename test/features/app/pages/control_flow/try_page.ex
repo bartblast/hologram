@@ -60,6 +60,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     </p>
     <p>
       <strong>Stacktrace</strong>
+      <button $click="raise_caught_reason"> Raise caught reason </button>
       <button $click="reraise_stacktrace"> Reraise stacktrace </button>
       <button $click="stacktrace"> Stacktrace </button>
     </p>
@@ -346,6 +347,10 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
     end
   end
 
+  def action(:raise_caught_reason, _params, component) do
+    put_state(component, :result, caught_reason_message())
+  end
+
   def action(:raise_function_clause, _params, _component) do
     term = wrap_term(:not_a_string)
     String.trim(term)
@@ -477,5 +482,17 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       end
 
     put_state(component, :result, result)
+  end
+
+  # The exception's message comes from the arguments in the caught error's stacktrace.
+  def caught_reason_message do
+    try do
+      # credo:disable-for-next-line Credo.Check.Refactor.Apply
+      apply(wrap_term(%{a: 1}), :foo, [])
+    catch
+      :error, reason -> :erlang.raise(:error, reason, __STACKTRACE__)
+    end
+  rescue
+    error in ArgumentError -> Exception.message(error)
   end
 end

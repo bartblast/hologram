@@ -2777,7 +2777,7 @@ export default class Renderer {
 
       const key = Erlang_Maps["get/2"](Type.atom("key"), error.struct);
 
-      const misuseError = new HologramBoxedError(
+      const misuseError = HologramBoxedError.underived(
         Type.errorStruct(
           "Hologram.MisuseError",
           Renderer.#undefinedVarMessage(key, moduleProxy.__exModule__, vars),
@@ -2785,7 +2785,7 @@ export default class Renderer {
       );
 
       misuseError.stacktrace = error.stacktrace;
-      misuseError.rederive(Interpreter.boxStacktrace(error));
+      misuseError.rederive();
 
       throw misuseError;
     }

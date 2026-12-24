@@ -360,9 +360,9 @@ function dropReceiveTimer(process) {
   }
 }
 
-// The boxed stacktrace for the exit reason and the crash report of a boxed error. Empty with client
-// stacktraces off, when an error can still carry the frame that raised it or a trace given to
-// erlang:raise/3.
+// The boxed stacktrace for the exit reason of a boxed error, limited like any that code gets. Empty
+// with client stacktraces off, when an error can still carry the frame that raised it or a trace
+// given to erlang:raise/3.
 function crashStacktrace(error) {
   return globalThis.Hologram.config.stacktraces
     ? Interpreter.boxStacktrace(error)
@@ -715,7 +715,10 @@ function formatCrash(error) {
       type: reported.type,
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       text: reported.text,
-      stacktrace: crashStacktrace(error),
+      // Without the limit of crashStacktrace(), but empty in the same case.
+      stacktrace: globalThis.Hologram.config.stacktraces
+        ? error.stacktrace
+        : Type.list(),
     });
   } catch {
     // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
@@ -836,12 +839,18 @@ function logCrash(process, error) {
 
 // Logs an exit signal that would have ended the root process, with the reason it would have ended
 // with. Never throws, also when console.error does, since that would leave the signals after it
-// undelivered.
+// undelivered. A block of a process can send the signal, so the deferring flag can be on here, and a
+// page can replace console.error with JS that reaches Elixir code. An error raised there can go
+// straight to the browser, so it must have its report. logCrash() runs only with the flag off.
 function logIgnoredExit(from, reason) {
   const title = `Process ${inspectPid(ERTS.INIT_PID)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
 
   try {
-    console.error(`${title}\n${new ProcessExit(reason).message}`);
+    const {message} = new ProcessExit(reason);
+
+    HologramBoxedError.withoutDeferring(() =>
+      console.error(`${title}\n${message}`),
+    );
   } catch {
     // There is nowhere left to report it.
   }
@@ -949,24 +958,36 @@ function removeMessageAt(process, offset) {
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
 // that value. An error goes to the nearest continuation that catches it above base, a length of the
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
+//
+// The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
+// continuation catches doesn't build its report. It's written directly in the finally block, since a
+// call there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
+  const previousDeferring = HologramBoxedError.deferring;
+  HologramBoxedError.deferring = true;
 
-  for (;;) {
-    try {
-      while (block !== null && block !== undefined) {
-        block =
-          typeof block === "number" ? stack.pop()(stack, block) : block(stack);
-      }
+  try {
+    for (;;) {
+      try {
+        while (block !== null && block !== undefined) {
+          block =
+            typeof block === "number"
+              ? stack.pop()(stack, block)
+              : block(stack);
+        }
 
-      return block;
-    } catch (error) {
-      block = unwind(process, error, base);
+        return block;
+      } catch (error) {
+        block = unwind(process, error, base);
 
-      if (block === null) {
-        throw error;
+        if (block === null) {
+          throw HologramBoxedError.settle(error, previousDeferring);
+        }
       }
     }
+  } finally {
+    HologramBoxedError.deferring = previousDeferring;
   }
 }
 
@@ -1705,6 +1726,9 @@ export default class Scheduler {
         process.next = null;
         process.status = "running";
 
+        // The loop runs with the deferring flag off, so an error thrown here has its report built, and
+        // the crash log can read it. An error whose report can't be built is already replaced by what
+        // building it raised.
         try {
           const returned = runBlocks(process, block, 0);
 

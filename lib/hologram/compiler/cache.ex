@@ -21,8 +21,8 @@ defmodule Hologram.Compiler.Cache do
   # settings that change what is built) are kept with the bundles, so that a compile whose inputs
   # differ forgets them. Started on first use and not linked to the caller, so it outlives the
   # compile that started it. A compile that finds the module infos untrusted here (no editable
-  # modules kept), or the call graph built with another setting of the compiler per module, starts
-  # from the build dir, so nothing depends on the cache for correctness.
+  # modules kept), or the call graph built with pausable execution set the other way, starts from
+  # the build dir, so nothing depends on the cache for correctness.
   # The cache also registers Hologram.Compiler.Tracer when it starts, and owns its table: the
   # modules the tracer records are only of use to a compile that has the kept state to apply them
   # to, so the two live and die together.
@@ -48,7 +48,10 @@ defmodule Hologram.Compiler.Cache do
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/5), by signature, the modules
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
-  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). A chunk with MFAs and
+  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The option rules that were
+  # off for the chunks and for the pages are kept here too (see
+  # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again exactly
+  # when the chunks are. A chunk with MFAs and
   # no bundle info is one still to build. The regex engine's chunk and the regex
   # compiler's are among them, with the signatures :regex_engine and :regex_compiler and no MFAs
   # (see Hologram.Compiler.put_regex_chunks/1).
@@ -58,6 +61,7 @@ defmodule Hologram.Compiler.Cache do
           impl_types: MapSet.t(module),
           mfas_by_signature: %{MapSet.t(module) => [mfa]},
           modules: MapSet.t(module),
+          off_rules: CallGraph.off_rules(),
           sizes: %{[mfa] => non_neg_integer}
         }
 
@@ -700,15 +704,12 @@ defmodule Hologram.Compiler.Cache do
   defp initial_state do
     erlang_info_plt = PLT.start()
 
-    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
-
     %{
       app_versions: nil,
       bundle_inputs: nil,
       call_graph:
         CallGraph.start(
-          beam_elixir_modules: beam_elixir_modules,
+          beam_elixir_modules: :all,
           erlang_info_plt: erlang_info_plt
         ),
       chunks: nil,
