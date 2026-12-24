@@ -1,0 +1,390 @@
+defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Compiler.Bytecode.OptionCalls
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
+  require Hologram.NativeRecord
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.FixedOptions
+  alias Hologram.NativeRecord
+
+  @caller {:my_module, :my_fun, 1}
+
+  @format {:extfunc, :io, :format, 2}
+
+  @heavy [option: :pretty_print]
+
+  # The signs of all functions together in the module with the given Erlang functions.
+  defp erlang_signs(code) do
+    source = """
+    -module(option_calls_fixture).
+    -compile([export_all, nowarn_export_all]).
+    #{code}
+    """
+
+    source
+    |> compile_erlang()
+    |> beam_signs()
+    |> Map.values()
+    |> Enum.concat()
+    |> Enum.uniq()
+  end
+
+  defp beam_signs(binary) do
+    beam_file = BeamFile.read(binary)
+    list(beam_file.functions, beam_file.module)
+  end
+
+  # The signs of each function of the module, the ones without any included.
+  defp module_signs(module) do
+    {^module, binary, _path} = :code.get_object_code(module)
+    signs = beam_signs(binary)
+
+    for %{name: name, arity: arity} <- BeamFile.read(binary).functions, into: %{} do
+      {{name, arity}, Map.get(signs, {name, arity}, [])}
+    end
+  end
+
+  # The signs of a function with the given instructions.
+  defp instruction_signs(instructions, {module, name, arity} \\ @caller) do
+    [%{name: name, arity: arity, entry: 2, fail: 1, location: nil, body: instructions}]
+    |> list(module)
+    |> Map.get({name, arity}, [])
+  end
+
+  defp move(value, index), do: {:move, value, {:x, index}}
+
+  describe "list/2, calls" do
+    test "literal in a register" do
+      for {format, signs} <- [{"~s", []}, {~c"~s", []}, {"~p", @heavy}, {~c"~p", @heavy}] do
+        setup = move({:literal, format}, 0)
+
+        assert instruction_signs([setup, {:call_ext, 2, @format}]) == signs
+        assert instruction_signs([setup, {:call_ext_last, 2, @format, 0}]) == signs
+        assert instruction_signs([setup, {:call_ext_only, 2, @format}]) == signs
+      end
+    end
+
+    test "atom, integer and empty list in a register" do
+      assert instruction_signs([move({:atom, :"~s"}, 0), {:call_ext, 2, @format}]) == []
+      assert instruction_signs([move(nil, 0), {:call_ext, 2, @format}]) == []
+
+      write = {:call_ext, 2, {:extfunc, :io_lib, :write, 2}}
+      assert instruction_signs([move({:integer, 5}, 1), write]) == []
+      assert instruction_signs([move({:atom, :x}, 1), write]) == @heavy
+    end
+
+    test "value moved between registers" do
+      instructions = [
+        move({:literal, "~s"}, 3),
+        {:move, {:x, 3}, {:y, 0}},
+        {:move, {:tr, {:y, 0}, :any}, {:x, 0}},
+        {:call_ext, 2, @format}
+      ]
+
+      assert instruction_signs(instructions) == []
+    end
+
+    test "unknown register" do
+      assert instruction_signs([{:call_ext, 2, @format}]) == @heavy
+    end
+
+    test "value set before a label" do
+      instructions = [move({:literal, "~s"}, 0), {:label, 5}, {:call_ext, 2, @format}]
+      assert instruction_signs(instructions) == @heavy
+    end
+
+    test "value set before a call" do
+      instructions = [
+        move({:literal, "~s"}, 0),
+        {:call, 1, {:my_module, :other, 1}},
+        {:call_ext, 2, @format}
+      ]
+
+      assert instruction_signs(instructions) == @heavy
+    end
+
+    test "value overwritten by an instruction" do
+      for instruction <- [
+            {:move, {:x, 5}, {:x, 0}},
+            {:put_list, {:x, 1}, nil, {:x, 0}},
+            {:put_tuple2, {:x, 0}, {:list, [{:x, 1}]}},
+            {:get_tuple_element, {:x, 1}, 0, {:x, 0}},
+            {:get_list, {:x, 1}, {:x, 0}, {:x, 2}},
+            {:swap, {:x, 0}, {:x, 1}},
+            {:bif, :hd, {:f, 0}, [{:x, 1}], {:x, 0}},
+            {:gc_bif, :length, {:f, 0}, 2, [{:x, 1}], {:x, 0}},
+            {:put_map_assoc, {:f, 0}, {:x, 1}, {:x, 0}, 2, {:list, []}},
+            {:put_map_exact, {:f, 0}, {:x, 1}, {:x, 0}, 2, {:list, []}},
+            {:bs_create_bin, {:f, 0}, 0, 2, 8, {:x, 0}, {:list, []}},
+            {:test, :bs_get_utf8, {:f, 1}, [{:x, 1}, 2, {:field_flags, 0}, {:x, 0}]},
+            {:make_fun3, {:my_module, :g, 0}, 0, 0, {:x, 0}, {:list, []}}
+          ] do
+        instructions = [move({:literal, "~s"}, 0), instruction, {:call_ext, 2, @format}]
+        assert {instruction, instruction_signs(instructions)} == {instruction, @heavy}
+      end
+    end
+
+    test "value kept through an instruction that doesn't write its register" do
+      for instruction <- [
+            {:line, 3},
+            {:put_list, {:x, 1}, nil, {:x, 1}},
+            {:bif, :hd, {:f, 0}, [{:x, 1}], {:x, 1}},
+            {:test, :is_atom, {:f, 1}, [{:x, 1}]},
+            {:try, {:y, 0}, {:f, 1}},
+            {:init_yregs, {:list, [{:y, 0}]}},
+            {:trim, 1, 0}
+          ] do
+        instructions = [move({:literal, "~s"}, 0), instruction, {:call_ext, 2, @format}]
+        assert {instruction, instruction_signs(instructions)} == {instruction, []}
+      end
+    end
+
+    test "y registers cleared, renumbered or used for a try block" do
+      for instruction <- [
+            {:init_yregs, {:list, [{:y, 0}]}},
+            {:trim, 1, 0},
+            {:try, {:y, 0}, {:f, 1}},
+            {:catch, {:y, 0}, {:f, 1}}
+          ] do
+        instructions = [
+          {:move, {:literal, "~s"}, {:y, 0}},
+          instruction,
+          {:move, {:y, 0}, {:x, 0}},
+          {:call_ext, 2, @format}
+        ]
+
+        assert {instruction, instruction_signs(instructions)} == {instruction, @heavy}
+      end
+    end
+
+    test "local call in the guarded function's own module" do
+      for call <- [
+            {:call, 2, {:io_lib, :format, 2}},
+            {:call_last, 2, {:io_lib, :format, 2}, 0},
+            {:call_only, 2, {:io_lib, :format, 2}}
+          ] do
+        from = {:io_lib, :my_fun, 1}
+
+        assert instruction_signs([move({:literal, "~s"}, 0), call], from) == []
+        assert instruction_signs([move({:literal, "~p"}, 0), call], from) == @heavy
+      end
+    end
+
+    test "compiled" do
+      assert erlang_signs(~S|f(X) -> io:format("~s", [X]).|) == []
+      assert erlang_signs(~S|f(X) -> io:format("~p", [X]).|) == @heavy
+      assert erlang_signs(~S|f(X) -> io:format(X, []).|) == @heavy
+      assert erlang_signs(~S|f(X) -> io_lib:format("~s", [X], []).|) == @heavy
+    end
+
+    test "compiled, with the format picked by a case" do
+      code = ~S"""
+      f(X) ->
+        F = case X of a -> "~s"; _ -> "~p" end,
+        io:format(F, [X]).
+      """
+
+      assert erlang_signs(code) == @heavy
+    end
+  end
+
+  describe "list/2, calls of a function named by its args" do
+    test "apply/3 and spawn/3 with everything written out" do
+      assert erlang_signs(~S|f(X) -> apply(io, format, ["~s", X]).|) == []
+      assert erlang_signs(~S|f(X) -> apply(io, format, ["~p", X]).|) == @heavy
+      # The module is an operand of the call that takes it as an arg.
+      assert erlang_signs(~S|f(X) -> spawn(io, format, X).|) ==
+               [option_by_name: :pretty_print, option: :pretty_print]
+    end
+
+    test "module that isn't written out" do
+      by_name = [option_by_name: :pretty_print]
+
+      assert erlang_signs(~S|f(M, X) -> M:format("~s", X).|) == []
+      assert erlang_signs(~S|f(M, X) -> M:format("~p", X).|) == by_name
+      assert erlang_signs(~S|f(M, X) -> M:format(X, []), ok.|) == by_name
+      assert erlang_signs(~S|f(M, X) -> M:format(X, X, X, X).|) == []
+      assert erlang_signs(~S|f(M, X) -> apply(M, format, X).|) == by_name
+      assert erlang_signs(~S|f(M, X) -> spawn(M, format, X).|) == by_name
+      assert erlang_signs(~S|f(M) -> fun M:format/2.|) == by_name
+      assert erlang_signs(~S|f(M, F, X) -> apply(M, F, X).|) == []
+    end
+
+    test "function name a register was matched with" do
+      code = ~S|f(M, format, Args) -> apply(M, format, Args).|
+      assert erlang_signs(code) == [option_by_name: :pretty_print]
+    end
+
+    test "function name that isn't known at the call" do
+      instructions = [
+        move({:atom, :format}, 1),
+        {:label, 5},
+        {:call_ext, 3, {:extfunc, :erlang, :apply, 3}}
+      ]
+
+      assert instruction_signs(instructions) == [option_by_name: :pretty_print]
+
+      apply_instructions = [move({:literal, {:format, 1}}, 5), {:label, 5}, {:apply, 2}]
+      assert instruction_signs(apply_instructions) == [option_by_name: :pretty_print]
+    end
+  end
+
+  describe "list/2, protocols" do
+    # The code erlc makes of a protocol, with the given body of format/2.
+    defp protocol_signs(body, other_code \\ "'__protocol__'(module) -> ok.") do
+      erlang_signs("""
+      #{other_code}
+      'impl_for!'(X) -> element(1, X).
+      format(X, Y) -> #{body}.
+      """)
+    end
+
+    test "call of a protocol's function on the implementation" do
+      assert protocol_signs("('impl_for!'(X)):format(X, Y)") == []
+      assert protocol_signs("M = 'impl_for!'(X), M:format(X, Y)") == []
+    end
+
+    test "other calls by name in a protocol" do
+      by_name = [option_by_name: :pretty_print]
+
+      assert protocol_signs("('impl_for!'(X)):fwrite(X, Y)") == by_name
+      assert protocol_signs("X:format(X, Y)") == by_name
+      assert protocol_signs("('impl_for!'(X)):format(X)") == by_name
+      assert protocol_signs("Z = 'impl_for!'(X), hd(Z), Y:format(Z, X)") == by_name
+    end
+
+    test "the same call in a module that isn't a protocol" do
+      assert protocol_signs("('impl_for!'(X)):format(X, Y)", "") ==
+               [option_by_name: :pretty_print]
+    end
+
+    test "compiled by Elixir" do
+      [{_module, binary}] =
+        Code.compile_string("""
+        defprotocol Hologram.Compiler.Bytecode.OptionCallsTest.Protocol do
+          def format(value, other)
+          def write(value)
+        end
+        """)
+
+      assert beam_signs(binary) == %{}
+    end
+  end
+
+  describe "list/2, values" do
+    test "external fun in a literal" do
+      assert erlang_signs(~S|f() -> fun io:format/2.|) == @heavy
+      assert erlang_signs(~S|f() -> {a, [#{b => fun io_lib:format/2}]}.|) == @heavy
+      assert erlang_signs(~S|f() -> fun io:nl/0.|) == []
+    end
+
+    if NativeRecord.supported?() do
+      test "native record in a literal" do
+        record = NativeRecord.from_parts(:my_records, :point, true, x: [&:io.format/2], y: 1)
+        assert instruction_signs([move({:literal, record}, 0)]) == @heavy
+
+        other_record = NativeRecord.from_parts(:my_records, :point, true, x: &:io.nl/0, y: 1)
+        assert instruction_signs([move({:literal, other_record}, 0)]) == []
+      end
+    end
+
+    test "local fun of a guarded function" do
+      instruction = {:make_fun3, {:io_lib, :format, 2}, 0, 0, {:x, 0}, {:list, []}}
+
+      assert instruction_signs([instruction], {:io_lib, :my_fun, 1}) == @heavy
+      assert instruction_signs([instruction], {:io_lib, :fwrite, 2}) == []
+    end
+
+    test "module of a rule" do
+      by_name = [option_by_name: :pretty_print]
+
+      assert erlang_signs(~S|f() -> io.|) == by_name
+      assert erlang_signs(~S|f(X) -> {X, io_lib}.|) == by_name
+      assert erlang_signs(~S"f() -> {a, [#{io => 1} | b]}.") == by_name
+      assert erlang_signs(~S|f(X) -> X == erl_features.|) == [option_by_name: :unknown_feature]
+      assert erlang_signs(~S|f() -> io_lib_pretty.|) == []
+    end
+
+    test "module that's only called" do
+      assert erlang_signs(~S|f() -> io:nl().|) == []
+    end
+  end
+
+  describe "list/2, functions made out of another one's code" do
+    test "function name passed into a fun" do
+      code = ~S"""
+      f(M, X) -> g(fun(N) -> apply(M, N, X) end, format).
+      g(F, X) -> F(X).
+      """
+
+      assert erlang_signs(code) == [option_by_name: :pretty_print]
+    end
+
+    test "function name in another function" do
+      code = ~S"""
+      f(M, N, X) -> apply(M, N, X).
+      g() -> format.
+      """
+
+      assert erlang_signs(code) == []
+    end
+  end
+
+  describe "list/2, library functions" do
+    test "io_lib" do
+      signs = module_signs(:io_lib)
+
+      for function <- [
+            {:format, 2},
+            {:format, 3},
+            {:fwrite, 2},
+            {:write, 1},
+            {:write, 2},
+            {:write1, 4},
+            {:test_modules_loaded, 3}
+          ] do
+        assert {function, signs[function]} == {function, []}
+      end
+
+      assert signs[{:do_format_prompt, 2}] == @heavy
+    end
+
+    test "io_lib_format" do
+      signs = module_signs(:io_lib_format)
+
+      assert Map.has_key?(signs, {:fwrite, 2})
+      assert Enum.reject(signs, &match?({_function, []}, &1)) == []
+    end
+
+    test "erl_features" do
+      signs = module_signs(:erl_features)
+
+      # Writing any atom loads the features, which gets the info of the ones OTP lists, in the
+      # comprehension of approved/0, or of collect_features/1 in OTP 28.
+      loading_signs =
+        for {{name, arity}, function_signs} <- signs,
+            FixedOptions.source_function(name, arity) in [
+              "approved/0",
+              "collect_features/1",
+              "configurable/0",
+              "init_features/0",
+              "keywords/0"
+            ],
+            do: {name, function_signs}
+
+      assert Enum.any?(loading_signs, fn {name, _signs} ->
+               String.starts_with?(Atom.to_string(name), ["-approved/0-", "-collect_features/1-"])
+             end)
+
+      assert Enum.reject(loading_signs, &match?({_name, []}, &1)) == []
+      assert {:option, :unknown_feature} in signs[{:short, 1}]
+    end
+
+    test "file:write/2" do
+      # The sign comes from its call of io:request/2.
+      assert module_signs(:file)[{:write, 2}] == [option: :pretty_print]
+    end
+  end
+end
