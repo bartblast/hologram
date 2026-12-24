@@ -103,6 +103,16 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:spawn_functions) == List.duplicate([{:param, 0}, :other], 12)
     end
 
+    test "functions of Agent, Task and proc_lib with the args written out" do
+      assert call_arg_kinds(:spawn_functions_of_agent_and_task) ==
+               List.duplicate([{:param, 0}, :other], 4)
+    end
+
+    test "spawn functions that put an argument before the ones written out" do
+      assert call_arg_kinds(:spawn_functions_adding_arg) ==
+               List.duplicate([:other, {:param, 0}], 3)
+    end
+
     test "each timer function with the module, the function and the argument list written out" do
       assert call_arg_kinds(:timer_functions) == List.duplicate([{:param, 0}, :other], 3)
     end
@@ -237,6 +247,12 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert list(clause(:spawn_functions_with_function_name)) == [
                {:__changeset__, 0, {:param, 0}},
                {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
+    test "spawn function that puts an argument before the ones written out" do
+      assert list(clause(:spawn_function_adding_arg_with_function_name)) == [
                {:__schema__, 2, {:param, 0}}
              ]
     end
@@ -435,6 +451,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "no calls" do
       assert indirect_calls(:no_calls) == []
+    end
+
+    test "spawn functions that put an argument before the ones written out" do
+      assert indirect_calls(:spawn_functions_adding_arg) == [
+               {{nil, :agent_update, 2}, [:other, {:param, 1}]},
+               {{nil, :agent_update_args, nil}, nil},
+               {{nil, :task_async_stream, 2}, [:other, {:param, 1}]}
+             ]
     end
 
     test "spawn functions on a literal module with an argument list written out" do

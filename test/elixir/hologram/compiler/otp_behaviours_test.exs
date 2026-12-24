@@ -1,0 +1,169 @@
+defmodule Hologram.Compiler.OtpBehavioursTest do
+  use Hologram.Test.BasicCase, async: true
+
+  import Hologram.Compiler.OtpBehaviours
+
+  # Every callback of the table, along with code_change and functions that no behaviour calls.
+  @exports [
+    __info__: 1,
+    callback_mode: 0,
+    child_spec: 1,
+    code_change: 3,
+    code_change: 4,
+    format_status: 1,
+    format_status: 2,
+    handle_call: 2,
+    handle_call: 3,
+    handle_cast: 2,
+    handle_continue: 2,
+    handle_event: 2,
+    handle_event: 4,
+    handle_info: 2,
+    init: 1,
+    init: 2,
+    start_link: 1,
+    terminate: 2,
+    terminate: 3
+  ]
+
+  describe "callbacks/2" do
+    test "GenServer and :gen_server" do
+      expected = [
+        format_status: 1,
+        format_status: 2,
+        handle_call: 3,
+        handle_cast: 2,
+        handle_continue: 2,
+        handle_info: 2,
+        init: 1,
+        terminate: 2
+      ]
+
+      assert callbacks([GenServer], @exports) == expected
+      assert callbacks([:gen_server], @exports) == expected
+    end
+
+    test "Supervisor, DynamicSupervisor and :supervisor" do
+      assert callbacks([Supervisor], @exports) == [init: 1]
+      assert callbacks([DynamicSupervisor], @exports) == [init: 1]
+      assert callbacks([:supervisor], @exports) == [init: 1]
+    end
+
+    test ":supervisor_bridge" do
+      assert callbacks([:supervisor_bridge], @exports) == [init: 1, terminate: 2]
+    end
+
+    test ":gen_event" do
+      assert callbacks([:gen_event], @exports) == [
+               format_status: 1,
+               format_status: 2,
+               handle_call: 2,
+               handle_event: 2,
+               handle_info: 2,
+               init: 1,
+               terminate: 2
+             ]
+    end
+
+    test ":gen_statem" do
+      exports = [
+        callback_mode: 0,
+        code_change: 4,
+        format_status: 1,
+        format_status: 2,
+        handle_event: 4,
+        init: 1,
+        start_link: 1,
+        terminate: 3
+      ]
+
+      assert callbacks([:gen_statem], exports) == [
+               callback_mode: 0,
+               format_status: 1,
+               format_status: 2,
+               handle_event: 4,
+               init: 1,
+               terminate: 3
+             ]
+    end
+
+    test "every exported function of arity 3 is a state function of a :gen_statem module" do
+      exports = [open: 3, closed: 3, closed: 2, init: 1]
+
+      assert callbacks([:gen_statem], exports) == [closed: 3, init: 1, open: 3]
+      assert callbacks([GenServer], exports) == [init: 1]
+    end
+
+    test "macro is not a state function" do
+      assert callbacks([:gen_statem], init: 1, "MACRO-my_macro": 3) == [init: 1]
+    end
+
+    test "server handler of a page or a component is not a state function" do
+      exports = [command: 3, init: 1, init: 3, open: 3]
+
+      assert callbacks([Hologram.Page, :gen_statem], exports) == [init: 1, open: 3]
+      assert callbacks([:gen_statem, Hologram.Component], exports) == [init: 1, open: 3]
+      assert callbacks([:gen_statem], exports) == exports
+    end
+
+    test "callback that isn't exported is left out" do
+      assert callbacks([GenServer], init: 1, start_link: 1) == [init: 1]
+    end
+
+    test "sorts the callbacks" do
+      assert callbacks([GenServer], terminate: 2, init: 1, handle_call: 3) ==
+               [handle_call: 3, init: 1, terminate: 2]
+    end
+
+    test "two OTP behaviours" do
+      assert callbacks([:supervisor_bridge, :gen_event], @exports) ==
+               callbacks([:gen_event], @exports)
+
+      assert callbacks([Supervisor, :gen_statem], open: 3, init: 1, handle_call: 2) ==
+               [init: 1, open: 3]
+    end
+
+    test "OTP behaviour next to another behaviour" do
+      assert callbacks([Access, Supervisor], @exports) == [init: 1]
+    end
+
+    test "no OTP behaviour" do
+      assert callbacks([], @exports) == []
+      assert callbacks([Access, Hologram.Component], @exports) == []
+    end
+  end
+
+  test "restarts/0" do
+    assert restarts() == [:permanent, :temporary, :transient]
+  end
+
+  describe "start_functions/0" do
+    test "lists functions that exist, each with the index of one of its arguments" do
+      for {{module, function, arity} = mfa, {index, _kind}} <- start_functions() do
+        Code.ensure_loaded!(module)
+        assert {mfa, function_exported?(module, function, arity)} == {mfa, true}
+        assert index in 0..(arity - 1)
+      end
+    end
+
+    # A start function with a new arity has to join the table.
+    test "lists every arity of a function that takes a module" do
+      functions =
+        start_functions()
+        |> Map.keys()
+        |> Enum.group_by(fn {module, name, _arity} -> {module, name} end, &elem(&1, 2))
+
+      # These take options and no module.
+      no_module = [{Supervisor, :start_link, 1}, {DynamicSupervisor, :start_link, 1}]
+
+      for {{module, name}, arities} <- functions do
+        exported =
+          for {^name, arity} <- module.module_info(:exports),
+              {module, name, arity} not in no_module,
+              do: arity
+
+        assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
+      end
+    end
+  end
+end

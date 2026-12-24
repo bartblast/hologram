@@ -72,6 +72,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module19
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module20
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module21
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module22
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module23
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module24
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module5
@@ -7153,12 +7158,56 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
 
-      for {bundle, mfas} <- [{:runtime, runtime.mfas} | Map.to_list(mfas_by_page)] do
+      # Module23 is the page that starts a server.
+      other_mfas_by_page = Map.delete(mfas_by_page, Module23)
+
+      for {bundle, mfas} <- [{:runtime, runtime.mfas} | Map.to_list(other_mfas_by_page)] do
         server_mfas =
           Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
 
         assert {bundle, server_mfas} == {bundle, []}
       end
+    end
+
+    test "bundles a GenServer into the page that starts it on the client only, with pausable execution on",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      # What the page's bundle holds of the GenServer Module20 and of what only its callbacks use, with
+      # an anonymous function given as the function it was written in.
+      server_mfas = fn page_module ->
+        cache_state().page_mfas_plt
+        |> PLT.get!(page_module)
+        |> Enum.filter(fn {module, _function, _arity} -> module in [Module20, Module22] end)
+        |> Enum.map(&CallGraph.enclosing_function/1)
+        |> Enum.uniq()
+        |> Enum.sort()
+      end
+
+      assert server_mfas.(Module23) == [
+               {Module20, :child_spec, 1},
+               {Module20, :handle_call, 3},
+               {Module20, :handle_cast, 2},
+               {Module20, :handle_info, 2},
+               {Module20, :init, 1},
+               {Module20, :start_link, 1},
+               {Module20, :terminate, 2},
+               {Module22, :next, 1}
+             ]
+
+      assert server_mfas.(Module24) == []
+
+      # A struct type's functions ship in a chunk of their own.
+      page_mfas = PLT.get!(cache_state().page_mfas_plt, Module23)
+      refute {Module21, :__struct__, 0} in page_mfas
+      refute {Module21, :__struct__, 1} in page_mfas
+
+      pages_plt = cache_state().pages_plt
+      assert Module21 in PLT.get!(pages_plt, Module23).chunk_types
+      refute Module21 in PLT.get!(pages_plt, Module24).chunk_types
     end
 
     test "the running VM builds the call graph again when pausable execution changes", %{

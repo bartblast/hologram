@@ -5056,7 +5056,10 @@ defmodule Hologram.Compiler do
   defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt) do
     {elixir_mfas, other_mfas} =
       erlang_mfas
-      |> Enum.reject(&(CallGraph.records_vertex?(&1) or MapSet.member?(compiled_mfas, &1)))
+      |> Enum.reject(
+        &(CallGraph.otp_vertex?(&1) or CallGraph.records_vertex?(&1) or
+            MapSet.member?(compiled_mfas, &1))
+      )
       |> Enum.split_with(fn {module, _function, _arity} -> Reflection.alias?(module) end)
 
     manually_ported_mfas = MapSet.new(CallGraph.manually_ported_elixir_mfas())
