@@ -5,12 +5,22 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, md5: nil, exports: nil, imports: [], functions: [], records: []
+  defstruct module: nil,
+            md5: nil,
+            lambda_md5s: %{},
+            exports: nil,
+            imports: [],
+            functions: [],
+            records: []
 
-  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand.
+  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand. lambda_md5s holds the
+  # new uniq of each lambda, by name and total arity, whose new uniq isn't that MD5: the ones of a
+  # rewritten module that don't run the server's code (see
+  # Hologram.Compiler.CompiledErlang.beam_file/2).
   @type t :: %BeamFile{
           module: module,
           md5: binary | nil,
+          lambda_md5s: %{{atom, arity} => binary},
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],

@@ -748,7 +748,9 @@ export default class Interpreter {
   // BEAM. When it holds no code for the fun at all, the call is let through and raises undef. That
   // includes a fun of a registered version whose own lambda isn't there, which raises badfun on
   // the BEAM: a bundle can hold some lambdas of a module version and not others, so the fun's code
-  // may just not be in this bundle.
+  // may just not be in this bundle. One build can give a module more than one version, the
+  // server's and the client's own (see defineCompiledLambda()), so a server fun raises badfun when
+  // the page holds only lambdas of the client's own, also when its code is just not in this bundle.
   static canCallFun(fun, argsArray) {
     if (!Type.isAnonymousFunction(fun) || argsArray.length !== fun.arity) {
       return false;
@@ -866,8 +868,8 @@ export default class Interpreter {
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
   // version: {module, name, totalArity, index, oldUniq, lambda, newUniq}, where module is the module
-  // atom, or null when there is none. The version is the newUniq (the module's MD5 as a binary term),
-  // or the oldUniq when newUniq is null, which is how the BEAM finds a fun's code.
+  // atom, or null when there is none. The version is the newUniq (see defineCompiledLambda()), or the
+  // oldUniq when newUniq is null, which is how the BEAM finds a fun's code.
   static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
       Interpreter.#compiledLambdas
@@ -1125,10 +1127,12 @@ export default class Interpreter {
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
-  // derives oldUniq from the module's code. newUniq is the module's MD5 as a binary term, or null
-  // when it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
-  // lambda again replaces it, as every bundle holding the module registers its own copy. Returns the
-  // entry, which the module's code makes its funs from (see Type.compiledFunctionOf()).
+  // derives oldUniq from the module's code. newUniq is a binary term: the MD5 of the server's module
+  // for a lambda that can run the server's funs, and the MD5 of the module as rewritten for the
+  // client for any other one (see Hologram.Compiler.CompiledErlang.beam_file/2). It's null when it
+  // isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a lambda again replaces it, as every bundle
+  // holding the module registers its own copy. Returns the entry, which the module's code makes its
+  // funs from (see Type.compiledFunctionOf()).
   static defineCompiledLambda(
     module,
     name,
@@ -4446,7 +4450,8 @@ export default class Interpreter {
   }
 
   // Whether a pending compiled fun has no lambda to run while lambdas of its module are registered:
-  // none of the fun's module version, or the fun's own one taking another number of args.
+  // none of the fun's module version (one build can give a module more than one, see
+  // defineCompiledLambda()), or the fun's own one taking another number of args.
   static #hasNoLambdaOfFun(fun) {
     const moduleVersions = Interpreter.#compiledLambdas.get(
       Type.atomToString(fun.context.module),

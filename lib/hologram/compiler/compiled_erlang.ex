@@ -28,6 +28,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.LambdaMatching
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
@@ -61,7 +62,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     Bytecode.KernelSupervisor,
-    Bytecode.LambdaMatching,
+    LambdaMatching,
     Bytecode.NamedTargets,
     PauseTargets,
     ProtocolDispatcher,
@@ -109,12 +110,16 @@ defmodule Hologram.Compiler.CompiledErlang do
   from a pruned BEAM. The pruned code needs no other info: the dispatcher's clauses only name the
   implementations, and the local functions it calls are compiled along with it.
 
-  A rewritten module keeps the fun identity of the server's: the BEAM file's MD5 is the original
-  binary's, and each fun is made with the index and old uniq its lambda has in the original, so
-  the funs the server makes find their code on the client. A lambda that isn't in the original, since
-  the Erlang compiler dropped the branch that makes it there, or that captures another number of
-  values there, gets an index past the original's, so it's never taken for one of the server's: its
-  funs work on the client, and the server can't call them.
+  A rewritten module keeps the server's identity: the BEAM file's MD5 is the original binary's. So
+  does each lambda the original makes a fun of that runs the same code there, apart from the hidden
+  values it holds (see `Hologram.Compiler.Bytecode.LambdaMatching`): its funs are made with the
+  index and old uniq it has in the original, and the funs the server makes of it find their code on
+  the client.
+
+  Any other lambda keeps the identity it has in the rewritten module, with that module's own MD5 as
+  its new uniq (the BEAM file's `lambda_md5s`): its funs work on the client, and neither side takes
+  them for funs of the server's lambda. The rewritten MD5 changes with the rewritten code, so a fun
+  kept from another build never runs other code either.
 
   Raises `Hologram.CompileError` when the defaults and the validation options can't be hidden or the
   dispatcher can't be pruned.
@@ -399,23 +404,32 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   # Gives the BEAM file read from a rewritten binary the original binary's MD5, and each make_fun3
-  # the index and old uniq its lambda has in the original. A lambda the original lacks keeps its old
-  # uniq, and its index is moved past the original's ones.
-  defp keep_fun_identity(beam_file, original) do
-    {:ok, {_module, md5}} = :beam_lib.md5(original)
-    table = fun_table(original)
+  # of a lambda with the original's code the index and old uniq the lambda has in the original. The
+  # other lambdas keep their own identity, with the rewritten binary's MD5. That includes one the
+  # original has the code of but makes no fun of, so that it isn't in the original's fun table.
+  defp keep_fun_identity(beam_file, binary) do
+    original = BeamFile.read(binary)
+    hidden = ServerOnlyDefaults.list_hidden(binary)
+    matching = LambdaMatching.matching(original, beam_file, hidden)
 
-    next_index =
-      table
-      |> Enum.map(fn {_lambda, {index, _old_uniq}} -> index + 1 end)
-      |> Enum.max(fn -> 0 end)
+    table =
+      binary
+      |> fun_table()
+      |> Map.filter(fn {lambda, _identity} -> MapSet.member?(matching, lambda) end)
+
+    lambda_md5s =
+      for %{body: body} <- beam_file.functions,
+          {:make_fun3, {_module, name, total_arity}, _index, _old_uniq, _dst, _env} <- body,
+          not is_map_key(table, {name, total_arity}),
+          into: %{},
+          do: {{name, total_arity}, beam_file.md5}
 
     functions =
       Enum.map(beam_file.functions, fn function ->
-        %{function | body: Enum.map(function.body, &original_fun_identity(&1, table, next_index))}
+        %{function | body: Enum.map(function.body, &original_fun_identity(&1, table))}
       end)
 
-    %{beam_file | functions: functions, md5: md5}
+    %{beam_file | functions: functions, lambda_md5s: lambda_md5s, md5: original.md5}
   end
 
   # The functions of the module whose JS is hand-written in the client runtime.
@@ -427,16 +441,14 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   defp original_fun_identity(
          {:make_fun3, {_module, name, total_arity} = mfa, own_index, own_old_uniq, dst, env},
-         table,
-         next_index
+         table
        ) do
-    {index, old_uniq} =
-      Map.get(table, {name, total_arity}, {next_index + own_index, own_old_uniq})
+    {index, old_uniq} = Map.get(table, {name, total_arity}, {own_index, own_old_uniq})
 
     {:make_fun3, mfa, index, old_uniq, dst, env}
   end
 
-  defp original_fun_identity(instruction, _table, _next_index), do: instruction
+  defp original_fun_identity(instruction, _table), do: instruction
 
   # The file can be deleted between finding and reading it, which makes the module a missing one.
   defp read_beam(module, consolidated_beams) do
