@@ -46,12 +46,28 @@ defmodule Hologram.Template.Tokenizer do
     [{:symbol, "\\#"} | tokenize(rest)]
   end
 
+  def tokenize("\#{%else}" <> rest) do
+    [{:symbol, "#"} | [{:symbol, "{%else}"} | tokenize(rest)]]
+  end
+
+  def tokenize("\#{%for" <> rest) do
+    [{:symbol, "#"} | [{:symbol, "{%for"} | tokenize(rest)]]
+  end
+
   def tokenize("\#{/for}" <> rest) do
     [{:symbol, "#"} | [{:symbol, "{/for}"} | tokenize(rest)]]
   end
 
+  def tokenize("\#{%if" <> rest) do
+    [{:symbol, "#"} | [{:symbol, "{%if"} | tokenize(rest)]]
+  end
+
   def tokenize("\#{/if}" <> rest) do
     [{:symbol, "#"} | [{:symbol, "{/if}"} | tokenize(rest)]]
+  end
+
+  def tokenize("\#{%raw}" <> rest) do
+    [{:symbol, "#"} | [{:symbol, "{%raw}"} | tokenize(rest)]]
   end
 
   def tokenize("\#{/raw}" <> rest) do
@@ -70,12 +86,28 @@ defmodule Hologram.Template.Tokenizer do
     [{:symbol, "\\$"} | tokenize(rest)]
   end
 
+  def tokenize("${%else}" <> rest) do
+    [{:symbol, "$"} | [{:symbol, "{%else}"} | tokenize(rest)]]
+  end
+
+  def tokenize("${%for" <> rest) do
+    [{:symbol, "$"} | [{:symbol, "{%for"} | tokenize(rest)]]
+  end
+
   def tokenize("${/for}" <> rest) do
     [{:symbol, "$"} | [{:symbol, "{/for}"} | tokenize(rest)]]
   end
 
+  def tokenize("${%if" <> rest) do
+    [{:symbol, "$"} | [{:symbol, "{%if"} | tokenize(rest)]]
+  end
+
   def tokenize("${/if}" <> rest) do
     [{:symbol, "$"} | [{:symbol, "{/if}"} | tokenize(rest)]]
+  end
+
+  def tokenize("${%raw}" <> rest) do
+    [{:symbol, "$"} | [{:symbol, "{%raw}"} | tokenize(rest)]]
   end
 
   def tokenize("${/raw}" <> rest) do

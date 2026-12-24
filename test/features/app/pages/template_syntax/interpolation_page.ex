@@ -1,17 +1,20 @@
 defmodule HologramFeatureTests.TemplateSyntax.InterpolationPage do
   use Hologram.Page
 
+  alias HologramFeatureTests.Components.TemplateSyntax.Component1
+
   route "/template-syntax/interpolation"
 
   layout HologramFeatureTests.Components.DefaultLayout
 
   state :big_float, :float
   state :float, :float
+  state :number, :integer
   state :round_float, :float
 
-  # The floats come from state rather than literals, so the template can't fold them into static text.
+  # The numbers come from state rather than literals, so the template can't fold them into static text.
   def init(_params, component, _server) do
-    put_state(component, float: 1.0, round_float: 1000.0, big_float: 1.0e16)
+    put_state(component, float: 1.0, round_float: 1000.0, big_float: 1.0e16, number: 7)
   end
 
   def template do
@@ -29,6 +32,12 @@ defmodule HologramFeatureTests.TemplateSyntax.InterpolationPage do
     <span id="float_attribute" data-value={@big_float}>x</span>
 
     <span id="float_inspect">{inspect(@big_float)}</span>
+
+    <div id="hash_attribute"><a href="/posts#{@number}">link</a></div>
+
+    <div id="dollar_attribute"><span title="Price: ${@number}">price</span></div>
+
+    <div id="hash_prop"><Component1 my_prop="No. #{@number}" /></div>
     """
   end
 end

@@ -63,6 +63,8 @@ describe("Client", () => {
             Type.list(tokens.map((token) => Type.bitstring(token))),
           ],
           [Type.bitstring("switch_number"), Type.integer(switchNumber)],
+          [Type.bitstring("last_grant_id"), Type.integer(0)],
+          [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
         ]),
         "server",
       );
@@ -128,6 +130,38 @@ describe("Client", () => {
       IdentityTracker.period = null;
       IdentityTracker.periods = new Set();
       IdentityTracker.tag = null;
+    });
+
+    it("tells the last grant the tab had heard of", async () => {
+      App.subscriptionReceiptRegistry.startStream("test-handshake-id");
+      App.subscriptionReceiptRegistry.lastGrantId = 7;
+
+      try {
+        const run = Client.bindSubscriptions(epoch);
+        await waitForEventLoop();
+
+        const expected = Type.map([
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [Type.atom("receipts"), Type.list()],
+          [Type.bitstring("switch_number"), Type.integer(1_001)],
+          [Type.bitstring("last_grant_id"), Type.integer(7)],
+          [
+            Type.bitstring("stream_handshake_id"),
+            Type.bitstring("test-handshake-id"),
+          ],
+        ]);
+
+        assert.equal(
+          fetchStub.firstCall.args[1].body,
+          Serializer.serialize(expected, "server"),
+        );
+
+        answers[0].resolve({ok: true});
+        await run;
+      } finally {
+        App.subscriptionReceiptRegistry.lastGrantId = 0;
+        App.subscriptionReceiptRegistry.streamHandshakeId = null;
+      }
     });
 
     it("posts the receipts the tab holds", async () => {
@@ -642,10 +676,12 @@ describe("Client", () => {
         const run = Client.bindSubscriptions(epoch);
         const onSuccess = sinon.stub();
         const onNotPage = sinon.stub();
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
         let isTakenOver = false;
 
         const fetching = Client.fetchPage(pageModule, onSuccess, onNotPage, {
           isTakenOver: () => isTakenOver,
+          previousClaim,
         });
 
         isTakenOver = true;
@@ -1155,7 +1191,8 @@ describe("Client", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("carries the number of the subscription switch when given one", () => {
+    // Before the tab's first stream opens. The server keeps whatever it granted since.
+    it("names no stream when it carries the number of the subscription switch and no last grant", () => {
       globalThis.Hologram.sync = null;
 
       const result = Client.buildPageRequestPayload(false, 1_001);
@@ -1164,6 +1201,30 @@ describe("Client", () => {
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
         [Type.bitstring("switch_number"), Type.integer(1_001)],
+        [Type.bitstring("last_grant_id"), Type.integer(0)],
+        [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("carries the last grant the tab had heard of when given one", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload(false, 1_001, {
+        handshakeId: "test-handshake-id",
+        id: 7,
+      });
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("switch_number"), Type.integer(1_001)],
+        [Type.bitstring("last_grant_id"), Type.integer(7)],
+        [
+          Type.bitstring("stream_handshake_id"),
+          Type.bitstring("test-handshake-id"),
+        ],
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -1687,6 +1748,70 @@ describe("Client", () => {
       assert.isTrue(
         App.subscriptionReceiptRegistry.claims.has(payload.claimedSubReceipts),
       );
+    });
+
+    describe("telling the last grant the tab had heard of", () => {
+      const lastGrant = {handshakeId: "test-handshake-id", id: 7};
+
+      const sentBody = () => globalThis.fetch.lastCall.args[1].body;
+
+      beforeEach(() => {
+        App.subscriptionReceiptRegistry.startStream("test-handshake-id");
+        App.subscriptionReceiptRegistry.lastGrantId = 7;
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(pageDataResponse({type: "page"}));
+      });
+
+      afterEach(() => {
+        App.subscriptionReceiptRegistry.lastGrantId = 0;
+        App.subscriptionReceiptRegistry.streamHandshakeId = null;
+      });
+
+      it("sends the current one", async () => {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+        assert.equal(
+          sentBody(),
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, 1_001, lastGrant),
+            "server",
+          ),
+        );
+      });
+
+      it("sends none with a prefetch", async () => {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          isPrefetch: true,
+        });
+
+        assert.equal(
+          sentBody(),
+          Serializer.serialize(Client.buildPageRequestPayload(true), "server"),
+        );
+      });
+
+      it("sends the one of the earlier request whose navigation it goes on with", async () => {
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
+        App.subscriptionReceiptRegistry.lastGrantId = 9;
+
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          previousClaim,
+        });
+
+        assert.equal(
+          sentBody(),
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, 1_001, lastGrant),
+            "server",
+          ),
+        );
+
+        assert.isFalse(
+          App.subscriptionReceiptRegistry.claims.has(previousClaim),
+        );
+      });
     });
 
     it("lets go of the claimed receipts when the answer isn't a page", async () => {

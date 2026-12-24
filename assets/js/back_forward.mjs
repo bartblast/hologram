@@ -649,11 +649,15 @@ export default class BackForward {
   // The fetch is a round trip, and a navigation the visitor began meanwhile takes over from it even
   // before its own page has arrived to move the epoch on: a click on a link, or a page an action
   // put.
+  //
+  // A page asked for again in place of one that was fetched already goes on with that one's
+  // navigation, and is given its claim (see SubscriptionReceiptRegistry.claim).
   static async loadHistoryEntryPage(
     historyEntryId,
     pageSnapshot,
     epoch,
     navigation,
+    previousClaim = null,
   ) {
     const isSuperseded = () =>
       PageEpochs.latest() !== epoch || Navigation.isTakenOver(navigation);
@@ -695,7 +699,7 @@ export default class BackForward {
 
           Navigation.loadAfresh(navigation, null);
         },
-        {isTakenOver: isSuperseded},
+        {isTakenOver: isSuperseded, previousClaim},
       );
     } catch (error) {
       // The mount that would have closed this transition is never going to run.
