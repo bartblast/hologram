@@ -7072,6 +7072,19 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
     end
+
+    test "leaves out the ignored modules, keeps the others" do
+      ignored_modules = [Enum, Hologram.Reflection]
+
+      full_plt = build_module_info_plt!(PLT.start(), nil)
+
+      plt = build_module_info_plt!(PLT.start(), nil, ignored_modules: MapSet.new(ignored_modules))
+
+      full_infos = PLT.get_all(full_plt)
+
+      assert Enum.all?(ignored_modules, &Map.has_key?(full_infos, &1))
+      assert PLT.get_all(plt) == Map.drop(full_infos, ignored_modules)
+    end
   end
 
   describe "build_module_metadata/1" do
