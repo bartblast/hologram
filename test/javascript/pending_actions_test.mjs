@@ -62,6 +62,18 @@ describe("PendingActions", () => {
     });
   });
 
+  describe("isSamePage()", () => {
+    it("is true for a page's visit and its restore", () => {
+      PendingActions.restore(2, PendingActions.list(1));
+
+      assert.isTrue(PendingActions.isSamePage(1, 2));
+    });
+
+    it("is false for two pages, also when neither waits for anything", () => {
+      assert.isFalse(PendingActions.isSamePage(1, 2));
+    });
+  });
+
   describe("list()", () => {
     it("returns the same array each time", () => {
       const list = PendingActions.list(3);

@@ -1059,7 +1059,7 @@ describe("ActionScheduler", () => {
     });
 
     // A navigation while the chunk is fetched must leave the action stamped with the page it was
-    // sent to, so that the queue drops it as stale.
+    // sent to, so that the queue drops it when no snapshot can bring that page back.
     it("schedules the action once its chunks have loaded, stamped with the epoch it arrived in", async () => {
       ActionScheduler.schedulePushed(action, ["AAAAAAAA", "BBBBBBBB"]);
       PageEpochs.componentsEpoch = 4;

@@ -2,6 +2,7 @@
 
 import ActionQueue from "./action_queue.mjs";
 import ActionRunner from "./action_runner.mjs";
+import BackForward from "./back_forward.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
@@ -109,6 +110,7 @@ export default class ActionScheduler {
       } else {
         $.#setTimer(
           entry,
+          epoch,
           Math.min(entry.dueAt - now, $.#delayOf(entry.action)),
         );
       }
@@ -236,7 +238,7 @@ export default class ActionScheduler {
       isPushed,
     );
 
-    $.#setTimer(entry, delay);
+    $.#setTimer(entry, epoch, delay);
   }
 
   // Schedules an action the server pushed: a command reply's next action or self echo, or an action
@@ -252,16 +254,17 @@ export default class ActionScheduler {
   // Realtime promises no order, so two pushed actions can run in the other order than the one
   // they were sent in, when the first of them waits for a chunk.
   //
-  // The epoch is the page the action belongs to: a command reply's next action carries the page
-  // the command was sent from, and a broadcast - one that came over SSE, or a command reply's self
-  // echo - takes the page whose components the registry holds when it arrives, since its target was
+  // The epoch is the page the action belongs to: a command reply's next action carries the page the
+  // command was sent from, and a broadcast - one that came over SSE, or a command reply's self echo
+  // - takes the page whose components the registry holds when it arrives, since its target was
   // found among them. So one that arrives while a history restore waits for its page's code belongs
-  // to the page being left, and the queue drops it as stale, even when the restored page holds a
-  // component with the same cid. A navigation while the chunks are fetched leaves the action
-  // stamped with the page it arrived on, and the queue drops it the same way. The count of
-  // changes of the logged-in user is read on arrival too - for a command reply after the reply's
-  // user has been taken up, so a sign-in's own action runs - and a change of user while the chunks
-  // are fetched drops it the same way.
+  // to the page being left, even when the restored page holds a component with the same cid. A
+  // navigation while the chunks are fetched leaves the action with the page it arrived on. An
+  // action whose page has been left by the time it can be scheduled never runs on another page: it
+  // waits for its own to be restored (see #schedulePushedLoaded). The count of changes of the
+  // logged-in user is read on arrival too - for a command reply after the reply's user has been
+  // taken up, so a sign-in's own action runs - and a change of user while the chunks are fetched
+  // drops the action, whether its page has been left or not.
   //
   // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
   // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
@@ -276,12 +279,12 @@ export default class ActionScheduler {
     PageCode.requestChunks(chunkDigests);
 
     if (ScriptRegistry.isLoaded(chunkDigests)) {
-      $.schedule(action, epoch, actorKeyChanges, true);
+      $.#schedulePushedLoaded(action, epoch, actorKeyChanges);
       return;
     }
 
     ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.schedule(action, epoch, actorKeyChanges, true),
+      () => $.#schedulePushedLoaded(action, epoch, actorKeyChanges),
       (digest) => {
         console.warn(
           "Hologram: dropped a pushed action whose chunk failed to load:",
@@ -312,14 +315,17 @@ export default class ActionScheduler {
 
   // Runs a pending action whose timer fired, when the page that waits for it is the latest one. The
   // list tells that rather than the epoch it was scheduled under, since a page that was restored
-  // since has a new epoch and the same list. An action of a page that is away stays on its list, and
-  // one that has run or been dropped already isn't on it.
-  static #enqueuePending(entry) {
-    const epoch = PageEpochs.latest();
+  // since has a new epoch and the same list. An action of a page that is away stays on its list,
+  // unless no snapshot can bring the page back, and one that has run or been dropped already isn't
+  // on it. The given epoch is the one the timer was set under.
+  static #enqueuePending(entry, epoch) {
+    const latestEpoch = PageEpochs.latest();
 
-    if (PendingActions.has(epoch, entry)) {
-      $.#queuePending(entry, epoch);
+    if (PendingActions.has(latestEpoch, entry)) {
+      $.#queuePending(entry, latestEpoch);
       ActionRunner.run();
+    } else if (PendingActions.has(epoch, entry)) {
+      ActionRunner.dropUnlessSaved(epoch, entry);
     }
   }
 
@@ -333,8 +339,47 @@ export default class ActionScheduler {
     );
   }
 
-  static #setTimer(entry, delay) {
-    setTimeout(() => $.#enqueuePending(entry), delay);
+  // Schedules a pushed action whose chunks are in. When its page has been left, the action goes to
+  // the page's restore when that is the latest page. Otherwise it goes on the list the page's
+  // snapshots hold, with no timer, since the restore sets one (see queuePendingActions). The
+  // snapshots are stored again then, so that another document finds the action too. With no snapshot
+  // the page could be restored from, nothing can bring it back, and the queue drops the action.
+  static #schedulePushedLoaded(action, epoch, actorKeyChanges) {
+    const latestEpoch = PageEpochs.latest();
+
+    if (!PageEpochs.isLeft(epoch)) {
+      $.schedule(action, epoch, actorKeyChanges, true);
+      return;
+    }
+
+    if (PendingActions.isSamePage(epoch, latestEpoch)) {
+      $.schedule(action, latestEpoch, actorKeyChanges, true);
+      return;
+    }
+
+    const pageSnapshots = BackForward.restorableSnapshots(epoch);
+
+    if (pageSnapshots.length === 0) {
+      $.schedule(action, epoch, actorKeyChanges, true);
+      return;
+    }
+
+    PendingActions.add(
+      epoch,
+      action,
+      actorKeyChanges,
+      $.#delayOf(action),
+      true,
+    );
+
+    // As before any save: it also drops this action, when the user changed while its chunks loaded.
+    $.refreshPendingActions(epoch);
+
+    BackForward.storeAgain(pageSnapshots);
+  }
+
+  static #setTimer(entry, epoch, delay) {
+    setTimeout(() => $.#enqueuePending(entry, epoch), delay);
   }
 }
 

@@ -623,8 +623,8 @@ describe("PageTransition", () => {
     });
 
     // The widest window a dispatch can outlive its page in is the one its own delay gives it -
-    // the timer survives the navigation, and once the delay is up the action waits for its page to be
-    // restored (see PendingActions).
+    // the timer survives the navigation. No page is mounted here, so none is saved when it's left, and
+    // the action is dropped once the delay is up, rather than wait for its page to be restored.
     it("doesn't run an action whose delay outlives the page that armed it", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
@@ -652,7 +652,7 @@ describe("PageTransition", () => {
         clock.tick(5000);
 
         sinon.assert.notCalled(executeActionStub);
-        sinon.assert.notCalled(warnStub);
+        sinon.assert.calledOnce(warnStub);
       } finally {
         clock.restore();
         executeActionStub.restore();
@@ -689,7 +689,7 @@ describe("PageTransition", () => {
         clock.tick(1000);
 
         sinon.assert.notCalled(executeActionStub);
-        sinon.assert.notCalled(warnStub);
+        sinon.assert.calledThrice(warnStub);
       } finally {
         clock.restore();
         executeActionStub.restore();

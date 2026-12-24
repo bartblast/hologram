@@ -31,6 +31,7 @@ import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -2443,7 +2444,34 @@ describe("ActionRunner", () => {
       assert.deepStrictEqual(ActionQueue.entries, []);
     });
 
-    it("keeps a scheduled action on its page's list when the page has been left", () => {
+    it("keeps a scheduled action on its page's list when the page has been left and a snapshot holds the list", () => {
+      const entry = PendingActions.add(0, action1, 0, 0, false);
+
+      const holdingStub = sinon
+        .stub(PageSnapshots, "holding")
+        .withArgs(PendingActions.list(0))
+        .returns([{pendingActions: PendingActions.list(0)}]);
+
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+
+      try {
+        ActionRunner.run();
+      } finally {
+        PageSnapshots.holding.restore();
+      }
+
+      sinon.assert.calledOnce(holdingStub);
+
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.notCalled(warnStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.isTrue(PendingActions.has(0, entry));
+    });
+
+    // The page was left before it finished loading, so nothing saved it.
+    it("drops a scheduled action with a warning when its page has been left and no snapshot holds the list", () => {
       const entry = PendingActions.add(0, action1, 0, 0, false);
 
       ActionQueue.enqueue(action1, 0, 0, false, entry);
@@ -2453,9 +2481,15 @@ describe("ActionRunner", () => {
       ActionRunner.run();
 
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(warnStub);
+      sinon.assert.calledOnce(warnStub);
+
+      assert.equal(
+        warnStub.firstCall.args[0],
+        "Hologram: dropped an action dispatched on a page that has been left:",
+      );
+
       assert.deepStrictEqual(ActionQueue.entries, []);
-      assert.isTrue(PendingActions.has(0, entry));
+      assert.isFalse(PendingActions.has(0, entry));
     });
 
     // The settle of an action awaited on a page that has been left finds the epochs moved on. It

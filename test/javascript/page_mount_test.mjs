@@ -1952,6 +1952,11 @@ describe("PageMount", () => {
       const snapshot = storedSnapshot(historyId);
       changeSnapshot(snapshot);
 
+      // The earlier document's timers went with it.
+      const now = clock.now;
+      clock.reset();
+      clock.setSystemTime(now);
+
       IdentityTracker.init("tag-1");
       PageUser.identityPeriod = IdentityTracker.period;
       await PageSnapshots.put(historyId, snapshot.url, snapshot, true);
@@ -2612,6 +2617,382 @@ describe("PageMount", () => {
           saveSpy.restore();
         }
       });
+    });
+
+    describe("from the server, once their page has been left", () => {
+      const leftWarning = (name) => [
+        "Hologram: dropped an action dispatched on a page that has been left:",
+        name,
+      ];
+
+      const userChangedWarning = (name) => [
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        name,
+      ];
+
+      const warnings = () => warnStub.getCalls().map((call) => call.args);
+
+      // The action of a command's reply carries the page the command was sent from.
+      const push = (name, epoch, {chunkDigests = [], delay = 0} = {}) =>
+        ActionScheduler.schedulePushed(
+          actionNamed(name, delay),
+          chunkDigests,
+          epoch,
+        );
+
+      const announceChunk = async (digest) => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: digest},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+        await clock.tickAsync(0);
+      };
+
+      const chunkScripts = () =>
+        Array.from(
+          document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
+        );
+
+      // Leaves the tab with none of the chunks, as another document starts.
+      const forgetChunks = () => {
+        PageCode.chunkDigests = new Set();
+
+        ["LATE0001", "LATE0002"].forEach((digest) =>
+          ScriptRegistry.statuses.delete(digest),
+        );
+
+        chunkScripts().forEach((script) => script.remove());
+      };
+
+      let chunkDigests;
+
+      beforeEach(() => {
+        chunkDigests = PageCode.chunkDigests;
+        PageCode.chunkDigests = new Set();
+      });
+
+      afterEach(() => {
+        forgetChunks();
+        PageCode.chunkDigests = chunkDigests;
+      });
+
+      it("run when they come after Back", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        push("my_action", epoch);
+        clock.tick(0);
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+
+        clock.tick(1000);
+        assert.equal(ran.length, 1);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("run after Back when they come while the page is away", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+
+        push("my_action", epoch);
+        clock.tick(1000);
+        assert.deepStrictEqual(ran, []);
+
+        await goToAndRender(historyId);
+        clock.tick(1000);
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("run once their delay, counted from when they came, has run out", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+        clock.tick(1000);
+
+        push("my_action", epoch, {delay: 100});
+        clock.tick(30);
+        await goToAndRender(historyId);
+
+        clock.tick(69);
+        assert.deepStrictEqual(ran, []);
+
+        clock.tick(1);
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      });
+
+      it("run after Back when their chunks load while the page is away", async () => {
+        const historyId = await mountPage("PageA");
+        push("my_action", undefined, {chunkDigests: ["LATE0001"]});
+        await mountPage("PageB");
+
+        await announceChunk("LATE0001");
+        assert.deepStrictEqual(ran, []);
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        await goToAndRender(historyId);
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("run when their chunks load after Back", async () => {
+        const historyId = await mountPage("PageA");
+        push("my_action", undefined, {chunkDigests: ["LATE0001"]});
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+        assert.deepStrictEqual(ran, []);
+
+        await announceChunk("LATE0001");
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      });
+
+      it("run in another document, which finds their chunks listed", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+        assert.deepStrictEqual(storedSnapshot(historyId).chunkDigests, []);
+
+        // The page's state can have come to need a chunk no action named.
+        PageCode.requestChunks(["LATE0002"]);
+        await announceChunk("LATE0002");
+
+        push("my_action", epoch, {chunkDigests: ["LATE0001"]});
+        await announceChunk("LATE0001");
+
+        assert.sameMembers(storedSnapshot(historyId).chunkDigests, [
+          "LATE0001",
+          "LATE0002",
+        ]);
+
+        await startAnotherDocument(historyId);
+        forgetChunks();
+
+        const going = goTo(historyId);
+        await clock.tickAsync(0);
+        assert.equal(chunkScripts().length, 2);
+
+        await announceChunk("LATE0001");
+        await announceChunk("LATE0002");
+        await going;
+        runFrame();
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+      });
+
+      it("run on their own page when they come while a restore waits for its chunks", async () => {
+        PageCode.requestChunks(["LATE0001"]);
+        await announceChunk("LATE0001");
+
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        const otherHistoryId = await mountPage("PageB");
+        const otherEpoch = PageEpochs.registryEpoch;
+        forgetChunks();
+
+        const going = goTo(historyId);
+        await clock.tickAsync(0);
+        assert.equal(pageName(), "PageB");
+
+        push("restored_page_action", epoch);
+        push("left_page_action", otherEpoch);
+        clock.tick(0);
+        assert.deepStrictEqual(ran, []);
+
+        await announceChunk("LATE0001");
+        await going;
+        runFrame();
+        clock.tick(1000);
+        assert.deepStrictEqual(ran, ["restored_page_action on PageA"]);
+
+        await goToAndRender(otherHistoryId);
+        clock.tick(1000);
+
+        assert.deepStrictEqual(ran, [
+          "restored_page_action on PageA",
+          "left_page_action on PageB",
+        ]);
+
+        sinon.assert.notCalled(warnStub);
+      });
+
+      // Until the next page mounts, a broadcast finds its target among the left page's components.
+      it("run after Back when they come before the next page's mount", async () => {
+        const historyId = await mountPage("PageA");
+        await mountPage("PageB", () => push("my_action"));
+        clock.tick(1000);
+        assert.deepStrictEqual(ran, []);
+
+        await goToAndRender(historyId);
+
+        assert.deepStrictEqual(ran, ["my_action on PageA"]);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("are dropped with a warning, and not stored, when live reload rebuilt the page since", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        const pageModule = MountedPage.module();
+        await mountPage("PageB");
+
+        const config = globalThis.Hologram.config;
+        globalThis.Hologram.config = {...config, liveReload: true};
+
+        try {
+          LiveReload.handleReload([pageModule.value], MountedPage.module());
+          assert.isTrue(LiveReload.releasedPages.has(pageModule.value));
+
+          push("my_action", epoch);
+        } finally {
+          globalThis.Hologram.config = config;
+          LiveReload.releasedPages.delete(pageModule.value);
+        }
+
+        clock.tick(0);
+
+        assert.deepStrictEqual(ran, []);
+        assert.deepStrictEqual(warnings(), [leftWarning(":my_action")]);
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      // Back asks for the requested page again there, rather than restore the error page.
+      it("are dropped with a warning, and not stored, when the page is an error page where live reload runs", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+
+        const [snapshot] = PageSnapshots.holding(PendingActions.list(epoch));
+        snapshot.requestedPage = {module: MountedPage.module()};
+
+        const config = globalThis.Hologram.config;
+        globalThis.Hologram.config = {...config, liveReload: true};
+
+        try {
+          push("my_action", epoch);
+        } finally {
+          globalThis.Hologram.config = config;
+        }
+
+        clock.tick(0);
+
+        assert.deepStrictEqual(ran, []);
+        assert.deepStrictEqual(warnings(), [leftWarning(":my_action")]);
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      it("are stored under every URL the page was saved under", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await BackForward.savePageSnapshot();
+
+        const snapshot = PageSnapshots.holding(PendingActions.list(epoch))[0];
+        const otherSnapshot = {...snapshot, url: "/target?tab=2"};
+        await PageSnapshots.put(historyId, otherSnapshot.url, otherSnapshot);
+        await mountPage("PageB");
+
+        push("my_action", epoch);
+        await clock.tickAsync(0);
+
+        const otherStored = Deserializer.deserialize(
+          sessionStorage.getItem(
+            PageSnapshots.key(historyId, otherSnapshot.url),
+          ),
+        );
+
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        assert.deepStrictEqual(
+          otherStored.pendingActions.map((entry) => nameOf(entry.action)),
+          ["my_action"],
+        );
+      });
+
+      it("are dropped with a warning when the page was left with no snapshot", async () => {
+        await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+
+        const saveStub = sinon.stub(BackForward, "savePageSnapshot").resolves();
+
+        try {
+          await mountPage("PageB");
+        } finally {
+          saveStub.restore();
+        }
+
+        push("my_action", epoch);
+        clock.tick(0);
+
+        assert.deepStrictEqual(ran, []);
+        assert.deepStrictEqual(warnings(), [leftWarning(":my_action")]);
+      });
+
+      it("are dropped with a warning when the logged-in user changed while their chunks loaded", async () => {
+        const historyId = await mountPage("PageA");
+        push("my_action", undefined, {chunkDigests: ["LATE0001"]});
+        await mountPage("PageB");
+
+        const changes = PageUser.actorKeyChanges();
+
+        const changesStub = sinon
+          .stub(PageUser, "actorKeyChanges")
+          .returns(changes + 1);
+
+        try {
+          await announceChunk("LATE0001");
+        } finally {
+          changesStub.restore();
+        }
+
+        assert.deepStrictEqual(warnings(), [userChangedWarning(":my_action")]);
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+
+      it("are dropped with a warning, and not stored, when the page's identity has ended", async () => {
+        const historyId = await mountPage("PageA");
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+        IdentityTracker.init("tag-2");
+
+        push("my_action", epoch);
+        clock.tick(0);
+
+        assert.deepStrictEqual(ran, []);
+        assert.deepStrictEqual(warnings(), [leftWarning(":my_action")]);
+        assert.deepStrictEqual(storedActionNames(historyId), []);
+      });
+    });
+
+    // The page was left before it finished loading, so nothing saved it.
+    it("are dropped with a warning when their page was left with no snapshot", async () => {
+      await mountPage("PageA");
+      schedule("my_action", 100);
+      const epoch = PageEpochs.registryEpoch;
+
+      const saveStub = sinon.stub(BackForward, "savePageSnapshot").resolves();
+
+      try {
+        await mountPage("PageB");
+      } finally {
+        saveStub.restore();
+      }
+
+      sinon.assert.notCalled(warnStub);
+      clock.tick(100);
+
+      assert.deepStrictEqual(ran, []);
+      assert.deepStrictEqual(PendingActions.list(epoch), []);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action dispatched on a page that has been left:",
+        ":my_action",
+      );
     });
 
     // A click on the left page's markup, which stays up until the restored page's first render.

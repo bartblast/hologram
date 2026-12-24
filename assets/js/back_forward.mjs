@@ -793,6 +793,25 @@ export default class BackForward {
     BrowserLocation.reload();
   }
 
+  // The snapshots in memory a Back or Forward in this document would restore the page of the given
+  // epoch from, with the actions it waits for, going by what the document knows now: not one of a
+  // page that live reload rebuilt since, for one. The server can still name another bundle of the
+  // page when it's asked.
+  static restorableSnapshots(epoch) {
+    return PageSnapshots.holding(PendingActions.list(epoch)).filter(
+      (pageSnapshot) =>
+        $.#refusalOf(pageSnapshot, {
+          isDocumentLoad: false,
+          pageDigest: LiveReload.heldPageDigest(pageSnapshot.pageModule),
+          url: null,
+        }) === null &&
+        !LiveReload.holdsOldPageBundle(
+          pageSnapshot.pageModule,
+          pageSnapshot.pageDigest,
+        ),
+    );
+  }
+
   // Made public to make tests easier
   //
   // Restores the given snapshot into the document it was found for, before the document's mount.
@@ -925,9 +944,7 @@ export default class BackForward {
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
       // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
       // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
-      chunkDigests: Array.from(PageCode.chunkDigests).filter((digest) =>
-        ScriptRegistry.isLoaded([digest]),
-      ),
+      chunkDigests: PageCode.loadedChunkDigests(),
       // The digest of every chunk file of the build the document was served from (see
       // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
       chunksDigest: PageCode.chunksDigest(),
@@ -963,6 +980,17 @@ export default class BackForward {
     };
 
     await PageSnapshots.put($.historyId, $.pageUrl, pageSnapshot, forceSync);
+  }
+
+  // Stores the given snapshots in memory again, after an action was added to the list they hold. The
+  // state they share with the page can have changed since they were saved too, as the page went on
+  // running until it was left, so they get every chunk loaded by now, not only the action's. Those
+  // include the ones each had: its page ran in this document, with all of them loaded.
+  static storeAgain(pageSnapshots) {
+    for (const pageSnapshot of pageSnapshots) {
+      pageSnapshot.chunkDigests = PageCode.loadedChunkDigests();
+      PageSnapshots.putAgain(pageSnapshot);
+    }
   }
 
   // Takes over the popstates from the shell (see Hologram.UI.Runtime), once the runtime listens for

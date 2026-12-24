@@ -7,7 +7,8 @@
 // An entry holds the action, how many times the logged-in user had changed when it was scheduled, or
 // when its page was last saved or restored (see stamp), the wall-clock time its delay runs out at,
 // and whether the server pushed it. It's told apart by identity, and stays in its list until
-// ActionRunner runs its action, or until it's dropped because the user changed.
+// ActionRunner runs its action, or until it's dropped, because the user changed or because its page
+// was left and no snapshot can bring it back.
 export default class PendingActions {
   // Made public to make tests easier
   // The list of each epoch, created on first use. A page's visit and its restore name the same
@@ -31,6 +32,11 @@ export default class PendingActions {
 
   static has(epoch, entry) {
     return $.list(epoch).includes(entry);
+  }
+
+  // Whether the two epochs name one page, which is so when the later one is of its restore.
+  static isSamePage(epoch1, epoch2) {
+    return $.list(epoch1) === $.list(epoch2);
   }
 
   // The list itself rather than a copy: a snapshot holds it by reference, the way it holds the

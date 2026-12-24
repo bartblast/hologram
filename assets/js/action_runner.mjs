@@ -12,6 +12,7 @@ import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
+import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
 import PendingActions from "./pending_actions.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
@@ -45,6 +46,16 @@ export default class ActionRunner {
       takeBatch: () => Hologram.dataLayer?.suspendBatch(),
       wake: () => $.run(),
     });
+  }
+
+  // Drops a scheduled action of a page that has been left, with the warning, unless a snapshot in
+  // memory holds the page's list of pending actions. With no snapshot, as when the page was left
+  // before it finished loading, nothing can bring the page back as it was.
+  static dropUnlessSaved(epoch, pendingEntry) {
+    if (PageSnapshots.holding(PendingActions.list(epoch)).length === 0) {
+      PendingActions.remove(epoch, pendingEntry);
+      $.#warnLeft(pendingEntry.action);
+    }
   }
 
   // This function is intentionally NOT async. Actions that use Task.await/1 return
@@ -195,10 +206,11 @@ export default class ActionRunner {
   // leaves behind.
   //
   // A scheduled action is also on its page's list of pending actions (see PendingActions), which it
-  // leaves when it runs or is dropped for a change of user. When its page has been left, it only goes
-  // off the queue, with no warning: it stays on the list, and runs if the page is restored from its
-  // snapshot. One that is gone from the list was put on the queue by another timer too, and has run
-  // or been dropped already, so it's passed over.
+  // leaves when it runs or is dropped for a change of user. When its page has been left, it only
+  // goes off the queue, with no warning: it stays on the list, and runs if the page is restored from
+  // its snapshot. It is dropped like the others when no snapshot was saved. One that is gone from
+  // the list was put on the queue by another timer too, and has run or been dropped already, so it's
+  // passed over.
   //
   // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
@@ -224,10 +236,7 @@ export default class ActionRunner {
         const {action, epoch, actorKeyChanges, isPushed, pendingEntry} =
           ActionQueue.entries[index];
 
-        if (
-          pendingEntry !== null &&
-          (PageEpochs.isLeft(epoch) || !PendingActions.has(epoch, pendingEntry))
-        ) {
+        if (pendingEntry !== null && !PendingActions.has(epoch, pendingEntry)) {
           ActionQueue.removeAt(index);
           continue;
         }
@@ -236,10 +245,11 @@ export default class ActionRunner {
         if (PageEpochs.isLeft(epoch)) {
           ActionQueue.removeAt(index);
 
-          $.#warnDropped(
-            "dropped an action dispatched on a page that has been left:",
-            action,
-          );
+          if (pendingEntry === null) {
+            $.#warnLeft(action);
+          } else {
+            $.dropUnlessSaved(epoch, pendingEntry);
+          }
 
           continue;
         }
@@ -589,9 +599,10 @@ export default class ActionRunner {
     }
 
     // A next command belongs to the page its action belonged to, like a next action does (see
-    // #putNextAction), so its reply is dropped if that page has been left by the time it lands. An
-    // action that was awaiting while someone logged in or out sends none: the server would run it
-    // as the new user, with what the action had for the previous one.
+    // #putNextAction), so the action of a reply that lands after that page has been left runs only
+    // once Back or Forward restores the page (see ActionScheduler.schedulePushed). An action that
+    // was awaiting while someone logged in or out sends none: the server would run it as the new
+    // user, with what the action had for the previous one.
     if (PageUser.isCurrent(epoch, actorKeyChanges)) {
       Client.sendCommand(nextCommand, epoch);
     } else {
@@ -610,6 +621,13 @@ export default class ActionRunner {
     console.warn(
       `Hologram: ${message}`,
       Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
+    );
+  }
+
+  static #warnLeft(action) {
+    $.#warnDropped(
+      "dropped an action dispatched on a page that has been left:",
+      action,
     );
   }
 }
