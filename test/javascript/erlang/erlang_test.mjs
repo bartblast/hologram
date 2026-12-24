@@ -5932,6 +5932,44 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.bitstring("全息图"));
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("é"), unicode),
+        Type.bitstring("é"),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("ł"), unicode),
+        Type.bitstring("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom(""), latin1),
+        Bitstring.fromBytes([]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("abc"), latin1),
+        Bitstring.fromBytes([97, 98, 99]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("é"), latin1),
+        Bitstring.fromBytes([233]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("\u0080ÿ"), latin1),
+        Bitstring.fromBytes([128, 255]),
+      );
+    });
+
     it("raises ArgumentError if the first arg is not an atom", () => {
       assertBoxedError(
         () => testedFun(Type.integer(123), encoding),
@@ -5940,12 +5978,51 @@ describe("Erlang", () => {
       );
     });
 
-    // TODO: remove this test when other encodings are implemented
-    it("raises ArgumentError if the second arg is not equal to :utf8", () => {
-      assert.throw(
-        () => testedFun(atom, Type.atom("latin1")),
-        HologramInterpreterError,
-        "encodings other than utf8 are not yet implemented in Hologram",
+    it("raises ArgumentError if the first arg is not an atom and the encoding is latin1", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(123), Type.atom("latin1")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the atom has a character above 255 and the encoding is latin1", () => {
+      for (const name of ["ł", "ał", "😀"]) {
+        assertBoxedError(
+          () => testedFun(Type.atom(name), Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "contains a character not expressible in latin1",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () => testedFun(Type.atom("ł"), invalidEncoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "is an invalid encoding option"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both args are invalid", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(123), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "is an invalid encoding option"],
+        ]),
       );
     });
 
@@ -6664,6 +6741,44 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("a\uFFFD"));
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("é"), unicode),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("ł"), unicode),
+        Type.atom("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring(""), latin1),
+        Type.atom(""),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("ł"), latin1),
+        Type.atom("\u00C5\u0082"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Bitstring.fromBytes([233]), latin1),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Bitstring.fromBytes([128, 255]), latin1),
+        Type.atom("\u0080ÿ"),
+      );
+    });
+
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
       assertBoxedError(
         () => binary_to_atom(Type.bitstring([1, 0, 1]), encoding),
@@ -6683,6 +6798,7 @@ describe("Erlang", () => {
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
       const invalidBytes = [
         [0xff],
+        [0xe9],
         [0xc0, 0x80],
         [0xed, 0xa0, 0x80],
         [0x61, 0xc3],
@@ -6695,6 +6811,54 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
         );
       }
+    });
+
+    it("raises ArgumentError if the first argument is not a binary and the encoding is latin1", () => {
+      for (const term of [Type.integer(1), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => binary_to_atom(term, Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode", () => {
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes([233]), Type.atom("unicode")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () => binary_to_atom(Bitstring.fromBytes([233]), invalidEncoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            2,
+            "not one of the atoms: latin1, utf8, or unicode",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not one of the atoms: latin1, utf8, or unicode"],
+        ]),
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -6729,9 +6893,48 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring("é"), unicode),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring("ł"), unicode),
+        Type.atom("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring(""), latin1),
+        Type.atom(""),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring("ł"), latin1),
+        Type.atom("\u00C5\u0082"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Bitstring.fromBytes([233]), latin1),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Bitstring.fromBytes([128, 255]), latin1),
+        Type.atom("\u0080ÿ"),
+      );
+    });
+
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
       const invalidBytes = [
         [0xff],
+        [0xe9],
         [0xc0, 0x80],
         [0xed, 0xa0, 0x80],
         [0x61, 0xc3],
@@ -6744,6 +6947,62 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
         );
       }
+    });
+
+    it("raises ArgumentError if the first argument is not a binary and the encoding is latin1", () => {
+      for (const term of [Type.integer(1), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => binary_to_existing_atom(term, Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode", () => {
+      assertBoxedError(
+        () =>
+          binary_to_existing_atom(
+            Bitstring.fromBytes([233]),
+            Type.atom("unicode"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () =>
+            binary_to_existing_atom(
+              Bitstring.fromBytes([233]),
+              invalidEncoding,
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            2,
+            "not one of the atoms: latin1, utf8, or unicode",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_existing_atom(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not one of the atoms: latin1, utf8, or unicode"],
+        ]),
+      );
     });
 
     it("error frame carries args and error_info", () => {

@@ -3294,23 +3294,43 @@ const Erlang = {
 
   // Start atom_to_binary/2
   "atom_to_binary/2": (atom, encoding) => {
-    if (!Type.isAtom(atom)) {
+    const raiseBadarg = () => {
       Interpreter.raiseBifError("badarg", "erlang", "atom_to_binary", [
         atom,
         encoding,
       ]);
+    };
+
+    if (!Type.isAtom(atom)) {
+      raiseBadarg();
     }
 
-    // TODO: implement encoding argument validation
+    const text = Type.atomToString(atom);
 
-    // TODO: implement other encodings for encoding param
-    if (!Interpreter.isStrictlyEqual(encoding, Type.atom("utf8"))) {
-      throw new HologramInterpreterError(
-        "encodings other than utf8 are not yet implemented in Hologram",
-      );
+    switch (Type.atomText(encoding)) {
+      case "latin1": {
+        const bytes = new Uint8Array(text.length);
+
+        for (let i = 0; i < text.length; ++i) {
+          const charCode = text.charCodeAt(i);
+
+          if (charCode > 255) {
+            raiseBadarg();
+          }
+
+          bytes[i] = charCode;
+        }
+
+        return Bitstring.fromBytes(bytes);
+      }
+
+      case "unicode":
+      case "utf8":
+        return Type.bitstring(text);
+
+      default:
+        raiseBadarg();
     }
-
-    return Type.bitstring(Type.atomToString(atom));
   },
   // End atom_to_binary/2
   // Deps: []
@@ -3407,32 +3427,41 @@ const Erlang = {
 
   // Start binary_to_atom/2
   "binary_to_atom/2": (binary, encoding) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
+        binary,
+        encoding,
+      ]);
+    };
+
     if (!Type.isBinary(binary)) {
-      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
-        binary,
-        encoding,
-      ]);
+      raiseBadarg();
     }
 
-    // TODO: implement encoding argument validation
+    switch (Type.atomText(encoding)) {
+      case "latin1": {
+        // TextDecoder("latin1") is windows-1252, which remaps 0x80-0x9F.
+        const chars = Array.from(Bitstring.toBytes(binary), (byte) =>
+          String.fromCharCode(byte),
+        );
 
-    // TODO: implement other encodings for encoding param
-    if (!Interpreter.isStrictlyEqual(encoding, Type.atom("utf8"))) {
-      throw new HologramInterpreterError(
-        "encodings other than utf8 are not yet implemented in Hologram",
-      );
+        return Type.atom(chars.join(""));
+      }
+
+      case "unicode":
+      case "utf8": {
+        const text = Bitstring.toText(binary);
+
+        if (text === false) {
+          raiseBadarg();
+        }
+
+        return Type.atom(text);
+      }
+
+      default:
+        raiseBadarg();
     }
-
-    const text = Bitstring.toText(binary);
-
-    if (text === false) {
-      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
-        binary,
-        encoding,
-      ]);
-    }
-
-    return Type.atom(text);
   },
   // End binary_to_atom/2
   // Deps: []

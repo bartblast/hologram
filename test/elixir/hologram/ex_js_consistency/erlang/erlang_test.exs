@@ -2841,10 +2841,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.atom_to_binary(:全息图, :utf8) == "全息图"
     end
 
+    test "unicode encoding" do
+      assert :erlang.atom_to_binary(:é, :unicode) == "é"
+      assert :erlang.atom_to_binary(:ł, :unicode) == "ł"
+    end
+
+    test "latin1 encoding" do
+      assert :erlang.atom_to_binary(:"", :latin1) == ""
+      assert :erlang.atom_to_binary(:abc, :latin1) == "abc"
+      assert :erlang.atom_to_binary(:é, :latin1) == <<233>>
+      assert :erlang.atom_to_binary(:"\u0080ÿ", :latin1) == <<128, 255>>
+    end
+
     test "raises ArgumentError if the first arg is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
                    {:erlang, :atom_to_binary, [123, :utf8]}
+    end
+
+    test "raises ArgumentError if the first arg is not an atom and the encoding is latin1" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :atom_to_binary, [123, :latin1]}
+    end
+
+    test "raises ArgumentError if the atom has a character above 255 and the encoding is latin1" do
+      for atom <- [:ł, :ał, :"😀"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "contains a character not expressible in latin1"
+                     ),
+                     {:erlang, :atom_to_binary, [atom, :latin1]}
+      end
+    end
+
+    test "raises ArgumentError if the encoding is invalid" do
+      for encoding <- [:abc, "utf8", 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "is an invalid encoding option"),
+                     {:erlang, :atom_to_binary, [:ł, encoding]}
+      end
+    end
+
+    test "raises ArgumentError if both args are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "is an invalid encoding option"}
+                   ]),
+                   {:erlang, :atom_to_binary, [123, :abc]}
     end
 
     test "error frame carries args and error_info" do
@@ -3209,6 +3255,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Atom.to_charlist(result) == [65_279, ?a]
     end
 
+    test "unicode encoding" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("é", :unicode) == :é
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("ł", :unicode) == :ł
+    end
+
+    test "latin1 encoding" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("", :latin1) == :""
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("ł", :latin1) == :"\u00C5\u0082"
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom(<<233>>, :latin1) == :é
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom(<<128, 255>>, :latin1) == :"\u0080ÿ"
+    end
+
     test "raises ArgumentError if the first argument is a non-binary bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -3222,11 +3290,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "raises ArgumentError if the first argument is not valid UTF-8" do
-      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+      for binary <- [<<255>>, <<233>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid UTF8 encoding"),
                      {:erlang, :binary_to_atom, [binary, :utf8]}
       end
+    end
+
+    test "raises ArgumentError if the first argument is not a binary and the encoding is latin1" do
+      for term <- [1, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a binary"),
+                     {:erlang, :binary_to_atom, [term, :latin1]}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_atom, [<<233>>, :unicode]}
+    end
+
+    test "raises ArgumentError if the encoding is invalid" do
+      for encoding <- [:abc, "utf8", 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       2,
+                       "not one of the atoms: latin1, utf8, or unicode"
+                     ),
+                     {:erlang, :binary_to_atom, [<<233>>, encoding]}
+      end
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "not one of the atoms: latin1, utf8, or unicode"}
+                   ]),
+                   {:erlang, :binary_to_atom, [1, :abc]}
     end
 
     test "error frame carries args and error_info" do
@@ -3247,14 +3349,60 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   # The client version works exactly the same as binary_to_atom/2.
-  # The tests cover only the errors both versions raise.
+  # The tests cover only atoms that exist on the server and the errors both versions raise.
   describe "binary_to_existing_atom/2" do
+    test "unicode encoding" do
+      assert :erlang.binary_to_existing_atom("é", :unicode) == :é
+      assert :erlang.binary_to_existing_atom("ł", :unicode) == :ł
+    end
+
+    test "latin1 encoding" do
+      assert :erlang.binary_to_existing_atom("", :latin1) == :""
+      assert :erlang.binary_to_existing_atom("ł", :latin1) == :"\u00C5\u0082"
+      assert :erlang.binary_to_existing_atom(<<233>>, :latin1) == :é
+      assert :erlang.binary_to_existing_atom(<<128, 255>>, :latin1) == :"\u0080ÿ"
+    end
+
     test "raises ArgumentError if the first argument is not valid UTF-8" do
-      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+      for binary <- [<<255>>, <<233>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid UTF8 encoding"),
                      {:erlang, :binary_to_existing_atom, [binary, :utf8]}
       end
+    end
+
+    test "raises ArgumentError if the first argument is not a binary and the encoding is latin1" do
+      for term <- [1, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a binary"),
+                     {:erlang, :binary_to_existing_atom, [term, :latin1]}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_existing_atom, [<<233>>, :unicode]}
+    end
+
+    test "raises ArgumentError if the encoding is invalid" do
+      for encoding <- [:abc, "utf8", 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       2,
+                       "not one of the atoms: latin1, utf8, or unicode"
+                     ),
+                     {:erlang, :binary_to_existing_atom, [<<233>>, encoding]}
+      end
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "not one of the atoms: latin1, utf8, or unicode"}
+                   ]),
+                   {:erlang, :binary_to_existing_atom, [1, :abc]}
     end
 
     test "error frame carries args and error_info" do
