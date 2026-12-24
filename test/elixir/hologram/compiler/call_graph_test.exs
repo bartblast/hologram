@@ -6588,6 +6588,96 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_page_reach/5" do
+    setup do
+      # The page's client code names TypeA, and its command names TypeB.
+      modules =
+        Map.update!(reach_modules(), ReachTest.Page, fn {info, functions} ->
+          {info, [{:command, 3, [ReachTest.TypeB]} | functions]}
+        end)
+
+      call_graph = reach_full(modules)
+
+      [
+        graph: CallGraph.get_graph(call_graph),
+        module_info_plt: CallGraph.module_info_plt(call_graph)
+      ]
+    end
+
+    test "lists the MFAs list_page_mfas/5 lists", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      assert {ReachTest.Page, :template, 0} in reach.mfas
+      assert reach.mfas == list_page_mfas(graph, ReachTest.Page, PLT.start(), module_info_plt)
+    end
+
+    test "lists the MFAs list_page_mfas/5 lists with a gate" do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+      {call_graph, gate} = reach_gate(edges, [], [])
+
+      reach =
+        call_graph
+        |> CallGraph.get_graph()
+        |> list_page_reach(
+          ReachTest.Page,
+          PLT.start(),
+          CallGraph.module_info_plt(call_graph),
+          gate: gate
+        )
+
+      assert reach.mfas == list_page_mfas_with_gate(call_graph, ReachTest.Page, gate)
+      assert reach.impl_modules == reach_gate_impl_modules(edges, [])
+      assert ReachTest.Proto.TypeA in reach.impl_modules
+    end
+
+    test "lists the types the page's client code names, not the ones only its server code names",
+         %{
+           graph: graph,
+           module_info_plt: module_info_plt
+         } do
+      reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      assert ReachTest.TypeA in reach.types
+      refute ReachTest.TypeB in reach.types
+    end
+
+    test "lists no implementation modules with no gate", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      assert reach.impl_modules == MapSet.new()
+    end
+
+    test "lists the MFAs list_page_impl_mfas/5 lists with seeds", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      seeds = page_impl_seeds(graph, module_info_plt)
+
+      reach =
+        list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt, impl_seeds: seeds)
+
+      assert {ReachTest.Proto.TypeB, :fun, 1} in reach.impl_mfas
+
+      assert reach.impl_mfas ==
+               list_page_impl_mfas(graph, ReachTest.Page, PLT.start(), module_info_plt, seeds)
+    end
+
+    test "has no implementation MFAs without seeds", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      refute Map.has_key?(reach, :impl_mfas)
+    end
+  end
+
   describe "list_pattern_makers/1" do
     setup %{full_call_graph: call_graph} do
       %{regex_compiler: compiler_mfas, regex_engine: engine_mfas} =
@@ -7937,6 +8027,53 @@ defmodule Hologram.Compiler.CallGraphTest do
       seeds = page_impl_seeds(graph, module_info_plt_fixture())
 
       assert seeds.runtime_protocol_vertices == []
+    end
+  end
+
+  describe "page_reaches_any?/5" do
+    setup do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.ServerHelper => {%{}, [{:fun, 0, []}]},
+          ReachTest.UnreachedHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      call_graph =
+        modules
+        |> reach_full()
+        |> add_edge({ReachTest.Page, :command, 3}, {ReachTest.ServerHelper, :fun, 0})
+
+      [
+        graph: CallGraph.get_graph(call_graph),
+        module_info_plt: CallGraph.module_info_plt(call_graph)
+      ]
+    end
+
+    test "is true when the page's client code reaches one of the MFAs", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      mfas = [{ReachTest.UnreachedHelper, :fun, 0}, {ReachTest.Proto, :fun, 1}]
+
+      assert page_reaches_any?(graph, ReachTest.Page, PLT.start(), module_info_plt, mfas)
+    end
+
+    test "is false when the page reaches none of the MFAs", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      mfas = [{ReachTest.UnreachedHelper, :fun, 0}]
+
+      refute page_reaches_any?(graph, ReachTest.Page, PLT.start(), module_info_plt, mfas)
+    end
+
+    test "is false when only a server callback of the page reaches one of the MFAs", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      mfas = [{ReachTest.ServerHelper, :fun, 0}]
+
+      refute page_reaches_any?(graph, ReachTest.Page, PLT.start(), module_info_plt, mfas)
     end
   end
 

@@ -6,8 +6,9 @@ alias Hologram.Reflection
 # struct types, which is what the data layer is derived from: one task per page through a shared
 # graph, with the server callback analyses computed for the call.
 #
-# A compile that derives the data layer lists it twice: on the runtime's copy of the graph, which
-# is the one measured here, and on the unsplit graph, for the question of which pages check
+# A compile that derives the data layer lists it on the runtime's copy of the graph, which is the
+# one measured here, with what the pages reach through protocol implementations, which isn't
+# measured here. It walks the pages once more on the unsplit graph, to find the ones that check
 # permissions.
 #
 # The fixtures give it 110 pages, 10 of which reach the two components with a parameterized

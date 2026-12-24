@@ -328,15 +328,11 @@ defmodule Hologram.CompilerTest do
       |> CallGraph.clone()
       |> CallGraph.remove_manually_ported_mfas()
 
-    listed_reach =
-      pages
-      |> list_reach_by_page(split_graph)
-      |> put_impl_mfas(split_graph)
+    listed_reach = list_reach_by_page(pages, split_graph, impls?: true)
 
     checking_pages =
       pages
-      |> list_reach_by_page(call_graph)
-      |> pages_checking_permissions()
+      |> pages_checking_permissions(call_graph)
       |> Enum.concat(pages_checking_permissions_in_impls(listed_reach, call_graph))
 
     build_kept_page_reach(listed_reach, checking_pages, module_info_plt, PLT.start())
@@ -1931,9 +1927,9 @@ defmodule Hologram.CompilerTest do
            ]
   end
 
-  describe "pages_checking_permissions/1" do
+  describe "pages_checking_permissions/2" do
     test "names a page whose template checks permissions", %{call_graph: call_graph} do
-      pages = pages_checking_permissions(page_reach(call_graph))
+      pages = pages_checking_permissions(Reflection.list_pages(), call_graph)
 
       assert PageModule10 in pages
     end
@@ -1941,13 +1937,13 @@ defmodule Hologram.CompilerTest do
     test "passes over a page that checks permissions only in a command handler", %{
       call_graph: call_graph
     } do
-      pages = pages_checking_permissions(page_reach(call_graph))
+      pages = pages_checking_permissions(Reflection.list_pages(), call_graph)
 
       refute PageModule11 in pages
     end
 
     test "passes over a page that checks nothing", %{call_graph: call_graph} do
-      pages = pages_checking_permissions(page_reach(call_graph))
+      pages = pages_checking_permissions(Reflection.list_pages(), call_graph)
 
       refute PageModule7 in pages
     end
@@ -1963,7 +1959,7 @@ defmodule Hologram.CompilerTest do
       CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 3})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
     end
 
     test "names a page whose client code grants a role with options", %{call_graph: call_graph} do
@@ -1971,7 +1967,7 @@ defmodule Hologram.CompilerTest do
       CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 4})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
     end
 
     test "names a page whose client code revokes a role with options", %{call_graph: call_graph} do
@@ -1979,7 +1975,7 @@ defmodule Hologram.CompilerTest do
       CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 4})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
     end
 
     # The two-argument verbs only ever refuse in a browser, so they have no grant rows to sync.
@@ -1990,7 +1986,7 @@ defmodule Hologram.CompilerTest do
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 2})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 2})
 
-      refute PageModule7 in pages_checking_permissions(page_reach(graph))
+      refute PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
     end
 
     # A role check reads grant rows without going through the permission check, so nothing is
@@ -1999,7 +1995,7 @@ defmodule Hologram.CompilerTest do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 2})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
     end
 
     test "names a page whose client code asks about a role on an entity", %{
@@ -2008,7 +2004,7 @@ defmodule Hologram.CompilerTest do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 3})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
     end
 
     test "names a page whose client code revokes a role", %{call_graph: call_graph} do
@@ -2016,7 +2012,22 @@ defmodule Hologram.CompilerTest do
       CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 3})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert PageModule7 in pages_checking_permissions(Reflection.list_pages(), graph)
+    end
+
+    test "keeps the order the pages are given in", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :can?, 3})
+
+      assert pages_checking_permissions([PageModule7, PageModule11, PageModule10], graph) ==
+               [PageModule7, PageModule10]
+
+      assert pages_checking_permissions([PageModule10, PageModule11, PageModule7], graph) ==
+               [PageModule10, PageModule7]
+    end
+
+    test "reads no graph for no page" do
+      assert pages_checking_permissions([], nil) == []
     end
   end
 
@@ -2647,28 +2658,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "put_impl_mfas/2" do
-    test "adds what a page reaches through the implementations it can dispatch to", %{
-      call_graph: call_graph
-    } do
-      split_graph =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_manually_ported_mfas()
-
-      [{ImplPage1, reach}] =
-        [ImplPage1]
-        |> list_reach_by_page(split_graph)
-        |> put_impl_mfas(split_graph)
-
-      assert {Module.safe_concat(ImplProtocol, ImplStruct1), :run, 1} in reach.impl_mfas
-    end
-
-    test "reads no graph for no page" do
-      assert put_impl_mfas([], nil) == []
-    end
-  end
-
   describe "pages_checking_permissions_in_impls/2" do
     setup %{call_graph: call_graph} do
       split_graph =
@@ -2676,10 +2665,7 @@ defmodule Hologram.CompilerTest do
         |> CallGraph.clone()
         |> CallGraph.remove_manually_ported_mfas()
 
-      listed_reach =
-        [ImplPage1, ImplPage2]
-        |> list_reach_by_page(split_graph)
-        |> put_impl_mfas(split_graph)
+      listed_reach = list_reach_by_page([ImplPage1, ImplPage2], split_graph, impls?: true)
 
       [listed_reach: listed_reach]
     end
@@ -2692,12 +2678,7 @@ defmodule Hologram.CompilerTest do
     end
 
     test "the page's own code doesn't reach that check", %{call_graph: call_graph} do
-      pages =
-        [ImplPage2]
-        |> list_reach_by_page(call_graph)
-        |> pages_checking_permissions()
-
-      assert pages == []
+      assert pages_checking_permissions([ImplPage2], call_graph) == []
     end
   end
 
@@ -13743,7 +13724,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_reach_by_page/2" do
+  describe "list_reach_by_page/3" do
     test "lists the MFAs each page reaches and the struct types it names", %{
       call_graph: call_graph
     } do
@@ -13752,6 +13733,20 @@ defmodule Hologram.CompilerTest do
       assert {PageModule13, :action, 3} in reach.mfas
       refute {Entity4, :__struct__, 0} in reach.mfas
       assert Entity4 in reach.types
+      refute Map.has_key?(reach, :impl_mfas)
+    end
+
+    test "lists what a page reaches through the implementations it can dispatch to when asked", %{
+      call_graph: call_graph
+    } do
+      split_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+
+      [{ImplPage1, reach}] = list_reach_by_page([ImplPage1], split_graph, impls?: true)
+
+      assert {Module.safe_concat(ImplProtocol, ImplStruct1), :run, 1} in reach.impl_mfas
     end
 
     test "lists every given page", %{call_graph: call_graph} do

@@ -53,6 +53,14 @@ defmodule Hologram.Compiler.CallGraph do
           types: MapSet.t(module)
         }
 
+  # What one walk of a page lists (see list_page_reach/5).
+  @type page_reach :: %{
+          required(:impl_modules) => MapSet.t(module),
+          required(:mfas) => [mfa],
+          required(:types) => [module],
+          optional(:impl_mfas) => [mfa]
+        }
+
   # A call of a reflection function on a module the code does not name, found in a function's
   # definition (see Hologram.Compiler.DynamicCallSites): a vertex the function has an edge to, so
   # that a walk reaching the function reaches the call.
@@ -1976,15 +1984,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   The graph and `analyses` are taken as list_page_mfas/5 takes them.
   """
-  # TODO: read the types off the walk list_page_mfas/5 already does, if a benchmark shows the second
-  # walk of the page matters.
+  # TODO: remove it once the bundles take the types from list_page_reach/5.
   @spec list_page_chunk_types(Digraph.t(), module, PLT.t(), PLT.t() | nil) :: [module]
   def list_page_chunk_types(graph, page_module, analyses, module_info_plt) do
     {state, _templatables} = page_client_state(graph, page_module, analyses, module_info_plt)
-
-    state.types
-    |> MapSet.difference(MapSet.new(@built_in_protocol_types))
-    |> Enum.sort()
+    chunk_types(state)
   end
 
   @doc """
@@ -2056,48 +2060,10 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_page_impl_mfas(Digraph.t(), module, PLT.t(), PLT.t() | nil, page_impl_seeds) :: [mfa]
   def list_page_impl_mfas(graph, page_module, analyses, module_info_plt, seeds) do
-    {client_state, templatables} =
-      page_client_state(graph, page_module, analyses, module_info_plt)
+    walk = walk_page_with_gate(graph, page_module, analyses, module_info_plt, nil)
+    page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
 
-    server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
-
-    page_state =
-      expand_reachable_state_with_types(graph, client_state, server_types, module_info_plt)
-
-    # Put here, not in page_client_state/4: the walks of a page's own code go through these functions,
-    # and the build refuses a page that reaches one (see
-    # Hologram.Compiler.validate_server_only_mfas!/1).
-    bounded_state = %{page_state | opaque_vertices: MapSet.new(@server_only_mfas)}
-
-    seeded_state =
-      expand_reachable_state(
-        graph,
-        bounded_state,
-        seeds.runtime_protocol_vertices,
-        module_info_plt
-      )
-
-    entered_state =
-      expand_reachable_state_with_types(
-        graph,
-        %{seeded_state | enter_struct_impls?: true},
-        seeds.types,
-        module_info_plt
-      )
-
-    {impl_state, _impl_templatables} =
-      expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
-
-    page_mfas =
-      graph
-      |> finalize_reachable_mfas(page_state, module_info_plt)
-      |> MapSet.new()
-
-    graph
-    |> finalize_reachable_mfas(impl_state, module_info_plt)
-    |> reject_hex_mfas()
-    |> Enum.reject(&MapSet.member?(page_mfas, &1))
-    |> Enum.sort()
+    walk_page_impls(graph, walk, page_mfas, analyses, module_info_plt, seeds)
   end
 
   @doc """
@@ -2118,12 +2084,9 @@ defmodule Hologram.Compiler.CallGraph do
           DynamicCallGate.t() | nil
         ) :: MapSet.t(module)
   def list_page_impl_modules(graph, page_module, analyses, module_info_plt, gate) do
-    {page_state, gate_reach} =
-      walk_page_with_gate(graph, page_module, analyses, module_info_plt, gate)
-
-    gate_reach.reached_vertices
-    |> MapSet.difference(page_state.reached_vertices)
-    |> MapSet.new(&vertex_module/1)
+    graph
+    |> walk_page_with_gate(page_module, analyses, module_info_plt, gate)
+    |> gate_impl_modules()
   end
 
   @doc """
@@ -2161,24 +2124,51 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_page_mfas(Digraph.t(), module, PLT.t(), PLT.t() | nil, T.opts()) :: [mfa]
   def list_page_mfas(graph, page_module, analyses, module_info_plt, opts \\ []) do
-    {page_state, gate_reach} =
-      walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts[:gate])
+    gate = opts[:gate]
+    walk = walk_page_with_gate(graph, page_module, analyses, module_info_plt, gate)
+    page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
 
-    entries =
-      list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.runtime_entries
+    bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, gate)
+  end
 
-    open_reflection_functions =
-      DynamicCallGate.open_functions(graph, gate_reach.reached_vertices, entries, opts[:gate])
+  @doc """
+  Lists what the given page reaches, in one walk of the page:
 
-    graph
-    |> finalize_reachable_mfas(page_state, module_info_plt)
-    |> reject_hex_mfas()
-    |> add_reflection_mfas(gate_reach.types, open_reflection_functions, module_info_plt)
-    # A struct type's struct functions live in its chunks alone, whichever edge reached them here: a
-    # struct the page's client code builds, or a struct module it names.
-    |> Enum.reject(&struct_function?(&1, module_info_plt))
-    |> Enum.uniq()
-    |> Enum.sort()
+    * `:mfas` - what `list_page_mfas/5` lists.
+    * `:types` - what `list_page_chunk_types/4` lists.
+    * `:impl_modules` - what `list_page_impl_modules/5` lists.
+    * `:impl_mfas` - what `list_page_impl_mfas/5` lists. Only there with the `:impl_seeds` opt.
+
+  The graph and `analyses` are taken as `list_page_mfas/5` takes them.
+
+  ## Options
+
+    * `:gate` - the gate `list_page_mfas/5` and `list_page_impl_modules/5` take.
+    * `:impl_seeds` - the seeds `list_page_impl_mfas/5` takes. Give them only with the graph that
+      function asks for.
+  """
+  @spec list_page_reach(Digraph.t(), module, PLT.t(), PLT.t() | nil, T.opts()) :: page_reach
+  def list_page_reach(graph, page_module, analyses, module_info_plt, opts \\ []) do
+    gate = opts[:gate]
+    impl_seeds = opts[:impl_seeds]
+
+    walk = walk_page_with_gate(graph, page_module, analyses, module_info_plt, gate)
+    page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
+
+    reach = %{
+      impl_modules: gate_impl_modules(walk),
+      mfas: bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, gate),
+      types: chunk_types(walk.client_state)
+    }
+
+    if impl_seeds do
+      impl_mfas =
+        walk_page_impls(graph, walk, page_mfas, analyses, module_info_plt, impl_seeds)
+
+      Map.put(reach, :impl_mfas, impl_mfas)
+    else
+      reach
+    end
   end
 
   @doc """
@@ -2467,6 +2457,25 @@ defmodule Hologram.Compiler.CallGraph do
     after
       PLT.stop(analyses)
     end
+  end
+
+  @doc """
+  Returns true if the given page's own code reaches any of the given MFAs, or false otherwise.
+
+  It's the reach `list_page_mfas/5` lists the page's MFAs from, so an MFA only a server callback
+  calls doesn't count. The reach is asked before any MFA is left out of that list, so an MFA of a
+  module the module info PLT doesn't know counts too.
+
+  The graph and `analyses` are taken as `list_page_mfas/5` takes them.
+  """
+  @spec page_reaches_any?(Digraph.t(), module, PLT.t(), PLT.t() | nil, [mfa]) :: boolean
+  def page_reaches_any?(graph, page_module, analyses, module_info_plt, mfas) do
+    {client_state, templatables} =
+      page_client_state(graph, page_module, analyses, module_info_plt)
+
+    state = page_state(graph, client_state, templatables, analyses, module_info_plt)
+
+    Enum.any?(mfas, &MapSet.member?(state.reached_vertices, &1))
   end
 
   @doc """
@@ -3189,6 +3198,26 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
   end
 
+  # The MFAs list_page_mfas/5 lists, from the walk of the page and the MFAs its page state reaches.
+  defp bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, gate) do
+    %{gate_reach: gate_reach} = walk
+
+    entries =
+      list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.runtime_entries
+
+    open_reflection_functions =
+      DynamicCallGate.open_functions(graph, gate_reach.reached_vertices, entries, gate)
+
+    page_mfas
+    |> reject_hex_mfas()
+    |> add_reflection_mfas(gate_reach.types, open_reflection_functions, module_info_plt)
+    # A struct type's struct functions live in its chunks alone, whichever edge reached them here: a
+    # struct the page's client code builds, or a struct module it names.
+    |> Enum.reject(&struct_function?(&1, module_info_plt))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
   # Whether the IR calls an anonymous function, makes an apply/3 that names its module, function or
   # arguments only at runtime, or, when dynamic_remote_call? is true, a remote call on a module only
   # known at runtime. Those can call any function with the arguments they're given, a callback
@@ -3249,6 +3278,14 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   defp calls_callback?(_ir, _dynamic_remote_call?), do: false
+
+  # The struct types a page's client code names, from the state of its walk (see
+  # list_page_chunk_types/4).
+  defp chunk_types(client_state) do
+    client_state.types
+    |> MapSet.difference(MapSet.new(@built_in_protocol_types))
+    |> Enum.sort()
+  end
 
   # A broadcast caller's functions that call a broadcast function, which broadcast_caller_analysis/2
   # walks from.
@@ -3758,6 +3795,14 @@ defmodule Hologram.Compiler.CallGraph do
   defp frontier_vertex?(module, graph_modules, module_info_plt, erlang_info_plt) do
     Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1)) and
       unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
+  end
+
+  # The modules of what the gate's walk reached beyond the page's own reach (see
+  # list_page_impl_modules/5).
+  defp gate_impl_modules(%{gate_reach: gate_reach, page_state: page_state}) do
+    gate_reach.reached_vertices
+    |> MapSet.difference(page_state.reached_vertices)
+    |> MapSet.new(&vertex_module/1)
   end
 
   # Whether the module's IR holds a map or a pattern of a struct of one of the given types, or the
@@ -4324,6 +4369,13 @@ defmodule Hologram.Compiler.CallGraph do
     }
   end
 
+  # The state of a page's own reach: its client code's, with what the types its templatables' server
+  # callbacks name add.
+  defp page_state(graph, client_state, templatables, analyses, module_info_plt) do
+    server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
+    expand_reachable_state_with_types(graph, client_state, server_types, module_info_plt)
+  end
+
   # Moves pending implementation candidates whose target type has become reachable
   # into the traversal, continuing rounds until none are promotable.
   defp promote_pending_impl_candidates(graph, state, module_info_plt) do
@@ -4843,21 +4895,60 @@ defmodule Hologram.Compiler.CallGraph do
     frontier_modules
   end
 
-  # The state of the page's own reach, the types its server callbacks name included, and what the
-  # given gate judges the page by (see page_gate_reach/6).
+  # What the given page reaches through the implementations it can dispatch to, from the walk of the
+  # page and the MFAs its page state reaches (see list_page_impl_mfas/5).
+  defp walk_page_impls(graph, walk, page_mfas, analyses, module_info_plt, seeds) do
+    # Put here, not in page_client_state/4: the walks of a page's own code go through these functions,
+    # and the build refuses a page that reaches one (see
+    # Hologram.Compiler.validate_server_only_mfas!/1).
+    bounded_state = %{walk.page_state | opaque_vertices: MapSet.new(@server_only_mfas)}
+
+    seeded_state =
+      expand_reachable_state(
+        graph,
+        bounded_state,
+        seeds.runtime_protocol_vertices,
+        module_info_plt
+      )
+
+    entered_state =
+      expand_reachable_state_with_types(
+        graph,
+        %{seeded_state | enter_struct_impls?: true},
+        seeds.types,
+        module_info_plt
+      )
+
+    {impl_state, _impl_templatables} =
+      expand_impl_state(graph, entered_state, walk.templatables, analyses, module_info_plt)
+
+    own_mfas = MapSet.new(page_mfas)
+
+    graph
+    |> finalize_reachable_mfas(impl_state, module_info_plt)
+    |> reject_hex_mfas()
+    |> Enum.reject(&MapSet.member?(own_mfas, &1))
+    |> Enum.sort()
+  end
+
+  # The walk of a page: the state of its client code with the templatables it found (see
+  # page_client_state/4), the state of the page's own reach, the types its server callbacks name
+  # included, and what the given gate judges the page by (see page_gate_reach/6).
   defp walk_page_with_gate(graph, page_module, analyses, module_info_plt, gate) do
     {client_state, templatables} =
       page_client_state(graph, page_module, analyses, module_info_plt)
 
-    server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
-
-    page_state =
-      expand_reachable_state_with_types(graph, client_state, server_types, module_info_plt)
+    page_state = page_state(graph, client_state, templatables, analyses, module_info_plt)
 
     gate_reach =
       page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, gate)
 
-    {page_state, gate_reach}
+    %{
+      client_state: client_state,
+      gate_reach: gate_reach,
+      page_state: page_state,
+      templatables: templatables
+    }
   end
 
   # One round of build_reach/3, run inside the agent: walks from the given entries, and returns the

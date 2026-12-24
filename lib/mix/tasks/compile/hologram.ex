@@ -1936,9 +1936,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     } = context
 
     listed_reach =
-      pages_to_list
-      |> Compiler.list_reach_by_page(call_graph_for_runtime)
-      |> Compiler.put_impl_mfas(call_graph_for_runtime)
+      Compiler.list_reach_by_page(pages_to_list, call_graph_for_runtime, impls?: true)
 
     # Only the pages listed again: every other page keeps the reach the last derivation listed, and
     # passed this check then.
@@ -1949,8 +1947,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     # exactly whether the bundles reach it.
     permission_checking_pages =
       pages_to_list
-      |> Compiler.list_reach_by_page(call_graph)
-      |> Compiler.pages_checking_permissions()
+      |> Compiler.pages_checking_permissions(call_graph)
       |> Enum.concat(Compiler.pages_checking_permissions_in_impls(listed_reach, call_graph))
 
     base_reach_by_page =

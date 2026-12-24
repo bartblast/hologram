@@ -26,9 +26,7 @@ Benchee.run(
     # Asked before remove_manually_ported_mfas/1: the permission checks are manually ported, so
     # the graph the reach below is listed on no longer holds the vertices to ask about.
     permission_checking_pages =
-      page_modules
-      |> Compiler.list_reach_by_page(call_graph)
-      |> Compiler.pages_checking_permissions()
+      Compiler.pages_checking_permissions(page_modules, call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)
 

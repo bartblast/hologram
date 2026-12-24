@@ -21,9 +21,7 @@ defmodule Hologram.Benchmarks.DataLayer do
     # Asked before remove_manually_ported_mfas/1: the permission checks are manually ported, so
     # the graph the reach below is listed on no longer holds the vertices to ask about.
     permission_checking_pages =
-      page_modules
-      |> Compiler.list_reach_by_page(call_graph)
-      |> Compiler.pages_checking_permissions()
+      Compiler.pages_checking_permissions(page_modules, call_graph)
 
     unsplit_call_graph = CallGraph.clone(call_graph)
 
@@ -32,9 +30,7 @@ defmodule Hologram.Benchmarks.DataLayer do
     # Listed with the runtime's MFAs still in the graph, as the compile task lists it: a
     # component reached through a runtime MFA is still one the page can reach.
     listed_reach =
-      page_modules
-      |> Compiler.list_reach_by_page(call_graph)
-      |> Compiler.put_impl_mfas(call_graph)
+      Compiler.list_reach_by_page(page_modules, call_graph, impls?: true)
 
     impl_checking_pages =
       Compiler.pages_checking_permissions_in_impls(listed_reach, unsplit_call_graph)
