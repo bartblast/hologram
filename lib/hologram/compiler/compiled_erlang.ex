@@ -61,6 +61,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     Bytecode.KernelSupervisor,
+    Bytecode.LambdaMatching,
     Bytecode.NamedTargets,
     PauseTargets,
     ProtocolDispatcher,
