@@ -637,10 +637,23 @@ const Erlang_Re = {
         ? (index) => subjectOffsetMap().toByteOffset(index)
         : (index) => index;
 
+      // In unicode mode \C can make a capture start or stop inside a
+      // character, which gives the position a fraction
+      const isTorn = (index) => index % 1 !== 0;
+
+      const binaryBetween = (start, end) =>
+        Bitstring.fromBytes(
+          subjectUtf8Bytes().slice(toByteOffset(start), toByteOffset(end)),
+        );
+
       const buildValue = (capture) => {
         switch (captureType) {
           case "binary": {
             if (capture === null) return Type.bitstring("");
+
+            if (isTorn(capture.start) || isTorn(capture.end)) {
+              return binaryBetween(capture.start, capture.end);
+            }
 
             if (entry.unicode) {
               return Type.bitstring(
@@ -681,13 +694,35 @@ const Erlang_Re = {
           }
 
           case "list": {
-            if (capture === null) return Type.list();
+            if (capture === null || capture.end <= capture.start) {
+              return Type.list();
+            }
 
-            const slice = subjectText.slice(capture.start, capture.end);
+            // The server gives the list through
+            // :unicode.characters_to_list/1, which returns a tuple for a part
+            // of a character
+            if (isTorn(capture.start)) {
+              return Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                binaryBetween(capture.start, capture.end),
+              ]);
+            }
 
-            return Type.list(
+            const end = Math.floor(capture.end);
+            const slice = subjectText.slice(capture.start, end);
+
+            const chars = Type.list(
               [...slice].map((char) => Type.integer(char.codePointAt(0))),
             );
+
+            return isTorn(capture.end)
+              ? Type.tuple([
+                  Type.atom("incomplete"),
+                  chars,
+                  binaryBetween(end, capture.end),
+                ])
+              : chars;
           }
         }
       };
@@ -789,6 +824,17 @@ const Erlang_Re = {
       }
 
       return offsetMapOfSubject;
+    };
+
+    // The UTF-8 bytes of the subject in unicode mode, made on first use
+    let utf8BytesOfSubject = null;
+
+    const subjectUtf8Bytes = () => {
+      utf8BytesOfSubject ??= Bitstring.toBytes(
+        Type.isBinary(subject) ? subject : Type.bitstring(subjectText),
+      );
+
+      return utf8BytesOfSubject;
     };
 
     // --- Options ---
@@ -987,6 +1033,19 @@ const Erlang_Re = {
     const matchResults = isGlobal ? outcome : [outcome];
 
     if (matchResults.length === 0) return Type.atom("nomatch");
+
+    // A greedy repeat after \C can give back the start of the character that it
+    // started inside of, so a match can end before its start. The server's
+    // process exits with internal_error then, which no code can catch.
+    if (matchResults.some(({start, end}) => end < start)) {
+      Interpreter.raiseBifError(
+        "internal_error",
+        "re",
+        "run",
+        [subject, pattern, options],
+        null,
+      );
+    }
 
     // --- Captures ---
 

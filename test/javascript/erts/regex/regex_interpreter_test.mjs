@@ -829,6 +829,300 @@ describe("RegexInterpreter", () => {
       });
     });
 
+    // A position inside a character is the character's index plus a quarter per
+    // UTF-8 byte. The results were checked against :re.run/2.
+    describe("\\C in unicode mode", () => {
+      const matchUnicode = (source, subject, opts = {}) =>
+        match(source, subject, {unicode: true, ...opts});
+
+      const matchGroups = (source, subject, opts = {}) =>
+        matchFull(source, subject, {unicode: true, ...opts}).captures.slice(1);
+
+      it("matches one byte of a character", () => {
+        assert.deepEqual(matchUnicode("\\C", "é"), {start: 0, end: 0.25});
+        assert.deepEqual(matchUnicode("\\C{2}", "\u2028a"), {
+          start: 0,
+          end: 0.5,
+        });
+        assert.deepEqual(matchUnicode("\\C{3}", "😀a"), {start: 0, end: 0.75});
+      });
+
+      it("goes on to the next character after the last byte", () => {
+        assert.deepEqual(matchUnicode("\\C", "a"), {start: 0, end: 1});
+        assert.deepEqual(matchUnicode("\\C\\Ca", "éa"), {start: 0, end: 2});
+        assert.deepEqual(matchUnicode("\\C{4}a", "😀a"), {start: 0, end: 3});
+      });
+
+      it("matches one byte with the UTF start verb", () => {
+        assert.deepEqual(match("(*UTF)\\C", "é"), {start: 0, end: 0.25});
+      });
+
+      it("captures single bytes", () => {
+        assert.deepEqual(matchGroups("(\\C)(\\C)", "é"), [
+          {start: 0, end: 0.25},
+          {start: 0.25, end: 1},
+        ]);
+      });
+
+      it("goes on with the start scan from the next character", () => {
+        assert.deepEqual(matchUnicode("a|\\Cb", "éb", {startPosition: 0.25}), {
+          start: 0.25,
+          end: 2,
+        });
+        assert.deepEqual(matchUnicode("a", "😀a", {startPosition: 0.25}), {
+          start: 2,
+          end: 3,
+        });
+      });
+
+      it("matches the rest of the character with items that match everything", () => {
+        for (const item of [
+          ".",
+          "\\N",
+          "\\p{Any}",
+          "[\\s\\S]",
+          "[\\p{Any}]",
+          "[^\\P{Any}]",
+        ]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀a"),
+            {start: 0, end: 2},
+            item,
+          );
+        }
+      });
+
+      it("matches one byte with a class that leaves out some characters", () => {
+        for (const item of [
+          "[^\\P{Any}a]",
+          "[^a]",
+          "[\\x{0}-\\x{fff}\\x{1001}-\\x{10ffff}]",
+        ]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀b"),
+            {start: 0, end: 0.5},
+            item,
+          );
+        }
+      });
+
+      it("matches one byte with a class that matches everything through a property", () => {
+        assert.deepEqual(matchUnicode("\\C[\\p{L}\\P{L}]", "😀b"), {
+          start: 0,
+          end: 0.5,
+        });
+      });
+
+      it("counts what a caseless class matches by folding", () => {
+        // U+212A folds to k and U+212B to å, but U+212C folds to nothing
+        const opts = {caseless: true};
+        const end = "\\x{10ffff}]";
+
+        assert.deepEqual(
+          matchUnicode(`\\C[\\x{0}-\\x{2129}\\x{212b}-${end}`, "😀", opts),
+          {start: 0, end: 2},
+        );
+        assert.deepEqual(
+          matchUnicode(`\\C[\\x{0}-\\x{2129}\\x{212e}-${end}`, "😀", opts),
+          {start: 0, end: 0.5},
+        );
+      });
+
+      it("takes shorthands and POSIX classes in a class for properties with ucp", () => {
+        const opts = {ucp: true};
+
+        for (const item of ["[\\s\\S]", "[[:alpha:][:^alpha:]]"]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀", opts),
+            {start: 0, end: 0.5},
+            item,
+          );
+        }
+
+        for (const item of [
+          "[\\h\\H]",
+          "[[:ascii:][:^ascii:]]",
+          "[[:blank:][:^blank:]]",
+        ]) {
+          assert.deepEqual(
+            matchUnicode(`\\C${item}`, "😀", opts),
+            {start: 0, end: 2},
+            item,
+          );
+        }
+      });
+
+      it("matches one byte by its value with shorthands and classes", () => {
+        assert.deepEqual(matchUnicode("\\C\\S", "😀"), {start: 0, end: 0.5});
+        assert.deepEqual(matchUnicode("\\C[\\x{80}-\\x{bf}]", "😀"), {
+          start: 0,
+          end: 0.5,
+        });
+        assert.isNull(matchUnicode("\\C[\\x{c0}-\\x{ff}]", "é"));
+      });
+
+      it("matches the rest of the character with a required repeat of \\S", () => {
+        assert.deepEqual(matchUnicode("\\C\\S+?", "😀x"), {start: 0, end: 2});
+        assert.deepEqual(matchUnicode("\\C\\S{2}", "😀x"), {start: 0, end: 3});
+        assert.deepEqual(matchUnicode("\\C\\S{1,2}", "😀x"), {
+          start: 0,
+          end: 0.75,
+        });
+        assert.deepEqual(matchUnicode("\\C(?:\\S)+?", "😀x"), {
+          start: 0,
+          end: 0.5,
+        });
+      });
+
+      it("matches one byte with a required repeat of \\S and ucp", () => {
+        const expected = {start: 0, end: 0.75};
+
+        assert.deepEqual(
+          matchUnicode("\\C\\S{2}", "😀x", {ucp: true}),
+          expected,
+        );
+        assert.deepEqual(matchUnicode("(*UCP)\\C\\S{2}", "😀x"), expected);
+      });
+
+      it("doesn't match a case-sensitive literal inside a character", () => {
+        // The second byte of é is 0xA9, the code point of ©
+        assert.isNull(matchUnicode("\\C©", "é"));
+        assert.isNull(matchUnicode("\\C[©]", "é"));
+      });
+
+      it("matches a caseless literal by the byte's value unless it's repeated", () => {
+        const opts = {caseless: true};
+
+        assert.deepEqual(matchUnicode("\\C©", "é", opts), {start: 0, end: 1});
+        assert.isNull(matchUnicode("\\C©+", "é", opts));
+      });
+
+      it("matches a repeated caseless literal with more than one other case by the byte's value", () => {
+        // The second byte of õ is 0xB5, the code point of µ
+        assert.deepEqual(matchUnicode("\\Cμ+", "õ", {caseless: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("gives back whole characters with a greedy repeat", () => {
+        assert.deepEqual(matchGroups("(\\C*)\\C\\C", "éé"), [
+          {start: 0, end: 1},
+        ]);
+      });
+
+      it("gives back the start of the character that a greedy repeat started inside of", () => {
+        assert.deepEqual(matchUnicode("\\C[^x]*😀", "😀"), {start: 0, end: 2});
+        assert.deepEqual(matchUnicode("\\C[^x]*\\C", "😀"), {
+          start: 0,
+          end: 0.25,
+        });
+      });
+
+      it("gives back only the character that a repeat stopped inside of", () => {
+        // \C{0,3} stops after the first byte of the second é
+        assert.deepEqual(matchGroups("(\\C{0,3})é", "ééa"), [
+          {start: 0, end: 1},
+        ]);
+      });
+
+      it("doesn't give back anything with a possessive repeat", () => {
+        assert.isNull(matchUnicode("\\C[^x]*+😀", "😀"));
+      });
+
+      it("matches whole characters with a lazy repeat of \\C", () => {
+        assert.deepEqual(matchUnicode("\\C??b", "😅b"), {start: 0, end: 3});
+        assert.deepEqual(matchUnicode("\\C*?b", "éb"), {start: 0, end: 2});
+      });
+
+      it("compares bytes in a back-reference to a part of a character", () => {
+        assert.deepEqual(matchUnicode("(\\C)(\\C)\\1\\2", "éé"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(matchUnicode("(\\C)\\C\\1", "éé"), {
+          start: 0,
+          end: 1.25,
+        });
+      });
+
+      it("compares characters in a caseless back-reference to a part of a character", () => {
+        const opts = {caseless: true};
+
+        assert.deepEqual(matchUnicode("(\\C)(\\C)\\1", "éÉ", opts), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(matchUnicode("\\C(\\C)\\1", "é©", opts), {
+          start: 0,
+          end: 2,
+        });
+        assert.isNull(matchUnicode("(\\C)(\\C)\\1\\2", "éé", opts));
+      });
+
+      it("looks at the whole character before the position in \\b and multiline ^", () => {
+        assert.isNull(matchUnicode("a\\C\\b", "aé"));
+        assert.isNull(matchUnicode("\\n\\C^", "\né", {multiline: true}));
+        assert.deepEqual(matchUnicode("\\C^", "\né", {multiline: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("takes the byte 0x85 for a newline", () => {
+        // The bytes of ą are 0xC4 and 0x85
+        assert.deepEqual(matchUnicode("\\C\\R", "ą"), {start: 0, end: 1});
+        assert.isNull(matchUnicode("\\C\\R", "\u2028"));
+        assert.isNull(matchUnicode("\\C.", "ą", {newline: "any"}));
+      });
+
+      it("takes the byte 0x85 for the final newline when one byte follows", () => {
+        // The bytes of ⅀ are 0xE2, 0x85 and 0x80
+        const opts = {newline: "any"};
+
+        assert.deepEqual(matchUnicode("\\C$", "⅀", opts), {
+          start: 0,
+          end: 0.25,
+        });
+        assert.deepEqual(matchUnicode("\\C$", "⅀a", opts), {start: 1, end: 2});
+        assert.isNull(matchUnicode("\\C$", "ą", opts));
+      });
+
+      it("matches a grapheme cluster by the byte's value", () => {
+        assert.deepEqual(matchUnicode("\\C\\X", "é\u0301a"), {
+          start: 0,
+          end: 2,
+        });
+
+        // The second byte of ŀ is 0x80, a control character
+        assert.deepEqual(matchUnicode("\\C\\X", "ŀ\u0301a"), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("matches a long grapheme cluster that starts inside a character", () => {
+        const marks = "\u0301".repeat(100);
+
+        assert.deepEqual(matchUnicode("\\C\\X", `é${marks}a`), {
+          start: 0,
+          end: 101,
+        });
+      });
+
+      it("matches a grapheme cluster whose surrogate pair is where the first read ends", () => {
+        const subject = `é${"\u0301".repeat(31)}\u{e0067}a`;
+
+        assert.deepEqual(matchUnicode("\\C\\X", subject), {start: 0, end: 34});
+      });
+
+      it("counts the character as whole in a lookbehind", () => {
+        assert.deepEqual(matchUnicode("\\C(?<=é)", "é"), {start: 0, end: 0.25});
+        assert.deepEqual(matchUnicode("\\C(?<=)", "é"), {start: 0, end: 0.25});
+        assert.isNull(matchUnicode("\\C(?<!é)", "é"));
+      });
+    });
+
     describe("subroutine calls", () => {
       it("matches the called group content", () => {
         assert.deepEqual(match("(a)(?1)", "aa"), {start: 0, end: 2});

@@ -1041,6 +1041,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, ["éb", "éb"]}
     end
 
+    test "returns the bytes of a part of a character with the binary type in unicode mode" do
+      assert :re.run("aéb", "(a\\C)(\\Cb)", [:unicode, {:capture, :all, :binary}]) ==
+               {:match, ["aéb", <<97, 195>>, <<169, 98>>]}
+    end
+
     test "returns raw bytes with the binary type in byte mode" do
       assert :re.run(<<97, 233>>, <<233>>, [{:capture, :all, :binary}]) == {:match, [<<233>>]}
     end
@@ -1062,6 +1067,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "returns code points with the list type in unicode mode" do
       assert :re.run("a😀", "(😀)", [:unicode, {:capture, :all, :list}]) ==
                {:match, [[128_512], [128_512]]}
+    end
+
+    test "returns a tuple for a part of a character with the list type in unicode mode" do
+      assert :re.run("aéb", "(a\\C)(\\Cb)", [:unicode, {:capture, :all, :list}]) ==
+               {:match, [[97, 233, 98], {:incomplete, ~c"a", <<195>>}, {:error, [], <<169, 98>>}]}
+    end
+
+    test "returns an empty list for an empty capture inside a character with the list type in unicode mode" do
+      assert :re.run("éa", "\\C()\\Ca", [:unicode, {:capture, :all, :list}]) ==
+               {:match, [[233, 97], []]}
     end
 
     test "returns bytes with the list type in byte mode" do
@@ -1436,6 +1451,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     test "global reports byte offsets of captures before the match start in unicode mode" do
       assert :re.run("aé😀b", "(?<=(é😀))b|é", [:global, :unicode]) ==
                {:match, [[{1, 2}], [{7, 1}, {1, 6}]]}
+    end
+
+    test "global reports byte offsets inside characters in unicode mode" do
+      assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode]) ==
+               {:match,
+                [
+                  [{0, 2}, {0, 1}, {1, 1}],
+                  [{2, 2}, {2, 1}, {3, 1}],
+                  [{4, 2}, {4, 1}, {5, 1}]
+                ]}
+    end
+
+    test "global returns the bytes of parts of characters with the binary type in unicode mode" do
+      assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode, {:capture, :all, :binary}]) ==
+               {:match,
+                [
+                  [<<97, 240>>, <<97>>, <<240>>],
+                  [<<159, 152>>, <<159>>, <<152>>],
+                  [<<128, 98>>, <<128>>, <<98>>]
+                ]}
+    end
+
+    test "global returns tuples for parts of characters with the list type in unicode mode" do
+      assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode, {:capture, :all, :list}]) ==
+               {:match,
+                [
+                  [{:incomplete, ~c"a", <<240>>}, ~c"a", {:incomplete, [], <<240>>}],
+                  [{:error, [], <<159, 152>>}, {:error, [], <<159>>}, {:error, [], <<152>>}],
+                  [{:error, [], <<128, 98>>}, {:error, [], <<128>>}, ~c"b"]
+                ]}
     end
 
     test "global converts byte offsets in one pass over a unicode subject" do

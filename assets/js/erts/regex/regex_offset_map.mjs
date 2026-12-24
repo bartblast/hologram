@@ -47,9 +47,15 @@ export default class RegexOffsetMap {
   }
 
   // Converts a JS string index, up to the text length, to a byte offset. An
-  // index inside a surrogate pair maps to the offset after the pair.
+  // index inside a surrogate pair maps to the offset after the pair, and one
+  // with a fraction, from regex_torn_positions.mjs, to a byte in the character.
   toByteOffset(index) {
     if (this.#isAscii) return index;
+
+    const fraction = index % 1;
+
+    if (fraction !== 0)
+      return this.toByteOffset(index - fraction) + fraction * 4;
 
     const checkpoint = Math.min(
       Math.floor(index / CHECKPOINT_GAP),

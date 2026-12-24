@@ -8,11 +8,13 @@ import RegexInterpreter from "./regex_interpreter.mjs";
 import {
   newlineLengthAt,
   NEWLINE_PAIR_CONVENTIONS,
+  NEWLINE_SINGLES,
   NEWLINE_VERBS,
 } from "./regex_newlines.mjs";
 
 import RegexOffsetMap from "./regex_offset_map.mjs";
 import {startOptionSettings} from "./regex_options.mjs";
+import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
 
 // Compile option atoms passed to the engine under the same name.
@@ -316,7 +318,8 @@ export default class RegexEngine {
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
   // Returns an array of match results, empty when there is no match, or
-  // {limitError} when an attempt reports an exceeded limit.
+  // {limitError} when an attempt reports an exceeded limit. A result that ends
+  // before its start is the last one.
   // Scan flags in runOpts apply to every attempt.
   static matchGlobal(compiled, subject, runOpts = {}) {
     const results = [];
@@ -345,11 +348,18 @@ export default class RegexEngine {
           firstNewlinePosition = $.#firstNewlinePosition(
             compiled.newlineType,
             subject,
-            startPosition,
+            Math.ceil(startPosition),
           );
         }
 
-        opts.firstNewlinePosition = firstNewlinePosition;
+        // Inside a character it's the byte's value that counts
+        opts.firstNewlinePosition =
+          isTorn(startPosition) &&
+          NEWLINE_SINGLES[compiled.newlineType].includes(
+            byteAt(subject, startPosition),
+          )
+            ? startPosition
+            : firstNewlinePosition;
       }
 
       return opts;
@@ -362,6 +372,10 @@ export default class RegexEngine {
       if (result.limitError !== undefined) return result;
 
       results.push(result);
+
+      // Erlang gives up on a match that ends before its start, which a repeat
+      // that starts inside a character can give
+      if (result.end < result.start) break;
 
       if (result.end > result.start) {
         position = result.end;
@@ -382,6 +396,8 @@ export default class RegexEngine {
 
       if (retry !== null) {
         results.push(retry);
+        if (retry.end < retry.start) break;
+
         position = retry.end;
       } else {
         position =
@@ -625,8 +641,10 @@ export default class RegexEngine {
   }
 
   // Returns how many UTF-16 units the global scan advances over the
-  // character at the position.
+  // character at the position, or over the byte inside a character.
   static #scanAdvance(compiled, subject, position) {
+    if (isTorn(position)) return nextBytePosition(subject, position) - position;
+
     const newlineLength = newlineLengthAt(
       compiled.newlineType,
       subject,

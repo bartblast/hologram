@@ -27,6 +27,20 @@ describe("RegexOffsetMap", () => {
       assert.equal(new RegexOffsetMap("abc", null).byteLength(), 3);
     });
 
+    it("converts index with a fraction to a byte inside the character", () => {
+      const offsetMap = new RegexOffsetMap(text, 10);
+
+      assert.equal(offsetMap.toByteOffset(1.25), 2);
+      assert.equal(offsetMap.toByteOffset(2.5), 5);
+      assert.equal(offsetMap.toByteOffset(3.75), 9);
+    });
+
+    it("converts index with a fraction past several checkpoints", () => {
+      const offsetMap = new RegexOffsetMap("é".repeat(300), 600);
+
+      assert.equal(offsetMap.toByteOffset(250.25), 501);
+    });
+
     it("returns 0 for empty text", () => {
       assert.equal(new RegexOffsetMap("", null).byteLength(), 0);
     });

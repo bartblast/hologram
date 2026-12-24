@@ -2426,6 +2426,23 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("returns the bytes of a part of a character with the binary type in unicode mode", () => {
+      const result = run(
+        Type.bitstring("aéb"),
+        Type.bitstring("(a\\C)(\\Cb)"),
+        [Type.atom("unicode"), captureOption(Type.atom("all"), "binary")],
+      );
+
+      assert.deepEqual(
+        result,
+        matchTuple([
+          Type.bitstring("aéb"),
+          Bitstring.fromBytes([97, 195]),
+          Bitstring.fromBytes([169, 98]),
+        ]),
+      );
+    });
+
     it("returns raw bytes with the binary type in byte mode", () => {
       const result = run(
         Bitstring.fromBytes([97, 233]),
@@ -2481,6 +2498,46 @@ describe("Erlang_Re", () => {
         matchTuple([
           Type.list([Type.integer(128_512)]),
           Type.list([Type.integer(128_512)]),
+        ]),
+      );
+    });
+
+    it("returns a tuple for a part of a character with the list type in unicode mode", () => {
+      const result = run(
+        Type.bitstring("aéb"),
+        Type.bitstring("(a\\C)(\\Cb)"),
+        [Type.atom("unicode"), captureOption(Type.atom("all"), "list")],
+      );
+
+      assert.deepEqual(
+        result,
+        matchTuple([
+          Type.list([Type.integer(97), Type.integer(233), Type.integer(98)]),
+          Type.tuple([
+            Type.atom("incomplete"),
+            Type.list([Type.integer(97)]),
+            Bitstring.fromBytes([195]),
+          ]),
+          Type.tuple([
+            Type.atom("error"),
+            Type.list(),
+            Bitstring.fromBytes([169, 98]),
+          ]),
+        ]),
+      );
+    });
+
+    it("returns an empty list for an empty capture inside a character with the list type in unicode mode", () => {
+      const result = run(Type.bitstring("éa"), Type.bitstring("\\C()\\Ca"), [
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        matchTuple([
+          Type.list([Type.integer(233), Type.integer(97)]),
+          Type.list(),
         ]),
       );
     });
@@ -3289,6 +3346,123 @@ describe("Erlang_Re", () => {
           [1, 6],
         ],
       ]);
+    });
+
+    it("global reports byte offsets inside characters in unicode mode", () => {
+      const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [
+        [
+          [0, 2],
+          [0, 1],
+          [1, 1],
+        ],
+        [
+          [2, 2],
+          [2, 1],
+          [3, 1],
+        ],
+        [
+          [4, 2],
+          [4, 1],
+          [5, 1],
+        ],
+      ]);
+    });
+
+    it("global returns the bytes of parts of characters with the binary type in unicode mode", () => {
+      const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "binary"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([
+            Type.list([
+              Bitstring.fromBytes([97, 240]),
+              Type.bitstring("a"),
+              Bitstring.fromBytes([240]),
+            ]),
+            Type.list([
+              Bitstring.fromBytes([159, 152]),
+              Bitstring.fromBytes([159]),
+              Bitstring.fromBytes([152]),
+            ]),
+            Type.list([
+              Bitstring.fromBytes([128, 98]),
+              Bitstring.fromBytes([128]),
+              Type.bitstring("b"),
+            ]),
+          ]),
+        ]),
+      );
+    });
+
+    it("global returns tuples for parts of characters with the list type in unicode mode", () => {
+      const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+        captureOption(Type.atom("all"), "list"),
+      ]);
+
+      assert.deepEqual(
+        result,
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([
+            Type.list([
+              Type.tuple([
+                Type.atom("incomplete"),
+                Type.list([Type.integer(97)]),
+                Bitstring.fromBytes([240]),
+              ]),
+              Type.list([Type.integer(97)]),
+              Type.tuple([
+                Type.atom("incomplete"),
+                Type.list(),
+                Bitstring.fromBytes([240]),
+              ]),
+            ]),
+            Type.list([
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([159, 152]),
+              ]),
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([159]),
+              ]),
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([152]),
+              ]),
+            ]),
+            Type.list([
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([128, 98]),
+              ]),
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(),
+                Bitstring.fromBytes([128]),
+              ]),
+              Type.list([Type.integer(98)]),
+            ]),
+          ]),
+        ]),
+      );
     });
 
     it("global converts byte offsets in one pass over a unicode subject", () => {
@@ -4485,6 +4659,18 @@ describe("Erlang_Re", () => {
     });
 
     describe("client-only behaviour", () => {
+      // The server's process exits here, which a consistency test can't catch
+      it("raises when a match ends before its start", () => {
+        assertBoxedError(
+          () =>
+            run(Type.bitstring("😀"), Type.bitstring("\\C\\K[^x]*(?=😀)"), [
+              Type.atom("unicode"),
+            ]),
+          "ErlangError",
+          "Erlang error: :internal_error",
+        );
+      });
+
       const runForBinaries = (subject, pattern) =>
         Type.listItems(
           Type.tupleGet(

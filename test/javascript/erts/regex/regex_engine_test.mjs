@@ -888,6 +888,74 @@ describe("RegexEngine", () => {
       ]);
     });
 
+    it("continues at a match end inside a character", () => {
+      assert.deepEqual(matchGlobal("\\C", "éa", {unicode: true}), [
+        {start: 0, end: 0.25, captures: [null]},
+        {start: 0.25, end: 1, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("advances over one byte from an empty match inside a character", () => {
+      assert.deepEqual(matchGlobal("^\\C|", "😀", {unicode: true}), [
+        {start: 0, end: 0.25, captures: [null]},
+        {start: 0.25, end: 0.25, captures: [null]},
+        {start: 0.5, end: 0.5, captures: [null]},
+        {start: 0.75, end: 0.75, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("stops at a match that ends before its start", () => {
+      const results = matchGlobal("\\C[^x]*\\C", "😀", {unicode: true});
+
+      assert.deepEqual(results, [
+        {start: 0, end: 0.25, captures: [null]},
+        {start: 0.25, end: 0.25, captures: [null]},
+        {start: 0.5, end: 0.25, captures: [null]},
+      ]);
+    });
+
+    it("judges the first line by the byte after a match end inside a character", () => {
+      // The second byte of Å is 0x85, a newline with the any convention
+      assert.deepEqual(
+        matchGlobal(
+          "^\\C|b",
+          "Åb",
+          {newline: "any", unicode: true},
+          {firstline: true},
+        ),
+        [{start: 0, end: 0.25, captures: [null]}],
+      );
+    });
+
+    it("keeps the first newline past match ends inside characters", () => {
+      assert.deepEqual(
+        matchGlobal("\\C", "é\nb", {unicode: true}, {firstline: true}),
+        [
+          {start: 0, end: 0.25, captures: [null]},
+          {start: 0.25, end: 1, captures: [null]},
+          {start: 1, end: 2, captures: [null]},
+          {start: 2, end: 3, captures: [null]},
+        ],
+      );
+    });
+
+    it("looks for the next newline after the character that a match ends inside of", () => {
+      assert.deepEqual(
+        matchGlobal(
+          "^\\C|a",
+          "\u2028a",
+          {newline: "any", unicode: true},
+          {firstline: true},
+        ),
+        [
+          {start: 0, end: 0.25, captures: [null]},
+          {start: 1, end: 2, captures: [null]},
+        ],
+      );
+    });
+
     it("recomputes the firstline bound per attempt", () => {
       assert.deepEqual(matchGlobal("[a-d]", "ab\ncd", {}, {firstline: true}), [
         {start: 0, end: 1, captures: [null]},
