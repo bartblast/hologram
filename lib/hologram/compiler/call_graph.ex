@@ -834,10 +834,8 @@ defmodule Hologram.Compiler.CallGraph do
     {Kernel, :inspect, 2},
     {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
-    {String, :downcase, 1},
     {String, :replace, 3},
     {String, :trim, 1},
-    {String, :upcase, 1},
     {String.Tokenizer, :tokenize, 1},
     # Elixir has it since 1.20.4.
     {String.Unicode, :case_context, 1},

@@ -8939,7 +8939,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     assert is_list(result)
     assert {Kernel, :inspect, 1} in result
-    assert {String, :upcase, 1} in result
+    assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result
 

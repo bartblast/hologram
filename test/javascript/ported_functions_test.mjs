@@ -51,11 +51,11 @@ describe("PortedFunctions", () => {
     it("makes a ported function callable through its Elixir module", () => {
       PortedFunctions.define();
 
-      assert.isTrue(globalThis.Elixir_String.__exports__.has("upcase/1"));
+      assert.isTrue(globalThis.Elixir_String.__exports__.has("trim/1"));
 
       assert.deepStrictEqual(
-        globalThis.Elixir_String["upcase/1"](Type.bitstring("abc")),
-        Type.bitstring("ABC"),
+        globalThis.Elixir_String["trim/1"](Type.bitstring(" abc ")),
+        Type.bitstring("abc"),
       );
     });
   });

@@ -219,13 +219,6 @@ export default class PortedFunctions {
 
     Interpreter.defineManuallyPortedFunction(
       "String",
-      "downcase/1",
-      "public",
-      ManuallyPortedElixirString["downcase/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
       "replace/3",
       "public",
       ManuallyPortedElixirString["replace/3"],
@@ -236,13 +229,6 @@ export default class PortedFunctions {
       "trim/1",
       "public",
       ManuallyPortedElixirString["trim/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "upcase/1",
-      "public",
-      ManuallyPortedElixirString["upcase/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(

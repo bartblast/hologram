@@ -1,7 +1,6 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
-import Elixir_String_Unicode from "./string/unicode.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -101,28 +100,6 @@ const Elixir_String = {
     ]);
   },
 
-  // Hand-ported, not compiled: #2298 keeps the port for its fast path in the default mode, which
-  // lowers valid UTF-8 with the browser.
-  // Deps: [String.Unicode.downcase/3]
-  "downcase/1": (string) => {
-    const mode = Type.atom("default");
-
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String", "downcase", 2, [
-        string,
-        mode,
-      ]);
-    }
-
-    // TODO: in #2411, call the port of String.Unicode.downcase/3 for every string. The browser
-    // lowers a capital sigma at the end of a word to a final one, and the server doesn't.
-    if (Bitstring.isText(string)) {
-      return Type.bitstring(Bitstring.toText(string).toLowerCase());
-    }
-
-    return Elixir_String_Unicode["downcase/3"](string, Type.list(), mode);
-  },
-
   // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
   "replace/3": function (subject, pattern, replacement) {
     if (!Type.isBinary(subject)) {
@@ -186,22 +163,6 @@ const Elixir_String = {
     }
 
     return Bitstring.fromUtf8Runs(runs);
-  },
-
-  // Hand-ported, not compiled: #2298 keeps the port for the default mode, like downcase/1. The port
-  // of String.Unicode.upcase/3 has the fast path.
-  // Deps: [String.Unicode.upcase/3]
-  "upcase/1": (string) => {
-    const mode = Type.atom("default");
-
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String", "upcase", 2, [
-        string,
-        mode,
-      ]);
-    }
-
-    return Elixir_String_Unicode["upcase/3"](string, Type.list(), mode);
   },
 };
 
