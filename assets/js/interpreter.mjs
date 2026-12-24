@@ -424,7 +424,7 @@ export default class Interpreter {
       throw error;
     }
 
-    const newError = new HologramBoxedError(value, kind);
+    const newError = HologramBoxedError.underived(value, kind);
     const stacktrace = error.stacktrace;
 
     newError.stacktrace = Array.isArray(stacktrace)
@@ -432,7 +432,7 @@ export default class Interpreter {
       : stacktrace;
 
     // The struct and message may read the raising frame, and the message shows
-    // the stacktrace, so they re-derive against the one it now carries.
+    // the stacktrace, so they derive against the one it now carries.
     newError.rederive();
 
     throw newError;
@@ -2057,7 +2057,9 @@ export default class Interpreter {
       errorInfo,
     };
 
-    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
 
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
@@ -2092,7 +2094,7 @@ export default class Interpreter {
       [Type.atom("module"), Type.atom("erl_erts_errors")],
     ]);
 
-    const error = new HologramBoxedError(Type.atom(reason));
+    const error = HologramBoxedError.underived(Type.atom(reason));
     const [enclosingFrame, ...outerFrames] = error.stacktrace;
 
     // The captured frames are shared with the live call stack, so the
@@ -2198,7 +2200,9 @@ export default class Interpreter {
   // BEAM reports without a frame of their own (e.g. maps:get/3).
   // The reason is given unboxed, as in raiseBifError.
   static raiseFramelessError(reason) {
-    const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
 
     error.stacktrace = error.stacktrace.slice(1);
     error.rederive();
@@ -2231,7 +2235,7 @@ export default class Interpreter {
     file = null,
     line = null,
   ) {
-    const error = new HologramBoxedError(Type.atom("function_clause"));
+    const error = HologramBoxedError.underived(Type.atom("function_clause"));
 
     const raisingFrame = {
       module,
@@ -2273,7 +2277,7 @@ export default class Interpreter {
       Interpreter.#functionClauseHeads[key] = clauseHeads;
     }
 
-    const error = new HologramBoxedError(Type.atom("function_clause"));
+    const error = HologramBoxedError.underived(Type.atom("function_clause"));
     const ownFrame = error.stacktrace[0];
 
     // A raise from the function's own dispatch keeps its file and line - the
@@ -2376,7 +2380,7 @@ export default class Interpreter {
   // :erlang.function_exported/3). The hint a missing reflection or struct function gets is added
   // when the struct is derived (see #addUndefinedFunctionHint()).
   static raiseUndefinedFunctionError(module, functionName, args) {
-    const error = new HologramBoxedError(Type.atom("undef"));
+    const error = HologramBoxedError.underived(Type.atom("undef"));
 
     const raisingFrame = {
       module: Type.atomToString(module),
@@ -2391,7 +2395,7 @@ export default class Interpreter {
     error.stacktrace = [raisingFrame, ...error.stacktrace];
 
     // The UndefinedFunctionError the reason normalizes to is built from the
-    // raising frame, which the constructor didn't have yet.
+    // raising frame, so it's derived only now that the stacktrace has it.
     error.rederive();
 
     throw error;
@@ -5400,8 +5404,8 @@ export default class Interpreter {
 
     error.stacktrace = [raisingFrame, ...outerFrames];
 
-    // The struct the reason normalizes to is built from the raising frame,
-    // which the constructor didn't have yet.
+    // The struct the reason normalizes to is built from the raising frame, so
+    // it's derived only now that the stacktrace has it.
     error.rederive();
 
     throw error;
@@ -5455,7 +5459,7 @@ export default class Interpreter {
   // module and a function, in front of the caller's frame, and a caller that tail-called it stays
   // hidden.
   static #raiseUndefinedFunError(fun, argsArray) {
-    const error = new HologramBoxedError(Type.atom("undef"));
+    const error = HologramBoxedError.underived(Type.atom("undef"));
 
     const raisingFrame = {
       fun,
@@ -5470,7 +5474,7 @@ export default class Interpreter {
     error.stacktrace = [raisingFrame, ...error.stacktrace];
 
     // The UndefinedFunctionError the reason normalizes to is built from the
-    // raising frame, which the constructor didn't have yet.
+    // raising frame, so it's derived only now that the stacktrace has it.
     error.rederive();
 
     throw error;

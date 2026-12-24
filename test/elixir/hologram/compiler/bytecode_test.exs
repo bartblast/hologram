@@ -1855,6 +1855,23 @@ defmodule Hologram.Compiler.BytecodeTest do
              end)
     end
 
+    test "signs that a function can need option code" do
+      assert calls("""
+             -export([by_name/2, heavy/1, light/1]).
+             by_name(M, X) -> M:format("~p", X).
+             heavy(X) -> io_lib:format("~p", X).
+             light(X) -> io_lib:format("~s", X).
+             """) == %{
+               {:by_name, 2} => [
+                 :callback,
+                 {:option_by_name, :pretty_print},
+                 {:erlang, :apply, 3}
+               ],
+               {:heavy, 1} => [{:option, :pretty_print}, {:io_lib, :format, 2}],
+               {:light, 1} => [{:io_lib, :format, 2}]
+             }
+    end
+
     test "function without calls" do
       assert calls("-export([f/1]).\nf(X) -> {X}.") == %{{:f, 1} => []}
     end

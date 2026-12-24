@@ -1,0 +1,72 @@
+defmodule HologramFeatureTests.FixedOptionsTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias HologramFeatureTests.FixedOptions.AwaitedFormatPage
+  alias HologramFeatureTests.FixedOptions.FixedFormatPage
+  alias HologramFeatureTests.FixedOptions.FixedPrettyFormatPage
+  alias HologramFeatureTests.FixedOptions.StateFormatPage
+
+  # A page gets the code that only some option values or format strings need when its own code can
+  # need it. Each case has a page of its own, so that no other call brings that code into its bundle.
+  #
+  # Every page of this app preloads a chunk that has the pretty printer too, so a page whose bundle
+  # lacks it by mistake still prints right. The tests that read the bundles are what catch that.
+
+  # Too long for one line, so the pretty printer has to break it.
+  @long_term {:numbers, Enum.to_list(1..40)}
+
+  defp format(format, args) do
+    format
+    |> :io_lib.format(args)
+    |> IO.iodata_to_binary()
+  end
+
+  # The stacktrace locations in the pretty printer's own code. The module's name alone says nothing,
+  # since the code that calls it names it too.
+  defp has_pretty_printer?(page_module) do
+    page_module
+    |> read_page_bundle()
+    |> String.contains?(~s/"io_lib_pretty.erl"/)
+  end
+
+  describe ":io_lib.format/2" do
+    feature "formats with a fixed format that needs no pretty printer", %{session: session} do
+      expected =
+        format("~s, ~w, ~w and ~w", ["text", :atom, :"quoted atom", {1.5, [:nested]}])
+
+      session
+      |> visit(FixedFormatPage)
+      |> click(button("Format"))
+      |> assert_text(css("#result"), expected)
+    end
+
+    feature "pretty prints with a fixed format", %{session: session} do
+      session
+      |> visit(FixedPrettyFormatPage)
+      |> click(button("Format"))
+      |> assert_text(css("#result"), format("~p", [@long_term]))
+    end
+
+    feature "pretty prints with a format from the state", %{session: session} do
+      session
+      |> visit(StateFormatPage)
+      |> click(button("Format"))
+      |> assert_text(css("#result"), format("~p", [@long_term]))
+    end
+
+    feature "pretty prints in an action that awaits a task", %{session: session} do
+      session
+      |> visit(AwaitedFormatPage)
+      |> click(button("Format"))
+      |> assert_text(css("#result"), format("~p", [@long_term]))
+    end
+  end
+
+  test "only the pages that can need the pretty printer have it" do
+    refute has_pretty_printer?(FixedFormatPage)
+
+    assert has_pretty_printer?(AwaitedFormatPage)
+    assert has_pretty_printer?(FixedPrettyFormatPage)
+    assert has_pretty_printer?(StateFormatPage)
+  end
+end

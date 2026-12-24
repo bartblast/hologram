@@ -8,6 +8,7 @@ import {
 } from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
@@ -611,6 +612,105 @@ describe("HologramBoxedError", () => {
       );
 
       assert.equal(boxedErrorMessage(error), "(MyType) my message");
+    });
+  });
+
+  describe("underived()", () => {
+    afterEach(() => {
+      delete globalThis.Elixir_MyCountedType;
+    });
+
+    for (const kind of ["error", "throw", "exit"]) {
+      it(`leaves the report of the ${kind} kind to rederive()`, () => {
+        const value = Type.errorStruct("MyType", "my message");
+        const normalizeError = sinon.spy(Interpreter, "normalizeError");
+        const inspect = sinon.spy(Interpreter, "inspect");
+
+        try {
+          CallStack.push(myModuleFrame);
+          const error = HologramBoxedError.underived(value, Type.atom(kind));
+          CallStack.pop();
+
+          assert.instanceOf(error, HologramBoxedError);
+          assert.deepStrictEqual(error.kind, Type.atom(kind));
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          assert.strictEqual(error.value, value);
+          assert.deepStrictEqual(error.stacktrace, [myModuleFrame]);
+
+          sinon.assert.notCalled(normalizeError);
+          sinon.assert.notCalled(inspect);
+          assert.isFalse(Object.hasOwn(error, "message"));
+
+          error.rederive();
+          assert.isTrue(Object.hasOwn(error, "message"));
+        } finally {
+          normalizeError.restore();
+          inspect.restore();
+        }
+      });
+    }
+
+    it("equals a constructed error once both derive with the same stacktrace", () => {
+      const reason = Type.atom("undef");
+
+      const [underived, constructed] = [
+        HologramBoxedError.underived(reason),
+        new HologramBoxedError(reason),
+      ].map((error) => {
+        error.stacktrace = [myModuleFrame];
+        error.rederive();
+
+        return Object.fromEntries(
+          [
+            "blamedStruct",
+            "kind",
+            "message",
+            "stacktrace",
+            "struct",
+            "text",
+            "type",
+            "value",
+          ].map((name) => [name, error[name]]),
+        );
+      });
+
+      assert.isTrue(Type.isStruct(underived.struct));
+      assert.deepStrictEqual(underived, constructed);
+    });
+
+    for (const kind of ["throw", "exit"]) {
+      it(`carries the type, text and message of the ${kind} kind`, () => {
+        const error = HologramBoxedError.underived(
+          Type.integer(42),
+          Type.atom(kind),
+        );
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.type, kind);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.text, "42");
+        assert.equal(boxedErrorMessage(error), `(${kind}) 42`);
+      });
+    }
+
+    it("lets a raise run the exception's message/1 once", () => {
+      const message = sinon.stub().returns(Type.bitstring("my message"));
+      globalThis.Elixir_MyCountedType = {"message/1": message};
+
+      const struct = Type.struct("MyCountedType", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      let caught;
+
+      try {
+        Erlang["error/1"](struct);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.equal(boxedErrorMessage(caught), "(MyCountedType) my message");
+      sinon.assert.calledOnce(message);
     });
   });
 

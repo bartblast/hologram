@@ -402,6 +402,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_info_item: "not a valid info item",
       bad_iterator: "not a valid iterator",
       bad_key: "not a key that exists in the table",
+      bad_matchspec: "not a valid match specification",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
       bad_table_name: "invalid table name (must be an atom)",
@@ -1044,6 +1045,16 @@ const Erlang_Erl_Stdlib_Errors = {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "bad_boolean"] : [tableError];
+    }
+
+    if (
+      funName === "select" &&
+      args?.length === 2 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_matchspec"] : [tableError];
     }
 
     if (funName === "setopts") {

@@ -40,6 +40,26 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.use_single_objects(), limit: :infinity))
   end
 
+  feature "selecting objects gives the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Select objects"))
+    |> assert_text(css("#result"), inspect(Page1.select_objects(), limit: :infinity))
+  end
+
+  feature "selecting objects raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_select_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test select errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a named table can be found and renamed as on the server", %{session: session} do
     session
     |> visit(Page1)

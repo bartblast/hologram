@@ -68,7 +68,14 @@ export default class HologramBoxedError extends Error {
   // The boxed stacktrace the parts derive from, once one of them needed it.
   #trace = null;
 
-  constructor(value, kind = Type.atom("error")) {
+  // Builds an error that leaves building its report to rederive(), whatever the deferring flag is.
+  // It's for a raise that sets the stacktrace itself, which has to call rederive() before throwing
+  // the error. Otherwise the report would be built twice, running the exception's code each time.
+  static underived(value, kind = Type.atom("error")) {
+    return new $(value, kind, false);
+  }
+
+  constructor(value, kind = Type.atom("error"), isReported = true) {
     // No message is given, as that would define an own property in front of the accessor.
     super();
 
@@ -93,7 +100,7 @@ export default class HologramBoxedError extends Error {
       configurable: true,
     });
 
-    if (!$.deferring) {
+    if (isReported && !$.deferring) {
       this.#buildReport();
     }
   }
