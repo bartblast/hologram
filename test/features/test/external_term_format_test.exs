@@ -91,4 +91,25 @@ defmodule HologramFeatureTests.ExternalTermFormatTest do
     |> click(button("Check voucher fun new_uniq"))
     |> assert_text(css("#result"), "true")
   end
+
+  feature "the browser calls a decoded fun of a module with hidden server-only defaults", %{
+    session: session
+  } do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Call voucher fun"))
+    |> assert_text(css("#result"), ~s({"alpha", true}))
+  end
+
+  # The browser's version of the fun's code differs, since a hidden default picks another branch.
+  feature "a decoded fun whose code differs in the browser raises UndefinedFunctionError", %{
+    session: session
+  } do
+    assert :hologram_feature_tests_voucher_builder.brancher(:x, :y).(1) == {:x, :y, 1}
+
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Call brancher fun"))
+    |> assert_text(css("#result"), "{{:y, 2, 1}, UndefinedFunctionError}")
+  end
 end
