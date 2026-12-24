@@ -313,7 +313,8 @@ defmodule Hologram.Test.SyncClient do
         {~c"cookie", ~c"#{client.cookie}"},
         {~c"x-csrf-token", ~c"#{client.csrf_token}"}
       ],
-      ~c"application/json",
+      # As for a write batch: the browser sends no content type, and this one is one no parser takes.
+      ~c"application/octet-stream",
       body
     }
 

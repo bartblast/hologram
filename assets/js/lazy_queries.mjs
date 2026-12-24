@@ -47,9 +47,10 @@ export default class LazyQueries {
   // times the characters of a spelling and has the page of rows beside it. A longer one goes alone.
   static MAX_LENGTH = 200_000;
 
-  // The longest query a tab asks for, as it is spelled. A server takes no body near it, whatever is
-  // in it: 1,000,000 bytes is the limit in its own format, and a spelling takes at most 6 characters
-  // a byte of that. One over the limit but not this long is sent, and refused by the server.
+  // The longest query a tab asks for, as it is spelled. The server takes no longer body (see
+  // Hologram.Sync.Request.max_body_size/0), and no body near it either: 1,000,000 bytes is the limit
+  // in its own format, and a spelling takes at most 6 characters a byte of that. One over that limit
+  // but not this long is sent, and refused by the server.
   static MAX_QUERY_LENGTH = 8_000_000;
 
   // The most failed POSTs the next one names. The ones that failed first are left out: they were made

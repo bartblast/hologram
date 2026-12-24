@@ -2886,6 +2886,22 @@ By default, commands are executed on the component that contains them. If the co
 
 The action a command puts with `put_action` runs on the page the command was sent from. If the visitor navigates to another page before that action runs, it is dropped and the browser console notes it. The command's server-side effects, such as session and cookie changes, database writes and broadcasts to other tabs, still apply.
 
+#### Size Limits
+
+A command can take up to 8,000,000 bytes, counted as the JSON the browser sends. No setting changes this limit yet. The request body limit of `Plug.Parsers` in the app's own endpoint doesn't apply to commands. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header, or the limit of the app's parsers applies again.
+
+Decoding a command may take up to 128 MB of the server's memory. Lists take many times the size of their JSON, and so does text with many quotes or line breaks. The server can refuse those below the size limit, like a list of small maps from about 4 MB, or a list of small integers from about 2.5 MB. Send such data in several commands.
+
+A command's params can also hold at most 500 regexes, with at most 1,000,000 bytes of source in total.
+
+The server doesn't run a command that goes over one of these limits. It answers 413 and logs a warning, and the browser raises an error that names the limit, like this one:
+
+```
+command failed: the command takes more than the limit of 8000000 bytes
+```
+
+No action tells the app about it, so check the size of what users can send, like a pasted text, before you put the command. A proxy in front of the app has a limit of its own. Let request bodies of at least 8,000,000 bytes through to `/hologram/command`. nginx allows 1 MB by default, and its `client_max_body_size` directive raises it. When the proxy refuses a command, the error is just `command failed: 413`.
+
 ### Navigation
 
 Hologram provides a seamless navigation experience by combining server-side rendering with client-side transitions. While each page is loaded fresh from the server, the framework uses the History PushState API and virtual DOM to ensure smooth transitions between pages.
@@ -6582,7 +6598,7 @@ The server rebuilds the query by running the field's own function, with the valu
 
 Every lazy query a browser asks for may use up to 100 MB of memory and 15 seconds on the server, not counting the wait for a database connection. The same holds each time the server runs the query again. A page the server renders isn't held to these limits, so cap the numbers that come from its URL too. When a query goes over, the server refuses it and closes it, and logs an error that names the module and the field, never the arguments. The field keeps its last answer, `ready?` is `false` for it, and the tab shows a notice asking the user to reload. Going over stops only that query. The limits are per query, though, and a user can open many connections. Bound the arguments, so that each query stays cheap. A function that raises on the server is refused the same way, without a log entry.
 
-Arguments have a size limit too. When they are too big to send, the browser says so in the console and the field stays not ready. A browser can have 256 lazy queries open at once, counting every tab. A field that doesn't fit waits, and isn't ready until another query closes.
+Arguments have a size limit too. The server takes a request of up to 1,000,000 bytes, counted in Erlang's external term format, and a value the query filters by counts twice. As with a command, decoding the request may take up to 128 MB of the server's memory. When the arguments are too big to send, the browser says so in the console and the field stays not ready. A browser can have 256 lazy queries open at once, counting every tab. A field that doesn't fit waits, and isn't ready until another query closes.
 
 ##### Reading Outside a Field
 
@@ -6817,6 +6833,8 @@ end
 ```
 
 An action that rescues the error keeps the writes it made before, and can go on with smaller ones. To undo the earlier writes too, make them all in a `DB.transaction` and rescue the error outside it. To write more than one batch can hold, like a big import, split the writes between chained actions.
+
+The server can also refuse a batch under this limit, because decoding a batch may take only up to 128 MB of its memory by default. The browser doesn't check that, so the action raises no error. A batch of up to about 2 MB fits whatever it holds, and one of many short values fits up to about 4 MB. Text with many quotes or line breaks takes the most memory. Split bigger writes between chained actions.
 
 A proxy in front of the app has a limit of its own, which can be lower. Sync and Offline covers what to set there.
 
@@ -7611,6 +7629,8 @@ Apart from the writes kept after a deploy because the server can't tell what the
 Hologram stops a batch that gets too big in the action that makes it, as Writing Data describes. So only two things refuse a batch for its size: a proxy in front of the app with a lower limit, and the server when the app lowered `max_write_batch_size` after the browser queued the batch, or while a tab opened before that deploy still checks against the old limit. Either answers 413, and the browser drops the batch, undoes its writes and doesn't store a copy. The browser console says how big the request was, how big a request the proxy has to let through, and that lowering `max_write_batch_size` under `:sync` is the other way out. It leaves the request's size out when a tab running an older Hologram version passed the answer on. When the server refused the request itself, it says instead that no proxy setting lets the request through, and that a tab which loaded with a higher `max_write_batch_size` than the server's checks its batches against that one until it reloads. The app isn't told yet. The batches behind it go. A proxy that cuts the connection instead looks like being offline, so the batch stays in the queue and the ones behind it wait.
 
 To avoid both, let request bodies of at least 8,064,000 bytes through to `/hologram/write`. That's 8,000,000 for the writes, the default of `max_write_batch_size`, and 64,000 for the rest of the request. With a higher `max_write_batch_size`, add 64,000 to it. nginx allows 1 MB by default, and its `client_max_body_size` directive raises it. If the proxy's limit has to stay lower, set `max_write_batch_size` 64,000 bytes below it, so actions stop a batch before the proxy would refuse it. For nginx's default of 1 MB, which is 1,048,576 bytes, that's at most 984,576. The request body limit in the app's own endpoint doesn't apply to this path. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header. The app's parsers would read the body first, and no batch would get through.
+
+The server also answers 413 to a batch that takes too much memory to decode, more than 128 MB, or 16 bytes for each byte of `max_write_batch_size` when that's more. The browser drops that batch and undoes its writes too. The console names the memory limit and says to split the action's writes into several actions. One Action, One Batch in the Writing Data documentation says how big a batch can safely be.
 
 Writes can wait offline for days, with no limit on how many or how long. What can end them is the browser clearing the site's storage, which Safari does to a site not visited for seven days. Hologram asks the browser to keep the storage when the browser allows that without asking the user, and an app the user installed to the home screen keeps its storage.
 
@@ -9836,13 +9856,15 @@ How the server keeps browsers in sync. The keys:
 - `pool_size` - how many database connections each server opens for first loads and catch-ups, 4 by default.
 - `rebuild_local_databases` - whether every browser downloads its data again, `false` by default.
 
-`max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request over the limit plus 64,000 bytes for the rest of the request. The default is the same as the default length of Phoenix's `Plug.Parsers`, and like that one, it can be raised. It takes any positive integer, and any other value raises an `ArgumentError`.
+`max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request over the limit plus 64,000 bytes for the rest of the request. It takes any positive integer, and any other value raises an `ArgumentError`.
 
 ```elixir
 config :hologram, :sync, max_write_batch_size: 984_576
 ```
 
-Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses batches whose request is over the new limit plus 64,000 bytes when browsers queued them before the change, or when tabs opened before the deploy made them, since those tabs keep checking against the old limit. A higher limit lets one write request take more of the server's memory while the server reads it.
+Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses batches whose request is over the new limit plus 64,000 bytes when browsers queued them before the change, or when tabs opened before the deploy made them, since those tabs keep checking against the old limit. A higher limit lets one write request take more of the server's memory.
+
+Decoding a write request may take up to 128 MB of memory, or 16 bytes for each byte of `max_write_batch_size` when that's more, which it is once you raise the limit over its default. The server refuses a batch that needs more, even one under the size limit. Commands and the requests of lazy queries may take up to 128 MB too, whatever this setting says. Commands also have a size limit of their own, 8,000,000 bytes, which no setting changes yet. See Size Limits in the Commands documentation.
 
 Unlike the other `:sync` settings, `max_write_batch_size` belongs in `config/config.exs`, not `config/runtime.exs`. Compiling puts it into the runtime bundle, where the browser checks batches against it. When the server reads a different value, the app refuses to start with an error that names both. See One Action, One Batch in the Writing Data documentation and Offline Writes and Retries in the Sync and Offline documentation.
 
