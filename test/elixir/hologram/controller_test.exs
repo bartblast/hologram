@@ -3,7 +3,9 @@ defmodule Hologram.ControllerTest do
   use Hologram.Test.BasicCase, async: false
 
   import ExUnit.CaptureLog
+  import Hologram.Component, only: [put_broadcast: 3, put_subscription: 2]
   import Hologram.Controller
+  import Hologram.Server, only: [put_status: 2, put_user_id: 2]
   import Hologram.Test.Stubs
   import Mox
 
@@ -21,6 +23,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.SSE
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
@@ -52,6 +55,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module112
   alias Hologram.Test.Fixtures.Controller.Module113
+  alias Hologram.Test.Fixtures.Controller.Module115
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -495,6 +499,9 @@ defmodule Hologram.ControllerTest do
     wait_for_process_cleanup(SubscriptionRegistry)
     start_supervised!(SubscriptionRegistry)
 
+    wait_for_process_cleanup(Tombstone)
+    start_supervised!(Tombstone)
+
     :ok
   end
 
@@ -901,6 +908,33 @@ defmodule Hologram.ControllerTest do
     path
     |> subsequent_page_request_conn(session)
     |> handle_subsequent_page_request(page_module)
+  end
+
+  # Asks for Module115 as a navigation does, with the given function as its init/3 and the given keys
+  # as the ones the client claims.
+  defp request_subscribing_page(init, client_claimed_sub_keys \\ []) do
+    ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+    Process.put(Module115, init)
+
+    body = page_request_body("test-instance-id", client_claimed_sub_keys)
+
+    :post
+    |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Controller.Module115", "")
+    |> Plug.Test.init_test_session(%{
+      hologram_session_id: @hologram_session_id,
+      hologram_user_id: 7
+    })
+    |> Map.put(:body_params, %{"_json" => body})
+    |> handle_subsequent_page_request(Module115)
+    |> Map.fetch!(:resp_body)
+    |> Jason.decode!()
+  end
+
+  # The receipts a page's response carries, as the term.
+  defp sub_receipt_adds(response) do
+    response["subReceiptAdds"]
+    |> Jason.encode!()
+    |> Deserializer.deserialize()
   end
 
   defp start_live_reload do
@@ -1887,13 +1921,6 @@ defmodule Hologram.ControllerTest do
   end
 
   describe "handle_command_request/1" do
-    setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
-      :ok
-    end
-
     test "returns 403 when CSRF token is missing from header" do
       payload = %{
         module: Module6,
@@ -2500,6 +2527,23 @@ defmodule Hologram.ControllerTest do
       assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
                {:pre_existing, "page"} => "seed-user-id"
              }
+    end
+
+    test "starts with no notes of the removals an earlier request made" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+
+      RemovalNotes.start()
+      RemovalNotes.put({{:user, 7}, :room_a, "page"}, 1_700_000_000_000)
+
+      execute_command_request(%{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_a,
+        params: %{},
+        target: "my_target_1"
+      })
+
+      assert RemovalNotes.get({:room_a, "page"}) == %{}
     end
 
     test "does not flush subscription_ops when the command raises" do
@@ -7831,9 +7875,6 @@ defmodule Hologram.ControllerTest do
       wait_for_process_cleanup(Handshake)
       start_supervised!(Handshake)
 
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
       :ok
     end
 
@@ -9962,11 +10003,376 @@ defmodule Hologram.ControllerTest do
     end
   end
 
+  describe "handle_subsequent_page_request/2 removed subscriptions" do
+    setup do
+      :ok =
+        Phoenix.PubSub.subscribe(
+          Hologram.PubSub,
+          Realtime.instance_announce_topic("test-instance-id")
+        )
+
+      [
+        removals:
+          for identity <- [
+                instance: "test-instance-id",
+                session: @hologram_session_id,
+                user: 7
+              ],
+              removal <- [
+                fn -> Realtime.unsubscribe(identity, :room_a, "page") end,
+                fn -> Realtime.unsubscribe_all(identity, :room_a) end
+              ] do
+            removal
+          end
+      ]
+    end
+
+    test "leaves out a subscription init/3 removes after subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            new_server = put_subscription(server, :room_a)
+            removal.()
+
+            new_server
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_receive {:replace_subscriptions, [], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "leaves out a subscription another process removed before init/3 subscribes", %{
+      removals: removals
+    } do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            removal
+            |> Task.async()
+            |> Task.await()
+
+            put_subscription(server, :room_a)
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_receive {:replace_subscriptions, [], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "keeps a subscription init/3 removes before subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            removal.()
+            put_subscription(server, :room_a)
+          end)
+
+        assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+
+        assert {[_binding], [_receipt]} =
+                 verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7)
+
+        assert_receive {:replace_subscriptions, [{:room_a, "page"}], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "leaves out a subscription init/3 removes again after subscribing anew", %{
+      removals: removals
+    } do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            removal.()
+            new_server = put_subscription(server, :room_a)
+            removal.()
+
+            new_server
+          end)
+
+        assert sub_receipt_adds(response) == []
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "keeps the other subscriptions" do
+      response =
+        request_subscribing_page(fn server ->
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_subscription(:room_b)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+          new_server
+        end)
+
+      assert [{:room_b, "page", _token}] = sub_receipt_adds(response)
+      assert_receive {:replace_subscriptions, [{:room_b, "page"}], 7}
+    end
+
+    test "keeps a subscription removed before the request started" do
+      removed_at = System.system_time(:millisecond) - 1
+
+      Tombstone.insert({{:user, 7}, :room_a, "page"}, removed_at)
+      Tombstone.insert({{:session, @hologram_session_id}, :room_a}, removed_at)
+
+      response = request_subscribing_page(&put_subscription(&1, :room_a))
+
+      assert [{:room_a, "page", _token}] = sub_receipt_adds(response)
+      assert_receive {:replace_subscriptions, [{:room_a, "page"}], 7}
+    end
+
+    test "gives a removed subscription the client claims as a drop" do
+      response =
+        request_subscribing_page(
+          fn server ->
+            new_server = put_subscription(server, :room_a)
+            Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+            new_server
+          end,
+          [{:room_a, "page"}]
+        )
+
+      assert sub_receipt_adds(response) == []
+      assert response["subReceiptDrops"] == serialized_term([{:room_a, "page"}])
+    end
+
+    test "gives a claimed subscription with a tombstone a fresh receipt that verifies" do
+      response =
+        request_subscribing_page(
+          fn server ->
+            Realtime.unsubscribe({:user, 7}, :room_a, "page")
+            put_subscription(server, :room_a)
+          end,
+          [{:room_a, "page"}]
+        )
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+      assert response["subReceiptDrops"] == serialized_term([])
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7)
+    end
+
+    test "gives a claimed subscription without a tombstone no receipt" do
+      response = request_subscribing_page(&put_subscription(&1, :room_a), [{:room_a, "page"}])
+
+      assert sub_receipt_adds(response) == []
+      assert response["subReceiptDrops"] == serialized_term([])
+    end
+
+    # A command's delete_subscription leaves only the plain tombstone.
+    test "keeps a subscription a command deleted during the request" do
+      key = {{:instance, "test-instance-id"}, :room_a, "page"}
+
+      response =
+        request_subscribing_page(fn server ->
+          Tombstone.insert(key, System.system_time(:millisecond) + 5)
+          put_subscription(server, :room_a)
+        end)
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7)
+    end
+
+    test "doesn't echo a broadcast to a removed subscription" do
+      response =
+        request_subscribing_page(fn server ->
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_broadcast(:room_a, :test_action)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+          new_server
+        end)
+
+      refute Jason.encode!(response) =~ "test_action"
+    end
+
+    test "leaves out a subscription another process removed between init/3's own removal and subscribe" do
+      response =
+        request_subscribing_page(fn server ->
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+          # Lets the clock move on, so that the second removal is the later one.
+          Process.sleep(2)
+
+          fn -> Realtime.unsubscribe_all({:session, @hologram_session_id}, :room_a) end
+          |> Task.async()
+          |> Task.await()
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert sub_receipt_adds(response) == []
+    end
+
+    test "leaves out a subscription another process removed before init/3's own removal", %{
+      removals: removals
+    } do
+      for removal <- removals, own_removal <- removals, removal != own_removal do
+        response =
+          request_subscribing_page(fn server ->
+            removal
+            |> Task.async()
+            |> Task.await()
+
+            # Lets the clock move on, so that the own removal is the later one.
+            Process.sleep(2)
+
+            own_removal.()
+            put_subscription(server, :room_a)
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_receive {:replace_subscriptions, [], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "keeps a subscription init/3 removes for a user before it subscribes and logs them in" do
+      response =
+        request_subscribing_page(fn server ->
+          Realtime.unsubscribe({:user, 8}, :room_a, "page")
+
+          server
+          |> put_subscription(:room_a)
+          |> put_user_id(8)
+        end)
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 8)
+    end
+
+    test "signs the receipt as of the start of the request" do
+      test_pid = self()
+
+      time_before = System.system_time(:millisecond)
+
+      response =
+        request_subscribing_page(fn server ->
+          send(test_pid, {:init_run_at, System.system_time(:millisecond)})
+          Process.sleep(5)
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert_received {:init_run_at, init_run_at}
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{created_at: created_at}} = Receipt.verify(token)
+      assert created_at in time_before..init_run_at
+
+      Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+      assert verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7) ==
+               {[], []}
+    end
+
+    test "doesn't sign the receipt past init/3's removal of another user's subscription" do
+      test_pid = self()
+
+      response =
+        request_subscribing_page(fn server ->
+          send(test_pid, {:init_run_at, System.system_time(:millisecond)})
+          Process.sleep(5)
+
+          Realtime.unsubscribe({:user, 8}, :room_a, "page")
+          put_subscription(server, :room_a)
+        end)
+
+      assert_received {:init_run_at, init_run_at}
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{created_at: created_at}} = Receipt.verify(token)
+      assert created_at <= init_run_at
+    end
+
+    test "starts with no notes of the removals an earlier request made" do
+      request_subscribing_page(fn server ->
+        Realtime.unsubscribe({:user, 7}, :room_a, "page")
+        server
+      end)
+
+      assert map_size(RemovalNotes.get({:room_a, "page"})) == 1
+
+      request_subscribing_page(& &1)
+
+      assert RemovalNotes.get({:room_a, "page"}) == %{}
+    end
+
+    test "leaves out a removed subscription of an error page" do
+      stub_page_module_resolver([Module115], %{403 => ErrorPage5})
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage5}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage5, "digest-#{ErrorPage5}")
+
+      deny = &put_status(&1, :forbidden)
+
+      assert [{:room_error_page, "page", _token}] =
+               sub_receipt_adds(request_subscribing_page(deny))
+
+      response =
+        request_subscribing_page(fn server ->
+          fn -> Realtime.unsubscribe({:user, 7}, :room_error_page, "page") end
+          |> Task.async()
+          |> Task.await()
+
+          deny.(server)
+        end)
+
+      assert sub_receipt_adds(response) == []
+    end
+
+    test "leaves out a removed subscription on a first page load too" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+
+      session = Map.merge(@session, %{hologram_user_id: 7})
+
+      for {identity, room} <- [
+            {{:session, @hologram_session_id}, :room_a},
+            {{:user, 7}, :room_b}
+          ] do
+        Process.put(Module115, fn server ->
+          new_server =
+            server
+            |> put_subscription(room)
+            |> put_subscription(:room_kept)
+
+          Realtime.unsubscribe(identity, room, "page")
+
+          new_server
+        end)
+
+        conn =
+          :get
+          |> Plug.Test.conn("/hologram-test-fixtures-controller-module115")
+          |> Plug.Test.init_test_session(session)
+          |> handle_initial_page_request(Module115)
+
+        assert [{:room_kept, "page", _token}] = boot_data_term(conn.resp_body, "subReceiptAdds")
+      end
+    end
+  end
+
   describe "handle_subscriptions_request/1" do
     setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
       Phoenix.PubSub.subscribe(
         Hologram.PubSub,
         Realtime.instance_announce_topic("test-instance-id")
@@ -10463,13 +10869,6 @@ defmodule Hologram.ControllerTest do
   end
 
   describe "verify_and_refresh_receipts/4" do
-    setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
-      :ok
-    end
-
     test "refreshes the created_at on a passing receipt" do
       original_token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
       {:ok, %Receipt{created_at: original_created_at}} = Receipt.verify(original_token)
