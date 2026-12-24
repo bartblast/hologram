@@ -220,6 +220,35 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("isFinal()", () => {
+    const NOTE = "MyApp.Note";
+    const TASK = "MyApp.Task";
+
+    it("holds for no number", () => {
+      assert.isTrue(LocalDatabase.isFinal(TASK, null));
+    });
+
+    it("doesn't hold with no point told", () => {
+      assert.isFalse(LocalDatabase.isFinal(TASK, 5));
+    });
+
+    it("goes by the point every type has", () => {
+      LocalDatabase.raiseFinal(10);
+
+      assert.isTrue(LocalDatabase.isFinal(TASK, 10));
+      assert.isTrue(LocalDatabase.isFinal(null, 10n));
+      assert.isFalse(LocalDatabase.isFinal(TASK, 11));
+    });
+
+    it("goes by the point of the given type alone", () => {
+      LocalDatabase.raiseTypeFinal([TASK], 10);
+
+      assert.isTrue(LocalDatabase.isFinal(TASK, 10));
+      assert.isFalse(LocalDatabase.isFinal(NOTE, 10));
+      assert.isFalse(LocalDatabase.isFinal(null, 10));
+    });
+  });
+
   describe("reset()", () => {
     it("leaves the pending writes alone, which are not the server's to take away", () => {
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "Draft copy"});

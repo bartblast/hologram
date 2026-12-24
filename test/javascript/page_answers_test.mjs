@@ -1,0 +1,669 @@
+"use strict";
+
+import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+
+import Batch from "../../assets/js/batch.mjs";
+import Deltas from "../../assets/js/deltas.mjs";
+import LocalDatabase from "../../assets/js/local_database.mjs";
+import Model from "../../assets/js/model.mjs";
+import Overlay from "../../assets/js/overlay.mjs";
+import PageAnswers from "../../assets/js/page_answers.mjs";
+import QuerySpelling from "../../assets/js/query_spelling.mjs";
+import SyncStream from "../../assets/js/sync_stream.mjs";
+
+defineRuntimeGlobals();
+
+describe("PageAnswers", () => {
+  const COMMENT = "MyApp.Comment";
+  const TASK = "MyApp.Task";
+
+  let originalPlace, originalSync;
+
+  const entry = (relationships = {}) => ({
+    attributes: {id: "id", title: "string"},
+    relationships,
+    serverOnly: [],
+  });
+
+  const term = (overrides = {}) => ({
+    cardinality: "set",
+    entity: TASK,
+    filter: [],
+    include: {},
+    skip: null,
+    sort: [["title", "asc"]],
+    take: null,
+    ...overrides,
+  });
+
+  const tasks = term();
+  const withComments = term({include: {comments: term({entity: COMMENT})}});
+
+  const KEY = QuerySpelling.spell(tasks);
+
+  // The mount data of a page rendered at the given point, whose render answered the tasks query.
+  const page = (overrides = {}) => ({
+    syncAnswers: {[KEY]: ["t2", "t1"]},
+    syncLogSeq: 60,
+    syncPoint: "50",
+    syncRebuildSeq: 0,
+    syncRows: {},
+    syncTokensDigest: "digest-1",
+    ...overrides,
+  });
+
+  const place = (seq, rebuildSeq = 0) =>
+    `${seq}.7.1700000000000000.digest-1.p0.t0.${rebuildSeq}`;
+
+  const rootIds = (queried = tasks) =>
+    PageAnswers.answer(queried)?.rootIds ?? null;
+
+  const pend = (id) => {
+    const batch = new Batch("cid");
+
+    batch.append({entity_id: id, entity_type: TASK, op: "delete", stamp: 1});
+    Overlay.push(batch);
+  };
+
+  beforeEach(() => {
+    originalPlace = SyncStream.syncCursor;
+    originalSync = globalThis.Hologram.sync;
+
+    globalThis.Hologram.sync = {
+      lazyTypes: [],
+      model: {
+        [COMMENT]: entry(),
+        [TASK]: entry({comments: {toMany: true, type: COMMENT}}),
+      },
+    };
+
+    SyncStream.syncCursor = null;
+
+    Model.reset();
+    Overlay.reset();
+    LocalDatabase.reset();
+    LocalDatabase.adoptSyncTokensDigest("digest-1");
+  });
+
+  afterEach(() => {
+    globalThis.Hologram.sync = originalSync;
+    SyncStream.syncCursor = originalPlace;
+
+    Model.reset();
+    Overlay.reset();
+    LocalDatabase.reset();
+  });
+
+  describe("file() and answer()", () => {
+    it("answers a query with the ids of the page, in their order", () => {
+      PageAnswers.file(page());
+
+      const answer = PageAnswers.answer(tasks);
+
+      assert.equal(answer.key, KEY);
+      assert.deepStrictEqual(answer.rootIds, ["t2", "t1"]);
+      assert.equal(answer.page.logSeq, 60n);
+      assert.equal(answer.page.point, 50n);
+    });
+
+    it("answers no query the page didn't run", () => {
+      PageAnswers.file(page());
+
+      assert.isNull(PageAnswers.answer(term({take: 1})));
+    });
+
+    it("answers nothing before any page", () => {
+      assert.isNull(PageAnswers.answer(tasks));
+    });
+
+    it("keeps an empty page", () => {
+      PageAnswers.file(page({syncAnswers: {[KEY]: []}, syncLogSeq: null}));
+
+      assert.deepStrictEqual(rootIds(), []);
+    });
+
+    it("notes an eager query's answer beside the lazy ones", () => {
+      PageAnswers.file(page());
+
+      assert.equal(LocalDatabase.queryState(KEY), "carried");
+      assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t2", "t1"]);
+    });
+
+    it("keeps a lazy query's answer and leaves the one noted for it alone", () => {
+      LocalDatabase.readyQuery(KEY, ["t3"], null);
+
+      PageAnswers.file(
+        page({syncAnswers: {}, syncLazyKeys: {[KEY]: ["t2", "t1"]}}),
+      );
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+      assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t3"]);
+
+      SyncStream.syncCursor = place(50);
+
+      assert.isNull(rootIds());
+      assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t3"]);
+    });
+
+    it("keeps nothing for a lazy count", () => {
+      PageAnswers.file(page({syncAnswers: {}, syncLazyKeys: {[KEY]: null}}));
+
+      assert.isNull(rootIds());
+    });
+
+    for (const [name, overrides] of [
+      ["with no answers", {syncAnswers: undefined}],
+      ["with no digest", {syncTokensDigest: null}],
+      ["with another digest", {syncTokensDigest: "digest-2"}],
+      ["with no point", {syncPoint: undefined}],
+      ["with a point that doesn't read", {syncPoint: "5x"}],
+      ["with an empty point", {syncPoint: ""}],
+    ]) {
+      it(`keeps nothing of a page ${name}`, () => {
+        PageAnswers.file(page(overrides));
+
+        assert.isNull(rootIds());
+        assert.isNull(LocalDatabase.queryState(KEY));
+      });
+    }
+
+    it("keeps nothing of a page naming no digest while none is held", () => {
+      LocalDatabase.reset();
+
+      PageAnswers.file(page({syncTokensDigest: null}));
+
+      assert.isNull(rootIds());
+    });
+
+    it("replaces an earlier page's answer to the same query only", () => {
+      const other = term({take: 1});
+
+      PageAnswers.file(
+        page({
+          syncAnswers: {[KEY]: ["t1"], [QuerySpelling.spell(other)]: ["t1"]},
+        }),
+      );
+
+      PageAnswers.file(page({syncAnswers: {[KEY]: ["t2"]}, syncPoint: "55"}));
+
+      assert.deepStrictEqual(rootIds(), ["t2"]);
+      assert.equal(PageAnswers.answer(tasks).page.point, 55n);
+      assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t2"]);
+
+      assert.deepStrictEqual(rootIds(other), ["t1"]);
+      assert.equal(PageAnswers.answer(other).page.point, 50n);
+    });
+
+    it("drops an earlier page's answers to the queries of a page it can't keep", () => {
+      const lazy = term({take: 1});
+      const other = term({take: 2});
+
+      PageAnswers.file(
+        page({
+          syncAnswers: {[KEY]: ["t1"], [QuerySpelling.spell(other)]: ["t1"]},
+          syncLazyKeys: {[QuerySpelling.spell(lazy)]: ["t1"]},
+        }),
+      );
+
+      PageAnswers.file(
+        page({
+          syncLazyKeys: {[QuerySpelling.spell(lazy)]: ["t2"]},
+          syncTokensDigest: "digest-2",
+        }),
+      );
+
+      assert.isNull(rootIds());
+      assert.isNull(rootIds(lazy));
+      assert.deepStrictEqual(rootIds(other), ["t1"]);
+    });
+
+    it("drops every earlier answer for a page that sends none", () => {
+      PageAnswers.file(page());
+      PageAnswers.file(page({syncAnswers: undefined}));
+
+      assert.isNull(rootIds());
+      assert.isNull(LocalDatabase.queryState(KEY));
+    });
+
+    it("drops an earlier page's answer for a page the tab has caught up with", () => {
+      SyncStream.syncCursor = place(52);
+
+      PageAnswers.file(page({syncPoint: "55"}));
+      PageAnswers.file(page({syncPoint: "50"}));
+
+      assert.isNull(rootIds());
+      assert.isNull(LocalDatabase.queryState(KEY));
+    });
+  });
+
+  describe("how long an answer lasts, with a place held", () => {
+    beforeEach(() => {
+      PageAnswers.file(page());
+    });
+
+    it("lasts while the place is below the point", () => {
+      SyncStream.syncCursor = place(49);
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    it("lasts while everything is final only below the point", () => {
+      SyncStream.syncCursor = place(48);
+      LocalDatabase.raiseFinal(49);
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    it("ends once everything is final at the point, with the place still below it", () => {
+      SyncStream.syncCursor = place(48);
+      LocalDatabase.raiseFinal(50);
+
+      assert.isNull(rootIds());
+    });
+
+    it("lasts with a place of an earlier rebuild, wherever it is", () => {
+      SyncStream.syncCursor = place(49);
+      PageAnswers.file(page({syncRebuildSeq: 1}));
+
+      SyncStream.syncCursor = place(60);
+      LocalDatabase.raiseFinal(60);
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    for (const [name, cursor] of [
+      ["reaches the point", place(50)],
+      ["is past the point", place(51)],
+      ["doesn't read", "x.7"],
+      ["is of a later rebuild than the page", place(49, 1)],
+    ]) {
+      it(`ends for good once the place ${name}`, () => {
+        SyncStream.syncCursor = cursor;
+
+        assert.isNull(rootIds());
+        assert.isNull(LocalDatabase.queryState(KEY));
+
+        SyncStream.syncCursor = place(49);
+
+        assert.isNull(rootIds());
+      });
+    }
+
+    it("lasts with a place of the page's rebuild", () => {
+      PageAnswers.file(page({syncRebuildSeq: 1}));
+      SyncStream.syncCursor = place(49, 1);
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    it("compares seqs past what a number holds", () => {
+      PageAnswers.file(page({syncPoint: "9007199254740993"}));
+      SyncStream.syncCursor = place("9007199254740992");
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+
+      SyncStream.syncCursor = place("9007199254740993");
+
+      assert.isNull(rootIds());
+    });
+  });
+
+  describe("how long an answer lasts, with no place", () => {
+    beforeEach(() => {
+      PageAnswers.file(
+        page({syncAnswers: {[QuerySpelling.spell(withComments)]: ["t1"]}}),
+      );
+    });
+
+    it("ends once every type the query reads is final at the point", () => {
+      LocalDatabase.raiseTypeFinal([TASK], 50);
+
+      assert.deepStrictEqual(rootIds(withComments), ["t1"]);
+
+      LocalDatabase.raiseTypeFinal([COMMENT], 50);
+
+      assert.isNull(rootIds(withComments));
+    });
+
+    it("lasts while a type is final only below the point", () => {
+      LocalDatabase.raiseTypeFinal([COMMENT, TASK], 49);
+
+      assert.deepStrictEqual(rootIds(withComments), ["t1"]);
+    });
+
+    it("ends once everything is final at the point", () => {
+      LocalDatabase.raiseFinal(50);
+
+      assert.isNull(rootIds(withComments));
+    });
+  });
+
+  describe("settle()", () => {
+    it("drops an answer the tab has caught up with, so it doesn't come back with the place gone", () => {
+      PageAnswers.file(page());
+      SyncStream.syncCursor = place(50);
+
+      PageAnswers.settle();
+      SyncStream.syncCursor = null;
+
+      assert.isNull(rootIds());
+      assert.isNull(LocalDatabase.queryState(KEY));
+    });
+
+    it("keeps an answer the tab hasn't caught up with", () => {
+      PageAnswers.file(page());
+      SyncStream.syncCursor = place(49);
+
+      PageAnswers.settle();
+      SyncStream.syncCursor = null;
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    it("drops an answer asked for before whose types are all final", () => {
+      PageAnswers.file(page());
+      PageAnswers.answer(tasks);
+      LocalDatabase.raiseTypeFinal([TASK], 50);
+
+      PageAnswers.settle();
+      LocalDatabase.beginRefill();
+
+      assert.isNull(rootIds());
+    });
+  });
+
+  describe("what drops the answers", () => {
+    beforeEach(() => {
+      PageAnswers.file(page());
+    });
+
+    it("keeps them when what is final is forgotten and the same digest comes back", () => {
+      LocalDatabase.forgetFinal();
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    it("keeps them when the verdicts are forgotten and a refill begins", () => {
+      LocalDatabase.forgetVerdicts();
+      LocalDatabase.beginRefill();
+
+      assert.deepStrictEqual(rootIds(), ["t2", "t1"]);
+    });
+
+    it("drops them when another digest is adopted", () => {
+      LocalDatabase.adoptSyncTokensDigest("digest-2");
+
+      assert.isNull(rootIds());
+      assert.isNull(LocalDatabase.queryState(KEY));
+    });
+
+    it("drops them when another digest is adopted after a refill forgot the first", () => {
+      LocalDatabase.forgetFinal();
+      LocalDatabase.adoptSyncTokensDigest("digest-2");
+
+      assert.isNull(rootIds());
+    });
+
+    it("drops them with the rows", () => {
+      LocalDatabase.reset();
+
+      assert.isNull(rootIds());
+    });
+  });
+
+  describe("the rows of the page", () => {
+    const rows = (...ids) => ({
+      put_entity: {[TASK]: ids.map((id) => ({id, title: id}))},
+    });
+
+    // The page, with its rows filed as a mount files them.
+    const mounted = (overrides = {}) => {
+      const mountData = page({syncRows: rows("t1"), ...overrides});
+
+      Deltas.apply(mountData.syncRows, {
+        insertOnly: true,
+        logSeq: mountData.syncLogSeq,
+        syncTokensDigest: "digest-1",
+      });
+
+      PageAnswers.file(mountData);
+
+      return PageAnswers.answer(tasks).page;
+    };
+
+    // Files a row the page didn't bring, as the stream does.
+    const hold = (id, logSeq) =>
+      Deltas.apply(rows(id), {
+        logSeq,
+      });
+
+    describe("isAnswered()", () => {
+      it("holds for a row the page brought", () => {
+        assert.isTrue(mounted().isAnswered(TASK, "t1"));
+      });
+
+      it("holds for a row changed last when the page's rows were read", () => {
+        const {isAnswered} = mounted();
+
+        LocalDatabase.noteLogSeq(TASK, "t1", 60);
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row changed since", () => {
+        const {isAnswered} = mounted();
+
+        hold("t1", 61);
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row with no known seq", () => {
+        const {isAnswered} = mounted();
+
+        LocalDatabase.noteLogSeq(TASK, "t1", null);
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold on a page that names no seq", () => {
+        const {isAnswered} = mounted({syncLogSeq: null});
+
+        LocalDatabase.noteLogSeq(TASK, "t1", 10);
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row a pending write names", () => {
+        const {isAnswered} = mounted();
+
+        pend("t1");
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a left out row", () => {
+        const {isAnswered, isLeftOut} = mounted();
+
+        hold("t2", 10);
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+        assert.isFalse(isAnswered(TASK, "t2"));
+      });
+
+      it("holds through a refill that forgets the seqs", () => {
+        const {isAnswered} = mounted();
+
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row an answer changed during such a refill", () => {
+        const {isAnswered} = mounted();
+
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+        LocalDatabase.markAnswered(TASK, "t1");
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row such a refill sent again with no seq", () => {
+        const {isAnswered} = mounted();
+
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+        hold("t1", null);
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+
+        // The stream was cut, and the next one refills again.
+        LocalDatabase.beginRefill();
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("tells the types apart", () => {
+        const {isAnswered} = mounted();
+
+        LocalDatabase.putRow(COMMENT, {id: "t1", title: "t1"});
+        LocalDatabase.noteLogSeq(COMMENT, "t1", 10);
+
+        assert.isFalse(isAnswered(COMMENT, "t1"));
+      });
+    });
+
+    describe("isLeftOut()", () => {
+      it("doesn't hold for a row the page brought", () => {
+        const {isLeftOut} = mounted();
+
+        LocalDatabase.noteLogSeq(TASK, "t1", 10);
+
+        assert.isFalse(isLeftOut(TASK, "t1"));
+      });
+
+      it("holds for a row whose seq is at the point", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", 50);
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+      });
+
+      it("doesn't hold for a row whose seq is above the point", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", 51);
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+      });
+
+      it("goes by a known seq for a row awaiting a refill's word", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", 51);
+        LocalDatabase.markCarried(TASK, "t2");
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+      });
+
+      it("holds for a row with no known seq that awaits a refill's word", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", null);
+        LocalDatabase.beginRefill();
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+      });
+
+      it("doesn't hold for a row with no known seq that awaits nothing", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", null);
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+      });
+
+      it("tells older rows from newer ones through a refill that forgets the seqs", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", 50);
+        hold("t3", 51);
+
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+        assert.isFalse(isLeftOut(TASK, "t3"));
+      });
+
+      it("doesn't hold for a row an answer filed during a fill", () => {
+        const {isLeftOut} = mounted();
+
+        LocalDatabase.markAnswered(TASK, "t2");
+        LocalDatabase.putRow(TASK, {id: "t2", title: "t2"});
+        LocalDatabase.markPromoted(TASK, "t2", 1);
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+
+        LocalDatabase.beginRefill();
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+      });
+
+      it("doesn't hold for a row an answer filed during a fill, before the page came", () => {
+        LocalDatabase.beginRefill();
+        LocalDatabase.markAnswered(TASK, "t2");
+        LocalDatabase.putRow(TASK, {id: "t2", title: "t2"});
+        LocalDatabase.markPromoted(TASK, "t2", 1);
+
+        const {isLeftOut} = mounted();
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+      });
+
+      it("holds for another row awaiting the fill's word as the page came", () => {
+        hold("t2", null);
+        LocalDatabase.beginRefill();
+
+        const {isLeftOut} = mounted();
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+      });
+
+      it("holds for a row an answer filed before the page, with no fill running", () => {
+        LocalDatabase.markAnswered(TASK, "t2");
+        LocalDatabase.putRow(TASK, {id: "t2", title: "t2"});
+
+        const {isLeftOut} = mounted();
+
+        LocalDatabase.beginRefill();
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+      });
+
+      it("doesn't hold for a row a pending write names", () => {
+        const {isLeftOut} = mounted();
+
+        hold("t2", 10);
+        pend("t2");
+
+        assert.isFalse(isLeftOut(TASK, "t2"));
+      });
+
+      it("holds for every older row on a page with no rows", () => {
+        const {isLeftOut} = mounted({syncLogSeq: null, syncRows: {}});
+
+        hold("t2", 10);
+
+        assert.isTrue(isLeftOut(TASK, "t2"));
+      });
+    });
+  });
+});
