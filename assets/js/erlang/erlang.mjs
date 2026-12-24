@@ -3534,6 +3534,46 @@ const Erlang = {
   // End binary_to_list/1
   // Deps: []
 
+  // Start binary_to_list/3
+  "binary_to_list/3": (binary, start, stop) => {
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_list", [
+        binary,
+        start,
+        stop,
+      ]);
+    };
+
+    if (
+      !Type.isBinary(binary) ||
+      !Type.isInteger(start) ||
+      !Type.isInteger(stop)
+    ) {
+      raiseBadarg();
+    }
+
+    // Positions are 1-based and both ends are included.
+    const firstPosition = Type.integerToNumber(start);
+    const lastPosition = Type.integerToNumber(stop);
+
+    if (
+      firstPosition < 1 ||
+      firstPosition > lastPosition ||
+      lastPosition > Bitstring.byteCount(binary)
+    ) {
+      raiseBadarg();
+    }
+
+    const bytes = Bitstring.toBytes(binary).subarray(
+      firstPosition - 1,
+      lastPosition,
+    );
+
+    return Type.list(Array.from(bytes, (byte) => Type.integer(byte)));
+  },
+  // End binary_to_list/3
+  // Deps: []
+
   // Start binary_to_term/1
   "binary_to_term/1": (binary) => {
     try {

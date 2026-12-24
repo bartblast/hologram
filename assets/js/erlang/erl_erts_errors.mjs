@@ -214,6 +214,14 @@ const Erlang_Erl_Erts_Errors = {
       return Type.integerToBigInt(term) >= 0n ? "" : "range";
     };
 
+    const mustBePosInt = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      return Type.integerToBigInt(term) >= 1n ? "" : "range";
+    };
+
     const isCause = (name) =>
       Type.isAtom(cause) && Type.atomToString(cause) === name;
 
@@ -498,8 +506,42 @@ const Erlang_Erl_Erts_Errors = {
         return ["", "", "range"];
       }
 
-      case "binary_to_list":
-        return ["not_binary"];
+      case "binary_to_list": {
+        if (args?.length === 1) {
+          return ["not_binary"];
+        }
+
+        if (args?.length !== 3) {
+          return [];
+        }
+
+        const [bin, start, stop] = args;
+
+        const errors = [
+          mustBeBinary(bin),
+          mustBePosInt(start),
+          mustBePosInt(stop),
+        ];
+
+        if (errors.some((error) => error !== "")) {
+          return errors;
+        }
+
+        const startValue = Type.integerToBigInt(start);
+        const stopValue = Type.integerToBigInt(stop);
+
+        if (startValue > stopValue) {
+          return ["", "start position greater than stop position"];
+        }
+
+        const size = BigInt(Bitstring.byteCount(bin));
+
+        return [
+          "",
+          startValue > size ? "range" : "",
+          stopValue > size ? "range" : "",
+        ];
+      }
 
       case "binary_to_term": {
         if (args?.length === 1) {

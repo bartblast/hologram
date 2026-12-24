@@ -7445,6 +7445,285 @@ describe("Erlang", () => {
     });
   });
 
+  describe("binary_to_list/3", () => {
+    const binary_to_list = Erlang["binary_to_list/3"];
+
+    it("converts a whole binary", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(1),
+        Type.integer(3),
+      );
+      const expected = Type.list([
+        Type.integer(97),
+        Type.integer(98),
+        Type.integer(99),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts a single byte in the middle", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(2),
+        Type.integer(2),
+      );
+      const expected = Type.list([Type.integer(98)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts the bytes up to the end of the binary", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(2),
+        Type.integer(3),
+      );
+      const expected = Type.list([Type.integer(98), Type.integer(99)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts a bytes-based binary", () => {
+      const result = binary_to_list(
+        Bitstring.fromBytes([1, 2, 255, 4]),
+        Type.integer(2),
+        Type.integer(3),
+      );
+      const expected = Type.list([Type.integer(2), Type.integer(255)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("splits a multi-byte character", () => {
+      const result = binary_to_list(
+        Type.bitstring("ał"),
+        Type.integer(2),
+        Type.integer(2),
+      );
+      const expected = Type.list([Type.integer(197)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the first argument is not a bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.atom("abc"), Type.integer(1), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring([1, 0, 1]),
+            Type.integer(1),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the start is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.atom("a"),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the start is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(0),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the start is a negative big integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(-(2n ** 70n)),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the start is greater than the stop", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(3),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start is a big integer greater than the stop", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(2n ** 70n),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start is past the end of the binary and the stop is at the end", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(4),
+            Type.integer(3),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start and the stop are past the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(4),
+            Type.integer(5),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "out of range"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the stop is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.float(2.0),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.integer(0),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is past the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(2),
+            Type.integer(4),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is a big integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.integer(2n ** 70n),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the binary is empty and the stop is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.bitstring(""), Type.integer(1), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the binary is empty and the stop is one", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.bitstring(""), Type.integer(1), Type.integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "out of range"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if all the arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_list(Type.atom("abc"), Type.integer(0), Type.atom("b")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "out of range"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.bitstring("abc"), Type.atom("a"), Type.integer(2)];
+      let caught;
+
+      try {
+        binary_to_list(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("binary_to_list", Type.list(args)),
+      ]);
+    });
+  });
+
   describe("binary_to_term/1", () => {
     const binary_to_term = Erlang["binary_to_term/1"];
 

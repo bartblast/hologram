@@ -300,6 +300,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
     end
 
+    test "erlang binary_to_list/3: not a binary, a start out of range and a stop that is not an integer" do
+      stacktrace = [{:erlang, :binary_to_list, [:abc, 0, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "out of range",
+               3 => "not an integer"
+             }
+    end
+
+    test "erlang binary_to_list/3: start greater than stop" do
+      stacktrace = [{:erlang, :binary_to_list, ["abc", 3, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "start position greater than stop position"
+             }
+    end
+
+    test "erlang binary_to_list/3: start and stop past the end" do
+      stacktrace = [{:erlang, :binary_to_list, ["abc", 4, 5], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "out of range",
+               3 => "out of range"
+             }
+    end
+
+    test "erlang binary_to_list/3: stop past the end" do
+      stacktrace = [{:erlang, :binary_to_list, ["abc", 1, 4], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "out of range"}
+    end
+
     test "erlang binary_to_term: bad content" do
       stacktrace = [{:erlang, :binary_to_term, ["abc"], @error_info}]
 

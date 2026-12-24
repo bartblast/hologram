@@ -721,6 +721,74 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang binary_to_list/3: not a binary, a start out of range and a stop that is not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.atom("abc"), Type.integer(0), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_list/3: start greater than stop", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(3), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("start position greater than stop position"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_list/3: start and stop past the end", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(4), Type.integer(5)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_list/3: stop past the end", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(1), Type.integer(4)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("out of range")]]),
+      );
+    });
+
     it("erlang binary_to_term: bad content", () => {
       const stacktrace = erlangStacktrace(
         "binary_to_term",

@@ -3672,6 +3672,141 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "binary_to_list/3" do
+    test "converts a whole binary" do
+      assert :erlang.binary_to_list("abc", 1, 3) == [97, 98, 99]
+    end
+
+    test "converts a single byte in the middle" do
+      assert :erlang.binary_to_list("abc", 2, 2) == [98]
+    end
+
+    test "converts the bytes up to the end of the binary" do
+      assert :erlang.binary_to_list("abc", 2, 3) == [98, 99]
+    end
+
+    test "converts a bytes-based binary" do
+      assert :erlang.binary_to_list(<<1, 2, 255, 4>>, 2, 3) == [2, 255]
+    end
+
+    test "splits a multi-byte character" do
+      assert :erlang.binary_to_list("ał", 2, 2) == [197]
+    end
+
+    test "raises ArgumentError if the first argument is not a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_to_list, [:abc, 1, 1]}
+    end
+
+    test "raises ArgumentError if the first argument is a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_to_list, [<<5::size(3)>>, 1, 1]}
+    end
+
+    test "raises ArgumentError if the start is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :binary_to_list, ["abc", :a, 2]}
+    end
+
+    test "raises ArgumentError if the start is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 0, 2]}
+    end
+
+    test "raises ArgumentError if the start is a negative big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", -Integer.pow(2, 70), 2]}
+    end
+
+    test "raises ArgumentError if the start is greater than the stop" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "start position greater than stop position"),
+                   {:erlang, :binary_to_list, ["abc", 3, 2]}
+    end
+
+    test "raises ArgumentError if the start is a big integer greater than the stop" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "start position greater than stop position"),
+                   {:erlang, :binary_to_list, ["abc", Integer.pow(2, 70), 2]}
+    end
+
+    test "raises ArgumentError if the start is past the end of the binary and the stop is at the end" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "start position greater than stop position"),
+                   {:erlang, :binary_to_list, ["abc", 4, 3]}
+    end
+
+    test "raises ArgumentError if the start and the stop are past the end of the binary" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "out of range"}, {3, "out of range"}]),
+                   {:erlang, :binary_to_list, ["abc", 4, 5]}
+    end
+
+    test "raises ArgumentError if the stop is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :binary_to_list, ["abc", 1, 2.0]}
+    end
+
+    test "raises ArgumentError if the stop is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 1, 0]}
+    end
+
+    test "raises ArgumentError if the stop is past the end of the binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 2, 4]}
+    end
+
+    test "raises ArgumentError if the stop is a big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 1, Integer.pow(2, 70)]}
+    end
+
+    test "raises ArgumentError if the binary is empty and the stop is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["", 1, 0]}
+    end
+
+    test "raises ArgumentError if the binary is empty and the stop is one" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "out of range"}, {3, "out of range"}]),
+                   {:erlang, :binary_to_list, ["", 1, 1]}
+    end
+
+    test "raises ArgumentError if all the arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "out of range"},
+                     {3, "not an integer"}
+                   ]),
+                   {:erlang, :binary_to_list, [:abc, 0, :b]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.binary_to_list("abc", arg, 2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :binary_to_list, ["abc", :a, 2], @erts_info}
+    end
+  end
+
   describe "binary_to_term/1" do
     # Tests are organised into the same groups as the JS test file
     # (test/javascript/erlang/erlang_test.mjs binary_to_term/1 describe block).
