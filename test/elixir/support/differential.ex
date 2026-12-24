@@ -908,6 +908,7 @@ defmodule Hologram.Test.Differential do
           is_atom(name) and is_integer(arity),
           other_module != module,
           vertex != CallGraph.callback_call_vertex(),
+          not CallGraph.option_vertex?(vertex),
           do: vertex
 
     Enum.uniq(@comprehension_mfas ++ calls)

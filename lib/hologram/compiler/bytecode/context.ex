@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.FixedOptions
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
@@ -84,10 +85,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
-  # run time, the native record definitions of a module, or an Elixir module its code names by its
-  # alias atom.
+  # run time, the native record definitions of a module, an Elixir module its code names by its
+  # alias atom, or the code that only some option values of the functions it calls need (see
+  # Hologram.Compiler.FixedOptions).
   @type call ::
-          {:local, {atom, arity}} | mfa | :callback | {:records, module} | {:module, module}
+          {:local, {atom, arity}}
+          | mfa
+          | :callback
+          | {:records, module}
+          | {:module, module}
+          | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
   # and old uniq erlc gave it.
