@@ -3222,6 +3222,131 @@ describe("Sse", () => {
 
       sinon.assert.notCalled(scheduleStub);
     });
+
+    // The ids are unique to each test, since the client remembers them for as long as the page lives.
+    describe("a broadcast delivered more than once", () => {
+      const chat = Type.bitstring("chat");
+      const sidebar = Type.bitstring("sidebar");
+
+      let scheduleStub;
+
+      const deliver = (cids, fields) => {
+        const envelope = Type.tuple([
+          Type.atom("my_action"),
+          Type.map(),
+          Type.list(cids),
+        ]);
+
+        Sse.eventSource.listeners.broadcast({
+          data: JSON.stringify({
+            chunks: [],
+            data: serializedValue(envelope),
+            ...fields,
+          }),
+        });
+      };
+
+      const target = Type.atom("target");
+
+      const ranTargets = () =>
+        scheduleStub.args.map(([action]) =>
+          Erlang_Maps["get/2"](target, action),
+        );
+
+      beforeEach(async () => {
+        initComponentRegistryEntry(chat);
+        initComponentRegistryEntry(sidebar);
+
+        stubHandshakeResponse();
+        scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
+
+        await Sse.connect();
+      });
+
+      it("runs once per component", () => {
+        deliver([chat, sidebar], {id: "once-per-cid"});
+        deliver([chat, sidebar], {id: "once-per-cid"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, sidebar]);
+      });
+
+      it("runs once per component when the copies come on different streams", async () => {
+        deliver([chat], {id: "two-streams"});
+        await Sse.reconnect();
+        deliver([chat], {id: "two-streams"});
+
+        assert.deepStrictEqual(ranTargets(), [chat]);
+      });
+
+      it("runs for the components an earlier copy didn't name", () => {
+        deliver([chat], {id: "other-cids"});
+        deliver([chat, sidebar], {id: "other-cids"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, sidebar]);
+      });
+
+      it("runs for a component that wasn't mounted when an earlier copy came", () => {
+        const late = Type.bitstring("late");
+
+        deliver([late], {id: "mounted-late"});
+        initComponentRegistryEntry(late);
+        deliver([late], {id: "mounted-late"});
+
+        assert.deepStrictEqual(ranTargets(), [late]);
+      });
+
+      it("runs broadcasts with different ids", () => {
+        deliver([chat], {id: "different-1"});
+        deliver([chat], {id: "different-2"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("always runs one with a null id", () => {
+        deliver([chat], {id: null});
+        deliver([chat], {id: null});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("always runs one with no id", () => {
+        deliver([chat], {});
+        deliver([chat], {});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("runs once for each of more components than the broadcasts it remembers", () => {
+        const cids = Array.from(
+          {length: Sse.MAX_REMEMBERED_BROADCASTS + 1},
+          (_item, index) => Type.bitstring(`many_${index}`),
+        );
+
+        cids.forEach((cid) => initComponentRegistryEntry(cid));
+
+        deliver(cids, {id: "many-cids"});
+        deliver(cids, {id: "many-cids"});
+
+        assert.deepStrictEqual(ranTargets(), cids);
+      });
+
+      it("forgets the oldest broadcast past the limit", () => {
+        deliver([chat], {id: "oldest"});
+        deliver([chat], {id: "second-oldest"});
+
+        for (let i = 0; i < Sse.MAX_REMEMBERED_BROADCASTS - 1; i++) {
+          deliver([chat], {id: `newer-${i}`});
+        }
+
+        scheduleStub.resetHistory();
+
+        deliver([chat], {id: "second-oldest"});
+        assert.deepStrictEqual(ranTargets(), []);
+
+        deliver([chat], {id: "oldest"});
+        assert.deepStrictEqual(ranTargets(), [chat]);
+      });
+    });
   });
 
   describe("compilation_error event", () => {

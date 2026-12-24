@@ -36,6 +36,9 @@ export default class Sse {
   // can take longer to upload (see Writes.send).
   static MAX_RELOAD_DEFERRALS = 12;
 
+  // How many broadcasts the client remembers running (see #ranBroadcasts).
+  static MAX_REMEMBERED_BROADCASTS = 1_000;
+
   static RECONNECT_BACKOFF_FACTOR = 2;
   static RECONNECT_JITTER = 0.25;
   static SSE_PATH = "/hologram/sse";
@@ -103,6 +106,11 @@ export default class Sse {
 
   // The callers of reattach() still waiting to hear whether a stream opened (see reattach).
   static #openWaiters = [];
+
+  // The components each of the latest broadcasts ran for, by the broadcast's id, oldest first. The
+  // stream being replaced and the one replacing it can both deliver a broadcast, and it must run
+  // once per component. It's kept across streams, since the second copy can come late.
+  static #ranBroadcasts = new Map();
 
   // Exponential backoff with ±RECONNECT_JITTER noise. Mirrors the established
   // pattern in `Hologram.Connection` so consecutive SSE reconnect failures
@@ -415,21 +423,7 @@ export default class Sse {
       });
 
       $.eventSource.addEventListener("broadcast", (event) => {
-        const {chunks, data} = JSON.parse(event.data);
-        const envelope = Deserializer.deserialize(data);
-        const [actionName, params, cidsList] = envelope.data;
-
-        for (const cid of cidsList.data) {
-          if (!ComponentRegistry.isCidRegistered(cid)) continue;
-
-          const action = Type.actionStruct({
-            name: actionName,
-            params: params,
-            target: cid,
-          });
-
-          ActionScheduler.schedulePushed(action, chunks);
-        }
+        $.#runBroadcast(JSON.parse(event.data));
       });
 
       // Live reload events carry plain JSON, when they carry anything, rather than serialized
@@ -721,6 +715,50 @@ export default class Sse {
           entries.delete(key);
         }
       }
+    }
+  }
+
+  // Marks the broadcast as run for the component, and answers whether it was the first time. A
+  // component that wasn't mounted isn't marked, since nothing ran for it.
+  static #markBroadcastRun(id, cid) {
+    let ranCids = $.#ranBroadcasts.get(id);
+
+    if (!ranCids) {
+      ranCids = new Set();
+      $.#ranBroadcasts.set(id, ranCids);
+
+      // Counts broadcasts, not components, so one sent to many components can't push itself out.
+      if ($.#ranBroadcasts.size > $.MAX_REMEMBERED_BROADCASTS) {
+        $.#ranBroadcasts.delete($.#ranBroadcasts.keys().next().value);
+      }
+    }
+
+    const cidKey = Type.encodeMapKey(cid);
+
+    if (ranCids.has(cidKey)) return false;
+
+    ranCids.add(cidKey);
+
+    return true;
+  }
+
+  // Runs the broadcast for each mounted component it names, except those it already ran for. One
+  // from a node on an earlier release has no id to tell a second copy by, so it always runs.
+  static #runBroadcast({chunks, data, id = null}) {
+    const envelope = Deserializer.deserialize(data);
+    const [actionName, params, cidsList] = envelope.data;
+
+    for (const cid of cidsList.data) {
+      if (!ComponentRegistry.isCidRegistered(cid)) continue;
+      if (id !== null && !$.#markBroadcastRun(id, cid)) continue;
+
+      const action = Type.actionStruct({
+        name: actionName,
+        params: params,
+        target: cid,
+      });
+
+      ActionScheduler.schedulePushed(action, chunks);
     }
   }
 
