@@ -2734,7 +2734,9 @@ export default class Interpreter {
     return NO_MATCH;
   }
 
-  static #evaluateGuards(guards, context) {
+  // The guards of a comprehension generator. Unlike in a clause's guards (see
+  // #evaluateGuards()), on the BEAM a raise in one of these reaches the caller.
+  static #evaluateGeneratorGuards(guards, context) {
     if (guards.length === 0) {
       return true;
     }
@@ -2742,6 +2744,30 @@ export default class Interpreter {
     for (const guard of guards) {
       if (Type.isTrue(guard(context))) {
         return true;
+      }
+    }
+
+    return false;
+  }
+
+  // The guards of a clause. As on the BEAM, a guard that raises is one that
+  // didn't hold, so the next guard gets its turn. Only boxed errors count -
+  // native JS errors and HologramInterpreterError are faults of the runtime,
+  // and dropping one would silently pick the wrong clause.
+  static #evaluateGuards(guards, context) {
+    if (guards.length === 0) {
+      return true;
+    }
+
+    for (const guard of guards) {
+      try {
+        if (Type.isTrue(guard(context))) {
+          return true;
+        }
+      } catch (error) {
+        if (!(error instanceof HologramBoxedError)) {
+          throw error;
+        }
       }
     }
 
@@ -3730,7 +3756,9 @@ export default class Interpreter {
 
       Interpreter.updateVarsToMatchedValues(contextClone);
 
-      if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
+      if (
+        !Interpreter.#evaluateGeneratorGuards(qualifier.guards, contextClone)
+      ) {
         continue;
       }
 
@@ -3840,7 +3868,9 @@ export default class Interpreter {
 
       Interpreter.updateVarsToMatchedValues(contextClone);
 
-      if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
+      if (
+        !Interpreter.#evaluateGeneratorGuards(qualifier.guards, contextClone)
+      ) {
         continue;
       }
 

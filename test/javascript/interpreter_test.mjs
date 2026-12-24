@@ -6,6 +6,7 @@ import {
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   boxedErrorMessage,
+  buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
@@ -650,6 +651,37 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, Type.atom("delayed"));
     });
+
+    it("moves on to the next clause when a guard raises", async () => {
+      // case [] do
+      //   x when hd(x) === 1 -> :first
+      //   _ -> :second
+      // end
+
+      const clauses = [
+        {
+          match: Type.variablePattern("x"),
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          body: async (_context) => Type.atom("first"),
+        },
+        {
+          match: Type.matchPlaceholder(),
+          guards: [],
+          body: async (_context) => Type.atom("second"),
+        },
+      ];
+
+      const result = await Interpreter.asyncCase(
+        Type.list(),
+        clauses,
+        contextFixture(),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("second"));
+    });
   });
 
   describe("asyncComprehension()", () => {
@@ -1150,6 +1182,33 @@ describe("Interpreter", () => {
       const expected = Type.list([Type.integer(1), Type.integer(2)]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("errors raised inside generator guards are not caught", async () => {
+      // for x when hd(x) === 1 <- [[]], do: x
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [
+          (context) =>
+            Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+        ],
+        body: async (_context) => Type.list([Type.list()]),
+      };
+
+      await assertBoxedErrorAsync(
+        () =>
+          Interpreter.asyncComprehension(
+            [generator],
+            Type.list(),
+            false,
+            async (context) => context.vars.x,
+            context,
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a nonempty list"),
+      );
     });
   });
 
@@ -1735,6 +1794,42 @@ describe("Interpreter", () => {
         clauses,
         elseClauses,
         context,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("recovered"));
+    });
+
+    it("routes the value to the else clauses when a guard raises", async () => {
+      // with x when hd(x) === 1 <- [] do
+      //   :body
+      // else
+      //   [] -> :recovered
+      // end
+
+      const clauses = [
+        {
+          match: Type.variablePattern("x"),
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          expression: async (_context) => Type.list(),
+        },
+      ];
+
+      const elseClauses = [
+        {
+          match: Type.list(),
+          guards: [],
+          body: async (_context) => Type.atom("recovered"),
+        },
+      ];
+
+      const result = await Interpreter.asyncWith(
+        async (_context) => Type.atom("body"),
+        clauses,
+        elseClauses,
+        contextFixture(),
       );
 
       assert.deepStrictEqual(result, Type.atom("recovered"));
@@ -5993,6 +6088,51 @@ describe("Interpreter", () => {
       });
     });
 
+    it("moves on to the next clause when a guard raises", () => {
+      // for x <- [1, 2], reduce: [] do
+      //   acc when hd(acc) === 2 -> :first
+      //   acc -> [x | acc]
+      // end
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+      };
+
+      const clauses = [
+        {
+          match: Type.variablePattern("acc"),
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](
+                Erlang["hd/1"](context.vars.acc),
+                Type.integer(2),
+              ),
+          ],
+          body: (_context) => Type.atom("first"),
+        },
+        {
+          match: Type.variablePattern("acc"),
+          guards: [],
+          body: (context) =>
+            Interpreter.consOperator(context.vars.x, context.vars.acc),
+        },
+      ];
+
+      const result = Interpreter.comprehensionReduce(
+        [generator],
+        Type.list(),
+        clauses,
+        context,
+      );
+
+      const expected = Type.list([Type.integer(2), Type.integer(1)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
     it("raises CaseClauseError when no clause matches the accumulator", () => {
       // for x <- [1], reduce: 0 do
       //   :nomatch -> x
@@ -6350,6 +6490,163 @@ describe("Interpreter", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun_b/1", [Type.integer(3)]),
       );
+    });
+
+    it("defines a function which moves on to the next clause when a guard raises", () => {
+      // def my_fun_h(x) when hd(x) === 1, do: :expr_1
+      // def my_fun_h(_), do: :expr_2
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          body: (_context) => Type.atom("expr_1"),
+        },
+        {
+          params: (_context) => [Type.matchPlaceholder()],
+          guards: [],
+          body: (_context) => Type.atom("expr_2"),
+        },
+      ]);
+
+      const result = globalThis.Elixir_Aaa_Bbb["my_fun_h/1"](Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("expr_2"));
+    });
+
+    it("defines a function which moves on to the next guard of a clause when a guard raises", () => {
+      // def my_fun_h(x) when hd(x) === 1 when is_list(x), do: :expr_1
+      // def my_fun_h(_), do: :expr_2
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+            (context) => Erlang["is_list/1"](context.vars.x),
+          ],
+          body: (_context) => Type.atom("expr_1"),
+        },
+        {
+          params: (_context) => [Type.matchPlaceholder()],
+          guards: [],
+          body: (_context) => Type.atom("expr_2"),
+        },
+      ]);
+
+      const result = globalThis.Elixir_Aaa_Bbb["my_fun_h/1"](Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("expr_1"));
+    });
+
+    it("raises FunctionClauseError if a guard raises and no other clause matches", () => {
+      // def my_fun_h(x) when hd(x) === 1, do: :expr_1
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          body: (_context) => Type.atom("expr_1"),
+        },
+      ]);
+
+      assertBoxedError(
+        () => globalThis.Elixir_Aaa_Bbb["my_fun_h/1"](Type.list()),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun_h/1", [Type.list()]),
+      );
+    });
+
+    it("defines a function which moves on to the next clause when the left side of or in a guard is not a boolean", () => {
+      // def my_fun_h(x) when x or is_nil(x), do: :expr_1
+      // def my_fun_h(_), do: :expr_2
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (context) =>
+              Interpreter.toBoolean(context.vars.x)
+                ? Type.boolean(true)
+                : Erlang["=:=/2"](context.vars.x, Type.nil()),
+          ],
+          body: (_context) => Type.atom("expr_1"),
+        },
+        {
+          params: (_context) => [Type.matchPlaceholder()],
+          guards: [],
+          body: (_context) => Type.atom("expr_2"),
+        },
+      ]);
+
+      const result = globalThis.Elixir_Aaa_Bbb["my_fun_h/1"](Type.nil());
+
+      assert.deepStrictEqual(result, Type.atom("expr_2"));
+    });
+
+    it("defines a function in which a raise on the left side of or fails the whole guard", () => {
+      // def my_fun_h(x) when hd(x) === 1 or is_list(x), do: :expr_1
+      // def my_fun_h(_), do: :expr_2
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (context) =>
+              Interpreter.toBoolean(
+                Erlang["=:=/2"](
+                  Erlang["hd/1"](context.vars.x),
+                  Type.integer(1),
+                ),
+              )
+                ? Type.boolean(true)
+                : Erlang["is_list/1"](context.vars.x),
+          ],
+          body: (_context) => Type.atom("expr_1"),
+        },
+        {
+          params: (_context) => [Type.matchPlaceholder()],
+          guards: [],
+          body: (_context) => Type.atom("expr_2"),
+        },
+      ]);
+
+      const result = globalThis.Elixir_Aaa_Bbb["my_fun_h/1"](Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("expr_2"));
+    });
+
+    it("errors other than boxed ones raised inside guards are not caught", () => {
+      const interpreterError = new HologramInterpreterError("my message");
+
+      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [
+            (_context) => {
+              throw interpreterError;
+            },
+          ],
+          body: (_context) => Type.atom("expr_1"),
+        },
+        {
+          params: (_context) => [Type.matchPlaceholder()],
+          guards: [],
+          body: (_context) => Type.atom("expr_2"),
+        },
+      ]);
+
+      let caught;
+
+      try {
+        globalThis.Elixir_Aaa_Bbb["my_fun_h/1"](Type.integer(1));
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.equal(caught, interpreterError);
     });
 
     it("defines a function which clones vars for each clause", () => {
@@ -16159,6 +16456,42 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("two"));
     });
 
+    it("moves on to the next else clause when a guard raises", () => {
+      // try do
+      //   []
+      // else
+      //   x when hd(x) === 1 -> :first
+      //   _ -> :second
+      // end
+
+      const elseClauses = [
+        {
+          match: Type.variablePattern("x"),
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          body: (_context) => Type.atom("first"),
+        },
+        {
+          match: Type.matchPlaceholder(),
+          guards: [],
+          body: (_context) => Type.atom("second"),
+        },
+      ];
+
+      const result = Interpreter.try(
+        (_context) => Type.list(),
+        [],
+        [],
+        elseClauses,
+        null,
+        context,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("second"));
+    });
+
     it("raises TryClauseError when no else clause matches", () => {
       const body = (_context) => Type.integer(3);
 
@@ -16689,6 +17022,74 @@ describe("Interpreter", () => {
       assert.equal(caught, boxedError);
     });
 
+    it("moves on to the next catch clause when a guard raises", () => {
+      // try do
+      //   throw([])
+      // catch
+      //   x when hd(x) === 1 -> :first
+      //   _ -> :second
+      // end
+
+      const body = (_context) => {
+        throw new HologramBoxedError(Type.list(), Type.atom("throw"));
+      };
+
+      const catchClauses = [
+        {
+          kind: Type.atom("throw"),
+          value: Type.variablePattern("x"),
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          body: (_context) => Type.atom("first"),
+        },
+        {
+          kind: Type.atom("throw"),
+          value: Type.matchPlaceholder(),
+          guards: [],
+          body: (_context) => Type.atom("second"),
+        },
+      ];
+
+      const result = Interpreter.try(body, [], catchClauses, [], null, context);
+
+      assert.deepStrictEqual(result, Type.atom("second"));
+    });
+
+    it("re-propagates the original error when a guard raises and no other catch clause matches", () => {
+      const boxedError = new HologramBoxedError(
+        Type.list(),
+        Type.atom("throw"),
+      );
+
+      const body = (_context) => {
+        throw boxedError;
+      };
+
+      const catchClauses = [
+        {
+          kind: Type.atom("throw"),
+          value: Type.variablePattern("x"),
+          guards: [
+            (context) =>
+              Erlang["=:=/2"](Erlang["hd/1"](context.vars.x), Type.integer(1)),
+          ],
+          body: (_context) => Type.atom("caught"),
+        },
+      ];
+
+      let caught;
+
+      try {
+        Interpreter.try(body, [], catchClauses, [], null, context);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.equal(caught, boxedError);
+    });
+
     it("does not catch when the clause kind does not match", () => {
       const boxedError = new HologramBoxedError(
         Type.atom("x"),
@@ -17204,6 +17605,82 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(result, expected);
+      });
+
+      it("routes the value to the else clauses when a guard raises", () => {
+        // with x when hd(x) === 1 <- [] do
+        //   :body
+        // else
+        //   [] -> :recovered
+        // end
+
+        const result = Interpreter.with(
+          (_context) => Type.atom("body"),
+          [
+            {
+              match: Type.variablePattern("x"),
+              guards: [
+                (context) =>
+                  Erlang["=:=/2"](
+                    Erlang["hd/1"](context.vars.x),
+                    Type.integer(1),
+                  ),
+              ],
+              expression: (_context) => Type.list(),
+            },
+          ],
+          [
+            {
+              match: Type.list(),
+              guards: [],
+              body: (_context) => Type.atom("recovered"),
+            },
+          ],
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.atom("recovered"));
+      });
+
+      it("moves on to the next else clause when a guard raises", () => {
+        // with :error <- [] do
+        //   :body
+        // else
+        //   x when hd(x) === 1 -> :first
+        //   _ -> :second
+        // end
+
+        const result = Interpreter.with(
+          (_context) => Type.atom("body"),
+          [
+            {
+              match: Type.atom("error"),
+              guards: [],
+              expression: (_context) => Type.list(),
+            },
+          ],
+          [
+            {
+              match: Type.variablePattern("x"),
+              guards: [
+                (context) =>
+                  Erlang["=:=/2"](
+                    Erlang["hd/1"](context.vars.x),
+                    Type.integer(1),
+                  ),
+              ],
+              body: (_context) => Type.atom("first"),
+            },
+            {
+              match: Type.matchPlaceholder(),
+              guards: [],
+              body: (_context) => Type.atom("second"),
+            },
+          ],
+          context,
+        );
+
+        assert.deepStrictEqual(result, Type.atom("second"));
       });
 
       it("raises WithClauseError when no else clause matches", () => {
