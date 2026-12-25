@@ -223,12 +223,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     end)
   end
 
-  defp list_page_chunk_types_with_analysis(call_graph, page_module) do
-    call_graph
-    |> CallGraph.get_graph()
-    |> list_page_chunk_types(page_module, PLT.start(), CallGraph.module_info_plt(call_graph))
-  end
-
   defp list_page_mfas_with_analysis(call_graph, page_module) do
     call_graph
     |> CallGraph.get_graph()
@@ -239,6 +233,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     call_graph
     |> CallGraph.get_graph()
     |> list_page_mfas(page_module, PLT.start(), CallGraph.module_info_plt(call_graph), gate: gate)
+  end
+
+  defp list_page_types_with_analysis(call_graph, page_module) do
+    call_graph
+    |> CallGraph.get_graph()
+    |> list_page_reach(page_module, PLT.start(), CallGraph.module_info_plt(call_graph))
+    |> Map.fetch!(:types)
   end
 
   # The module info PLT of the fixture app, started once per test run in setup_all (whose
@@ -496,12 +497,13 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     call_graph
     |> CallGraph.get_graph()
-    |> list_page_impl_modules(
+    |> list_page_reach(
       ReachTest.Page,
       PLT.start(),
       CallGraph.module_info_plt(call_graph),
-      gate
+      gate: gate
     )
+    |> Map.fetch!(:impl_modules)
   end
 
   # What the page of reach_modules_with_schema/0 lists with a gate (see reach_gate/3).
@@ -7259,65 +7261,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "list_page_chunk_types/4" do
-    test "excludes built-in types", %{full_call_graph: full_call_graph} do
-      result = list_page_chunk_types_with_analysis(full_call_graph, Module17)
-
-      refute Integer in result
-      refute List in result
-    end
-
-    test "excludes a type only the page's server callbacks name", %{
-      full_call_graph: full_call_graph
-    } do
-      result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> add_edge({Module17, :command, 3}, Struct1)
-        |> add_edge({Module17, :init, 3}, Module12)
-        |> list_page_chunk_types_with_analysis(Module17)
-
-      refute Module12 in result
-      refute Struct1 in result
-    end
-
-    test "includes a type the client code of a server-referenced component names", %{
-      full_call_graph: full_call_graph
-    } do
-      result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> add_edge({Module17, :init, 3}, Module15)
-        |> add_edge({Module15, :template, 0}, Module12)
-        |> list_page_chunk_types_with_analysis(Module17)
-
-      assert Module12 in result
-    end
-
-    test "includes a type the page's client code names", %{full_call_graph: full_call_graph} do
-      result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> add_edge({Module17, :action, 3}, {Struct1, :__struct__, 1})
-        |> add_edge({Module17, :template, 0}, Module12)
-        |> list_page_chunk_types_with_analysis(Module17)
-
-      assert Module12 in result
-      assert Struct1 in result
-    end
-
-    test "results are sorted", %{full_call_graph: full_call_graph} do
-      result =
-        full_call_graph
-        |> CallGraph.clone()
-        |> add_edge({Module17, :template, 0}, Module12)
-        |> add_edge({Module17, :template, 0}, Struct1)
-        |> list_page_chunk_types_with_analysis(Module17)
-
-      assert result == Enum.sort(result)
-    end
-  end
-
   describe "list_page_entry_mfas/2" do
     test "with the module info PLT of the app" do
       assert list_page_entry_mfas(Module19, module_info_plt_fixture()) ==
@@ -7654,65 +7597,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {ReachTest.Page, :template, 0} in result
       refute {ReachTest.Proto, :fun, 1} in result
       refute {ReachTest.TypeA, :__struct__, 0} in result
-    end
-  end
-
-  describe "list_page_impl_modules/5" do
-    test "lists the implementation for a type the page holds and what it reaches" do
-      modules = reach_gate_impl_modules([], [])
-
-      assert ReachTest.Proto.TypeA in modules
-      assert ReachTest.ImplHelper in modules
-    end
-
-    test "lists the implementation of a protocol only the runtime dispatches" do
-      refute ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [])
-      assert ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [{ReachTest.Proto3, :fun, 1}])
-    end
-
-    test "lists the implementation for a held type" do
-      refute ReachTest.Proto.TypeB in reach_gate_impl_modules([], [])
-
-      assert ReachTest.Proto.TypeB in reach_gate_impl_modules([], [],
-               held_types: MapSet.new([ReachTest.TypeB])
-             )
-    end
-
-    # A new implementation of that protocol brings no edit the walk of the page's callers finds.
-    test "lists a protocol an implementation calls" do
-      edges = [{{ReachTest.ImplHelper, :fun, 0}, {ReachTest.Proto3, :fun, 1}}]
-
-      refute ReachTest.Proto3 in reach_gate_impl_modules([], [])
-      assert ReachTest.Proto3 in reach_gate_impl_modules(edges, [])
-    end
-
-    test "lists the exception whose message the page asks for" do
-      edges = [{{ReachTest.Page, :template, 0}, {Exception, :message, 1}}]
-      runtime_mfas = [{Exception, :message, 1}]
-      opts = reach_exception_opts()
-
-      refute ReachTest.Error in reach_gate_impl_modules([], runtime_mfas, opts)
-      assert ReachTest.Error in reach_gate_impl_modules(edges, runtime_mfas, opts)
-    end
-
-    test "leaves out what the page's own code reaches" do
-      modules = reach_gate_impl_modules([], [])
-
-      refute ReachTest.Page in modules
-      refute ReachTest.Proto in modules
-    end
-
-    test "lists nothing with no gate" do
-      call_graph = reach_full(reach_modules_with_schema())
-
-      assert call_graph
-             |> CallGraph.get_graph()
-             |> list_page_impl_modules(
-               ReachTest.Page,
-               PLT.start(),
-               CallGraph.module_info_plt(call_graph),
-               nil
-             ) == MapSet.new()
     end
   end
 
@@ -8091,7 +7975,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Module25, :__struct__, 0} in result
       refute {Module25, :__struct__, 1} in result
 
-      assert Module25 in list_page_chunk_types_with_analysis(call_graph, Module14)
+      assert Module25 in list_page_types_with_analysis(call_graph, Module14)
     end
 
     # A struct module's vertex has an edge to each of its struct functions.
@@ -8108,7 +7992,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Module25, :__struct__, 0} in result
       refute {Module25, :__struct__, 1} in result
 
-      assert Module25 in list_page_chunk_types_with_analysis(call_graph, Module14)
+      assert Module25 in list_page_types_with_analysis(call_graph, Module14)
     end
 
     test "removes duplicate reflection MFAs reachable from server inits of components used by the page",
@@ -8680,6 +8564,204 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges,
                modules: modules
              )
+    end
+  end
+
+  describe "list_page_reach/5" do
+    setup do
+      # The page's client code names TypeA, and its command names TypeB.
+      modules =
+        Map.update!(reach_modules(), ReachTest.Page, fn {info, functions} ->
+          {info, [{:command, 3, [ReachTest.TypeB]} | functions]}
+        end)
+
+      call_graph = reach_full(modules)
+
+      [
+        graph: CallGraph.get_graph(call_graph),
+        module_info_plt: CallGraph.module_info_plt(call_graph)
+      ]
+    end
+
+    test "lists the MFAs list_page_mfas/5 lists", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      assert {ReachTest.Page, :template, 0} in reach.mfas
+      assert reach.mfas == list_page_mfas(graph, ReachTest.Page, PLT.start(), module_info_plt)
+    end
+
+    test "lists the MFAs list_page_mfas/5 lists with a gate" do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+      {call_graph, gate} = reach_gate(edges, [], [])
+
+      reach =
+        call_graph
+        |> CallGraph.get_graph()
+        |> list_page_reach(
+          ReachTest.Page,
+          PLT.start(),
+          CallGraph.module_info_plt(call_graph),
+          gate: gate
+        )
+
+      assert reach.mfas == list_page_mfas_with_gate(call_graph, ReachTest.Page, gate)
+      assert reach.impl_modules == reach_gate_impl_modules(edges, [])
+      assert ReachTest.Proto.TypeA in reach.impl_modules
+    end
+
+    test "lists the MFAs list_page_impl_mfas/5 lists with seeds", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      seeds = page_impl_seeds(graph, module_info_plt)
+
+      reach =
+        list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt, impl_seeds: seeds)
+
+      assert {ReachTest.Proto.TypeB, :fun, 1} in reach.impl_mfas
+
+      assert reach.impl_mfas ==
+               list_page_impl_mfas(graph, ReachTest.Page, PLT.start(), module_info_plt, seeds)
+    end
+
+    test "has no implementation MFAs without seeds", %{
+      graph: graph,
+      module_info_plt: module_info_plt
+    } do
+      reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      refute Map.has_key?(reach, :impl_mfas)
+    end
+
+    test "lists no built-in types", %{full_call_graph: full_call_graph} do
+      result = list_page_types_with_analysis(full_call_graph, Module17)
+
+      refute Integer in result
+      refute List in result
+    end
+
+    test "lists no type only the page's server callbacks name", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :command, 3}, Struct1)
+        |> add_edge({Module17, :init, 3}, Module12)
+        |> list_page_types_with_analysis(Module17)
+
+      refute Module12 in result
+      refute Struct1 in result
+    end
+
+    test "lists a type the client code of a server-referenced component names", %{
+      full_call_graph: full_call_graph
+    } do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :init, 3}, Module15)
+        |> add_edge({Module15, :template, 0}, Module12)
+        |> list_page_types_with_analysis(Module17)
+
+      assert Module12 in result
+    end
+
+    test "lists a type the page's client code names", %{full_call_graph: full_call_graph} do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :action, 3}, {Struct1, :__struct__, 1})
+        |> add_edge({Module17, :template, 0}, Module12)
+        |> list_page_types_with_analysis(Module17)
+
+      assert Module12 in result
+      assert Struct1 in result
+    end
+
+    test "lists the types sorted", %{full_call_graph: full_call_graph} do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :template, 0}, Module12)
+        |> add_edge({Module17, :template, 0}, Struct1)
+        |> list_page_types_with_analysis(Module17)
+
+      assert result == Enum.sort(result)
+    end
+
+    test "lists the same types with a gate as without one" do
+      {call_graph, gate} = reach_gate([], [], held_types: MapSet.new([ReachTest.TypeB]))
+      graph = CallGraph.get_graph(call_graph)
+      module_info_plt = CallGraph.module_info_plt(call_graph)
+
+      gated_reach =
+        list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt, gate: gate)
+
+      ungated_reach = list_page_reach(graph, ReachTest.Page, PLT.start(), module_info_plt)
+
+      assert ReachTest.TypeA in gated_reach.types
+      assert gated_reach.types == ungated_reach.types
+    end
+
+    test "lists the implementation for a type the page holds and what it reaches" do
+      modules = reach_gate_impl_modules([], [])
+
+      assert ReachTest.Proto.TypeA in modules
+      assert ReachTest.ImplHelper in modules
+    end
+
+    test "lists the implementation of a protocol only the runtime dispatches" do
+      refute ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [])
+      assert ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [{ReachTest.Proto3, :fun, 1}])
+    end
+
+    test "lists the implementation for a held type" do
+      refute ReachTest.Proto.TypeB in reach_gate_impl_modules([], [])
+
+      assert ReachTest.Proto.TypeB in reach_gate_impl_modules([], [],
+               held_types: MapSet.new([ReachTest.TypeB])
+             )
+    end
+
+    # A new implementation of that protocol brings no edit the walk of the page's callers finds.
+    test "lists a protocol an implementation calls" do
+      edges = [{{ReachTest.ImplHelper, :fun, 0}, {ReachTest.Proto3, :fun, 1}}]
+
+      refute ReachTest.Proto3 in reach_gate_impl_modules([], [])
+      assert ReachTest.Proto3 in reach_gate_impl_modules(edges, [])
+    end
+
+    test "lists the exception whose message the page asks for" do
+      edges = [{{ReachTest.Page, :template, 0}, {Exception, :message, 1}}]
+      runtime_mfas = [{Exception, :message, 1}]
+      opts = reach_exception_opts()
+
+      refute ReachTest.Error in reach_gate_impl_modules([], runtime_mfas, opts)
+      assert ReachTest.Error in reach_gate_impl_modules(edges, runtime_mfas, opts)
+    end
+
+    test "leaves what the page's own code reaches out of the implementation modules" do
+      modules = reach_gate_impl_modules([], [])
+
+      refute ReachTest.Page in modules
+      refute ReachTest.Proto in modules
+    end
+
+    test "lists no implementation modules with no gate" do
+      call_graph = reach_full(reach_modules_with_schema())
+
+      assert call_graph
+             |> CallGraph.get_graph()
+             |> list_page_reach(
+               ReachTest.Page,
+               PLT.start(),
+               CallGraph.module_info_plt(call_graph)
+             )
+             |> Map.fetch!(:impl_modules) == MapSet.new()
     end
   end
 
@@ -11204,8 +11286,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute component_mfa in list_page_mfas_with_analysis(light_graph, ReachTest.Page)
       assert component_mfa in list_page_mfas_with_analysis(heavy_graph, ReachTest.Page)
 
-      refute ReachTest.TypeB in list_page_chunk_types_with_analysis(light_graph, ReachTest.Page)
-      assert ReachTest.TypeB in list_page_chunk_types_with_analysis(heavy_graph, ReachTest.Page)
+      refute ReachTest.TypeB in list_page_types_with_analysis(light_graph, ReachTest.Page)
+      assert ReachTest.TypeB in list_page_types_with_analysis(heavy_graph, ReachTest.Page)
     end
 
     test "keeps the records vertex of an Erlang module" do
