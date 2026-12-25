@@ -632,6 +632,7 @@ describe("PageTransition", () => {
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
+      const pageModuleStub = sinon.stub(MountedPage, "module").returns(null);
       const warnStub = sinon.stub(console, "warn");
 
       try {
@@ -656,12 +657,13 @@ describe("PageTransition", () => {
       } finally {
         clock.restore();
         executeActionStub.restore();
+        pageModuleStub.restore();
         warnStub.restore();
       }
     });
 
     // Nothing about the rule is per-action: nothing the page being left had in flight runs, whatever
-    // delay each was given.
+    // delay each was given. No page is mounted here either.
     it("doesn't run any action the page being left had pending", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
@@ -669,6 +671,7 @@ describe("PageTransition", () => {
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
+      const pageModuleStub = sinon.stub(MountedPage, "module").returns(null);
       const warnStub = sinon.stub(console, "warn");
 
       const pending = (name, delay) =>
@@ -693,6 +696,7 @@ describe("PageTransition", () => {
       } finally {
         clock.restore();
         executeActionStub.restore();
+        pageModuleStub.restore();
         warnStub.restore();
       }
     });
