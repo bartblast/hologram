@@ -3,14 +3,19 @@
 -compile(export_all).
 
 all() ->
-    [passes, logs, has_fixed_timezone, fails_match, misses_function, returns_failure, returns_skip,
-     saves_skip, throws_skip, loops, never_settles, passes_after_hangs, not_run, {group, again}].
+    [passes, logs, sets_timetrap, gets_config_default, has_fixed_timezone, fails_match,
+     misses_function, returns_failure, returns_skip, saves_skip, throws_skip, loops, never_settles,
+     passes_after_hangs, not_run, {group, again}].
 
 groups() -> [{again, [], [passes, not_run]}].
 
 passes(_Config) -> any_value.
 
 logs(_Config) -> ok = ct:log("text", []).
+
+sets_timetrap(_Config) -> infinity = ct:timetrap({seconds, 1}).
+
+gets_config_default(_Config) -> 8 = ct:get_config({?MODULE, my_key}, 8).
 
 has_fixed_timezone(_Config) ->
     {{2000, 1, 1}, {13, 0, 0}} = erlang:universaltime_to_localtime({{2000, 1, 1}, {12, 0, 0}}),

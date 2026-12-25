@@ -7,12 +7,6 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
       case_timeout: 50_000,
       failing:
         [
-          {"calls ct:timetrap/1, which the client doesn't have",
-           [
-             :stats_standard_normal,
-             :stats_standard_normal_box_muller,
-             :stats_standard_normal_box_muller_2
-           ]},
           {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
              "and past that needs its BEAM file, which the browser doesn't have", [:doctests]},
           {"needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",

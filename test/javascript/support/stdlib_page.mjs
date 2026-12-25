@@ -224,6 +224,14 @@ export function start({appVersions, config, pcre2Version}) {
   // Common Test's logger process, which the client doesn't have. So the message is dropped.
   moduleProxy("ct_logs")["cast/1"] = () => Type.atom("ok");
 
+  // The compiled one needs Common Test's processes, which the client doesn't have. The runner limits
+  // how long a case may run (see Hologram.Test.StdlibRunner), so no timetrap is set.
+  moduleProxy("ct")["timetrap/1"] = () => Type.atom("infinity");
+
+  // The compiled one reads a table Common Test creates when it starts. The page has no config file, so
+  // the answer is always the default.
+  moduleProxy("ct")["get_config/2"] = (_required, defaultValue) => defaultValue;
+
   // Comes last, so that it replaces the compiled function.
   defineApplicationStart();
 }
