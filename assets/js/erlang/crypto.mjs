@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -9,6 +10,23 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Crypto = {
+  // Returns the state of the given kind, "hash" or "cipher", that the term refers to, or null if it
+  // doesn't refer to one. The registry also holds the objects of Hologram.JS, which have no kind.
+  // Start _get_state/2
+  "_get_state/2": (term, kind) => {
+    if (!Type.isReference(term)) {
+      return null;
+    }
+
+    const object = ERTS.nativeObjectRegistry.get(term);
+
+    return object?.[Symbol.for("hologram.crypto_state")] === kind
+      ? object
+      : null;
+  },
+  // End _get_state/2
+  // Deps: []
+
   // Returns the digest of the data the hash state has taken in, as a binary. The state stays as it is.
   // Start _hash_final/1
   "_hash_final/1": (state) => {
@@ -483,6 +501,40 @@ const Erlang_Crypto = {
   // End _sha512_hash_blocks/2
   // Deps: [:crypto._sha2_constants/0]
 
+  // The NIF behind :crypto.hash_final/1, which is compiled.
+  // Start hash_final_nif/1
+  "hash_final_nif/1": (ref) => {
+    const state = Erlang_Crypto["_get_state/2"](ref, "hash");
+
+    if (state === null) {
+      Erlang_Crypto["_raise_error/3"]("hash_final_nif", [ref], {
+        id: "badarg",
+        file: "hash.c",
+        line: 261,
+        arg: 0,
+        message: "Bad state",
+      });
+    }
+
+    return Erlang_Crypto["_hash_final/1"](state);
+  },
+  // End hash_final_nif/1
+  // Deps: [:crypto._get_state/2, :crypto._hash_final/1, :crypto._raise_error/3]
+
+  // The NIF behind :crypto.hash_init/1, which is compiled.
+  // Start hash_init_nif/1
+  "hash_init_nif/1": (type) => {
+    const state = Erlang_Crypto["_hash_init/2"](type, {
+      functionName: "hash_init_nif",
+      args: [type],
+      line: 183,
+    });
+
+    return ERTS.registerNativeObject(state);
+  },
+  // End hash_init_nif/1
+  // Deps: [:crypto._hash_init/2]
+
   // The NIF behind :crypto.hash/2, which is compiled and always gives it a binary.
   // Start hash_nif/2
   "hash_nif/2": (type, data) => {
@@ -498,6 +550,28 @@ const Erlang_Crypto = {
   },
   // End hash_nif/2
   // Deps: [:crypto._hash_final/1, :crypto._hash_init/2, :crypto._hash_update/2]
+
+  // The NIF behind :crypto.hash_update/2, which is compiled and always gives it a binary.
+  // Start hash_update_nif/2
+  "hash_update_nif/2": (ref, data) => {
+    const state = Erlang_Crypto["_get_state/2"](ref, "hash");
+
+    if (state === null) {
+      Erlang_Crypto["_raise_error/3"]("hash_update_nif", [ref, data], {
+        id: "badarg",
+        file: "hash.c",
+        line: 227,
+        arg: 0,
+        message: "Bad state",
+      });
+    }
+
+    return ERTS.registerNativeObject(
+      Erlang_Crypto["_hash_update/2"](state, Bitstring.toBytes(data)),
+    );
+  },
+  // End hash_update_nif/2
+  // Deps: [:crypto._get_state/2, :crypto._hash_update/2, :crypto._raise_error/3]
 
   // The NIF behind :crypto.strong_rand_bytes/1, which is compiled. The BEAM raises with no error_info.
   // Start strong_rand_bytes_nif/1

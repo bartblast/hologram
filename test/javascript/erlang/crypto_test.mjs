@@ -9,6 +9,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -21,6 +22,9 @@ defineRuntimeGlobals();
 // The bytes 0 to 250, over and over.
 const buildData = (size) =>
   Bitstring.fromBytes(Uint8Array.from({length: size}, (_item, i) => i % 251));
+
+const toHex = (binary) =>
+  Buffer.from(Bitstring.toBytes(binary)).toString("hex");
 
 // Asserts that a NIF raised the error, given as in _raise_error/3, on a frame of its own.
 const assertNifError = (error, functionName, args, expected) => {
@@ -48,16 +52,117 @@ const assertNifError = (error, functionName, args, expected) => {
   assert.isNull(frame.errorInfo);
 };
 
+// Asserts that a NIF of hash.c raises the error about its first argument.
+const assertHashNifRaises = (functionName, args, line, message) => {
+  try {
+    Erlang_Crypto[`${functionName}/${args.length}`](...args);
+  } catch (error) {
+    assertNifError(error, functionName, args, {
+      id: "badarg",
+      file: "hash.c",
+      line,
+      arg: 0,
+      message,
+    });
+
+    return;
+  }
+
+  assert.fail("expected an error");
+};
+
 describe("Erlang_Crypto", () => {
+  const hash_final_nif = Erlang_Crypto["hash_final_nif/1"];
+  const hash_init_nif = Erlang_Crypto["hash_init_nif/1"];
+  const hash_update_nif = Erlang_Crypto["hash_update_nif/2"];
+
+  const abcDigest =
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+  const abcdDigest =
+    "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589";
+
+  const emptyDigest =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+  const buildNonStates = () => [
+    Type.atom("abc"),
+    Type.bitstring("abc"),
+    ERTS.uniqueReference(),
+  ];
+
+  describe("hash_final_nif/1", () => {
+    it("state that has taken in no data", () => {
+      const state = hash_init_nif(Type.atom("sha256"));
+
+      assert.equal(toHex(hash_final_nif(state)), emptyDigest);
+    });
+
+    it("leaves the state as it is", () => {
+      const state1 = hash_update_nif(
+        hash_init_nif(Type.atom("sha256")),
+        Type.bitstring("abc"),
+      );
+
+      assert.equal(toHex(hash_final_nif(state1)), abcDigest);
+      assert.equal(toHex(hash_final_nif(state1)), abcDigest);
+
+      const state2 = hash_update_nif(state1, Type.bitstring("d"));
+
+      assert.equal(toHex(hash_final_nif(state2)), abcdDigest);
+    });
+
+    it("raises if the argument is not a state", () => {
+      for (const term of buildNonStates()) {
+        assertHashNifRaises("hash_final_nif", [term], 261, "Bad state");
+      }
+    });
+
+    // Client-only: the registry of the states also holds the objects of Hologram.JS.
+    it("raises if the argument is a reference to a JavaScript object", () => {
+      const ref = ERTS.registerNativeObject({});
+
+      assertHashNifRaises("hash_final_nif", [ref], 261, "Bad state");
+    });
+  });
+
+  describe("hash_init_nif/1", () => {
+    it("returns a different reference on each call", () => {
+      const state1 = hash_init_nif(Type.atom("sha256"));
+      const state2 = hash_init_nif(Type.atom("sha256"));
+
+      assert.isTrue(Type.isReference(state1));
+      assert.isTrue(Type.isReference(state2));
+      assert.notDeepEqual(state1, state2);
+    });
+
+    it("raises if the type is unknown or not an atom", () => {
+      for (const type of [
+        Type.atom("sha257"),
+        Type.atom("toString"),
+        Type.bitstring("sha256"),
+        Type.integer(256),
+      ]) {
+        assertHashNifRaises("hash_init_nif", [type], 183, "Bad digest type");
+      }
+    });
+
+    // Client-only: the BEAM has the type.
+    it("raises a not yet ported error for a type the client doesn't have", () => {
+      assert.throw(
+        () => hash_init_nif(Type.atom("sha")),
+        HologramInterpreterError,
+        "Function :crypto.hash_init_nif/1 is not yet ported for :sha.",
+      );
+    });
+  });
+
   // The compiled :crypto.hash/2 turns the data into a binary before it calls the NIF, so the test with
   // iolists is only on the Elixir side.
   describe("hash_nif/2", () => {
     const hash_nif = Erlang_Crypto["hash_nif/2"];
 
-    const hash = (type, data) =>
-      Buffer.from(Bitstring.toBytes(hash_nif(Type.atom(type), data))).toString(
-        "hex",
-      );
+    const hash = (type, data) => toHex(hash_nif(Type.atom(type), data));
 
     it("SHA-256 of the NIST test vectors", () => {
       const expected = [
@@ -283,21 +388,7 @@ describe("Erlang_Crypto", () => {
         Type.bitstring("sha256"),
         Type.integer(256),
       ]) {
-        try {
-          hash_nif(type, data);
-        } catch (error) {
-          assertNifError(error, "hash_nif", [type, data], {
-            id: "badarg",
-            file: "hash.c",
-            line: 119,
-            arg: 0,
-            message: "Bad digest type",
-          });
-
-          continue;
-        }
-
-        assert.fail("expected an error");
+        assertHashNifRaises("hash_nif", [type, data], 119, "Bad digest type");
       }
     });
 
@@ -309,6 +400,116 @@ describe("Erlang_Crypto", () => {
           HologramInterpreterError,
           `Function :crypto.hash_nif/2 is not yet ported for :${type}.`,
         );
+      }
+    });
+  });
+
+  describe("hash_update_nif/2", () => {
+    const hashParts = (type, data, partSizes) => {
+      const bytes = Bitstring.toBytes(data);
+
+      let state = hash_init_nif(Type.atom(type));
+      let offset = 0;
+
+      for (const size of partSizes) {
+        const part = Bitstring.fromBytes(bytes.slice(offset, offset + size));
+        state = hash_update_nif(state, part);
+        offset += size;
+      }
+
+      assert.equal(offset, bytes.length);
+
+      return hash_final_nif(state);
+    };
+
+    it("parts of uneven size", () => {
+      const data = buildData(1_000);
+
+      for (const type of ["sha224", "sha256", "sha384", "sha512"]) {
+        assert.deepStrictEqual(
+          hashParts(type, data, [0, 1, 62, 1, 65, 127, 0, 128, 300, 316]),
+          Erlang_Crypto["hash_nif/2"](Type.atom(type), data),
+        );
+      }
+    });
+
+    // The compiled :crypto.hash/2 gives data of more than 20,000 bytes to the NIF in such parts.
+    it("20,001 and 1,000,000 bytes in parts of 20,000 bytes", () => {
+      const expected = [
+        [
+          "sha224",
+          20_001,
+          "0b9dbce9aef8439166103034741b603450e455df72fe4a6d0da402c0",
+        ],
+        [
+          "sha224",
+          1_000_000,
+          "644a4c0306841f1c47d7e9d43740667b95f68242f6d7fd22e36624a9",
+        ],
+        [
+          "sha256",
+          20_001,
+          "3eee5646666c9906dba5acca426f9924e1b999588be04b96cfe4c1012a507508",
+        ],
+        [
+          "sha256",
+          1_000_000,
+          "2c030d49ec131bfbbb446ad21e7a2f12cdb4f2f4f3fda3ac709dd2e68a4646c7",
+        ],
+        [
+          "sha384",
+          20_001,
+          "18f0a66e74b0f8bb0a276bbe3fd1d15e473a94aac779e5ed35b4b8ca400950790ca639c75ccc25f3bcade18f36231623",
+        ],
+        [
+          "sha384",
+          1_000_000,
+          "6617ea3f5ceba4043c9543ff4210a9440a2f1f3a61d2f0d37bcc9beb5f65ba17ac25a71738d8d900899785c4859ad52e",
+        ],
+        [
+          "sha512",
+          20_001,
+          "a9098036d6306b4f62b4d2d300c059a03c3d00deb45e9b1702b4e9ca4050359512b9d59b08ae61ffdb3e9879a7259fcfd08edffa0da58a8cf1bda4170f4ba3f4",
+        ],
+        [
+          "sha512",
+          1_000_000,
+          "c64684a6d351bdb7e7e050d30d61ca838044c888d7a488142cc0001e56e86e8faec7ab8588dfa82243fecd146da30cce2625c494b1d0c2633fb044c3a2f9a0af",
+        ],
+      ];
+
+      for (const [type, size, digest] of expected) {
+        const partSizes = Array(Math.floor(size / 20_000)).fill(20_000);
+
+        if (size % 20_000 > 0) {
+          partSizes.push(size % 20_000);
+        }
+
+        assert.equal(
+          toHex(hashParts(type, buildData(size), partSizes)),
+          digest,
+        );
+      }
+    });
+
+    it("leaves the given state as it is", () => {
+      const state1 = hash_init_nif(Type.atom("sha256"));
+      const state2 = hash_update_nif(state1, Type.bitstring("abc"));
+      const state3 = hash_update_nif(state2, Type.bitstring("d"));
+
+      // Fills a block, so the hash words change too.
+      hash_update_nif(state2, buildData(100));
+
+      assert.equal(toHex(hash_final_nif(state1)), emptyDigest);
+      assert.equal(toHex(hash_final_nif(state2)), abcDigest);
+      assert.equal(toHex(hash_final_nif(state3)), abcdDigest);
+    });
+
+    it("raises if the first argument is not a state", () => {
+      const data = Type.bitstring("abc");
+
+      for (const term of buildNonStates()) {
+        assertHashNifRaises("hash_update_nif", [term, data], 227, "Bad state");
       }
     });
   });

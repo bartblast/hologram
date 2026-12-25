@@ -9,6 +9,10 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
 
   @moduletag :consistency
 
+  @abc_digest "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  @abcd_digest "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589"
+  @empty_digest "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
   # The bytes 0 to 250, over and over.
   defp build_data(size) do
     0..250
@@ -21,6 +25,67 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
     type
     |> :crypto.hash(data)
     |> Base.encode16(case: :lower)
+  end
+
+  defp build_non_states, do: [:abc, "abc", make_ref()]
+
+  defp hash_final(state) do
+    state
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.hash_final/1.
+  describe "hash_final_nif/1" do
+    test "state that has taken in no data" do
+      state = :crypto.hash_init(:sha256)
+
+      assert hash_final(state) == @empty_digest
+    end
+
+    test "leaves the state as it is" do
+      state1 =
+        :sha256
+        |> :crypto.hash_init()
+        |> :crypto.hash_update("abc")
+
+      assert hash_final(state1) == @abc_digest
+      assert hash_final(state1) == @abc_digest
+
+      state2 = :crypto.hash_update(state1, "d")
+
+      assert hash_final(state2) == @abcd_digest
+    end
+
+    test "raises if the argument is not a state" do
+      for term <- build_non_states() do
+        arg = wrap_term(term)
+        error = catch_error(:crypto.hash_final(arg))
+
+        assert {:badarg, {~c"hash.c", _line}, ~c"Bad state"} = error
+      end
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.hash_init/1.
+  describe "hash_init_nif/1" do
+    test "returns a different reference on each call" do
+      state1 = :crypto.hash_init(:sha256)
+      state2 = :crypto.hash_init(:sha256)
+
+      assert is_reference(state1)
+      assert is_reference(state2)
+      assert state1 != state2
+    end
+
+    test "raises if the type is unknown or not an atom" do
+      for type <- [:sha257, :toString, "sha256", 256] do
+        arg = wrap_term(type)
+        error = catch_error(:crypto.hash_init(arg))
+
+        assert {:badarg, {~c"hash.c", _line}, ~c"Bad digest type"} = error
+      end
+    end
   end
 
   # The NIF isn't exported, so it's called through :crypto.hash/2, which turns the NIF's error into
@@ -181,6 +246,72 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
         error = catch_error(:crypto.hash(arg, "abc"))
 
         assert {:badarg, {~c"hash.c", _line}, ~c"Bad digest type"} = error
+      end
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.hash_update/2 and :crypto.hash/2.
+  describe "hash_update_nif/2" do
+    defp hash_parts(type, data, part_sizes) do
+      {state, ""} =
+        Enum.reduce(part_sizes, {:crypto.hash_init(type), data}, fn size, {state, rest} ->
+          <<part::binary-size(^size), new_rest::binary>> = rest
+          {:crypto.hash_update(state, part), new_rest}
+        end)
+
+      :crypto.hash_final(state)
+    end
+
+    test "parts of uneven size" do
+      data = build_data(1_000)
+
+      for type <- [:sha224, :sha256, :sha384, :sha512] do
+        assert hash_parts(type, data, [0, 1, 62, 1, 65, 127, 0, 128, 300, 316]) ==
+                 :crypto.hash(type, data)
+      end
+    end
+
+    # :crypto.hash/2 gives data of more than 20,000 bytes to the NIF in such parts.
+    test "20,001 and 1,000,000 bytes in parts of 20,000 bytes" do
+      expected = [
+        {:sha224, 20_001, "0b9dbce9aef8439166103034741b603450e455df72fe4a6d0da402c0"},
+        {:sha224, 1_000_000, "644a4c0306841f1c47d7e9d43740667b95f68242f6d7fd22e36624a9"},
+        {:sha256, 20_001, "3eee5646666c9906dba5acca426f9924e1b999588be04b96cfe4c1012a507508"},
+        {:sha256, 1_000_000, "2c030d49ec131bfbbb446ad21e7a2f12cdb4f2f4f3fda3ac709dd2e68a4646c7"},
+        {:sha384, 20_001,
+         "18f0a66e74b0f8bb0a276bbe3fd1d15e473a94aac779e5ed35b4b8ca400950790ca639c75ccc25f3bcade18f36231623"},
+        {:sha384, 1_000_000,
+         "6617ea3f5ceba4043c9543ff4210a9440a2f1f3a61d2f0d37bcc9beb5f65ba17ac25a71738d8d900899785c4859ad52e"},
+        {:sha512, 20_001,
+         "a9098036d6306b4f62b4d2d300c059a03c3d00deb45e9b1702b4e9ca4050359512b9d59b08ae61ffdb3e9879a7259fcfd08edffa0da58a8cf1bda4170f4ba3f4"},
+        {:sha512, 1_000_000,
+         "c64684a6d351bdb7e7e050d30d61ca838044c888d7a488142cc0001e56e86e8faec7ab8588dfa82243fecd146da30cce2625c494b1d0c2633fb044c3a2f9a0af"}
+      ]
+
+      for {type, size, digest} <- expected do
+        assert hash(type, build_data(size)) == digest
+      end
+    end
+
+    test "leaves the given state as it is" do
+      state1 = :crypto.hash_init(:sha256)
+      state2 = :crypto.hash_update(state1, "abc")
+      state3 = :crypto.hash_update(state2, "d")
+
+      # Fills a block, so the hash words change too.
+      :crypto.hash_update(state2, build_data(100))
+
+      assert hash_final(state1) == @empty_digest
+      assert hash_final(state2) == @abc_digest
+      assert hash_final(state3) == @abcd_digest
+    end
+
+    test "raises if the first argument is not a state" do
+      for term <- build_non_states() do
+        arg = wrap_term(term)
+        error = catch_error(:crypto.hash_update(arg, "abc"))
+
+        assert {:badarg, {~c"hash.c", _line}, ~c"Bad state"} = error
       end
     end
   end
