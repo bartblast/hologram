@@ -8708,6 +8708,14 @@ const Erlang = {
   "system_info/1": (item) => {
     if (Type.isAtom(item)) {
       switch (Type.atomToString(item)) {
+        // The BEAM's regular build, not a debug one
+        case "build_type":
+          return Type.atom("opt");
+
+        // The BEAM's fixed budget of reductions per scheduled run
+        case "context_reductions":
+          return Type.integer(4000);
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");

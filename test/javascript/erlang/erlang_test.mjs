@@ -36796,6 +36796,18 @@ describe("Erlang", () => {
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 
+    it("returns the build type", () => {
+      const result = system_info(Type.atom("build_type"));
+
+      assert.deepEqual(result, Type.atom("opt"));
+    });
+
+    it("returns the context reductions", () => {
+      const result = system_info(Type.atom("context_reductions"));
+
+      assert.deepEqual(result, Type.integer(4000));
+    });
+
     it("returns the endian", () => {
       const result = system_info(Type.atom("endian"));
 

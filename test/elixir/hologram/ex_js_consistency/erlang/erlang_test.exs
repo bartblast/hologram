@@ -20810,6 +20810,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_info/1" do
+    test "returns the build type" do
+      assert :erlang.system_info(:build_type) == :opt
+    end
+
+    test "returns the context reductions" do
+      assert :erlang.system_info(:context_reductions) == 4000
+    end
+
     test "returns the endian" do
       assert :erlang.system_info(:endian) == :little
     end
