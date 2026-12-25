@@ -1556,6 +1556,24 @@ describe("PageMount", () => {
         ]);
       });
 
+      // The page's answer can have been worked out before the subscription was removed.
+      it("is done by the mount of a page that adds a receipt the live connection dropped after the request", async () => {
+        const claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
+
+        App.subscriptionReceiptRegistry.mergeStreamed(
+          Type.list(),
+          Type.list([
+            Type.tuple([Type.atom("late"), Type.bitstring("layout")]),
+          ]),
+        );
+
+        await mountNextPage({claimedSubReceipts});
+
+        sinon.assert.calledOnce(bindStub);
+        sinon.assert.calledWithExactly(bindStub, epochs.registry);
+        assert.include(boundKeys, key("late"));
+      });
+
       // Its request has bound them.
       it("isn't done by the mount of a page a navigation fetched", async () => {
         await mountNextPage();
