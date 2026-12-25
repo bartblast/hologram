@@ -3,6 +3,7 @@
 import {
   DEEP_NESTING,
   assert,
+  assertBoxedError,
   collectGarbage,
   defineRuntimeGlobals,
 } from "./support/helpers.mjs";
@@ -14,6 +15,35 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("JsInterop", () => {
+  describe("atomFromName()", () => {
+    it("255 characters", () => {
+      const name = "a".repeat(255);
+
+      assert.equal(JsInterop.atomFromName(name), Type.atom(name));
+    });
+
+    it("raises what binary_to_atom/2 raises for 256 characters", () => {
+      const name = "a".repeat(256);
+
+      const catchError = (fun) => {
+        try {
+          fun();
+        } catch (error) {
+          return error;
+        }
+      };
+
+      const error = catchError(() => JsInterop.atomFromName(name));
+
+      const expected = catchError(() =>
+        Erlang["binary_to_atom/2"](Type.bitstring(name), Type.atom("utf8")),
+      );
+
+      assert.deepStrictEqual(error.struct, expected.struct);
+      assert.deepStrictEqual(error.stacktrace[0], expected.stacktrace[0]);
+    });
+  });
+
   describe("box()", () => {
     it("releases the native objects whose terms are no longer in memory", async () => {
       ERTS.nativeObjectRegistry.clear();
@@ -34,6 +64,14 @@ describe("JsInterop", () => {
       const ref = Type.mapGet(heldTerm, Type.atom("value"));
 
       assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), heldDate);
+    });
+
+    it("takes a key longer than an atom can be", () => {
+      const key = "a".repeat(256);
+      const result = JsInterop.box({[key]: 1});
+      const expected = Type.map([[Type.bitstring(key), Type.integer(1)]]);
+
+      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -258,6 +296,30 @@ describe("JsInterop", () => {
 
         assert.deepStrictEqual(result, expected);
       });
+
+      it("key of 255 characters", () => {
+        const key = "a".repeat(255);
+        const result = JsInterop.boxActionParam({[key]: 1});
+        const expected = Type.map([[Type.atom(key), Type.integer(1)]]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("key of 255 emoji", () => {
+        const key = "😀".repeat(255);
+        const result = JsInterop.boxActionParam({[key]: 1});
+        const expected = Type.map([[Type.atom(key), Type.integer(1)]]);
+
+        assert.deepStrictEqual(result, expected);
+      });
+
+      it("raises SystemLimitError for a key of 256 characters", () => {
+        assertBoxedError(
+          () => JsInterop.boxActionParam({["a".repeat(256)]: 1}),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      });
     });
 
     describe("arrays recurse through boxActionParam", () => {
@@ -293,6 +355,14 @@ describe("JsInterop", () => {
     });
 
     describe("nested data structures use atom keys at every level", () => {
+      it("raises SystemLimitError for a nested key of 256 characters", () => {
+        assertBoxedError(
+          () => JsInterop.boxActionParam({a: [{["a".repeat(256)]: 1}]}),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      });
+
       it("nested objects -> nested maps with atom keys", () => {
         const result = JsInterop.boxActionParam({a: {b: 1}});
 
