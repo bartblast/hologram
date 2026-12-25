@@ -460,6 +460,50 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a call whose function name is in a variable, passing a value from state, opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:unknown_function_applied, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:unknown_function_spawned, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:unknown_function_from_pattern, 2) == [opened, opened]
+    end
+
+    test "a capture whose function name is in a variable opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:unknown_function_captured, 0) == [opened, opened]
+    end
+
+    test "a call whose function name is in a variable, passing a written module, keeps a site closed" do
+      assert open_from_ir_and_beam(:unknown_function_applied_with_literal, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    # The graph built from the IR has no edge to a function named in a variable, so it doesn't reach it.
+    test "a call that only might run the function doesn't keep a site closed on its own" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:unknown_function_alone, 0) == [MapSet.new(), opened]
+
+      assert open_from_ir_and_beam(:unknown_target_and_unrelated_call, 3) == [
+               MapSet.new(),
+               opened
+             ]
+    end
+
+    test "a call whose whole target is in a variable opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:unknown_target_dispatched, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:unknown_target_evaluated, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:unknown_target_mapped, 1) == [opened, opened]
+    end
+
+    test "a function written on the spot in place of a target keeps a site closed" do
+      assert open_from_ir_and_beam(:written_function_dispatched, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
     test "a function that a task or an agent runs is followed to the args it's named with" do
       opened = MapSet.new([{:__changeset__, 0}])
 

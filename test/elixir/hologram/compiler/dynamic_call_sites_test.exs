@@ -47,6 +47,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     |> list_named_targets()
   end
 
+  # Like call_arg_kinds/1, for the calls that only might run Module3.target/2.
+  defp possible_call_arg_kinds(function) do
+    function
+    |> clause(Module3)
+    |> possible_call_args(Module3, @target)
+    |> Enum.map(fn args -> Enum.map(args, &elem(&1, 0)) end)
+  end
+
   describe "call_args/3" do
     test "apply/3 with the module, the function and the argument list written out" do
       assert call_arg_kinds(:apply_call) == [[{:param, 0}, :other]]
@@ -132,6 +140,30 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
              ]
     end
 
+    test "call of :erlang.apply/3 or :erlang.make_fun/3 itself" do
+      for {function, callee} <- [
+            {:unknown_function_in_apply, {:erlang, :apply, 3}},
+            {:unknown_function_in_make_fun, {:erlang, :make_fun, 3}}
+          ] do
+        assert [[{:literal, module_ir}, {{:param, 0}, _function_ir}, {:other, _last_ir}]] =
+                 function
+                 |> clause(Module3)
+                 |> call_args(Module3, callee)
+
+        assert module_ir == %IR.AtomType{value: Module3}
+      end
+    end
+
+    test "calls that don't name the function, next to a direct call" do
+      assert call_arg_kinds(:unknown_function_after_local_call) == [[:literal, :other]]
+      assert call_arg_kinds(:unknown_function_on_unknown_module) == []
+      assert call_arg_kinds(:unknown_targets) == []
+    end
+
+    test "the function written out, with the module, the argument list or the arity not" do
+      assert call_arg_kinds(:written_function_with_unknown_rest) == []
+    end
+
     test "call of a spawn function itself" do
       assert [[{:other, _time_ir}, {:literal, module_ir}, {:literal, _function_ir}, _args]] =
                :timer_functions
@@ -145,6 +177,83 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert :local_call
              |> clause(Module3)
              |> call_args(Module3, {Module1, :target, 2}) == []
+    end
+  end
+
+  describe "possible_call_args/3" do
+    test "apply/3 with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_apply) == [[{:param, 1}, :other]]
+    end
+
+    test "spawn/3 with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_spawn) == [[{:param, 1}, :other]]
+    end
+
+    test "make_fun/3 with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_make_fun) == [[:other, :other]]
+    end
+
+    test "function that takes a tuple, with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_tuple) == [[{:param, 1}, :other]]
+    end
+
+    test "functions with two forms, with a node first and the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_after_node) ==
+               List.duplicate([{:param, 1}, :other], 2)
+    end
+
+    test "the function in a variable, next to a direct call" do
+      assert possible_call_arg_kinds(:unknown_function_after_local_call) == [
+               [{:param, 1}, :other]
+             ]
+    end
+
+    test "the function and the module in variables" do
+      assert possible_call_arg_kinds(:unknown_function_on_unknown_module) == [
+               [{:param, 2}, :other],
+               [{:param, 2}, :other],
+               [:other, :other]
+             ]
+    end
+
+    test "the function in a variable, on another module" do
+      assert possible_call_arg_kinds(:unknown_function_on_other_module) == []
+    end
+
+    test "the function in a variable, with another arity" do
+      assert possible_call_arg_kinds(:unknown_function_with_other_arity) == []
+    end
+
+    test "the function in a variable, with the argument list or the arity not written out" do
+      assert possible_call_arg_kinds(:unknown_function_with_unknown_args) ==
+               List.duplicate([:other, :other], 4)
+    end
+
+    test "the function in a variable, with an argument put in front of the argument list" do
+      assert possible_call_arg_kinds(:unknown_function_with_front_arg) == [[:other, {:param, 1}]]
+    end
+
+    test "the function written out, with the module, the argument list or the arity not" do
+      assert possible_call_arg_kinds(:written_function_with_unknown_rest) == []
+    end
+
+    test "calls that name the function" do
+      assert possible_call_arg_kinds(:local_call) == []
+      assert possible_call_arg_kinds(:spawn_functions) == []
+      assert possible_call_arg_kinds(:make_fun_calls) == []
+    end
+
+    test "functions that take the target in a tuple or a list, with it in a variable" do
+      assert possible_call_arg_kinds(:unknown_targets) == List.duplicate([:other, :other], 4)
+    end
+
+    test "list of targets with one in a variable" do
+      assert call_arg_kinds(:unknown_target_in_list) == [[{:param, 0}, :other]]
+      assert possible_call_arg_kinds(:unknown_target_in_list) == [[:other, :other]]
+    end
+
+    test "functions that take a target, with a function or another target written out" do
+      assert possible_call_arg_kinds(:unknown_target_not_counted) == []
     end
   end
 

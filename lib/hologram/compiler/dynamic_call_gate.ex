@@ -15,8 +15,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # runtime's JavaScript calls, one of a struct's protocol implementation the runtime dispatches to,
   # or an exception's message/1 the runtime calls), a function no reached function calls, a module
   # vertex among the callers (the runtime calls a component's functions), and a caller whose code
-  # shows no call of the function (a capture, a protocol dispatch, a call the graph was given by
-  # hand).
+  # shows no call that names the function (a capture, a protocol dispatch, a call the graph was given
+  # by hand).
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
@@ -26,10 +26,16 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # keep a call closed, the reached indirect calls that can land on the function are followed too:
   # those with its name and arity, or with an argument list the code does not write out, on its module
   # or on one the code does not name. Such a call may never run the function, so following it can open
-  # more than the page needs. Some callers stay unseen: a call whose function name is known only at
-  # runtime, and a call an Erlang module makes on a module it does not name (`Mod:build(X)`). A
-  # function only they call opens, as one no reached function calls, but when it has another caller
-  # too, that one alone decides.
+  # more than the page needs.
+  #
+  # A call whose function name the code does not write out, such as `apply(mod, fun, [x])`, is followed
+  # too when it can land on the function and is in a caller that also has a call that names it (see
+  # Hologram.Compiler.DynamicCallSites.possible_call_args/3). It can open the call, but it never
+  # closes it on its own: it may run another function, so it does not explain the caller's edge, and a
+  # caller with no other call opens. Some callers stay unseen: such a call in a function that isn't a
+  # caller of the function otherwise, and a call an Erlang module makes on a module it does not name
+  # (`Mod:build(X)`). A function only they call opens, as one no reached function calls, but when it
+  # has another caller too, that one alone decides.
   #
   # The reach a page is judged by includes the protocol implementations for the struct types it can
   # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
@@ -248,6 +254,17 @@ defmodule Hologram.Compiler.DynamicCallGate do
     %{callers: callers, clauses: module_clauses(module, context.ir_plt), inlined: inlined}
   end
 
+  # The kinds of the argument at the index in the calls the given function lists in a clause, each with
+  # the function the clause is of.
+  defp call_arg_kinds(code_functions, index, list_calls) do
+    for {code_function, clauses} <- code_functions,
+        clause <- clauses,
+        args <- list_calls.(clause) do
+      {arg_kind, _ir} = Enum.at(args, index)
+      {code_function, arg_kind}
+    end
+  end
+
   # The callers of a function whose arguments decide what its parameters hold: the reached ones the
   # graph has, and in a module built from its BEAM file, those its IR shows whose code runs. The
   # caller in a gated call (see CallGraph.gated_call_vertex/3) is the function that makes it.
@@ -443,17 +460,22 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp resolve_caller({module, _name, _arity} = caller, function, index, context, state) do
     {code_functions, new_state} = code_functions(caller, context, state)
 
-    calls =
-      for {code_function, clauses} <- code_functions,
-          clause <- clauses,
-          args <- DynamicCallSites.call_args(clause, module, function) do
-        {arg_kind, _ir} = Enum.at(args, index)
-        {code_function, arg_kind}
-      end
+    named_calls =
+      call_arg_kinds(code_functions, index, &DynamicCallSites.call_args(&1, module, function))
 
-    if calls == [] do
+    possible_calls =
+      call_arg_kinds(
+        code_functions,
+        index,
+        &DynamicCallSites.possible_call_args(&1, module, function)
+      )
+
+    # A call that only might run the function doesn't explain why the graph has this caller.
+    if named_calls == [] do
       {:open, new_state}
     else
+      calls = named_calls ++ possible_calls
+
       Enum.reduce_while(calls, {:closed, new_state}, fn {code_function, arg_kind},
                                                         {:closed, acc} ->
         arg_kind

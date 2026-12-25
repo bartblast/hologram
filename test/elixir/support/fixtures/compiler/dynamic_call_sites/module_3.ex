@@ -95,6 +95,110 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     }
   end
 
+  # The functions named unknown_function_* take the name of the function they call as a parameter.
+  def unknown_function_after_local_call(function, module) do
+    {target(Module2, []), apply(__MODULE__, function, [module, []])}
+  end
+
+  # With a node or nodes first, the third argument is the function, which decides the form of the call
+  # when it's written out.
+  def unknown_function_after_node(function, module) do
+    {
+      :erlang.spawn_request(node(), __MODULE__, function, [module, []]),
+      :rpc.multicall([node()], __MODULE__, function, [module, []])
+    }
+  end
+
+  def unknown_function_in_apply(function, module), do: apply(__MODULE__, function, [module, []])
+
+  def unknown_function_in_make_fun(function), do: Function.capture(__MODULE__, function, 2)
+
+  def unknown_function_in_spawn(function, module) do
+    spawn(__MODULE__, function, [module, []])
+  end
+
+  def unknown_function_in_tuple(function, module) do
+    :rpc.parallel_eval([{__MODULE__, function, [module, []]}])
+  end
+
+  def unknown_function_on_other_module(function, module) do
+    {
+      apply(Module2, function, [module, []]),
+      spawn(Module2, function, [module, []]),
+      Function.capture(Module2, function, 2)
+    }
+  end
+
+  def unknown_function_on_unknown_module(target_module, function, module) do
+    {
+      apply(target_module, function, [module, []]),
+      spawn(target_module, function, [module, []]),
+      Function.capture(target_module, function, 2)
+    }
+  end
+
+  # The first call passes the parameter after the front arg, the second one calls a function with
+  # three params.
+  def unknown_function_with_front_arg(function, module) do
+    {
+      Agent.get(:agent, __MODULE__, function, [module]),
+      Agent.get(:agent, __MODULE__, function, [module, []])
+    }
+  end
+
+  def unknown_function_with_other_arity(function, module) do
+    {
+      apply(__MODULE__, function, [module]),
+      spawn(__MODULE__, function, [module]),
+      Function.capture(__MODULE__, function, 3)
+    }
+  end
+
+  def unknown_function_with_unknown_args(function, args, arity) do
+    {
+      apply(__MODULE__, function, args),
+      spawn(__MODULE__, function, args),
+      Agent.get(:agent, __MODULE__, function, args),
+      Function.capture(__MODULE__, function, arity)
+    }
+  end
+
+  # The third argument of dispatch/3 is a function too, and the ones here can't be a target.
+  def unknown_target_not_counted(module) do
+    {
+      Registry.dispatch(:registry, :key, fn entries -> {entries, module} end),
+      Registry.dispatch(:registry, :key, &other/1),
+      Registry.dispatch(:registry, :key, {__MODULE__, :other, [module]}),
+      :rpc.parallel_eval([{__MODULE__, :other, [module]}])
+    }
+  end
+
+  def unknown_targets(target) do
+    {
+      Registry.dispatch(:registry, :key, target),
+      Registry.dispatch(:registry, :key, target, []),
+      :rpc.pmap(target, [], []),
+      :rpc.parallel_eval(target)
+    }
+  end
+
+  # The first item names target/2, the second one isn't written out.
+  def unknown_target_in_list(module, target) do
+    :rpc.parallel_eval([{__MODULE__, :target, [module, []]}, target])
+  end
+
+  # These name the function, but not the rest.
+  def written_function_with_unknown_rest(target_module, module, args, arity) do
+    {
+      apply(target_module, :target, [module, []]),
+      apply(__MODULE__, :target, args),
+      spawn(target_module, :target, [module, []]),
+      spawn(__MODULE__, :target, args),
+      Function.capture(target_module, :target, 2),
+      Function.capture(__MODULE__, :target, arity)
+    }
+  end
+
   # The ones that put an argument in front of the args list pass the parameter after it.
   def tuple_calls(module) do
     {

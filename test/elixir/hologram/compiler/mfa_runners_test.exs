@@ -207,6 +207,60 @@ defmodule Hologram.Compiler.MFARunnersTest do
     end
   end
 
+  describe "possible_calls/3" do
+    @module %IR.AtomType{value: :m}
+    @function %IR.AtomType{value: :f}
+    @args_list %IR.ListType{data: [%IR.AtomType{value: :a}]}
+    @other %IR.Variable{name: :other}
+
+    test "function with one form" do
+      assert possible_calls(:erlang, :spawn, [@module, @other, @args_list]) ==
+               [{@module, @other, @args_list, 0}]
+    end
+
+    test "function with two forms, with an atom or a list as the third argument" do
+      for {module, function} <- [{:erlang, :spawn_request}, {:rpc, :multicall}] do
+        assert possible_calls(module, function, [@other, @module, @function, @args_list]) ==
+                 [{@module, @function, @args_list, 0}]
+
+        assert possible_calls(module, function, [@module, @function, @args_list, @other]) ==
+                 [{@module, @function, @args_list, 0}]
+      end
+    end
+
+    test "function with two forms, with anything else as the third argument" do
+      for {module, function} <- [{:erlang, :spawn_request}, {:rpc, :multicall}] do
+        node = %IR.Variable{name: :node}
+
+        assert possible_calls(module, function, [node, @module, @other, @args_list]) == [
+                 {node, @module, @other, 0},
+                 {@module, @other, @args_list, 0}
+               ]
+      end
+    end
+
+    test "function that takes a tuple" do
+      tuple = %IR.TupleType{data: [@module, @other, @args_list]}
+      function = %IR.AnonymousFunctionType{arity: 1, clauses: []}
+
+      assert possible_calls(Registry, :dispatch, [@other, @other, tuple]) ==
+               [{@module, @other, @args_list, 1}]
+
+      assert possible_calls(Registry, :dispatch, [@other, @other, @other]) == [:unknown]
+      assert possible_calls(Registry, :dispatch, [@other, @other, function]) == []
+      assert possible_calls(:rpc, :pmap, [@other, @args_list, @other]) == [:unknown]
+    end
+
+    test "function that takes a list of tuples" do
+      tuple = %IR.TupleType{data: [@module, @function, @args_list]}
+
+      assert possible_calls(:rpc, :parallel_eval, [%IR.ListType{data: [tuple, @other]}]) ==
+               [{@module, @function, @args_list, 0}, :unknown]
+
+      assert possible_calls(:rpc, :parallel_eval, [@other]) == [:unknown]
+    end
+  end
+
   describe "split_ir/3" do
     @args_list %IR.ListType{data: [%IR.Variable{name: :x}]}
     @function %IR.AtomType{value: :f}

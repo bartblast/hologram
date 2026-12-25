@@ -26,8 +26,9 @@ defmodule Hologram.Compiler.MFARunners do
   # there, and Task.async_stream/4 the element. The value is :by_third_arg for a function that has two
   # forms, neither with front args. Both erlang:spawn_request/4 and rpc:multicall/4 take either a node
   # or nodes first, (Node, Module, Function, Args), or something else last,
-  # (Module, Function, Args, Options), and the form is the first when the third argument is an atom
-  # (erlang.erl, rpc.erl).
+  # (Module, Function, Args, Options), and the form is the first when the third argument is an atom.
+  # That's how erlang.erl picks it. rpc.erl goes by the first argument, which is a list of nodes in the
+  # first form and an atom in the other, and that gives the same form for a valid call.
   #
   # Some functions take a tuple instead, and have the kind of the tuple in front of its index:
   # :mfa_tuple for {Module, Function, Args}, :mfa_tuples for a list of such tuples, and :mf_tuple for
@@ -133,6 +134,20 @@ defmodule Hologram.Compiler.MFARunners do
     {Task.Supervisor, :start_child, 5} => {1, 0}
   }
 
+  # The IR of values a runner can't take a target from: a function written on the spot, and literals.
+  # A tuple or a list that holds a target is split before.
+  @no_target_types [
+    IR.AnonymousFunctionType,
+    IR.AtomType,
+    IR.BitstringType,
+    IR.FloatType,
+    IR.IntegerType,
+    IR.ListType,
+    IR.MapType,
+    IR.StringType,
+    IR.TupleType
+  ]
+
   @functions @runners
              |> Map.keys()
              |> Enum.sort()
@@ -148,6 +163,35 @@ defmodule Hologram.Compiler.MFARunners do
   """
   @spec functions() :: [mfa]
   def functions, do: @functions
+
+  @doc """
+  Returns the calls the arguments of a call of the given function may name, for arguments that are IR.
+  They are those `split_ir/3` names, and also:
+
+    * when the function has two forms and its third argument isn't written out as an atom, a list or a
+      tuple, the call of the form with a node or nodes first, since the code doesn't show which form it
+      is
+    * when the function takes a tuple, or a list of them, `:unknown` for each one that isn't written
+      out, like one held in a variable, since it can name any function. A function written on the spot,
+      which `Registry.dispatch/3` takes too, names none.
+
+  The given function has to be one that runs the function its args name.
+  """
+  @spec possible_calls(module, atom, [IR.t()]) :: [named_call(IR.t()) | :unknown]
+  def possible_calls(module, function, args) do
+    {named_calls, _other_args} = split_ir(module, function, args)
+
+    case Map.fetch!(@runners, {module, function, length(args)}) do
+      :by_third_arg ->
+        named_calls ++ node_first_calls(args)
+
+      {kind, index, _front_args} ->
+        named_calls ++ unknown_targets(kind, Enum.at(args, index))
+
+      {_index, _front_args} ->
+        named_calls
+    end
+  end
 
   @doc """
   Splits the arguments of a call of the given function into the calls it names and the other
@@ -198,6 +242,18 @@ defmodule Hologram.Compiler.MFARunners do
 
   defp ir_shape(_ir), do: nil
 
+  # The call of the form with a node or nodes first, when the third argument doesn't show the form.
+  defp node_first_calls(args) do
+    third_arg = Enum.at(args, 2)
+
+    if ir_shape(third_arg) do
+      []
+    else
+      {named_calls, _other_args} = split_at(args, 1, 0)
+      named_calls
+    end
+  end
+
   defp split_at(args, index, front_args) do
     {before, [module, function, args_list | rest]} = Enum.split(args, index)
     {[{module, function, args_list, front_args}], before ++ rest}
@@ -235,4 +291,11 @@ defmodule Hologram.Compiler.MFARunners do
   end
 
   defp split_tuple(_kind, _arg_shape, arg, rest, _front_args, _shape), do: {[], [arg | rest]}
+
+  defp unknown_targets(:mfa_tuples, %IR.ListType{data: elements}) do
+    Enum.flat_map(elements, &unknown_targets(:mfa_tuple, &1))
+  end
+
+  defp unknown_targets(_kind, %type{}) when type in @no_target_types, do: []
+  defp unknown_targets(_kind, _arg), do: [:unknown]
 end
