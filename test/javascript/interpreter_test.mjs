@@ -23449,6 +23449,23 @@ describe("Interpreter", () => {
       assert.equal(CallStack.peek().line, 22);
     });
 
+    it("clears the site that a failed apply left on the frame", () => {
+      const frame = {
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        line: 11,
+        site: 0,
+      };
+
+      CallStack.push(frame);
+      CallStack.revealApplyCaller(true);
+      assert.equal(frame.site, -1);
+
+      Interpreter.setFrameLine(22);
+      assert.equal(frame.site, 0);
+    });
+
     it("records nothing when no frame is being tracked", () => {
       Interpreter.setFrameLine(22);
 

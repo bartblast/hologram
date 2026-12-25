@@ -2505,12 +2505,17 @@ export default class Interpreter {
   // Records where execution has reached in the function currently running, so
   // its frame reports the line of the call being made rather than the line the
   // function started at - which is how the BEAM records it. The compiler emits
-  // a call to this before each call it encodes, under the stacktraces flag.
+  // a call to this before each call it encodes, under the stacktraces flag. It
+  // also clears the site that a failed apply left on the frame.
   static setFrameLine(line) {
     const frame = CallStack.peek();
 
     if (frame) {
       frame.line = line;
+
+      if (frame.site) {
+        frame.site = 0;
+      }
     }
   }
 
