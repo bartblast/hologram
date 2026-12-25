@@ -8942,22 +8942,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert PLT.get!(new_erlang_info_plt, @erlang_module).digest != digest
     end
 
-    test "lists the types a module names only when its info is built", %{opts: opts} do
-      mfa = {ServerOnlyDefaults, :list_named_types, 1}
+    test "searches a module for the types it names only when its info is built", %{opts: opts} do
+      list_named_types = {ServerOnlyDefaults, :list_named_types, 1}
+
+      # Each of them searches the module's debug info.
+      searches = [list_named_types, {ServerOnlyDefaults, :list_hidden, 1}]
+
       Code.ensure_loaded!(ServerOnlyDefaults)
 
-      assert count_calls(mfa, fn -> assert run(opts) == :ok end) == 0
+      assert count_calls(searches, fn -> assert run(opts) == :ok end) == 0
 
       Cache.reset()
-      assert count_calls(mfa, fn -> assert run(opts) == :noop end) == 0
+      assert count_calls(searches, fn -> assert run(opts) == :noop end) == 0
 
-      # A new VM that compiles takes them from the call graph dump.
+      # A new VM that compiles takes the types from the call graph dump.
       Cache.reset()
       fake_recompile()
-      assert count_calls(mfa, fn -> assert run(opts) == :ok end) == 0
+      assert count_calls(searches, fn -> assert run(opts) == :ok end) == 0
 
       fake_erlang_edit(cache_state().call_graph, :lists)
-      assert count_calls(mfa, fn -> assert run(opts) == :ok end) > 0
+      assert count_calls(list_named_types, fn -> assert run(opts) == :ok end) > 0
     end
 
     test "puts the compiled functions of a module in the pages that reach it", %{opts: opts} do

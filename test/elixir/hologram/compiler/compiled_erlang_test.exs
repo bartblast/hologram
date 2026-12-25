@@ -70,7 +70,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     """)
   end
 
-  # Compiles a struct type that isn't an entity type, with the fields compile_struct_builder/2 names.
+  # Compiles a struct type that isn't an entity type, with the fields compile_struct_builder/2
+  # names.
   defp compile_plain_type(type) do
     compile_type(type, ~s/defstruct [:label, token: "token-default"]/)
   end

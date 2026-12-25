@@ -98,9 +98,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, records? says whether the module defines native records,
   # otp_callbacks lists the exported functions its OTP behaviours call (see
-  # Hologram.Compiler.OtpBehaviours), and named_types lists the struct types its BEAM file names, which
-  # its digest is worked out from (see digest/4). A manually ported function of an Elixir module is in
-  # both compiled and skipped, and not in pause_targets (see info/3).
+  # Hologram.Compiler.OtpBehaviours), and named_types lists the struct types its BEAM file names,
+  # which its digest is worked out from (see digest/4). A manually ported function of an Elixir module
+  # is in both compiled and skipped, and not in pause_targets (see info/3).
   @type info :: %{
           beam_path: charlist | nil,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
@@ -209,8 +209,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   its BEAM file, the server-only attributes of the entity types among the given named types, with
   their defaults, and the struct keys of those types (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden_of_types/1`), its hand-ported
-  functions, for an Elixir module the manually ported ones and whether client stacktraces are on, the
-  compiler's own code, the Erlang/OTP and Elixir versions and whether pausable execution is on.
+  functions, for an Elixir module the manually ported ones and whether client stacktraces are on,
+  the compiler's own code, the Erlang/OTP and Elixir versions and whether pausable execution is on.
   Returns `:missing` when the module has no BEAM file.
 
   The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
@@ -401,17 +401,17 @@ defmodule Hologram.Compiler.CompiledErlang do
   defp beam_file?(path), do: is_list(path) and File.regular?(path)
 
   # The path counts because the info holds it: an OTP upgrade can move a BEAM file without changing
-  # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C. The
-  # Elixir version counts because Elixir's code makes the forms that the named types and the hidden
-  # code come from. MD5 only tells changed inputs apart here, it isn't used for security. The struct
-  # keys of the hidden types (see hidden_types/1) count too, because the rewrite hides a map that has
-  # every key of the struct, and a field added to the entity type changes that without changing the
-  # binary. The pausable execution setting counts because sends and receives are compiled only with it
-  # on. The client stacktraces setting counts for an Elixir module, because the call graph has the
-  # calls of its clause heads only with it on (see CallGraph.build_beam_module/4). An Erlang module
-  # has no manually ported functions, and an Elixir one has no port file. The encoding is
-  # deterministic, because a map with atom keys, like the defaults, is otherwise written in an order
-  # that depends on when the VM created the atoms, so a new VM could give another digest.
+  # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C.
+  # The Elixir version counts because Elixir's code makes the forms that the named types and the
+  # hidden code come from. MD5 only tells changed inputs apart here, it isn't used for security. The
+  # struct keys of the hidden types (see hidden_types/1) count too, because the rewrite hides a map
+  # that has every key of the struct, and a field added to the entity type changes that without
+  # changing the binary. The pausable execution setting counts because sends and receives are
+  # compiled only with it on. The client stacktraces setting counts for an Elixir module, because the
+  # call graph has the calls of its clause heads only with it on (see CallGraph.build_beam_module/4).
+  # An Erlang module has no manually ported functions, and an Elixir one has no port file. The
+  # encoding is deterministic, because a map with atom keys, like the defaults, is otherwise written
+  # in an order that depends on when the VM created the atoms, so a new VM could give another digest.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(module, beam_path, binary, hidden_types, hand_ported, manually_ported) do
     ported = MapSet.union(hand_ported, manually_ported)
@@ -503,8 +503,8 @@ defmodule Hologram.Compiler.CompiledErlang do
     %{beam_file | functions: functions, lambda_md5s: lambda_md5s, md5: original.md5}
   end
 
-  # The entity types with server-only attributes among the given types, sorted, each with the defaults
-  # of those attributes and its struct keys.
+  # The entity types with server-only attributes among the given types, sorted, each with the
+  # defaults of those attributes and its struct keys.
   defp hidden_types(types) do
     for {type, defaults} <- ServerOnlyDefaults.list_hidden_of_types(types) do
       keys =
