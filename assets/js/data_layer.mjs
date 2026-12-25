@@ -972,6 +972,9 @@ export default class DataLayer {
     IdentityTracker.observe(identityTag);
     SyncStream.followedTag = identityTag ?? null;
 
+    // The broadcasts held for the user the tab leaves are dropped (see Sse.noteIdentity).
+    Sse.noteIdentity({actorKey: owner, identityTag});
+
     // A cookie set back brings an earlier tag back, stamp and all, which a catch-up has to see.
     $.caughtUpTag = null;
 

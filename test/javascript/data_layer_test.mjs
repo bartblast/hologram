@@ -3397,6 +3397,26 @@ describe("DataLayer", () => {
       }
     };
 
+    it("tells the stream's client who the user is, so it drops what it holds for others", () => {
+      const noting = sinon.stub(Sse, "noteIdentity");
+
+      followToSecondUser();
+
+      sinon.assert.calledOnceWithExactly(noting, {
+        actorKey: "u2",
+        identityTag: "2.tag-2",
+      });
+    });
+
+    it("tells the stream's client nothing for an identity from before the current one", () => {
+      const noting = sinon.stub(Sse, "noteIdentity");
+      sinon.stub(Client, "settleIdentity").returns(new Promise(() => {}));
+
+      followToSecondUser({identityTag: "0.tag-0"});
+
+      sinon.assert.notCalled(noting);
+    });
+
     // The server may have applied one whose answer never came, and only the pair it went under
     // tells it so.
     describe("and back, with batches no store holds", () => {

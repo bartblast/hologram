@@ -192,7 +192,8 @@ export default class ActionScheduler {
   // stamped with the page it arrived on, and the queue drops it the same way. The count of
   // changes of the logged-in user is read on arrival too - for a command reply after the reply's
   // user has been taken up, so a sign-in's own action runs - and a change of user while the chunks
-  // are fetched drops it the same way.
+  // are fetched drops it the same way. A broadcast held until a handshake says who the user is comes
+  // here only once it has, on the page it arrived on (see Sse.#takeServedUser).
   //
   // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
   // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
