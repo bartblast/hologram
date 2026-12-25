@@ -620,6 +620,8 @@ export default class LocalDatabase {
 
   // A number counted for one user must never answer for another.
   static dropCounts() {
+    PageAnswers.dropCounts();
+
     LocalDatabase.syncCountTypes = {};
     LocalDatabase.syncCounts = {};
   }

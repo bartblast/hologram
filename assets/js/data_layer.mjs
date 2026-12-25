@@ -914,8 +914,8 @@ export default class DataLayer {
 
       LazyQueries.pageCarried(Object.keys(mountData.syncLazyKeys ?? {}));
 
-      // What the render answered each query with, which answers it until this tab has caught up with
-      // the render (see PageAnswers).
+      // What the render answered each query with, the counts included, which answers it until this
+      // tab has caught up with the render (see PageAnswers).
       PageAnswers.file(mountData);
 
       // A count has no rows behind it, so the rows cannot carry one - the numbers this render
@@ -1806,6 +1806,9 @@ export default class DataLayer {
   // client counts for itself once every one of them is marked, on whichever page and in whichever
   // tab. A count carried with no types waits for the whole pot.
   //
+  // The rows of a client holding all of them can still be behind the page: a type stays marked while
+  // the stream catches up. So the page's number comes first until then (see PageAnswers.count).
+  //
   // The key names the component, the derived field and the query it ran, spelled the way the
   // server spells it (see QuerySpelling). The query holds every value it reads, so a row argument
   // whose field the query reads changing is a query the server never counted, and misses, while
@@ -1818,13 +1821,26 @@ export default class DataLayer {
       return null;
     }
 
-    // Every count is local once the client holds every row, so no key needs spelling - unless the
-    // bundle has lazy types, whose rows the client never holds all of (see countsLocally).
-    if (LocalDatabase.isAllSynced() && !LocalDatabase.hasLazyTypes()) {
+    // Every count is local once the client holds every row and has caught up with the pages, so no key
+    // needs spelling - unless the bundle has lazy types, whose rows the client never holds all of (see
+    // countsLocally).
+    if (
+      LocalDatabase.isAllSynced() &&
+      !LocalDatabase.hasLazyTypes() &&
+      !PageAnswers.hasCounts()
+    ) {
       return null;
     }
 
     const key = `${module}/${name.value}/${QuerySpelling.spell(term)}`;
+
+    const counted = PageAnswers.count(key);
+
+    if (counted !== null) {
+      $.#shownCounts.add(key);
+
+      return counted;
+    }
 
     if (LocalDatabase.countsLocally(key)) {
       return null;

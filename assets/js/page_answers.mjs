@@ -7,8 +7,8 @@ import QuerySpelling from "./query_spelling.mjs";
 import Replica from "./replica.mjs";
 import SyncStream from "./sync_stream.mjs";
 
-// The rows each query of a page's render answered with, kept until this tab has caught up with that
-// render.
+// The rows each query of a page's render answered with, and the numbers it counted, kept until this
+// tab has caught up with that render.
 //
 // The store brings back rows as an earlier page load left them, so a row deleted or changed out of a
 // query while the browser was away is held again until the tab is told. The page says nothing of a
@@ -17,6 +17,12 @@ import SyncStream from "./sync_stream.mjs";
 //
 // Kept by query rather than by page, since a page Back or Forward returns to reads no mount data.
 export default class PageAnswers {
+  // By key (the field and the query it ran, see DataLayer.#carriedCount): the number the render counted
+  // (count), what the page says of this client's own batches its render read (syncApplied), the page
+  // (see #page) and the entity types the count reads (types). None reads a lazy type. Apart from the
+  // ids, since a count is asked for by another key and has no rows.
+  static #counts = new Map();
+
   // By key (the spelling of the query, see QuerySpelling.spell): the ids of the rows the render
   // answered with, in order (rootIds), the page (see #page), whether the query reads a lazy type
   // (isLazy), and the query's normalized term (term) with the entity types it reads (types), both null
@@ -68,6 +74,36 @@ export default class PageAnswers {
     return pages.length === 0 ? null : {pages, record: $.#record(type, id)};
   }
 
+  // The number the last page that ran the count under the given key gave it, or null when none did, the
+  // tab has caught up with that page, or a pending write of this client's own the render isn't known to
+  // have read names a type the count reads. The number may lack such a write, so the held rows are
+  // counted instead once those types are complete. Until then the number LocalDatabase keeps answers,
+  // which can be this page's own.
+  static count(key) {
+    const entry = $.#counts.get(key);
+
+    if (entry === undefined) {
+      return null;
+    }
+
+    if (!$.#lasts(entry)) {
+      $.#counts.delete(key);
+
+      return null;
+    }
+
+    return Overlay.batchesOf(entry.types).some((batch) =>
+      $.#isUnread(batch, entry),
+    )
+      ? null
+      : entry.count;
+  }
+
+  // Forgets the numbers alone (see LocalDatabase.dropCounts).
+  static dropCounts() {
+    $.#counts = new Map();
+  }
+
   // The queries reading no lazy type that were asked for and whose answers still stand, as [key, term].
   static eagerTerms() {
     if ($.#entries.size === 0) {
@@ -93,6 +129,7 @@ export default class PageAnswers {
   // because the only ones were deleted.
   static file(mountData) {
     const {syncAnswers, syncPoint, syncTokensDigest} = mountData;
+    const counts = mountData.syncCounts ?? {};
 
     if (!syncAnswers) {
       $.#dropWhere(() => true);
@@ -110,7 +147,9 @@ export default class PageAnswers {
     ) {
       $.#dropWhere(
         (_entry, key) =>
-          Object.hasOwn(syncAnswers, key) || Object.hasOwn(lazyAnswers, key),
+          Object.hasOwn(syncAnswers, key) ||
+          Object.hasOwn(lazyAnswers, key) ||
+          Object.hasOwn(counts, key),
       );
 
       return;
@@ -146,6 +185,23 @@ export default class PageAnswers {
         });
       }
     }
+
+    for (const [key, count] of Object.entries(counts)) {
+      $.#fileCount(key, {
+        count,
+        page,
+        syncApplied: syncApplied ?? null,
+        types: mountData.syncCountTypes?.[key],
+      });
+    }
+  }
+
+  // Whether any page's number still stands, to ask before spelling the key of a count. The ones the tab
+  // has caught up with go first, or one no field asks for any more would have every count spelled.
+  static hasCounts() {
+    $.#dropCountsWhere((entry) => !$.#lasts(entry));
+
+    return $.#counts.size > 0;
   }
 
   // The given digest of the sync tokens is the one held from now on. The point of a page that named
@@ -201,6 +257,18 @@ export default class PageAnswers {
     }
   }
 
+  // Notes that the server confirmed the given batch of this client's own. A number of a type it wrote,
+  // from a page whose render isn't known to have read the batch, goes from here for good: the write is
+  // no longer pending, and the number would take it back off a count of the held rows (see count).
+  static noteConfirmed(batch) {
+    $.#dropCountsWhere(
+      (entry) =>
+        batch.writes.some(({entity_type: type}) =>
+          entry.types.includes(type),
+        ) && $.#isUnread(batch, entry),
+    );
+  }
+
   // Notes whether what the server just said of the given row left it as the given copy has it, the one
   // copyRead gave before. If so it is still what the pages' renders read, though its seq of the log can
   // now be past theirs: the server names the end of the log as it sends a row, not the row's last
@@ -223,6 +291,7 @@ export default class PageAnswers {
 
   // Forgets everything, with the rows (see LocalDatabase.reset).
   static reset() {
+    $.#counts = new Map();
     $.#entries = new Map();
   }
 
@@ -243,11 +312,38 @@ export default class PageAnswers {
     }
   }
 
+  static #dropCountsWhere(isDropped) {
+    for (const [key, entry] of [...$.#counts]) {
+      if (isDropped(entry, key)) {
+        $.#counts.delete(key);
+      }
+    }
+  }
+
+  // The ids and the numbers alike.
   static #dropWhere(isDropped) {
+    $.#dropCountsWhere(isDropped);
+
     for (const [key, entry] of [...$.#entries]) {
       if (isDropped(entry, key)) {
         $.#drop(key);
       }
+    }
+  }
+
+  // A count reading a lazy type isn't kept: its number goes with the query's own answer (see
+  // LocalDatabase.staleQuery), and no held rows ever take its place. Nor one with no types, which
+  // nothing tells the end of.
+  static #fileCount(key, entry) {
+    const isKept =
+      entry.types !== undefined &&
+      !entry.types.some((type) => LocalDatabase.isLazyType(type)) &&
+      $.#lasts(entry);
+
+    if (isKept) {
+      $.#counts.set(key, entry);
+    } else {
+      $.#counts.delete(key);
     }
   }
 
@@ -338,6 +434,19 @@ export default class PageAnswers {
           Object.hasOwn(value2, key) &&
           $.#isSameValue(value1[key], value2[key]),
       )
+    );
+  }
+
+  // Whether the render that gave the given count isn't known to have read the given batch of this
+  // client's own. A batch keeps its number when the tab takes up another replica, so the replica is
+  // compared as it is now. One with no number has not been sent. The exception is a pair another load
+  // of the same cached page counted under too (see Batches.land).
+  static #isUnread(batch, {syncApplied}) {
+    return !(
+      syncApplied !== null &&
+      syncApplied.replicaId === Replica.id &&
+      batch.seq !== null &&
+      batch.seq <= syncApplied.seq
     );
   }
 

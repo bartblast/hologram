@@ -9,6 +9,7 @@ import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageAnswers from "../../assets/js/page_answers.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
+import Replica from "../../assets/js/replica.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 
 defineRuntimeGlobals();
@@ -63,6 +64,8 @@ describe("PageAnswers", () => {
 
     batch.append({entity_id: id, entity_type: TASK, op: "delete", stamp: 1});
     Overlay.push(batch);
+
+    return batch;
   };
 
   beforeEach(() => {
@@ -401,6 +404,243 @@ describe("PageAnswers", () => {
       SyncStream.syncCursor = place(50);
 
       assert.deepStrictEqual(PageAnswers.eagerTerms(), []);
+    });
+  });
+
+  describe("count()", () => {
+    const COUNT_KEY = "MyApp.Tasks/total/{}";
+
+    const counting = (overrides = {}) =>
+      page({
+        syncAnswers: {},
+        syncCountTypes: {[COUNT_KEY]: [COMMENT, TASK]},
+        syncCounts: {[COUNT_KEY]: 3},
+        ...overrides,
+      });
+
+    const count = () => PageAnswers.count(COUNT_KEY);
+
+    beforeEach(() => {
+      Replica.adopt({id: "replica-1", token: "token-1"});
+    });
+
+    afterEach(() => {
+      Replica.reset();
+    });
+
+    const confirm = (seq, type = TASK) => {
+      const batch = new Batch("cid");
+
+      batch.append({
+        entity_id: "t1",
+        entity_type: type,
+        op: "delete",
+        stamp: 1,
+      });
+      batch.seq = seq;
+
+      PageAnswers.noteConfirmed(batch);
+    };
+
+    it("gives the number of the page, zero included", () => {
+      PageAnswers.file(counting());
+
+      assert.equal(count(), 3);
+
+      PageAnswers.file(counting({syncCounts: {[COUNT_KEY]: 0}}));
+
+      assert.equal(count(), 0);
+    });
+
+    it("gives none for a count no page ran", () => {
+      PageAnswers.file(counting());
+
+      assert.isNull(PageAnswers.count("MyApp.Tasks/other/{}"));
+    });
+
+    it("keeps it past the types being marked complete", () => {
+      PageAnswers.file(counting());
+      LocalDatabase.markTypesSynced([COMMENT, TASK]);
+      LocalDatabase.markAllSynced();
+
+      assert.equal(count(), 3);
+    });
+
+    it("keeps it past a page that didn't run the count", () => {
+      PageAnswers.file(counting());
+      PageAnswers.file(page());
+
+      assert.equal(count(), 3);
+    });
+
+    it("keeps it through a refill", () => {
+      PageAnswers.file(counting());
+      LocalDatabase.forgetFinal();
+      LocalDatabase.forgetVerdicts();
+      LocalDatabase.beginRefill();
+
+      assert.equal(count(), 3);
+    });
+
+    it("ends for good once the place reaches the point", () => {
+      PageAnswers.file(counting());
+      SyncStream.syncCursor = place(49);
+
+      assert.equal(count(), 3);
+
+      SyncStream.syncCursor = place(50);
+
+      assert.isNull(count());
+
+      SyncStream.syncCursor = null;
+
+      assert.isNull(count());
+    });
+
+    it("ends with no place once every type it reads is final at the point", () => {
+      PageAnswers.file(counting());
+      LocalDatabase.raiseTypeFinal([TASK], 50);
+
+      assert.equal(count(), 3);
+
+      LocalDatabase.raiseTypeFinal([COMMENT], 50);
+
+      assert.isNull(count());
+    });
+
+    it("is dropped by settle() once the tab has caught up", () => {
+      PageAnswers.file(counting());
+      SyncStream.syncCursor = place(50);
+
+      PageAnswers.settle();
+      SyncStream.syncCursor = null;
+
+      assert.isNull(count());
+    });
+
+    it("gives none while an own pending write names a type it reads", () => {
+      PageAnswers.file(counting());
+      pend("t1");
+
+      assert.isNull(count());
+
+      Overlay.reset();
+
+      assert.equal(count(), 3);
+    });
+
+    it("stands while a write the render read is still pending", () => {
+      PageAnswers.file(
+        counting({syncApplied: {replicaId: "replica-1", seq: 4}}),
+      );
+
+      const batch = pend("t1");
+      batch.seq = 4;
+
+      assert.equal(count(), 3);
+
+      batch.seq = 5;
+
+      assert.isNull(count());
+    });
+
+    it("goes by no number of another replica's batches", () => {
+      PageAnswers.file(
+        counting({syncApplied: {replicaId: "another-replica", seq: 4}}),
+      );
+
+      confirm(4);
+
+      assert.isNull(count());
+    });
+
+    it("isn't touched by an own pending write of another type", () => {
+      PageAnswers.file(counting({syncCountTypes: {[COUNT_KEY]: [COMMENT]}}));
+      pend("t1");
+
+      assert.equal(count(), 3);
+    });
+
+    it("goes once an own write of a type it reads is confirmed", () => {
+      PageAnswers.file(counting());
+      confirm(1);
+
+      assert.isNull(count());
+    });
+
+    it("stays once an own write of another type is confirmed", () => {
+      PageAnswers.file(counting({syncCountTypes: {[COUNT_KEY]: [COMMENT]}}));
+      confirm(1);
+
+      assert.equal(count(), 3);
+    });
+
+    it("stays once a write the render read is confirmed, and goes with a later one", () => {
+      PageAnswers.file(
+        counting({syncApplied: {replicaId: "replica-1", seq: 4}}),
+      );
+
+      confirm(4);
+
+      assert.equal(count(), 3);
+
+      confirm(5);
+
+      assert.isNull(count());
+    });
+
+    for (const [name, overrides] of [
+      ["reads a lazy type", {}],
+      ["names no types", {syncCountTypes: {}}],
+      ["is of a page with no answers", {syncAnswers: undefined}],
+      ["is of a page the tab has caught up with", {syncPoint: "40"}],
+      ["is of a page with another digest", {syncTokensDigest: "digest-2"}],
+    ]) {
+      it(`keeps none, nor an earlier one, that ${name}`, () => {
+        PageAnswers.file(counting());
+
+        assert.equal(count(), 3);
+
+        if (name === "reads a lazy type") {
+          globalThis.Hologram.sync.lazyTypes = [COMMENT];
+        }
+
+        SyncStream.syncCursor = place(45);
+        PageAnswers.file(counting(overrides));
+
+        assert.isNull(count());
+      });
+    }
+
+    it("is dropped with the counts, and with the rows", () => {
+      PageAnswers.file(counting());
+      LocalDatabase.dropCounts();
+
+      assert.isNull(count());
+
+      PageAnswers.file(counting());
+      LocalDatabase.reset();
+
+      assert.isNull(count());
+    });
+
+    it("is dropped when another digest is adopted", () => {
+      PageAnswers.file(counting());
+      LocalDatabase.adoptSyncTokensDigest("digest-2");
+
+      assert.isNull(count());
+    });
+
+    it("tells whether any number still stands", () => {
+      assert.isFalse(PageAnswers.hasCounts());
+
+      PageAnswers.file(counting());
+
+      assert.isTrue(PageAnswers.hasCounts());
+
+      SyncStream.syncCursor = place(50);
+
+      assert.isFalse(PageAnswers.hasCounts());
     });
   });
 

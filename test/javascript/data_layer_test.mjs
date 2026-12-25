@@ -335,6 +335,144 @@ describe("DataLayer", () => {
       sinon.assert.notCalled(spell);
     });
 
+    // A tab holding every row it was told of can still be behind the page.
+    describe("a count of a page the tab hasn't caught up with", () => {
+      const place = (seq) => `${seq}.0.0.0.0.0.0`;
+
+      const mount = (counts, syncPoint = "50") => {
+        const keyed = (value) =>
+          Object.fromEntries(
+            Object.entries(counts).map(([module, count]) => [
+              carriedKey(module, "count", notDoneCount()),
+              value(count),
+            ]),
+          );
+
+        DataLayer.ingestMountData({
+          actorKey: LocalDatabase.actorKey,
+          syncAnswers: {},
+          syncCountTypes: keyed(() => [TASK]),
+          syncCounts: keyed((count) => count),
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncRows: {},
+          syncTokensDigest: "digest-1",
+        });
+      };
+
+      const answerCount = (module = "MyApp.Behind") =>
+        DataLayer.answerDerivedQuery(
+          null,
+          module,
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        ).value;
+
+      const ownCreate = () => {
+        const batch = new Batch("cid");
+
+        batch.append({
+          entity_id: "t3",
+          entity_type: TASK,
+          new_data: {done: false, title: "Own"},
+          op: "create",
+          stamp: 1_756_100_000_123_000,
+        });
+
+        batch.seq = 1;
+        Overlay.push(batch);
+
+        return batch;
+      };
+
+      beforeEach(() => {
+        sinon.stub(SyncStream, "syncCursor").value(place(40));
+        LocalDatabase.markTypesSynced([TASK]);
+        LocalDatabase.markAllSynced();
+      });
+
+      afterEach(() => {
+        Overlay.reset();
+        Batches.pending = [];
+      });
+
+      it("is the page's in a tab whose types are complete", () => {
+        mount({"MyApp.Behind": 0});
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+      });
+
+      it("stays the page's as the types are marked after the page came", () => {
+        LocalDatabase.beginRefill();
+        mount({"MyApp.Behind": 0});
+        LocalDatabase.markTypesSynced([TASK]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+      });
+
+      it("is that page's again once Back returns to it", () => {
+        mount({"MyApp.Behind": 0});
+        mount({"MyApp.Other": 5});
+
+        DataLayer.restoreCounts([]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+        assert.deepStrictEqual(answerCount("MyApp.Other"), Type.integer(5));
+      });
+
+      it("is local once the place reaches the point", () => {
+        mount({"MyApp.Behind": 0});
+        SyncStream.syncCursor = place(50);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(1));
+      });
+
+      it("is local with an own write of its type, pending and confirmed", () => {
+        mount({"MyApp.Behind": 0});
+
+        const batch = ownCreate();
+        Batches.pending = [batch];
+
+        assert.deepStrictEqual(answerCount(), Type.integer(2));
+
+        sinon.stub(SyncStream, "scheduleRender");
+
+        Batches.settle(1, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
+
+        assert.deepStrictEqual(answerCount(), Type.integer(2));
+      });
+
+      it("is the page's again once an own write is refused", () => {
+        mount({"MyApp.Behind": 0});
+
+        const batch = ownCreate();
+
+        assert.deepStrictEqual(answerCount(), Type.integer(2));
+
+        Overlay.remove(batch);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+      });
+
+      it("has no key spelled once the tab has caught up, asked for before or not", () => {
+        mount({"MyApp.Behind": 0, "MyApp.Unasked": 0});
+        answerCount();
+        SyncStream.syncCursor = place(50);
+
+        const spell = sinon.spy(QuerySpelling, "spell");
+
+        answerCount();
+
+        sinon.assert.notCalled(spell);
+      });
+    });
+
     // The types the server carried with the count, under the count's own key.
     const countReading = (module, types) => {
       LocalDatabase.syncCountTypes = {
