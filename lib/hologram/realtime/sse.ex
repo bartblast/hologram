@@ -18,6 +18,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Realtime.Receipt
   alias Hologram.Realtime.SSE.Adapters
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
@@ -634,27 +635,42 @@ defmodule Hologram.Realtime.SSE do
       #
       # The last grant is what the client had heard of when it sent the request. A subscription
       # granted later is kept, which the client expects. So it's told only of the ones that were
-      # refused, since they were made for another user than the page was requested as.
-      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number, last_grant} ->
+      # refused, since they were made for another user than the page was requested as, and of
+      # the page's own that were removed.
+      {:replace_subscriptions, subscriptions, authorizing_user_id, switch_number, last_grant} ->
+        conn
+        |> Plug.Conn.fetch_query_params()
+        |> switch_subscriptions(
+          session_id,
+          subscriptions,
+          authorizing_user_id,
+          switch_number,
+          last_grant
+        )
+
+      # The copies of a numbered switch, sent during a rolling deploy for connections on an
+      # earlier release, which don't know the message the sender's own release has. That one came
+      # for this connection too, and applying a copy would go around its checks. The keys being a
+      # MapSet is what tells a copy from the switches below.
+      {:replace_subscriptions, %MapSet{}, _authorizing_user_id, _switch_number} ->
+        {:cont, conn}
+
+      {:replace_subscriptions, %MapSet{}, _authorizing_user_id} ->
+        {:cont, conn}
+
+      # A numbered switch sent by a node on v0.13.4. It names neither the last grant nor the
+      # times the subscriptions are valid from.
+      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
 
-        refused_keys =
-          SubscriptionRegistry.replace_bindings(
-            instance_id,
-            new_sub_keys,
-            authorizing_user_id,
-            switch_number,
-            own_last_grant_id(conn, last_grant)
-          )
+        SubscriptionRegistry.replace_bindings(
+          instance_id,
+          new_sub_keys,
+          authorizing_user_id,
+          switch_number
+        )
 
-        emit_sub_receipt_drops(conn, refused_keys)
-
-      # The copy of a numbered switch, sent during a rolling deploy for connections on an
-      # earlier release, which don't know the numbered message. The numbered one came for this
-      # connection, and applying the copy would go around its number. The keys being a MapSet
-      # is what tells the copy from a switch with no number.
-      {:replace_subscriptions, %MapSet{}, _authorizing_user_id} ->
         {:cont, conn}
 
       # A switch with no number, asked for by a client or sent by a node on an earlier
@@ -1672,6 +1688,52 @@ defmodule Hologram.Realtime.SSE do
   defp serialize_to_fragment(term) do
     serialized = Serializer.serialize!(term)
     Jason.Fragment.new(serialized)
+  end
+
+  # Replaces the bindings with the given `{sub_key, valid_from}` pairs, without the keys removed since
+  # their time. The node that handled the request checked them too, but a removal can come after that
+  # check, or be one that node hadn't heard of yet. A key it refused itself comes with nil for the time.
+  #
+  # A removal stores its tombstone before it asks for the drop. So one made on this node whose drop was
+  # handled before this switch is found here. The tombstone of one made on another node can arrive after
+  # its drop, and is missed then.
+  #
+  # The client counts on the removed keys, so it's told of them. Not of one that is bound all the same,
+  # granted after the removal or declared by a newer page, whose receipt the client has to keep.
+  defp switch_subscriptions(
+         conn,
+         session_id,
+         subscriptions,
+         authorizing_user_id,
+         switch_number,
+         last_grant
+       ) do
+    instance_id = conn.query_params["instance_id"]
+    identities = own_identities(instance_id, session_id, authorizing_user_id)
+
+    {removed, kept} =
+      Enum.split_with(subscriptions, fn {sub_key, valid_from} ->
+        valid_from == nil or Tombstone.revoked?(sub_key, identities, valid_from)
+      end)
+
+    refused_keys =
+      SubscriptionRegistry.replace_bindings(
+        instance_id,
+        Enum.map(kept, fn {sub_key, _valid_from} -> sub_key end),
+        authorizing_user_id,
+        switch_number,
+        own_last_grant_id(conn, last_grant)
+      )
+
+    bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
+
+    unbound_removed_keys =
+      for {sub_key, _valid_from} <- removed, not is_map_key(bindings, sub_key), do: sub_key
+
+    # A removed key granted to another user before the switch is among the refused ones too.
+    dropped_keys = Enum.uniq(refused_keys ++ unbound_removed_keys)
+
+    emit_sub_receipt_drops(conn, dropped_keys)
   end
 
   # Tells the client who its session is now, on every stream whether or not it syncs, so that each

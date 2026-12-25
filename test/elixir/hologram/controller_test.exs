@@ -506,13 +506,17 @@ defmodule Hologram.ControllerTest do
   end
 
   # Replaces the bindings of the given instance the way its connection does, for each replacement this
-  # process was asked for, and returns the subscription keys of each, in order. Skips the copy of a
+  # process was asked for, and returns the subscription keys of each, in order. Skips the copies of a
   # numbered replacement, as the connection does.
   defp apply_subscription_replacements(instance_id) do
     receive do
-      {:replace_subscriptions, sub_keys, user_id, switch_number, _last_grant} ->
+      {:replace_subscriptions, subscriptions, user_id, switch_number, _last_grant} ->
+        sub_keys = for {sub_key, valid_from} <- subscriptions, valid_from != nil, do: sub_key
         SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id, switch_number)
         [sub_keys | apply_subscription_replacements(instance_id)]
+
+      {:replace_subscriptions, %MapSet{}, _user_id, _switch_number} ->
+        apply_subscription_replacements(instance_id)
 
       {:replace_subscriptions, %MapSet{}, _user_id} ->
         apply_subscription_replacements(instance_id)
@@ -912,11 +916,11 @@ defmodule Hologram.ControllerTest do
 
   # Asks for Module115 as a navigation does, with the given function as its init/3 and the given keys
   # as the ones the client claims.
-  defp request_subscribing_page(init, client_claimed_sub_keys \\ []) do
+  defp request_subscribing_page(init, client_claimed_sub_keys \\ [], extra_entries \\ []) do
     ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
     Process.put(Module115, init)
 
-    body = page_request_body("test-instance-id", client_claimed_sub_keys)
+    body = page_request_body("test-instance-id", client_claimed_sub_keys, extra_entries)
 
     :post
     |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Controller.Module115", "")
@@ -9490,6 +9494,7 @@ defmodule Hologram.ControllerTest do
 
       assert subscription_replacements() == [
                {:replace_subscriptions, [], nil, 20, nil},
+               {:replace_subscriptions, MapSet.new(), nil, 20},
                {:replace_subscriptions, MapSet.new(), nil}
              ]
     end
@@ -9883,29 +9888,37 @@ defmodule Hologram.ControllerTest do
       assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7}
     end
 
-    test "asks for a numbered replacement, then its copy, when the request has a number" do
+    test "asks for a numbered replacement, then its copies, when the request has a number" do
+      time_before = System.system_time(:millisecond)
       request_module_20(switch_number: "i20")
+      time_after = System.system_time(:millisecond)
 
       assert [
-               {:replace_subscriptions, sub_keys, nil, 20, nil},
+               {:replace_subscriptions, subscriptions, nil, 20, nil},
+               {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil, 20},
                {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil}
              ] = subscription_replacements()
 
-      assert Enum.sort(sub_keys) == [{:room_layout, "layout"}, {:room_page2, "page"}]
-      assert copied_sub_keys == MapSet.new(sub_keys)
+      assert [{{:room_layout, "layout"}, valid_from}, {{:room_page2, "page"}, valid_from}] =
+               Enum.sort(subscriptions)
+
+      assert valid_from in time_before..time_after
+      assert copied_sub_keys == MapSet.new([{:room_layout, "layout"}, {:room_page2, "page"}])
     end
 
     test "asks for a numbered replacement for an error page when the request has a number" do
       request_module_67(switch_number: "i20")
 
-      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20, nil}
+      assert_received {:replace_subscriptions, [{{:room_error_page, "page"}, _valid_from}], 7, 20,
+                       nil}
     end
 
     test "passes on the last grant the client had heard of" do
       request_module_20([switch_number: "i20"] ++ last_grant_entries("i15"))
 
       assert [
-               {:replace_subscriptions, _sub_keys, nil, 20, {"test-handshake-id", 15}},
+               {:replace_subscriptions, _subscriptions, nil, 20, {"test-handshake-id", 15}},
+               {:replace_subscriptions, %MapSet{}, nil, 20},
                {:replace_subscriptions, %MapSet{}, nil}
              ] = subscription_replacements()
     end
@@ -9924,7 +9937,7 @@ defmodule Hologram.ControllerTest do
         fn entries ->
           request_module_20([switch_number: "i20"] ++ entries)
 
-          assert_received {:replace_subscriptions, _sub_keys, nil, 20, nil}
+          assert_received {:replace_subscriptions, _subscriptions, nil, 20, nil}
         end
       )
     end
@@ -9933,7 +9946,7 @@ defmodule Hologram.ControllerTest do
     test "hands on a last grant that names no stream" do
       request_module_20(switch_number: "i20", last_grant_id: "i0", stream_handshake_id: "b")
 
-      assert_received {:replace_subscriptions, _sub_keys, nil, 20, {"", 0}}
+      assert_received {:replace_subscriptions, _subscriptions, nil, 20, {"", 0}}
     end
 
     test "asks for a replacement with no number when the request has none" do
@@ -9943,6 +9956,7 @@ defmodule Hologram.ControllerTest do
       assert is_list(sub_keys)
 
       refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -9954,6 +9968,7 @@ defmodule Hologram.ControllerTest do
         assert is_list(sub_keys)
 
         refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -9962,6 +9977,7 @@ defmodule Hologram.ControllerTest do
       request_module_14([], prefetch?: true, switch_number: "i20")
 
       refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -10318,6 +10334,35 @@ defmodule Hologram.ControllerTest do
       assert RemovalNotes.get({:room_a, "page"}) == %{}
     end
 
+    test "sends the time a subscription is valid from, past init/3's own removal" do
+      test_pid = self()
+
+      request_subscribing_page(
+        fn server ->
+          Process.sleep(5)
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+          send(test_pid, {:notes, RemovalNotes.get({:room_a, "page"})})
+
+          server
+          |> put_subscription(:room_a)
+          |> put_subscription(:room_b)
+        end,
+        [],
+        switch_number: "i20"
+      )
+
+      assert_received {:notes, notes}
+      assert [removed_at] = Map.values(notes)
+
+      assert_received {:replace_subscriptions, subscriptions, 7, 20, nil}
+
+      assert %{{:room_a, "page"} => room_a_valid_from, {:room_b, "page"} => room_b_valid_from} =
+               Map.new(subscriptions)
+
+      assert room_a_valid_from == removed_at + 1
+      assert room_b_valid_from < removed_at
+    end
+
     test "leaves out a removed subscription of an error page" do
       stub_page_module_resolver([Module115], %{403 => ErrorPage5})
       ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage5}, [])
@@ -10419,14 +10464,15 @@ defmodule Hologram.ControllerTest do
       refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
     end
 
-    test "asks for a numbered replacement, then its copy, when the request has a number", %{
+    test "asks for a numbered replacement, then its copies, when the request has a number", %{
       session: session
     } do
-      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id", 123)
       post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
 
       assert subscription_replacements() == [
-               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20, nil},
+               {:replace_subscriptions, [{{:room_a, "page"}, 123}], "test-user-id", 20, nil},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id", 20},
                {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
              ]
     end
@@ -10450,6 +10496,7 @@ defmodule Hologram.ControllerTest do
 
         assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
         refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -10505,6 +10552,36 @@ defmodule Hologram.ControllerTest do
 
       assert conn.status == 204
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+    end
+
+    test "names the keys refused for a tombstone in a numbered replacement only", %{
+      session: session
+    } do
+      tombstoned =
+        Receipt.issue(:room_tombstoned, "page", "test-instance-id", "test-user-id", 123)
+
+      Tombstone.insert({{:user, "test-user-id"}, :room_tombstoned}, 123)
+
+      # The other refused ones aren't the tab's own, so it isn't told of them.
+      receipts = [
+        "forged-token-not-a-valid-signature",
+        Receipt.issue(:room_other_instance, "page", "other-instance-id", "test-user-id"),
+        Receipt.issue(:room_other_user, "page", "test-instance-id", "other-user-id"),
+        tombstoned,
+        Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id", 123)
+      ]
+
+      post_subscriptions("test-instance-id", session, receipts, [switch_number_entry("i20")])
+
+      assert subscription_replacements() == [
+               {:replace_subscriptions,
+                [{{:room_tombstoned, "page"}, nil}, {{:room_a, "page"}, 123}], "test-user-id", 20,
+                nil},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id", 20},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
+             ]
+
+      refute_received {:drop_sub_receipts, _sub_keys}
     end
 
     test "asks for an empty set when there are no receipts", %{session: session} do
