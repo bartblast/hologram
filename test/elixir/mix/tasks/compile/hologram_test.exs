@@ -7156,7 +7156,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # A private function, so it's there only as compiled code, never as a hand port.
       assert {:maps, :fold_1, 4} in runtime.mfas
 
-      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
+      server_modules = [:gen, :gen_event, :gen_server, :hologram_kernel, :logger, :supervisor]
 
       # Module23 is the page that starts a server.
       other_mfas_by_page = Map.delete(mfas_by_page, Module23)
@@ -7166,6 +7166,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
 
         assert {bundle, server_mfas} == {bundle, []}
+
+        # Not in the list, since the module's other functions need no server.
+        refute {:elixir_config, :handle_call, 3} in mfas
       end
     end
 

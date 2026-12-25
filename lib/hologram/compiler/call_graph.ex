@@ -8,7 +8,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
-  alias Hologram.Compiler.Bytecode.KernelSupervisor
+  alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
@@ -27,9 +27,9 @@ defmodule Hologram.Compiler.CallGraph do
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
-  # built with, since only then code that names kernel_sup, the dynamic calls of OTP's servers, the
-  # modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor its children (see
-  # Hologram.Compiler.OtpChildren) get edges.
+  # built with, since only then code that names a server started on demand, the dynamic calls of
+  # OTP's servers, the modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor
+  # its children (see Hologram.Compiler.OtpChildren) get edges.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
@@ -261,8 +261,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkd, 1}}
   ]
 
-  # Edges for the dynamic calls of OTP's servers and of Elixir's supervisors. They are
-  # added only with pausable execution on, since no server can run without it.
+  # Edges for the dynamic calls of OTP's servers, Elixir's supervisors and elixir_config.
+  # They are added only with pausable execution on, since no server can run without it.
   # The callbacks of a server are listed on the functions that start one, and the
   # ones sys calls on gen_server, gen_statem and gen_event are listed on the function
   # that hands it the message. Some of them are called only if they exist, so a missing
@@ -273,6 +273,10 @@ defmodule Hologram.Compiler.CallGraph do
   # DynamicSupervisor starts Task.Supervised from a message, which doesn't name it. Its
   # edges start at the function of Task.Supervisor that sends the message, so a page
   # with a plain DynamicSupervisor doesn't get the code of tasks.
+  # The client starts elixir_config on demand, and its start function is listed on the
+  # functions that call the server. Naming it isn't enough, as for the other servers
+  # started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
+  # elixir_config is also the key of the settings other functions read without it.
   @otp_server_edges [
     {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -286,6 +290,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
     {{:auth, :start_link, 0}, {:auth, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
+    {{:elixir_config, :get_and_put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :serial, 1}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :update, 2}, {:hologram_kernel, :start_elixir_config, 1}},
     {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
@@ -329,7 +337,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
-    {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
+    {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+    {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},
@@ -1253,20 +1265,18 @@ defmodule Hologram.Compiler.CallGraph do
   @spec build(t, IR.t() | list | map | tuple, vertex | nil) :: t
   def build(call_graph, ir, from_vertex \\ nil)
 
-  # The client starts kernel_sup when something asks for its name, and no code calls the function that
-  # starts it (see Hologram.Compiler.Bytecode.KernelSupervisor).
-  def build(call_graph, %IR.AtomType{value: :kernel_sup}, from_vertex) do
-    if call_graph.pausable_execution? do
-      add_edge(call_graph, from_vertex, KernelSupervisor.starter())
-    end
-
-    call_graph
-  end
-
   def build(call_graph, %IR.AtomType{value: value}, from_vertex) do
     if Reflection.alias?(value) &&
          !protocol_metadata_mfa?(from_vertex, call_graph.module_info_plt) do
       add_edge(call_graph, from_vertex, value)
+    end
+
+    # The client starts some servers when something asks for their name, and no code calls the
+    # functions that start them (see Hologram.Compiler.Bytecode.OnDemandServers).
+    starter = OnDemandServers.starter(value)
+
+    if starter && call_graph.pausable_execution? do
+      add_edge(call_graph, from_vertex, starter)
     end
 
     call_graph
