@@ -274,10 +274,10 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       write_beam(tmp_dir)
     end
 
-    test "digest/2 changes with the setting", %{tmp_dir: tmp_dir} do
-      off_digest = CompiledErlang.digest(@module, tmp_dir)
+    test "digest/4 changes with the setting", %{tmp_dir: tmp_dir} do
+      off_digest = CompiledErlang.digest(@module, [], tmp_dir)
       enable_pausable_execution()
-      on_digest = CompiledErlang.digest(@module, tmp_dir)
+      on_digest = CompiledErlang.digest(@module, [], tmp_dir)
 
       assert is_binary(off_digest)
       assert is_binary(on_digest)

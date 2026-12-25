@@ -523,6 +523,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_path: ~c"/my_module.beam",
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      named_types: [],
       otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
@@ -5639,7 +5640,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {8, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {9, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -5655,7 +5656,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {8, %{modules: modules}} =
+      {9, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5670,7 +5671,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> start()
       |> dump(dump_path)
 
-      {8, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
+      {9, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5685,7 +5686,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {8, %{erlang_infos: erlang_infos}} =
+      {9, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5705,7 +5706,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {8, _state} =
+      assert {9, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()

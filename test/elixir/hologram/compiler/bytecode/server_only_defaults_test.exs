@@ -1118,6 +1118,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       end
     end
 
+    test "raises when the binary is an entity type and the loaded module isn't" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+      compile_modules("defmodule #{inspect(type)} do\n  defstruct [:token]\nend")
+
+      assert_raise UndefinedFunctionError, ~r/#{inspect(type)}\.__attributes__\/0/, fn ->
+        hide(beams[type])
+      end
+    end
+
     test "raises when the rewritten forms fail to compile" do
       type = unique_module("Type")
       beams = compile_modules(entity_source(type))
@@ -1493,6 +1503,169 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
         """)
 
       assert list_hidden(binary) == []
+    end
+  end
+
+  describe "list_hidden_of_types/1" do
+    test "lists the entity types with their server-only attributes, sorted" do
+      base = random_module()
+      type_a = unique_module("A", base)
+      type_b = unique_module("B", base)
+
+      compile_modules("""
+      #{entity_source(type_a)}
+
+      defmodule #{inspect(type_b)} do
+        use Hologram.Entity
+        attribute :secret, :string, server_only: true
+      end
+      """)
+
+      assert list_hidden_of_types([type_b, type_a]) == [
+               {type_a, @defaults},
+               {type_b, %{secret: nil}}
+             ]
+    end
+
+    test "leaves out a type that isn't an entity type or has no server-only attribute" do
+      missing = unique_module("Missing")
+      no_server_only = unique_module("NoServerOnly")
+      plain = unique_module("Plain")
+
+      compile_modules("""
+      defmodule #{inspect(no_server_only)} do
+        use Hologram.Entity
+        attribute :name, :string, default: "x"
+      end
+
+      defmodule #{inspect(plain)} do
+        defstruct token: "token-default"
+      end
+      """)
+
+      assert list_hidden_of_types([missing, no_server_only, plain]) == []
+    end
+
+    test "leaves out the grant type without reading the data model" do
+      on_exit(&Model.release/0)
+
+      # A read of the data model under a hold refuses.
+      Model.hold()
+
+      assert list_hidden_of_types([RoleGrant]) == []
+    end
+  end
+
+  describe "list_named_types/1" do
+    test "lists the types of struct literals in an expression, a guard and a pattern" do
+      type = unique_module("Type")
+      expression_user = unique_module("ExpressionUser")
+      guard_user = unique_module("GuardUser")
+      pattern_user = unique_module("PatternUser")
+
+      code = """
+      defmodule #{inspect(type)} do
+        defstruct [:token]
+      end
+
+      defmodule #{inspect(expression_user)} do
+        def lit(x), do: {x, [%#{inspect(type)}{token: x}]}
+      end
+
+      defmodule #{inspect(guard_user)} do
+        @blank %#{inspect(type)}{}
+        def guard(x) when x == @blank, do: :blank
+      end
+
+      defmodule #{inspect(pattern_user)} do
+        def partial(%#{inspect(type)}{token: t}), do: t
+      end
+      """
+
+      beams = compile_modules(code)
+
+      for user <- [expression_user, guard_user, pattern_user] do
+        assert list_named_types(beams[user]) == [type]
+      end
+    end
+
+    test "lists each type once, sorted, also one that isn't an entity type" do
+      base = random_module()
+      entity_type = unique_module("B", base)
+      plain = unique_module("A", base)
+      user = unique_module("User")
+
+      code = """
+      #{entity_source(entity_type)}
+
+      defmodule #{inspect(plain)} do
+        defstruct [:x]
+      end
+
+      defmodule #{inspect(user)} do
+        def lit, do: {%#{inspect(plain)}{x: 1}, %#{inspect(plain)}{x: 2}}
+        def partial(%#{inspect(entity_type)}{token: t}), do: t
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert list_named_types(beams[user]) == [plain, entity_type]
+    end
+
+    test "lists an entity type itself, with the types of the structs in its defaults" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+
+      assert list_named_types(beams[type]) == Enum.sort([Date, Entity.Metadata, type])
+    end
+
+    test "lists the target of an Inspect implementation" do
+      type = unique_module("Type")
+
+      code = """
+      defmodule #{inspect(type)} do
+        defstruct [:x]
+      end
+
+      defimpl Inspect, for: #{inspect(type)} do
+        def inspect(_struct, _opts), do: "x"
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert list_named_types(beams[Module.safe_concat(Inspect, type)]) == [type]
+    end
+
+    test "returns [] for an Erlang module" do
+      binary =
+        compile_erlang(
+          """
+          -module(server_only_defaults_test_erlang_named).
+          -export([lit/0]).
+          lit() -> \#{'__struct__' => 'Elixir.Date'}.
+          """,
+          [:debug_info]
+        )
+
+      assert list_named_types(binary) == []
+    end
+
+    test "returns [] for the grant type" do
+      {:module, RoleGrant} = Code.ensure_loaded(RoleGrant)
+      {_module, grant_beam, _path} = :code.get_object_code(RoleGrant)
+
+      assert list_named_types(grant_beam) == []
+    end
+
+    test "raises for an Elixir module without debug info" do
+      user = unique_module("User")
+      beams = compile_modules("defmodule #{inspect(user)} do\nend", false)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(user)} has no debug info/, fn ->
+        list_named_types(beams[user])
+      end
     end
   end
 
