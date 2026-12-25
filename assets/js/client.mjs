@@ -478,11 +478,12 @@ export default class Client {
     return {period, settling};
   }
 
-  // The epoch stamps the next action the reply carries: it is the page the command was sent from,
-  // so that a reply landing after a navigation is dropped as stale instead of running against the
-  // destination. A command the user triggered passes the displayed page's epoch, a command an
-  // action put passes that action's. The default reads the registry when the command is sent,
-  // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
+  // The epoch stamps the next action the reply carries: it is the page the command was sent from, so
+  // that the action of a reply landing after a navigation waits for that page to be restored instead
+  // of running against the destination (see ActionScheduler.schedulePushed). A command the user
+  // triggered passes the displayed page's epoch, a command an action put passes that action's. The
+  // default reads the registry when the command is sent, never when the reply arrives. The reply's
+  // self echoes are not stamped with it: see below.
   //
   // A command the CSRF check refused because the browser moved to another session of the same user,
   // which another tab loading at the same time can cause, is sent once more after the tab takes the
@@ -1053,8 +1054,9 @@ export default class Client {
     }
 
     // Past the identity check, so that a reply made for another identity changes no receipts
-    // either. A reply whose page has been left changes none: the registry answers for the page
-    // mounted since, whose subscriptions the left page's command knew nothing of.
+    // either. A reply whose page has been left changes none, also when the page has been restored
+    // since: the registry answers for the page mounted since, whose subscriptions the left page's
+    // command knew nothing of.
     if (!PageEpochs.isLeft(epoch)) {
       App.subscriptionReceiptRegistry.mergeReply(
         Deserializer.deserialize(serializedSubReceiptAdds),

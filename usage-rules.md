@@ -183,7 +183,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Navigate: `put_page(component, PageModule)` or `put_page(component, PageModule, param: value)`.
 - Update context: `put_context(component, :key, value)`.
 - Chain another action: `put_action(component, :action_name)` or `put_action(component, :action_name, param: value)`. A chained action with no `delay` runs right after the current one, before the browser paints. The browser paints once the chain has finished, or while one of its actions awaits a task. To update the page between other steps, give the chained action a `delay`.
-- Delays are available for actions only (not commands): `put_action(component, name: :my_action, delay: 750)`.
+- Delays are available for actions only (not commands): `put_action(component, name: :my_action, delay: 750)`. If the user leaves the page before the delay runs out, the action never runs on another page. It runs once Back/Forward restores its own page, right away if its time has passed, even if it navigates or sends a command. If the page loads fresh instead, the action doesn't run.
 - A component's actions run one at a time, in dispatch order, and each sees the state the previous one left. An action that awaits a `Task` holds back later actions for that component only - other components keep running. If the user has moved to another page by the time an awaiting action finishes, its whole result is dropped. That includes its state update and what it put with `put_action`, `put_command` or `put_page`, even when the new page has a component with the same cid, such as `"page"` or `"layout"`.
 
 ## Commands
@@ -194,7 +194,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Commands must return a `%Server{}` struct. Chain operations with `|>`.
 - Commands are always executed asynchronously.
 - Trigger a client action from a command: `put_action(server, :action_name)` or `put_action(server, :action_name, param: value)`.
-- The action a command puts runs on the page the command was sent from; it is dropped if the user navigates to another page before it runs. The command's server-side effects (session, cookies, broadcasts) still apply.
+- The action a command puts runs on the page the command was sent from; it never runs on another page. If the user navigates away before it runs, it runs once Back/Forward restores its page, and not at all if the page loads fresh instead. A full page load before the reply arrives loses the action, and can lose the command's session and cookie changes, which come with the reply. Its database writes and broadcasts still apply.
 - Manage session: `put_session(server, :key, value)`, `get_session(server, :key)`, `delete_session(server, :key)`.
 - Manage cookies: `put_cookie(server, "key", value)`, `get_cookie(server, "key")`, `delete_cookie(server, "key")`.
 - A command can take up to 8,000,000 bytes of JSON, and no setting changes that yet. The endpoint's `Plug.Parsers` limit doesn't apply, but a proxy has to let that much through to `/hologram/command`. Decoding a command may take up to 128 MB of memory, so a big list, or text with many quotes or line breaks, can be refused earlier. Its params hold at most 500 regexes, with 1,000,000 bytes of source in total. A command over a limit doesn't run, no action tells the app, and the browser raises an error like `command failed: the command takes more than the limit of 8000000 bytes`. Split big data between several commands.

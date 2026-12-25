@@ -5,6 +5,20 @@ defmodule HologramFeatureTests.CommandsTest do
   alias HologramFeatureTests.Commands.LateReplyPage
   alias HologramFeatureTests.CommandsPage
 
+  defp assert_replies_ran(session) do
+    session
+    |> assert_text(css("#layout_result"), ~s/"layout_reply_ran"/)
+    |> assert_text(css("#component_result"), ~s/"component_reply_ran"/)
+    |> assert_text(css("#page_result"), ~s/"page_reply_ran"/)
+  end
+
+  defp click_slow_command_buttons(session) do
+    session
+    |> click(button("Run slow layout command"))
+    |> click(button("Run slow component command"))
+    |> click(button("Run slow page command"))
+  end
+
   describe "layout command" do
     feature "triggered from layout (default target)", %{session: session} do
       session
@@ -192,6 +206,36 @@ defmodule HologramFeatureTests.CommandsTest do
       |> assert_page(LateReplyDestinationPage)
       |> sleep(3_500)
       |> assert_text(css("#layout_result"), "nil")
+    end
+
+    # Leaving and coming back takes well under the time the commands sleep, so their replies land
+    # on the restored page, which is the page they were sent from.
+    feature "the replies of commands land on their page when Back restored it before",
+            %{session: session} do
+      session
+      |> visit(LateReplyPage)
+      |> click_slow_command_buttons()
+      |> click(link("Destination link"))
+      |> assert_page(LateReplyDestinationPage)
+      |> go_back()
+      |> assert_page(LateReplyPage)
+      |> assert_replies_ran()
+    end
+
+    # The replies land on the destination and wait for their own page there. The nil shows that the
+    # layout reply has not run on the destination's layout instead.
+    feature "the replies of commands that land on another page run once Back restores their own",
+            %{session: session} do
+      session
+      |> visit(LateReplyPage)
+      |> click_slow_command_buttons()
+      |> click(link("Destination link"))
+      |> assert_page(LateReplyDestinationPage)
+      |> sleep(3_500)
+      |> assert_text(css("#layout_result"), "nil")
+      |> go_back()
+      |> assert_page(LateReplyPage)
+      |> assert_replies_ran()
     end
   end
 end

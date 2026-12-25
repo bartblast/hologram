@@ -457,6 +457,23 @@ describe("PageCode", () => {
     );
   });
 
+  describe("loadedChunkDigests()", () => {
+    it("lists the chunks the tab was told of that have loaded", () => {
+      const chunkDigests = PageCode.chunkDigests;
+      PageCode.chunkDigests = new Set(["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"]);
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+      ScriptRegistry.statuses.set("BBBBBBBB", "pending");
+      ScriptRegistry.statuses.set("DDDDDDDD", "loaded");
+
+      try {
+        assert.deepStrictEqual(PageCode.loadedChunkDigests(), ["AAAAAAAA"]);
+      } finally {
+        PageCode.chunkDigests = chunkDigests;
+        ScriptRegistry.statuses.clear();
+      }
+    });
+  });
+
   describe("requestChunks()", () => {
     const chunkScripts = () =>
       Array.from(
