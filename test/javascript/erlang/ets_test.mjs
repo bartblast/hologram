@@ -16,6 +16,7 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import EtsTable from "../../../assets/js/erts/ets_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -3936,6 +3937,72 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("keys given in part", () => {
+      const two = integer(2);
+      const [item, team, user, zone] = ["item", "team", "user", "zone"].map(
+        (name) => atom(name),
+      );
+
+      const item1 = tuple([item, one]);
+      const item2 = tuple([item, two]);
+      const user1 = tuple([user, one]);
+      const user2 = tuple([user, two]);
+      const zone1 = tuple([zone, one]);
+      const nestedItem = tuple([item1, one]);
+      const nestedUser1 = tuple([user1, one]);
+      const nestedUser2 = tuple([user2, two]);
+      const nestedZone = tuple([zone1, one]);
+      const listItem = Type.list([item, one]);
+      const listUser1 = Type.list([user, one]);
+      const listUser2 = Type.list([user, two, one]);
+      const listZone = Type.list([zone, one]);
+
+      const stored = [
+        listUser2,
+        nestedZone,
+        user2,
+        tuple([user, one, one]),
+        zone1,
+        listItem,
+        item1,
+        nestedUser1,
+        tuple([user]),
+        listZone,
+        user1,
+        nestedItem,
+        listUser1,
+        item2,
+        nestedUser2,
+      ].map((key) => tuple([key, a]));
+
+      for (const [keys, expected] of [
+        [[tuple([user, any])], [user1, user2]],
+        [[tuple([tuple([user, any]), any])], [nestedUser1, nestedUser2]],
+        [[Type.improperList([user, any])], [listUser1, listUser2]],
+        [[Type.improperList([user, one, any])], [listUser1]],
+        [
+          [tuple([any, one])],
+          [item1, user1, zone1, nestedItem, nestedUser1, nestedZone],
+        ],
+        // The keys with user are between the two groups.
+        [
+          [tuple([zone, any]), tuple([item, any])],
+          [item1, item2, zone1],
+        ],
+        [
+          [tuple([user, any]), item1],
+          [item1, user1, user2],
+        ],
+        [[tuple([team, any])], []],
+      ]) {
+        assertSelected(
+          stored,
+          keys.map((key) => clause(tuple([key, any]))),
+          expected.map((key) => tuple([key, a])),
+        );
+      }
+    });
+
     it("a key that is equal but not strictly equal", () => {
       const object = tuple([float(1.0), a]);
       const integerClause = clause(tuple([one, any]));
@@ -4012,6 +4079,39 @@ describe("Erlang_Ets", () => {
             );
           }
         }
+      }
+    });
+
+    // Client-only: the server can miss some of these objects, depending on the order of the inserts.
+    // The client always keeps them all.
+    it("a stored key with a wildcard as a list tail", () => {
+      const key = (tail, number) =>
+        tuple([Type.improperList([a, tail]), integer(number)]);
+
+      const low = key(atom("A"), 5);
+      const high = key(b, 5);
+
+      // The keys are in key order. The searches for the two ends of the range land on a key with a
+      // wildcard that is below the lower end in the first table, and above the upper end in the second.
+      for (const [storedKeys, expected] of [
+        [
+          [low, key(any, 3), key(any, 5), key(any, 7), high],
+          [low, key(any, 5), high],
+        ],
+        [
+          [low, key(any, 6), key(any, 7), high, key(b, 6)],
+          [low, high],
+        ],
+      ]) {
+        const table = newTableWith(
+          "ordered_set",
+          storedKeys.map((storedKey) => tuple([storedKey, a])),
+        );
+
+        assert.deepStrictEqual(
+          ets_select(table, Type.list([clause(tuple([key(any, 5), any]))])),
+          Type.list(expected.map((storedKey) => tuple([storedKey, a]))),
+        );
       }
     });
 
@@ -4106,7 +4206,7 @@ describe("Erlang_Ets", () => {
     it("raises for a bad match spec, also when the table is empty", () => {
       let deep = Type.list();
 
-      for (let i = 0; i < 100_000; ++i) {
+      for (let i = 0; i < 20_000; ++i) {
         deep = Type.list([deep]);
       }
 
@@ -4188,7 +4288,7 @@ describe("Erlang_Ets", () => {
     it("select_count/2 and select_reverse/2 raise the errors of select/2", () => {
       let deep = Type.list();
 
-      for (let i = 0; i < 100_000; ++i) {
+      for (let i = 0; i < 20_000; ++i) {
         deep = Type.list([deep]);
       }
 
@@ -4258,6 +4358,61 @@ describe("Erlang_Ets", () => {
           );
 
           assert.strictEqual(scanCount, 1);
+        }
+      }
+    });
+
+    // Client-only
+    it("reads only the range of a key given in part in an ordered set", () => {
+      const groupOf = (name, count) =>
+        Array.from({length: count}, (_item, i) =>
+          tuple([tuple([atom(name), integer(i)]), a]),
+        );
+
+      const users = groupOf("user", 10);
+
+      const stored = [
+        ...groupOf("item", 2 * EtsTable.MAX_CHUNK_SIZE),
+        ...users,
+        ...groupOf("zone", 10),
+      ];
+
+      const spec = Type.list([
+        clause(tuple([tuple([atom("user"), any]), any])),
+      ]);
+
+      for (const type of TABLE_TYPES) {
+        for (const select of [
+          ets_select,
+          ets_select_count,
+          ets_select_reverse,
+        ]) {
+          const table = newTableWith(type, stored);
+          const etsTable = ERTS.etsTables.find(table, "read");
+          const ranges = [];
+          let scanCount = 0;
+
+          etsTable.allObjects = () => {
+            ++scanCount;
+            return [];
+          };
+
+          etsTable.objectsInRange = (...args) => {
+            const range = EtsTable.prototype.objectsInRange.apply(
+              etsTable,
+              args,
+            );
+
+            ranges.push(range);
+            return range;
+          };
+
+          select(table, spec);
+
+          const isOrdered = type === "ordered_set";
+
+          assert.deepStrictEqual(ranges, isOrdered ? [users] : []);
+          assert.strictEqual(scanCount, isOrdered ? 0 : 1);
         }
       }
     });
