@@ -42,6 +42,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_errors_without_args"> Run errors without args </button>
       <button $click="run_error_details"> Run error details </button>
       <button $click="run_parser_errors"> Run parser errors </button>
+      <button $click="run_atom_limit"> Run atom limit </button>
       <button $click="run_integer_limit"> Run integer limit </button>
       <button $click="run_timer_tc_from_elixir"> Run timer tc from Elixir </button>
       <button $click="run_timer_tc_from_erlang"> Run timer tc from Erlang </button>
@@ -150,6 +151,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   def action(:run_parser_errors, _params, component) do
     put_state(component, :result, parser_errors_result())
+  end
+
+  def action(:run_atom_limit, _params, component) do
+    put_state(component, :result, atom_limit_result())
   end
 
   def action(:run_integer_limit, _params, component) do
@@ -282,6 +287,11 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   # ones are Cyrillic be with a middle dot, and Arabic beh with a letter new in Unicode 17.
   def inspect_atoms_result do
     Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
+  end
+
+  # Atoms of 255 characters, the most an atom can have, then of 256.
+  def atom_limit_result do
+    {atom_lengths(255), atom_lengths(256)}
   end
 
   # A shift by 2^64 bits gives an integer past the BEAM's size limit. The shift is parsed, so that
@@ -480,6 +490,29 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     fun.()
   rescue
     error in ArgumentError -> String.split(error.message, "\n  * ")
+  end
+
+  # The length of the atom each function makes from a name of the given length, or the error it
+  # raises. The names are built at run time, so that the compiler doesn't make the atoms itself.
+  defp atom_lengths(name_length) do
+    name = String.duplicate("a", name_length)
+    charlist = List.duplicate(?a, name_length)
+    alias_segment = String.duplicate("A", name_length - String.length("Elixir."))
+
+    {
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      rescued_error(fn -> atom_length(String.to_atom(name)) end),
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      rescued_error(fn -> atom_length(List.to_atom(charlist)) end),
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      rescued_error(fn -> atom_length(Module.concat([alias_segment])) end)
+    }
+  end
+
+  defp atom_length(atom) do
+    atom
+    |> Atom.to_string()
+    |> String.length()
   end
 
   defp caught_error(fun) do

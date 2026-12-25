@@ -10,6 +10,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.JavaScriptInterop.LoneSurrogatesPage
   alias HologramFeatureTests.JavaScriptInterop.NativeValuesPage
   alias HologramFeatureTests.JavaScriptInterop.NpmImportPage
+  alias HologramFeatureTests.JavaScriptInterop.PendingActionErrorPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsSourcePage
   alias HologramFeatureTests.JavaScriptInterop.SyncPage
@@ -507,10 +508,39 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), ":dispatched")
     end
 
+    feature "params key too long for an atom", %{session: session} do
+      session
+      |> visit(DispatchActionPage)
+      |> execute_script(
+        """
+        try {
+          Hologram.dispatchAction("dispatch_logged", "page", {["a".repeat(256)]: 1});
+        } catch (error) {
+          return error.message;
+        } finally {
+          Hologram.dispatchAction("dispatch_logged", "page", {a: 1, b: 2});
+        }
+        """,
+        [],
+        fn message ->
+          assert message =~ "** (SystemLimitError) a system limit has been reached\n"
+        end
+      )
+      |> assert_text(css("#call_result"), "[2]")
+    end
+
     feature "pending action dispatched before runtime loads", %{session: session} do
       session
       |> visit(PendingActionsPage)
       |> assert_text(css("#call_result"), "{99, true}")
+    end
+
+    feature "pending action with a params key too long for an atom", %{session: session} do
+      assert_client_error session, SystemLimitError, "a system limit has been reached", fn ->
+        visit(session, PendingActionErrorPage)
+      end
+
+      assert_text(session, css("#call_result"), "[2]")
     end
 
     feature "action dispatched by an inline script after a client-side navigation",
