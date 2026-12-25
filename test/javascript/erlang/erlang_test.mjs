@@ -2132,6 +2132,53 @@ describe("Erlang", () => {
     });
   });
 
+  describe("_text_to_float/1", () => {
+    const textToFloat = Erlang["_text_to_float/1"];
+
+    const bytes = (text) => new TextEncoder().encode(text);
+
+    it("converts text with a point", () => {
+      assertBoxedStrictEqual(textToFloat(bytes("-1.5e3")), Type.float(-1500.0));
+    });
+
+    it("converts text with a comma", () => {
+      assertBoxedStrictEqual(textToFloat(bytes("1,5")), Type.float(1.5));
+    });
+
+    it("ignores the bytes after the first NUL, which don't have to be valid UTF-8", () => {
+      const input = Uint8Array.from([...bytes("1.5"), 0, 255, 0]);
+
+      assertBoxedStrictEqual(textToFloat(input), Type.float(1.5));
+    });
+
+    it("gives null for text that isn't a float", () => {
+      for (const text of [
+        "",
+        "1",
+        "1.",
+        ".5",
+        "1e3",
+        " 1.5",
+        "1.5,2",
+        "1.5x",
+      ]) {
+        assert.isNull(textToFloat(bytes(text)));
+      }
+    });
+
+    it("gives null for bytes that aren't valid UTF-8", () => {
+      assert.isNull(textToFloat(Uint8Array.from([...bytes("1.5"), 255])));
+    });
+
+    it("gives null for text that starts with a byte order mark", () => {
+      assert.isNull(textToFloat(bytes("\uFEFF1.5")));
+    });
+
+    it("gives null for text too large for a float", () => {
+      assert.isNull(textToFloat(bytes("1.5e400")));
+    });
+  });
+
   describe("*/2", () => {
     const testedFun = Erlang["*/2"];
 
@@ -8849,6 +8896,14 @@ describe("Erlang", () => {
 
         it("accepts 01.5", () => {
           assertBoxedStrictEqual(decodeText("01.5"), Type.float(1.5));
+        });
+
+        it("accepts 1,5", () => {
+          assertBoxedStrictEqual(decodeText("1,5"), Type.float(1.5));
+        });
+
+        it("accepts -1,5e3", () => {
+          assertBoxedStrictEqual(decodeText("-1,5e3"), Type.float(-1500.0));
         });
 
         it("ignores everything after the first NUL", () => {

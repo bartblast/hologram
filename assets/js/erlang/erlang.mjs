@@ -2729,6 +2729,35 @@ const Erlang = {
   // End _stop_or_read_timer/3
   // Deps: []
 
+  // Converts the text of a float, given as a Uint8Array, to a boxed float, or gives JS null if it isn't the text of
+  // a finite float.
+  // Start _text_to_float/1
+  "_text_to_float/1": (bytes) => {
+    // The BEAM reads the text only up to the first NUL. The bytes are cut before they're decoded, since the ones after
+    // the NUL don't have to be valid UTF-8.
+    const nulIndex = bytes.indexOf(0);
+
+    const text = Bitstring.toText(
+      Bitstring.fromBytes(
+        nulIndex === -1 ? bytes : bytes.subarray(0, nulIndex),
+      ),
+    );
+
+    // The BEAM takes a comma as the decimal point too.
+    const floatRegex = /^[+-]?\d+[.,]\d+([eE][+-]?\d+)?$/;
+
+    if (!floatRegex.test(text)) {
+      return null;
+    }
+
+    const value = Number(text.replace(",", "."));
+
+    // Text too large for a float gives Infinity, which the BEAM refuses.
+    return Number.isFinite(value) ? Type.float(value) : null;
+  },
+  // End _text_to_float/1
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -3502,34 +3531,16 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const bytes = Bitstring.toBytes(binary);
-    const nulIndex = bytes.indexOf(0);
+    const float = Erlang["_text_to_float/1"](Bitstring.toBytes(binary));
 
-    // The BEAM reads the text only up to the first NUL. The bytes are cut before they're decoded, since the ones after
-    // the NUL don't have to be valid UTF-8.
-    const text = Bitstring.toText(
-      nulIndex === -1
-        ? binary
-        : Bitstring.fromBytes(bytes.subarray(0, nulIndex)),
-    );
-
-    // The BEAM takes a comma as the decimal point too.
-    const floatRegex = /^[+-]?\d+[.,]\d+([eE][+-]?\d+)?$/;
-
-    if (!floatRegex.test(text)) {
+    if (float === null) {
       raiseBadarg();
     }
 
-    const value = Number(text.replace(",", "."));
-
-    if (!Number.isFinite(value)) {
-      raiseBadarg();
-    }
-
-    return Type.float(value);
+    return float;
   },
   // End binary_to_float/1
-  // Deps: []
+  // Deps: [:erlang._text_to_float/1]
 
   // Start binary_to_list/1
   "binary_to_list/1": (binary) => {
@@ -3604,7 +3615,8 @@ const Erlang = {
   // Deps: [:erlang.binary_to_term/2]
 
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version accepts the safe option, but it doesn't refuse atoms that don't exist yet.
+  // The client version accepts the safe option, but it doesn't refuse atoms that don't exist yet, or external funs
+  // whose function doesn't exist.
   // Start binary_to_term/2
   "binary_to_term/2": (binary, opts) => {
     const raiseBadarg = (cause = null) => {
@@ -4113,28 +4125,14 @@ const Erlang = {
 
       const floatBytes = bytes.slice(offset, offset + 31);
 
-      // The BEAM reads the text up to the first NUL, ignores the rest, and
-      // refuses a field with no NUL
-      const nulIndex = floatBytes.indexOf(0);
-      if (nulIndex === -1) raiseInvalid();
+      // The BEAM refuses a field with no NUL
+      if (!floatBytes.includes(0)) raiseInvalid();
 
-      const floatString = String.fromCharCode(
-        ...floatBytes.subarray(0, nulIndex),
-      );
-
-      // The BEAM takes only an optional sign, digits, a point, digits and an
-      // optional exponent, with nothing around them
-      if (!/^[+-]?\d+\.\d+(?:[eE][+-]?\d+)?$/.test(floatString)) {
-        raiseInvalid();
-      }
-
-      const value = parseFloat(floatString);
-
-      // Text too large for a float gives Infinity, which OTP rejects
-      if (!Number.isFinite(value)) raiseInvalid();
+      const float = Erlang["_text_to_float/1"](floatBytes);
+      if (float === null) raiseInvalid();
 
       return {
-        term: Type.float(value),
+        term: float,
         newOffset: offset + 31,
       };
     };
@@ -4735,7 +4733,7 @@ const Erlang = {
     }
   },
   // End binary_to_term/2
-  // Deps: [:erlang._local_term_hash/1, :zlib._inflate/2]
+  // Deps: [:erlang._local_term_hash/1, :erlang._text_to_float/1, :zlib._inflate/2]
 
   // Start bit_size/1
   "bit_size/1": (term) => {
@@ -6512,6 +6510,7 @@ const Erlang = {
 
     const codes = [];
 
+    // The BEAM checks every code, also the ones after the first NUL, where the text ends.
     for (const code of Type.listItems(list)) {
       if (!Type.isInteger(code)) {
         raiseBadarg();
@@ -6526,30 +6525,16 @@ const Erlang = {
       codes.push(codeNumber);
     }
 
-    // The BEAM reads the text only up to the first NUL, but checks the codes after it too.
-    const nulIndex = codes.indexOf(0);
+    const float = Erlang["_text_to_float/1"](Uint8Array.from(codes));
 
-    const text = String.fromCharCode(
-      ...(nulIndex === -1 ? codes : codes.slice(0, nulIndex)),
-    );
-
-    // The BEAM takes a comma as the decimal point too.
-    const floatRegex = /^[+-]?\d+[.,]\d+([eE][+-]?\d+)?$/;
-
-    if (!floatRegex.test(text)) {
+    if (float === null) {
       raiseBadarg();
     }
 
-    const value = Number(text.replace(",", "."));
-
-    if (!Number.isFinite(value)) {
-      raiseBadarg();
-    }
-
-    return Type.float(value);
+    return float;
   },
   // End list_to_float/1
-  // Deps: []
+  // Deps: [:erlang._text_to_float/1]
 
   // Start list_to_pid/1
   "list_to_pid/1": (codePoints) => {

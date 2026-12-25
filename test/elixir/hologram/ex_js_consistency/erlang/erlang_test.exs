@@ -4457,6 +4457,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
     end
 
+    test "decodes FLOAT_EXT text 1,5" do
+      padded = String.pad_trailing("1,5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text -1,5e3" do
+      padded = String.pad_trailing("-1,5e3", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -1500.0
+    end
+
     test "raises ArgumentError for FLOAT_EXT text \"1\"" do
       padded = String.pad_trailing("1", 31, <<0>>)
       binary = <<131, 99, padded::binary>>

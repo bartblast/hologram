@@ -16,13 +16,15 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
           {"needs a port, and the client has none", [:ordering]},
           {"overflows the browser's stack until compiled code can pause (#2304), and past that starts " <>
              "another node, which the client can't do", [:t2b_deterministic]},
-          {"prints a fun, which needs fun_to_list/1 (#2816), and past that spawns a process, " <>
-             "which the client can't do yet (#2304)", [:bad_terms, :terms]},
+          {"prints a fun, which needs fun_to_list/1 (#2816), and past that needs a port, " <>
+             "and the client has none", [:bad_terms, :terms]},
           {"reads files, which the client can't do yet (#1532)", [:more_bad_terms, :otp_8180]},
           {"sets a process flag, which the client can't do until compiled code can pause (#2304)",
            [:otp_6817]},
           {"spawns a process, which the client can't do yet (#2304)",
-           [:copy_terms, :error_after_yield, :gc_test, :sub_bin_copy, :trapping]},
+           [:error_after_yield, :gc_test, :sub_bin_copy, :trapping]},
+          {"spawns a process, which the client can't do yet (#2304), and past that needs a port, " <>
+             "and the client has none", [:copy_terms]},
           {"starts another node, which the client can't do",
            [:bad_binary_to_term_2, :cmp_old_impl, :local_ext]}
         ] ++
