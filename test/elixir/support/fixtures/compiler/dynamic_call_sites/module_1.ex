@@ -62,6 +62,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
   def spawn_with_function_name_and_variable_args(module, args),
     do: spawn(module, :__schema__, args)
 
+  def spawn_function_adding_arg_with_function_name(module),
+    do: Agent.get(:my_agent, module, :__schema__, [:field])
+
   def spawn_functions_with_function_name(module) do
     {
       :erlang.spawn_opt(module, :__schema__, [:fields], []),

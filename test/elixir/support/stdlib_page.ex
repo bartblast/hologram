@@ -3,7 +3,8 @@ defmodule Hologram.Test.StdlibPage do
 
   # Builds an HTML page that can run the cases of a compiled suite (see Hologram.Test.StdlibSuite),
   # with the pipeline that builds the pages of an app, so the suites test the code that ships.
-  # The one exception is application:start/1, which stdlib_page.mjs replaces.
+  # The exceptions are application:start/1, erts_debug:get_internal_state/1 and
+  # erts_debug:set_internal_state/2, which stdlib_page.mjs replaces.
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler

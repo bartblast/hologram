@@ -2,18 +2,20 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   # Not async, since a test takes the consolidated protocols dir off the code path.
   use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.CompiledErlang
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_js: 3]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 3]
 
   require Hologram.NativeRecord
 
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.LambdaMatching
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.MFARunners
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -104,6 +106,25 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     binary
   end
 
+  # Compiles an Elixir module with an Erlang name and the given body, with debug info, and unloads it.
+  # Returns its BEAM.
+  defp compile_source(module, body) do
+    source = """
+    defmodule #{inspect(module)} do
+      @compile :debug_info
+
+      #{body}
+    end
+    """
+
+    [{^module, binary}] = Code.compile_string(source)
+
+    :code.purge(module)
+    :code.delete(module)
+
+    binary
+  end
+
   # Writes the BEAM of compile_struct_builder/2 to the dir and puts the dir on the code path.
   defp write_struct_builder(module, type, dir) do
     dir
@@ -115,6 +136,13 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     on_exit(fn -> :code.del_path(path) end)
   end
 
+  # The BEAM file of the module hide/1 makes of the binary, with the identity erlc gave it.
+  defp read_hidden(binary) do
+    binary
+    |> ServerOnlyDefaults.hide()
+    |> BeamFile.read()
+  end
+
   # Whether the functions of the given BEAM file, other than __info__/1 and module_info/0,1, spell
   # the given text.
   defp spells?(beam_file, text) do
@@ -122,6 +150,52 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     |> Enum.reject(&(&1.name in [:__info__, :module_info]))
     |> inspect(limit: :infinity, printable_limit: :infinity)
     |> String.contains?(text)
+  end
+
+  # Compiles a module whose only lambda, the one build/n returns, has the server's name and arity but
+  # runs other code, its own or a private function's. Checks that the lambda has the rewritten
+  # module's identity, that the client's own fun works, giving client_value where the server's gives
+  # server_value, and that calling the server's fun on the client fails.
+  defp assert_own_lambda(module, body, {make_args, args}, server_value, client_value, tmp_dir) do
+    binary =
+      compile_source(module, """
+      #{body}
+
+      def call_built(make_args, args) do
+        __MODULE__
+        |> apply(:build, make_args)
+        |> apply(args)
+      end
+
+      def call_sent(binary, args) do
+        binary
+        |> :erlang.binary_to_term()
+        |> apply(args)
+      end
+      """)
+
+    result = beam_file(binary)
+
+    assert [{:ok, fun}, {:ok, ^server_value}] =
+             run_beam(binary, [{:build, make_args}, {:call_built, [make_args, args]}])
+
+    calls = [
+      {:call_built, [make_args, args]},
+      {:call_sent, [:erlang.term_to_binary(fun), args]}
+    ]
+
+    assert [{:ok, ^client_value}, {:error, :error, {:badfun, _fun}}] =
+             run_js(result, calls, tmp_dir)
+
+    original = BeamFile.read(binary)
+    hidden = read_hidden(binary)
+
+    original_identities = fun_identities(original)
+
+    assert [lambda] = Map.keys(original_identities)
+    assert result.md5 == original.md5
+    assert result.lambda_md5s == %{lambda => hidden.md5}
+    assert fun_identities(result) == fun_identities(hidden)
   end
 
   # The {index, old uniq} of each make_fun3 of the BEAM file, by lambda name and total arity.
@@ -227,6 +301,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                elem(original_identities[{:"-pick/0-fun-1-", 0}], 0)
 
       assert fun_identities(result) == Map.delete(original_identities, {:"-pick/0-fun-0-", 0})
+      assert result.lambda_md5s == %{}
     end
 
     test "keeps the server's fun identities when it hides a copy of an attribute's options" do
@@ -262,20 +337,17 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       refute spells?(result, "token-default")
       assert map_size(original_identities) == 3
       assert fun_identities(result) == original_identities
+      assert result.lambda_md5s == %{}
     end
 
     @tag :tmp_dir
-    test "gives a lambda the server's module lacks an index past the server's ones", %{
+    test "gives a lambda the server's module lacks the rewritten module's MD5", %{
       tmp_dir: tmp_dir
     } do
-      module = :compiled_erlang_test_beam_file_own_lambda
-
       # The Erlang compiler works out which clause of pick/0 matches and drops the other one, and
       # without max that's the other clause.
-      source = """
-      defmodule #{inspect(module)} do
-        @compile :debug_info
-
+      binary =
+        compile_source(:compiled_erlang_test_beam_file_own_lambda, """
         @opts [max: 1, server_only: true]
 
         def call_keep(x), do: keep(x).()
@@ -290,13 +362,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
             _opts -> fn -> :no_max end
           end
         end
-      end
-      """
-
-      [{^module, binary}] = Code.compile_string(source)
-
-      :code.purge(module)
-      :code.delete(module)
+        """)
 
       original_identities =
         binary
@@ -308,19 +374,172 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert map_size(original_identities) == 2
 
+      hidden = read_hidden(binary)
       result = beam_file(binary)
 
-      assert %{
-               {:"-keep/1-fun-0-", 1} => ^keep_identity,
-               {:"-pick/0-fun-1-", 0} => {own_index, _old_uniq}
-             } = fun_identities(result)
+      assert result.lambda_md5s == %{{:"-pick/0-fun-1-", 0} => hidden.md5}
 
-      assert own_index >= 2
+      assert fun_identities(result) == %{
+               {:"-keep/1-fun-0-", 1} => keep_identity,
+               {:"-pick/0-fun-1-", 0} => fun_identities(hidden)[{:"-pick/0-fun-1-", 0}]
+             }
 
       assert run_js(result, [{:call_pick, []}, {:call_keep, [5]}], tmp_dir) == [
                {:ok, :no_max},
                {:ok, 5}
              ]
+    end
+
+    @tag :tmp_dir
+    test "gives a lambda that captures other variables than the server's the rewritten module's MD5",
+         %{tmp_dir: tmp_dir} do
+      body = """
+      @opts [max: 1, server_only: true]
+
+      def build(x, y) do
+        a = case @opts do [{:max, _max} | _opts] -> 1; _opts -> x end
+        b = case @opts do [{:max, _max} | _opts] -> y; _opts -> 2 end
+
+        fn -> {a, b} end
+      end
+      """
+
+      assert_own_lambda(
+        :compiled_erlang_test_beam_file_captures,
+        body,
+        {[10, 20], []},
+        {1, 20},
+        {10, 2},
+        tmp_dir
+      )
+    end
+
+    @tag :tmp_dir
+    test "gives a lambda with a literal in place of a captured value the rewritten module's MD5",
+         %{tmp_dir: tmp_dir} do
+      type = __MODULE__.BeamFileLiteralType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      body = """
+      def build(x, y) do
+        entity = %#{inspect(type)}{}
+        a = case entity do %{token: "token-default"} -> x; _entity -> y end
+        b = case entity do %{token: "token-default"} -> y; _entity -> 2 end
+
+        fn -> {a, b} end
+      end
+      """
+
+      assert_own_lambda(
+        :compiled_erlang_test_beam_file_literal,
+        body,
+        {[10, 20], []},
+        {10, 20},
+        {20, 2},
+        tmp_dir
+      )
+    end
+
+    @tag :tmp_dir
+    test "gives a lambda that calls a private function made for other values the rewritten module's MD5",
+         %{tmp_dir: tmp_dir} do
+      type = __MODULE__.BeamFileSpecialisedType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      # The lambda's own code is the same on both sides, only wrap/1 differs: it always gets an
+      # integer in the rewritten module.
+      body = """
+      def build(y, first?) do
+        b =
+          case %#{inspect(type)}{} do
+            %{token: "token-default"} -> y
+            _entity -> if(first?, do: 1, else: 2)
+          end
+
+        fn z -> {z, wrap(b)} end
+      end
+
+      defp wrap(value) when is_integer(value), do: {:int, value}
+      defp wrap(value), do: {:other, value}
+      """
+
+      assert_own_lambda(
+        :compiled_erlang_test_beam_file_specialised,
+        body,
+        {[:y, true], [5]},
+        {5, {:other, :y}},
+        {5, {:int, 1}},
+        tmp_dir
+      )
+    end
+
+    test "gives a lambda the server's module makes no fun of the rewritten module's MD5" do
+      # In the server's module the Erlang compiler calls the lambda as a function, without making a
+      # fun of it, so the module has the lambda's code but no fun identity for it.
+      binary =
+        compile_source(:compiled_erlang_test_beam_file_direct_call, """
+        @opts [max: 1, server_only: true]
+
+        def run(x) do
+          fun = fn y -> [x, y, length(x), length(y)] end
+
+          case @opts do
+            [{:max, _max} | _opts] -> [fun.(x) | fun.([])]
+            _opts -> fun
+          end
+        end
+        """)
+
+      original = BeamFile.read(binary)
+      result = beam_file(binary)
+      identities = fun_identities(result)
+
+      assert [lambda] = Map.keys(identities)
+
+      assert original
+             |> LambdaMatching.matching(read_hidden(binary), [])
+             |> MapSet.member?(lambda)
+
+      assert fun_identities(original) == %{}
+      assert result.lambda_md5s == %{lambda => read_hidden(binary).md5}
+    end
+
+    test "gives the lambdas of one module another MD5 when other values are hidden in it" do
+      type = __MODULE__.BeamFileOtherHiddenType
+      max_uses_attribute = "attribute :max_uses, :integer, default: 5"
+
+      compile_entity_type(
+        type,
+        ~s/default: "token-default", server_only: true/,
+        max_uses_attribute
+      )
+
+      binary =
+        compile_source(:compiled_erlang_test_beam_file_other_hidden, """
+        def build(x, y) do
+          entity = %#{inspect(type)}{}
+          a = case entity do %{token: "token-default"} -> x; _entity -> 1 end
+          b = case entity do %{max_uses: 5} -> y; _entity -> 2 end
+
+          fn -> {a, b} end
+        end
+        """)
+
+      result = beam_file(binary)
+
+      compile_entity_type(
+        type,
+        ~s/default: "token-default"/,
+        max_uses_attribute <> ", server_only: true"
+      )
+
+      other_result = beam_file(binary)
+
+      assert [{lambda, md5}] = Map.to_list(result.lambda_md5s)
+      assert [{^lambda, other_md5}] = Map.to_list(other_result.lambda_md5s)
+
+      assert md5 != other_md5
+      assert result.md5 == other_result.md5
     end
 
     test "reads a protocol's BEAM with the dropped implementations pruned" do
@@ -520,6 +739,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex,
                Hologram.Regex.AstFormat,
                Hologram.Regex.Parser,
+               OtpBehaviours,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns
@@ -1000,11 +1220,47 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert info.digest == digest(module, @erlang_js_dir)
     end
 
+    @tag :tmp_dir
+    test "OTP callbacks of a module with an OTP behaviour, in either spelling", %{
+      tmp_dir: tmp_dir
+    } do
+      for {module, attribute} <- [
+            compiled_erlang_test_behaviour: "behaviour",
+            compiled_erlang_test_behavior: "behavior"
+          ] do
+        write_beam(
+          """
+          -module(#{module}).
+          -#{attribute}(gen_server).
+          -export([handle_call/3, handle_cast/2, init/1, start_link/0]).
+          start_link() -> gen_server:start_link(#{module}, [], []).
+          init(X) -> {ok, X}.
+          handle_call(_, _, X) -> {reply, X, X}.
+          handle_cast(_, X) -> {noreply, X}.
+          terminate(_, X) -> X.
+          """,
+          module,
+          tmp_dir
+        )
+
+        assert info(module, @erlang_js_dir).otp_callbacks == [
+                 handle_call: 3,
+                 handle_cast: 2,
+                 init: 1
+               ]
+      end
+    end
+
+    test "no OTP callbacks of a module with no OTP behaviour" do
+      assert info(:lists, @erlang_js_dir).otp_callbacks == []
+    end
+
     test "missing module" do
       assert info(:compiled_erlang_test_nonexistent, @erlang_js_dir) == %{
                beam_path: nil,
                compiled: %{},
                digest: :missing,
+               otp_callbacks: [],
                pause_targets: %{},
                records?: false,
                skipped: MapSet.new()

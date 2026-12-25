@@ -5,6 +5,7 @@ defmodule Hologram.Test.OtpModules do
   # that a run on them (see Hologram.Test.BytecodeRunner) shows whether the call graph finds the code it
   # needs.
 
+  alias Hologram.Commons.PLT
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -28,8 +29,10 @@ defmodule Hologram.Test.OtpModules do
   missing edge to a function the code looks for with `function_exported/3` either.
 
   Elixir modules are left out, except the ones in the `:elixir_modules` option, which are followed
-  and cut like the Erlang ones. A call of a function of one that was left out raises like a call of a
-  function that was cut out. An edge to it doesn't show whether the code past it is reached.
+  and cut like the Erlang ones. One that is reached by its name brings the callbacks OTP calls on it
+  (see `Hologram.Compiler.CallGraph.otp_vertex/1`). A call of a function of one that was left out
+  raises like a call of a function that was cut out. An edge to it doesn't show whether the code past
+  it is reached.
 
   Needs pausable execution on (see `Hologram.pausable_execution?/0`), since a function with a
   receive isn't compiled without it.
@@ -55,18 +58,21 @@ defmodule Hologram.Test.OtpModules do
     reached_mfas
   end
 
-  # Adds the modules the walk reaches to the graph until it reaches no new one. Returns the reached
-  # functions of the modules it follows and the info of each of those modules.
+  # Adds the modules the walk reaches, by a function or by name, to the graph until it reaches no new
+  # one. Returns the reached functions of the modules it follows and the info of each of those modules.
   defp build_reached(call_graph, mfas, elixir_modules, infos) do
-    reached_mfas =
+    reached_vertices =
       call_graph
       |> CallGraph.get_graph()
       |> Digraph.reachable(mfas)
-      |> Enum.filter(&followed_mfa?(&1, elixir_modules))
+
+    reached_mfas = Enum.filter(reached_vertices, &followed_mfa?(&1, elixir_modules))
+    named_modules = Enum.filter(reached_vertices, &(&1 in elixir_modules))
 
     new_modules =
       reached_mfas
       |> Enum.map(&elem(&1, 0))
+      |> Enum.concat(named_modules)
       |> Enum.uniq()
       |> Enum.reject(&Map.has_key?(infos, &1))
 
@@ -122,12 +128,27 @@ defmodule Hologram.Test.OtpModules do
       raise ArgumentError, "pausable execution is off"
     end
 
-    call_graph = CallGraph.start(erlang_js_dir: @erlang_js_dir)
+    elixir_modules = opts[:elixir_modules] || []
+
+    # The graph reads which callbacks an Elixir module has from here.
+    module_info_plt = PLT.start()
+
+    for module <- elixir_modules do
+      beam_info =
+        module
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      PLT.put(module_info_plt, module, beam_info)
+    end
+
+    call_graph = CallGraph.start(erlang_js_dir: @erlang_js_dir, module_info_plt: module_info_plt)
     CallGraph.add_non_discoverable_edges(call_graph)
     Enum.each(mfas, &CallGraph.add_vertex(call_graph, &1))
 
-    result = build_reached(call_graph, mfas, opts[:elixir_modules] || [], %{})
+    result = build_reached(call_graph, mfas, elixir_modules, %{})
     CallGraph.stop(call_graph)
+    PLT.stop(module_info_plt)
 
     result
   end

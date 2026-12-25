@@ -81,11 +81,18 @@ defmodule Hologram.Test.StdlibCase do
 
   @doc """
   Returns the case list when the running OTP is the given release or a later one, and an empty list
-  otherwise, for the cases an earlier release doesn't have, or that behave differently on it.
+  otherwise, for the cases an earlier release doesn't have, or that behave differently on it. The
+  release is a major one, like `29`, or a full version, like `"28.5.0.9"`, for a change that came in
+  a patch release.
   """
-  @spec from_otp(pos_integer, case_list) :: case_list
-  def from_otp(release, case_list) do
+  @spec from_otp(pos_integer | String.t(), case_list) :: case_list
+  def from_otp(release, case_list) when is_integer(release) do
     if String.to_integer(System.otp_release()) >= release, do: case_list, else: []
+  end
+
+  def from_otp(version, case_list) do
+    running_version = StdlibSources.version(:otp)
+    if version_parts(running_version) >= version_parts(version), do: case_list, else: []
   end
 
   @doc """
@@ -213,4 +220,11 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   defp names(case_list), do: Enum.flat_map(case_list, fn {_reason, names} -> names end)
+
+  # Lists compare part by part, so "28.5.0.11" comes after "28.5.0.9", and "29.0" after both.
+  defp version_parts(version) do
+    version
+    |> String.split(".")
+    |> Enum.map(&String.to_integer/1)
+  end
 end

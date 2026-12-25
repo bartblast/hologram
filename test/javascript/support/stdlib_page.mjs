@@ -3,7 +3,8 @@
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
-// The page runs the code that ships, except for application:start/1 (see defineApplicationStart()).
+// The page runs the code that ships, except for application:start/1, erts_debug:get_internal_state/1
+// and erts_debug:set_internal_state/2 (see defineApplicationStart() and defineInternalState()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -36,6 +37,8 @@ export const deps = {
   Utils,
 };
 
+const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
+
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears only the
 // dictionary and the tables that process would leave. The tables are dropped without giving them to
@@ -50,19 +53,23 @@ function clearProcessState() {
   ERTS.etsTables.reset();
 }
 
-// Whether the init callback returned a config, which is a proper list of tuples, and of pairs for
-// init_per_suite. typeOf comes first, since it takes a value that isn't a term too, like one a broken
-// port returns.
+// Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
+// init_per_group, of tuples for init_per_testcase and of pairs for init_per_suite. typeOf comes first,
+// since it takes a value that isn't a term too, like one a broken port returns.
 function isConfig(value, callbackName) {
-  return (
-    Type.typeOf(value) === "list" &&
-    Type.isProperList(value) &&
-    Type.listToArray(value).every(
-      (item) =>
-        Type.isTuple(item) &&
-        (callbackName !== "init_per_suite" ||
-          Type.tupleToArray(item).length === 2),
-    )
+  if (Type.typeOf(value) !== "list" || !Type.isProperList(value)) {
+    return false;
+  }
+
+  if (callbackName === "init_per_group") {
+    return true;
+  }
+
+  return Type.listToArray(value).every(
+    (item) =>
+      Type.isTuple(item) &&
+      (callbackName !== "init_per_suite" ||
+        Type.tupleToArray(item).length === 2),
   );
 }
 
@@ -79,6 +86,38 @@ function defineApplicationStart() {
         Type.charlist(`${Type.atomToString(app)}.app`),
       ]),
     ]),
+  );
+}
+
+// Replaces the two functions behind the BEAM's debug switch, which only OTP's tests use, so they aren't
+// ported. A case turns the switch on and then sets things the client doesn't have, like the reductions
+// a process has left, while what it checks can still hold. So setting always succeeds and does
+// nothing, and the switch always reads as on. Any other state raises, since the client has no answer.
+function defineInternalState() {
+  Interpreter.defineErlangFunction(
+    "erts_debug",
+    "get_internal_state",
+    1,
+    (item) => {
+      if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
+        Interpreter.raiseBifError(
+          "badarg",
+          "erts_debug",
+          "get_internal_state",
+          [item],
+          null,
+        );
+      }
+
+      return Type.boolean(true);
+    },
+  );
+
+  Interpreter.defineErlangFunction(
+    "erts_debug",
+    "set_internal_state",
+    2,
+    (_item, _value) => Type.boolean(true),
   );
 }
 
@@ -224,6 +263,7 @@ export function start({appVersions, config, pcre2Version}) {
   // Common Test's logger process, which the client doesn't have. So the message is dropped.
   moduleProxy("ct_logs")["cast/1"] = () => Type.atom("ok");
 
-  // Comes last, so that it replaces the compiled function.
+  // These come last, so that they replace the compiled functions.
   defineApplicationStart();
+  defineInternalState();
 }

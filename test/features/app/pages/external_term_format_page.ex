@@ -9,6 +9,7 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :brancher_fun_binary, :any
   state :capture_binary, :any
   state :compressed_binary, :any
   state :fun_binary, :any
@@ -17,16 +18,19 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
   state :other_version_fun_binary, :any
   state :result, :any
   state :unbundled_fun_binary, :any
+  state :voucher_fun_binary, :any
   state :voucher_fun_new_uniq, :any
 
   # The binaries and identifiers are made on the server and reach the browser in the page's state.
   def init(_params, component, _server) do
+    brancher_fun = :hologram_feature_tests_voucher_builder.brancher(:x, :y)
     fun = :hologram_feature_tests_funs.adder(10)
     fun_binary = :erlang.term_to_binary(fun)
     unbundled_fun = :hologram_feature_tests_unbundled_funs.multiplier(2)
     voucher_fun = :hologram_feature_tests_voucher_builder.builder()
 
     put_state(component,
+      brancher_fun_binary: :erlang.term_to_binary(brancher_fun),
       capture_binary: :erlang.term_to_binary(&__MODULE__.double/1),
       compressed_binary: :erlang.term_to_binary(repetitive_term(), [:compressed]),
       fun_binary: fun_binary,
@@ -35,6 +39,7 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       other_version_fun_binary: other_version(fun_binary),
       result: nil,
       unbundled_fun_binary: :erlang.term_to_binary(unbundled_fun),
+      voucher_fun_binary: :erlang.term_to_binary(voucher_fun),
       voucher_fun_new_uniq: new_uniq(voucher_fun)
     )
   end
@@ -53,6 +58,8 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       <button $click="call_unbundled_fun"> Call unbundled fun </button>
       <button $click="call_other_version_fun"> Call other version fun </button>
       <button $click="check_voucher_fun_new_uniq"> Check voucher fun new_uniq </button>
+      <button $click="call_voucher_fun"> Call voucher fun </button>
+      <button $click="call_brancher_fun"> Call brancher fun </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -133,6 +140,22 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     fun = :hologram_feature_tests_voucher_builder.builder()
 
     put_state(component, :result, new_uniq(fun) == component.state.voucher_fun_new_uniq)
+  end
+
+  # The direct builder/0 call puts the module's lambda in the page's bundle.
+  def action(:call_voucher_fun, _params, component) do
+    fun = :erlang.binary_to_term(component.state.voucher_fun_binary)
+    builder = :hologram_feature_tests_voucher_builder.builder()
+
+    put_state(component, :result, {fun.("alpha").name, fun == builder})
+  end
+
+  # The direct brancher/2 call puts the browser's version of the lambda in the page's bundle.
+  def action(:call_brancher_fun, _params, component) do
+    fun = :erlang.binary_to_term(component.state.brancher_fun_binary)
+    brancher = :hologram_feature_tests_voucher_builder.brancher(:x, :y)
+
+    put_state(component, :result, {brancher.(1), call_error(fun)})
   end
 
   def action(:put_result, params, component) do

@@ -96,6 +96,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
   def no_calls(schema), do: schema
 
   # Each function name differs, so that each call is listed on its own.
+  def spawn_functions_adding_arg(module, schema, args) do
+    {
+      Agent.update(:my_agent, module, :agent_update, [schema]),
+      Agent.update(:my_agent, module, :agent_update_args, args),
+      Task.async_stream([], module, :task_async_stream, [schema])
+    }
+  end
+
+  # Each function name differs, so that each call is listed on its own.
   def spawn_functions_on_literal_module(schema) do
     {
       spawn_link(Module2, :spawn_link_3, [schema]),

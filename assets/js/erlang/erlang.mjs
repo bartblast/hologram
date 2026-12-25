@@ -5571,6 +5571,22 @@ const Erlang = {
   // End fun_info_mfa/1
   // Deps: [:erlang.fun_info/2]
 
+  // Start fun_to_list/1
+  "fun_to_list/1": (fun) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_to_list", [fun]);
+    }
+
+    // The text has one char for each UTF-8 byte, and so does the list.
+    const bytes = Array.from(ERTS.erlangTermPrinter.writeFun(fun), (char) =>
+      Type.integer(char.charCodeAt(0)),
+    );
+
+    return Type.list(bytes);
+  },
+  // End fun_to_list/1
+  // Deps: []
+
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
     const raiseBadarg = () => {

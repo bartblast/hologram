@@ -323,21 +323,8 @@ defmodule Hologram.CompilerTest do
   # the compile task derives it: listed on the graph without the manually ported functions, with
   # the permission checks asked of the unsplit one.
   defp derive_impl_reach(pages, call_graph, module_info_plt) do
-    split_graph =
-      call_graph
-      |> CallGraph.clone()
-      |> CallGraph.remove_manually_ported_mfas()
-
-    listed_reach =
-      pages
-      |> list_reach_by_page(split_graph)
-      |> put_impl_mfas(split_graph)
-
-    checking_pages =
-      pages
-      |> list_reach_by_page(call_graph)
-      |> pages_checking_permissions()
-      |> Enum.concat(pages_checking_permissions_in_impls(listed_reach, call_graph))
+    listed_reach = list_reach_by_page(pages, without_ported_mfas(call_graph), impls?: true)
+    checking_pages = pages_checking_permissions(listed_reach, call_graph)
 
     build_kept_page_reach(listed_reach, checking_pages, module_info_plt, PLT.start())
   end
@@ -347,6 +334,14 @@ defmodule Hologram.CompilerTest do
       derive_kept_reach(pages, call_graph, module_info_plt, permission_checking_pages)
 
     build_sync_constants(reach_by_page, module_info_plt, [])
+  end
+
+  # Names the pages checking permissions as the compile task does, with the reach through protocol
+  # implementations listed.
+  defp list_checking_pages(page_modules, call_graph) do
+    page_modules
+    |> list_reach_by_page(without_ported_mfas(call_graph), impls?: true)
+    |> pages_checking_permissions(call_graph)
   end
 
   # What the data layer keeps of one page whose client code names only the given modules and
@@ -362,6 +357,13 @@ defmodule Hologram.CompilerTest do
         reads_session_user?: reads_session_user?
       }
     }
+  end
+
+  # A copy of the graph as the bundles are derived from it.
+  defp without_ported_mfas(call_graph) do
+    call_graph
+    |> CallGraph.clone()
+    |> CallGraph.remove_manually_ported_mfas()
   end
 
   # A copy of the given module info PLT in which no entity type is the user entity type: a data model
@@ -563,12 +565,19 @@ defmodule Hologram.CompilerTest do
     }
   end
 
+  # The MFAs of each page, as the page entry files are created from them.
+  defp list_page_mfa_lists(page_modules, call_graph, opts \\ []) do
+    page_modules
+    |> list_bundle_reach_by_page(call_graph, opts)
+    |> Enum.map(fn {page_module, reach} -> {page_module, reach.mfas} end)
+  end
+
   # Keeps the MFA list and the state of each page as a build with the given gate leaves them.
   defp put_gated_pages(page_modules, call_graph, gate, pages_plt, page_mfas_plt) do
     digest = impl_inputs_digest(gate)
 
     page_modules
-    |> list_mfas_by_page(call_graph, gate: gate)
+    |> list_page_mfa_lists(call_graph, gate: gate)
     |> Enum.each(fn {page_module, mfas} ->
       PLT.put(page_mfas_plt, page_module, mfas)
 
@@ -1973,55 +1982,62 @@ defmodule Hologram.CompilerTest do
            ]
   end
 
-  describe "pages_checking_permissions/1" do
+  describe "pages_checking_permissions/2" do
     test "names a page whose template checks permissions", %{call_graph: call_graph} do
-      pages = pages_checking_permissions(page_reach(call_graph))
-
-      assert PageModule10 in pages
+      assert list_checking_pages([PageModule10], call_graph) == [PageModule10]
     end
 
     test "passes over a page that checks permissions only in a command handler", %{
       call_graph: call_graph
     } do
-      pages = pages_checking_permissions(page_reach(call_graph))
-
-      refute PageModule11 in pages
+      assert list_checking_pages([PageModule11], call_graph) == []
     end
 
     test "passes over a page that checks nothing", %{call_graph: call_graph} do
-      pages = pages_checking_permissions(page_reach(call_graph))
-
-      refute PageModule7 in pages
+      assert list_checking_pages([PageModule7], call_graph) == []
     end
 
-    # No fixture page calls the grant verbs in its client code, deliberately: until the verbs are
-    # registered as ported, a page reaching one would have its server call tree transpiled into
-    # its bundle. The edge is added to a clone instead - a page's template is client code - and
-    # can?/3 is taken OUT of that clone first: the verbs call it, so in the real graph a page
-    # reaching a verb reaches can? too and would qualify under the old rule alone. Once the verbs
-    # are ported their subtree is pruned from every build, which is the state this pins.
+    test "names a page whose only permission check is in a protocol implementation", %{
+      call_graph: call_graph
+    } do
+      assert list_checking_pages([ImplPage1, ImplPage2], call_graph) == [ImplPage2]
+    end
+
+    test "passes over a check in a protocol implementation when the reach is listed without them",
+         %{call_graph: call_graph} do
+      reach_by_page = list_reach_by_page([ImplPage2], without_ported_mfas(call_graph))
+
+      assert pages_checking_permissions(reach_by_page, call_graph) == []
+    end
+
+    # No fixture page calls the grant verbs or the role checks in its client code, so the edge is
+    # added to a clone - a page's template is client code.
     test "names a page whose client code grants a role", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 3})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "names a page whose client code grants a role with options", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 4})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
+    end
+
+    test "names a page whose client code revokes a role", %{call_graph: call_graph} do
+      graph = CallGraph.clone(call_graph)
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 3})
+
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "names a page whose client code revokes a role with options", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 4})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     # The two-argument verbs only ever refuse in a browser, so they have no grant rows to sync.
@@ -2032,16 +2048,14 @@ defmodule Hologram.CompilerTest do
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :grant_role, 2})
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 2})
 
-      refute PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7], graph) == []
     end
 
-    # A role check reads grant rows without going through the permission check, so nothing is
-    # taken out of the clone.
     test "names a page whose client code asks about a global role", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 2})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
     test "names a page whose client code asks about a role on an entity", %{
@@ -2050,15 +2064,33 @@ defmodule Hologram.CompilerTest do
       graph = CallGraph.clone(call_graph)
       CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :has_role?, 3})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7], graph) == [PageModule7]
     end
 
-    test "names a page whose client code revokes a role", %{call_graph: call_graph} do
+    test "keeps the order the pages are given in", %{call_graph: call_graph} do
       graph = CallGraph.clone(call_graph)
-      CallGraph.remove_vertex(graph, {Hologram.Auth, :can?, 3})
-      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :revoke_role, 3})
+      CallGraph.add_edge(graph, {PageModule7, :template, 0}, {Hologram.Auth, :can?, 3})
 
-      assert PageModule7 in pages_checking_permissions(page_reach(graph))
+      assert list_checking_pages([PageModule7, PageModule11, PageModule10], graph) ==
+               [PageModule7, PageModule10]
+
+      assert list_checking_pages([PageModule10, PageModule11, PageModule7], graph) ==
+               [PageModule10, PageModule7]
+    end
+
+    test "reads no graph for no page" do
+      assert pages_checking_permissions([], nil) == []
+    end
+
+    # The pages' reach stops at a manually ported function, so a check that one other than the
+    # permission functions makes would go unseen. Only direct calls are told here.
+    test "no other manually ported function calls a permission function directly", %{
+      call_graph: call_graph
+    } do
+      callers = CallGraph.list_callers(call_graph, permission_mfas())
+      other_ported_mfas = CallGraph.manually_ported_elixir_mfas() -- permission_mfas()
+
+      assert Enum.filter(other_ported_mfas, &MapSet.member?(callers, &1)) == []
     end
   end
 
@@ -2686,60 +2718,6 @@ defmodule Hologram.CompilerTest do
                ParentPolicyEntity,
                DelegationPolicyEntity
              ]
-    end
-  end
-
-  describe "put_impl_mfas/2" do
-    test "adds what a page reaches through the implementations it can dispatch to", %{
-      call_graph: call_graph
-    } do
-      split_graph =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_manually_ported_mfas()
-
-      [{ImplPage1, reach}] =
-        [ImplPage1]
-        |> list_reach_by_page(split_graph)
-        |> put_impl_mfas(split_graph)
-
-      assert {Module.safe_concat(ImplProtocol, ImplStruct1), :run, 1} in reach.impl_mfas
-    end
-
-    test "reads no graph for no page" do
-      assert put_impl_mfas([], nil) == []
-    end
-  end
-
-  describe "pages_checking_permissions_in_impls/2" do
-    setup %{call_graph: call_graph} do
-      split_graph =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_manually_ported_mfas()
-
-      listed_reach =
-        [ImplPage1, ImplPage2]
-        |> list_reach_by_page(split_graph)
-        |> put_impl_mfas(split_graph)
-
-      [listed_reach: listed_reach]
-    end
-
-    test "names a page whose only permission check is in an implementation", %{
-      call_graph: call_graph,
-      listed_reach: listed_reach
-    } do
-      assert pages_checking_permissions_in_impls(listed_reach, call_graph) == [ImplPage2]
-    end
-
-    test "the page's own code doesn't reach that check", %{call_graph: call_graph} do
-      pages =
-        [ImplPage2]
-        |> list_reach_by_page(call_graph)
-        |> pages_checking_permissions()
-
-      assert pages == []
     end
   end
 
@@ -5284,6 +5262,36 @@ defmodule Hologram.CompilerTest do
         refute result =~ "defineErlangFunction"
         refute result =~ "defineNotImplementedErlangFunction"
       end
+    end
+
+    @tag :tmp_dir
+    test "renders nothing for the OTP vertex of an Erlang module", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_render_otp
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_render_otp).
+        -behaviour(supervisor).
+        -export([init/1]).
+        init(X) -> {ok, X}.
+        """,
+        module,
+        tmp_dir
+      )
+
+      result = render.([CallGraph.otp_vertex(module), {module, :init, 1}], [module], ir_plt)
+
+      assert [module_js] = erlang_iifes(result)
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "init", 1,/
+
+      refute result =~ "$otp"
+      refute result =~ "defineNotImplementedErlangFunction"
     end
 
     test "compiles nothing without the Erlang infos", %{ir_plt: ir_plt} do
@@ -10051,7 +10059,7 @@ defmodule Hologram.CompilerTest do
         |> CallGraph.clone()
         |> CallGraph.remove_runtime_mfas!(runtime_mfas)
 
-      mfas_by_page = list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
+      mfas_by_page = list_page_mfa_lists(page_modules, call_graph_without_runtime_mfas)
 
       [
         mfas_by_page: mfas_by_page,
@@ -13105,6 +13113,249 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_bundle_reach_by_page/3" do
+    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
+      call_graph_without_runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+
+      [
+        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+        page_modules: Reflection.list_pages()
+      ]
+    end
+
+    test "lists what each page reaches", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      page_modules: page_modules
+    } do
+      graph = CallGraph.get_graph(call_graph_without_runtime_mfas)
+      module_info_plt = CallGraph.module_info_plt(call_graph_without_runtime_mfas)
+
+      # A PLT per page, so that each expected list is computed on its own.
+      expected =
+        Enum.map(page_modules, fn page_module ->
+          reach = CallGraph.list_page_reach(graph, page_module, PLT.start(), module_info_plt)
+          {page_module, reach}
+        end)
+
+      result = list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas)
+
+      assert length(page_modules) > 1
+      assert Enum.any?(result, fn {_page_module, reach} -> reach.types != [] end)
+      assert Enum.all?(result, fn {_page_module, reach} -> reach.mfas != [] end)
+      assert result == expected
+    end
+
+    test "passes the opts on to the listing of each page", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      page_modules: page_modules
+    } do
+      graph = CallGraph.get_graph(call_graph_without_runtime_mfas)
+      module_info_plt = CallGraph.module_info_plt(call_graph_without_runtime_mfas)
+
+      opts = [
+        gate: %{
+          beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
+          ir_plt: PLT.start(),
+          runtime: %{
+            exception_message_callers: [],
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
+        }
+      ]
+
+      expected =
+        Enum.map(page_modules, fn page_module ->
+          reach =
+            CallGraph.list_page_reach(graph, page_module, PLT.start(), module_info_plt, opts)
+
+          {page_module, reach}
+        end)
+
+      result = list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas, opts)
+
+      assert result == expected
+
+      assert Enum.any?(result, fn {_page_module, reach} -> reach.impl_modules != MapSet.new() end)
+
+      # A closed gate leaves out the reflection functions a page lists without one.
+      ungated_result = list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas)
+      list_mfas = fn reach_by_page -> Enum.map(reach_by_page, &elem(&1, 1).mfas) end
+
+      assert list_mfas.(result) != list_mfas.(ungated_result)
+    end
+
+    test "asks the call graph for its graph once and releases it", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      page_modules: page_modules
+    } do
+      %CallGraph{pid: pid} = call_graph_without_runtime_mfas
+
+      count_shared_graphs = fn ->
+        Enum.count(:persistent_term.get(), &match?({{CallGraph, _ref}, _graph}, &1))
+      end
+
+      shared_graphs_before = count_shared_graphs.()
+
+      # Only the call graph's own process is traced, for the messages it receives.
+      :erlang.trace(pid, true, [:receive])
+
+      try do
+        list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas)
+      after
+        :erlang.trace(pid, false, [:receive])
+      end
+
+      ref = :erlang.trace_delivered(pid)
+      assert_receive {:trace_delivered, ^pid, ^ref}
+
+      {:messages, messages} = Process.info(self(), :messages)
+
+      graph_requests =
+        Enum.count(
+          messages,
+          &match?({:trace, ^pid, :receive, {:"$gen_call", _from, {:get, _fun}}}, &1)
+        )
+
+      assert length(page_modules) > 1
+      assert graph_requests == 1
+      assert count_shared_graphs.() == shared_graphs_before
+    end
+
+    # The analyses PLT is linked to the caller while it runs, so a PLT left running would stay
+    # among the caller's links.
+    test "stops the analyses PLT it starts", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      page_modules: page_modules
+    } do
+      {:links, links_before} = Process.info(self(), :links)
+
+      list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas)
+
+      {:links, links_after} = Process.info(self(), :links)
+
+      assert MapSet.new(links_after) == MapSet.new(links_before)
+    end
+
+    test "lists nothing and reads no graph for no pages", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas
+    } do
+      count =
+        count_calls({CallGraph, :with_shared_graph, 2}, fn ->
+          assert list_bundle_reach_by_page([], call_graph_without_runtime_mfas) == []
+        end)
+
+      assert count == 0
+    end
+  end
+
+  describe "list_bundle_reach_by_page/5" do
+    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
+      call_graph_without_runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+
+      [
+        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+        module_info_plt: CallGraph.module_info_plt(call_graph_without_runtime_mfas),
+        page_modules: Reflection.list_pages()
+      ]
+    end
+
+    test "lists what each page reaches through the graph reader", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      module_info_plt: module_info_plt,
+      page_modules: page_modules
+    } do
+      result =
+        CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
+          list_bundle_reach_by_page(page_modules, read_graph, PLT.start(), module_info_plt)
+        end)
+
+      assert Enum.all?(result, fn {_page_module, reach} -> reach.mfas != [] end)
+      assert result == list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas)
+    end
+
+    test "keeps the analyses it computes in the given PLT", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      module_info_plt: module_info_plt,
+      page_modules: page_modules
+    } do
+      analyses = PLT.start()
+
+      CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
+        list_bundle_reach_by_page(page_modules, read_graph, analyses, module_info_plt)
+      end)
+
+      assert Enum.all?(page_modules, &match?({:ok, _analysis}, PLT.get(analyses, &1)))
+    end
+
+    test "passes the opts on to the listing of each page", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      module_info_plt: module_info_plt,
+      page_modules: page_modules
+    } do
+      opts = [
+        gate: %{
+          beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
+          ir_plt: PLT.start(),
+          runtime: %{
+            exception_message_callers: [],
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
+        }
+      ]
+
+      result =
+        CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
+          list_bundle_reach_by_page(page_modules, read_graph, PLT.start(), module_info_plt, opts)
+        end)
+
+      assert result ==
+               list_bundle_reach_by_page(page_modules, call_graph_without_runtime_mfas, opts)
+    end
+
+    test "reads the analyses from the PLT", %{
+      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
+      module_info_plt: module_info_plt,
+      page_modules: page_modules
+    } do
+      analyses_items =
+        call_graph_without_runtime_mfas
+        |> CallGraph.get_graph()
+        |> CallGraph.server_callback_analysis_by_templatable(
+          page_modules ++ Reflection.list_components(),
+          module_info_plt
+        )
+        |> Map.to_list()
+
+      analyses = PLT.start(items: analyses_items)
+      mfa = {CallGraph, :server_callback_analysis_by_templatable, 3}
+
+      count =
+        count_calls(mfa, fn ->
+          CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
+            list_bundle_reach_by_page(page_modules, read_graph, analyses, module_info_plt)
+          end)
+        end)
+
+      assert count == 0
+    end
+  end
+
   describe "list_changed_erlang_modules/1" do
     test "lists the edited, the removed and the returned modules, sorted" do
       erlang_info_plt = PLT.start()
@@ -13568,240 +13819,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_mfas_by_page/3" do
-    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
-      [
-        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-        page_modules: Reflection.list_pages()
-      ]
-    end
-
-    test "lists each page's reachable MFAs", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      page_modules: page_modules
-    } do
-      graph = CallGraph.get_graph(call_graph_without_runtime_mfas)
-      module_info_plt = CallGraph.module_info_plt(call_graph_without_runtime_mfas)
-
-      # A PLT per page, so that each expected list is computed on its own.
-      expected =
-        Enum.map(page_modules, fn page_module ->
-          mfas = CallGraph.list_page_mfas(graph, page_module, PLT.start(), module_info_plt)
-          {page_module, mfas}
-        end)
-
-      result = list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
-
-      assert length(page_modules) > 1
-      assert Enum.all?(result, fn {_page_module, mfas} -> mfas != [] end)
-      assert result == expected
-    end
-
-    test "passes the opts on to the listing of each page", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      page_modules: page_modules
-    } do
-      graph = CallGraph.get_graph(call_graph_without_runtime_mfas)
-      module_info_plt = CallGraph.module_info_plt(call_graph_without_runtime_mfas)
-
-      opts = [
-        gate: %{
-          beam_elixir_modules: MapSet.new(),
-          held_types: MapSet.new(),
-          ir_plt: PLT.start(),
-          runtime: %{
-            exception_message_callers: [],
-            exposed: %{},
-            indirect_calls: [],
-            open: MapSet.new(),
-            page_callers: %{},
-            struct_impls: []
-          }
-        }
-      ]
-
-      expected =
-        Enum.map(page_modules, fn page_module ->
-          mfas = CallGraph.list_page_mfas(graph, page_module, PLT.start(), module_info_plt, opts)
-          {page_module, mfas}
-        end)
-
-      result = list_mfas_by_page(page_modules, call_graph_without_runtime_mfas, opts)
-
-      assert result == expected
-
-      # A closed gate leaves out the reflection functions a page lists without one.
-      assert result != list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
-    end
-
-    test "asks the call graph for its graph once and releases it", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      page_modules: page_modules
-    } do
-      %CallGraph{pid: pid} = call_graph_without_runtime_mfas
-
-      count_shared_graphs = fn ->
-        Enum.count(:persistent_term.get(), &match?({{CallGraph, _ref}, _graph}, &1))
-      end
-
-      shared_graphs_before = count_shared_graphs.()
-
-      # Only the call graph's own process is traced, for the messages it receives.
-      :erlang.trace(pid, true, [:receive])
-
-      try do
-        list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
-      after
-        :erlang.trace(pid, false, [:receive])
-      end
-
-      ref = :erlang.trace_delivered(pid)
-      assert_receive {:trace_delivered, ^pid, ^ref}
-
-      {:messages, messages} = Process.info(self(), :messages)
-
-      graph_requests =
-        Enum.count(
-          messages,
-          &match?({:trace, ^pid, :receive, {:"$gen_call", _from, {:get, _fun}}}, &1)
-        )
-
-      assert length(page_modules) > 1
-      assert graph_requests == 1
-      assert count_shared_graphs.() == shared_graphs_before
-    end
-
-    # The analyses PLT is linked to the caller while it runs, so a PLT left running would stay
-    # among the caller's links.
-    test "stops the analyses PLT it starts", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      page_modules: page_modules
-    } do
-      {:links, links_before} = Process.info(self(), :links)
-
-      list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
-
-      {:links, links_after} = Process.info(self(), :links)
-
-      assert MapSet.new(links_after) == MapSet.new(links_before)
-    end
-
-    test "lists nothing and reads no graph for no pages", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas
-    } do
-      count =
-        count_calls({CallGraph, :with_shared_graph, 2}, fn ->
-          assert list_mfas_by_page([], call_graph_without_runtime_mfas) == []
-        end)
-
-      assert count == 0
-    end
-  end
-
-  describe "list_mfas_by_page/5" do
-    setup %{call_graph: call_graph, runtime_mfas: runtime_mfas} do
-      call_graph_without_runtime_mfas =
-        call_graph
-        |> CallGraph.clone()
-        |> CallGraph.remove_runtime_mfas!(runtime_mfas)
-
-      [
-        call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-        module_info_plt: CallGraph.module_info_plt(call_graph_without_runtime_mfas),
-        page_modules: Reflection.list_pages()
-      ]
-    end
-
-    test "lists each page's reachable MFAs through the graph reader", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      module_info_plt: module_info_plt,
-      page_modules: page_modules
-    } do
-      result =
-        CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
-          list_mfas_by_page(page_modules, read_graph, PLT.start(), module_info_plt)
-        end)
-
-      assert Enum.all?(result, fn {_page_module, mfas} -> mfas != [] end)
-      assert result == list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
-    end
-
-    test "keeps the analyses it computes in the given PLT", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      module_info_plt: module_info_plt,
-      page_modules: page_modules
-    } do
-      analyses = PLT.start()
-
-      CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
-        list_mfas_by_page(page_modules, read_graph, analyses, module_info_plt)
-      end)
-
-      assert Enum.all?(page_modules, &match?({:ok, _analysis}, PLT.get(analyses, &1)))
-    end
-
-    test "passes the opts on to the listing of each page", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      module_info_plt: module_info_plt,
-      page_modules: page_modules
-    } do
-      opts = [
-        gate: %{
-          beam_elixir_modules: MapSet.new(),
-          held_types: MapSet.new(),
-          ir_plt: PLT.start(),
-          runtime: %{
-            exception_message_callers: [],
-            exposed: %{},
-            indirect_calls: [],
-            open: MapSet.new(),
-            page_callers: %{},
-            struct_impls: []
-          }
-        }
-      ]
-
-      result =
-        CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
-          list_mfas_by_page(page_modules, read_graph, PLT.start(), module_info_plt, opts)
-        end)
-
-      assert result == list_mfas_by_page(page_modules, call_graph_without_runtime_mfas, opts)
-    end
-
-    test "reads the analyses from the PLT", %{
-      call_graph_without_runtime_mfas: call_graph_without_runtime_mfas,
-      module_info_plt: module_info_plt,
-      page_modules: page_modules
-    } do
-      analyses_items =
-        call_graph_without_runtime_mfas
-        |> CallGraph.get_graph()
-        |> CallGraph.server_callback_analysis_by_templatable(
-          page_modules ++ Reflection.list_components(),
-          module_info_plt
-        )
-        |> Map.to_list()
-
-      analyses = PLT.start(items: analyses_items)
-      mfa = {CallGraph, :server_callback_analysis_by_templatable, 3}
-
-      count =
-        count_calls(mfa, fn ->
-          CallGraph.with_shared_graph(call_graph_without_runtime_mfas, fn read_graph ->
-            list_mfas_by_page(page_modules, read_graph, analyses, module_info_plt)
-          end)
-        end)
-
-      assert count == 0
-    end
-  end
-
   describe "list_pattern_making_types/2" do
     setup do
       [
@@ -13874,7 +13891,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_reach_by_page/2" do
+  describe "list_reach_by_page/3" do
     test "lists the MFAs each page reaches and the struct types it names", %{
       call_graph: call_graph
     } do
@@ -13883,6 +13900,20 @@ defmodule Hologram.CompilerTest do
       assert {PageModule13, :action, 3} in reach.mfas
       refute {Entity4, :__struct__, 0} in reach.mfas
       assert Entity4 in reach.types
+      refute Map.has_key?(reach, :impl_mfas)
+    end
+
+    test "lists what a page reaches through the implementations it can dispatch to when asked", %{
+      call_graph: call_graph
+    } do
+      split_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+
+      [{ImplPage1, reach}] = list_reach_by_page([ImplPage1], split_graph, impls?: true)
+
+      assert {Module.safe_concat(ImplProtocol, ImplStruct1), :run, 1} in reach.impl_mfas
     end
 
     test "lists every given page", %{call_graph: call_graph} do
@@ -14476,7 +14507,7 @@ defmodule Hologram.CompilerTest do
 
       page_modules = Reflection.list_pages()
 
-      mfas_by_page = list_mfas_by_page(page_modules, call_graph_without_runtime_mfas)
+      mfas_by_page = list_page_mfa_lists(page_modules, call_graph_without_runtime_mfas)
 
       test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "partition_pages_to_rebuild_3"])
       clean_dir(test_tmp_dir)
@@ -14738,12 +14769,13 @@ defmodule Hologram.CompilerTest do
       impl_modules =
         graph
         |> CallGraph.get_graph()
-        |> CallGraph.list_page_impl_modules(
+        |> CallGraph.list_page_reach(
           page_module,
           PLT.start(),
           CallGraph.module_info_plt(graph),
-          gate
+          gate: gate
         )
+        |> Map.fetch!(:impl_modules)
 
       assert rebuilt == []
       assert {page_module, %{page_state | impl_modules: impl_modules}} in kept

@@ -13,11 +13,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas are
-  # module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
-  # BeamFile.read/1), or nil. async_mfas holds the functions of the build that wait for what they
-  # call (the async set), which are compiled as async JS functions. copy_mfas holds the functions
-  # the bundle has a waiting copy of besides their plain version (from the copy set). pausable_mfas
+  # md5, lambda_md5s, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas
+  # are module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
+  # BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have another
+  # one (see BeamFile). async_mfas holds the functions of the build that wait for what they call
+  # (the async set), which are compiled as async JS functions. copy_mfas holds the functions the
+  # bundle has a waiting copy of besides their plain version (from the copy set). pausable_mfas
   # holds the functions of the build that run as blocks of the scheduler loop (the pausable set).
   # mode is :waiting for the code of a function of the async set or of a waiting copy, which awaits
   # what may wait, :pausable for the code of a function of the pausable set, and :plain otherwise.
@@ -67,6 +68,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
+          lambda_md5s: %{{atom, arity} => binary},
           lambdas: %{lambda => {String.t(), String.t()}},
           last_label: non_neg_integer,
           locals: MapSet.t(String.t()),
@@ -86,7 +88,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
   # run time, the native record definitions of a module, an Elixir module its code names by its
-  # alias atom, or the code that only some option values of the functions it calls need (see
+  # alias atom, a module whose callbacks OTP calls because the code starts a server with it, or the
+  # code that only some option values of the functions it calls need (see
   # Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
@@ -94,6 +97,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           | :callback
           | {:records, module}
           | {:module, module}
+          | {:otp, module}
           | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
@@ -124,6 +128,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             head_location: nil,
             jumps?: false,
             labels: nil,
+            lambda_md5s: %{},
             lambdas: %{},
             last_label: 0,
             locals: nil,
@@ -148,7 +153,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   """
   @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
-        %BeamFile{module: module, functions: functions, md5: md5},
+        %BeamFile{module: module, functions: functions, md5: md5, lambda_md5s: lambda_md5s},
         async_mfas \\ MapSet.new(),
         copy_mfas \\ MapSet.new(),
         pausable_mfas \\ MapSet.new()
@@ -166,6 +171,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       error_info_formatters: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
+      lambda_md5s: lambda_md5s,
       locals: MapSet.new(),
       md5: md5,
       module: module,
@@ -380,6 +386,14 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   def put_alias(context, _atom), do: context
+
+  @doc """
+  Returns the new uniq of the funs made of the given lambda (its name and its arity with the env
+  values counted in), or nil when the module's MD5 isn't known.
+  """
+  @spec new_uniq(t, {atom, arity}) :: binary | nil
+  def new_uniq(%Context{lambda_md5s: lambda_md5s, md5: md5}, lambda),
+    do: Map.get(lambda_md5s, lambda, md5)
 
   @doc """
   Returns the JS name of the definition of a lambda the compiled functions make a fun of, recording
