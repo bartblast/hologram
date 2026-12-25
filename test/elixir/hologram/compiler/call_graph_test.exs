@@ -501,6 +501,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_elixir_modules: MapSet.new(),
       held_types: Keyword.get(opts, :held_types, MapSet.new()),
       ir_plt: ir_plt,
+      pausable_execution?: false,
       runtime: runtime
     }
 
@@ -8325,6 +8326,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -8357,6 +8359,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -8388,6 +8391,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -12096,6 +12100,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
+    end
+
+    # The child spec passes start_link/1 a written module, which keeps its site closed when it counts.
+    test "reads child specs with the call graph's pausable execution setting" do
+      module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4
+      worker = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
+      runtime_mfas = [{module, :child_with_literal, 0}, {worker, :start_link, 1}]
+
+      call_graph = %{start() | pausable_execution?: true}
+      build(call_graph, IR.for_module(module))
+      build(call_graph, IR.for_module(worker))
+
+      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).open == MapSet.new()
+
+      call_graph_with_setting_off = %{call_graph | pausable_execution?: false}
+
+      assert runtime_dynamic_calls(call_graph_with_setting_off, runtime_mfas, PLT.start()).open ==
+               MapSet.new([{:__changeset__, 0}])
     end
 
     test "gives the callers of Exception.message/1 outside the runtime", %{

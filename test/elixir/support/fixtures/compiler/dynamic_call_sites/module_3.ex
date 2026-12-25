@@ -21,6 +21,45 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def calls_repeated(module), do: {target(module, []), target(Module2, [])}
 
+  def child_start_after_local_call(module) do
+    {target(Module2, []), %{id: 1, start: {__MODULE__, :target, [module, []]}}}
+  end
+
+  def child_start_in_pattern(child_spec) do
+    case child_spec do
+      %{start: {__MODULE__, :target, [module, []]}} -> module
+      _other_child_spec -> nil
+    end
+  end
+
+  def child_start_with_unknown_args(args), do: %{id: 1, start: {__MODULE__, :target, args}}
+
+  # The second one puts the state of the agent before the arg written out.
+  def child_starts_naming_function(module) do
+    [
+      %{id: 1, start: {:proc_lib, :start_link, [__MODULE__, :target, [module, []]]}},
+      %{id: 2, start: {Agent, :update, [:agent, __MODULE__, :target, [module]]}}
+    ]
+  end
+
+  def child_starts_of_other_functions(module) do
+    [
+      %{id: 1, start: {__MODULE__, :target, [module]}},
+      %{id: 2, start: {__MODULE__, :other, [module, []]}},
+      %{id: 3, start: {Module2, :target, [module, []]}}
+    ]
+  end
+
+  # One in each place a start tuple can be in.
+  def child_starts_written_out(module, child_spec) do
+    {
+      %{id: 1, start: {__MODULE__, :target, [module, []]}},
+      %{child_spec | start: {__MODULE__, :target, [module, []]}},
+      [id: 1, start: {__MODULE__, :target, [module, []]}],
+      {1, {__MODULE__, :target, [module, []]}, :permanent, 5_000, :worker, []}
+    }
+  end
+
   # The first call passes the parameter after the front arg, the second one calls target/3.
   def front_arg_calls(module) do
     {
@@ -93,6 +132,36 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
       :timer.apply_interval(1, __MODULE__, :target, [module, []]),
       :timer.apply_repeatedly(1, __MODULE__, :target, [module, []])
     }
+  end
+
+  # Each start has a part that isn't written out, and may run target/2. The third one can also be one
+  # of a function that runs the function its args name.
+  def unknown_child_start_parts(target_module, function, module, args) do
+    [
+      %{id: 1, start: {target_module, :target, [module, []]}},
+      %{id: 2, start: {__MODULE__, function, [module, []]}},
+      %{id: 3, start: {target_module, function, args}},
+      %{id: 4, start: {:proc_lib, :start_link, [__MODULE__, function, [module, []]]}},
+      %{id: 5, start: {:rpc, :multicall, [[node()], __MODULE__, function, [module, []]]}}
+    ]
+  end
+
+  # Each start has a part that isn't written out, and one that is and isn't target/2's.
+  def unknown_child_start_parts_of_other_functions(target_module, function, module) do
+    [
+      %{id: 1, start: {target_module, :other, [module, []]}},
+      %{id: 2, start: {Module2, function, [module, []]}},
+      %{id: 3, start: {__MODULE__, function, [module]}}
+    ]
+  end
+
+  # The last one is a start function that runs the function its args name.
+  def unknown_child_starts(start, args) do
+    [
+      %{id: 1, start: start},
+      %{id: 2, start: other(start)},
+      %{id: 3, start: {:proc_lib, :start_link, args}}
+    ]
   end
 
   # The functions named unknown_function_* take the name of the function they call as a parameter.

@@ -1,9 +1,90 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Lists children by child specs. Each function that lists one also calls Module5.start_link/1 with a
-# written module, which alone would keep its site closed.
+# Lists children by child specs. The functions named direct_call*, run_child*, through_inlined_child*
+# and unknown_* also call start_link/1 of the worker with a written module, which alone would keep its
+# site closed.
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module2
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module6
+
+  # erlc keeps the exported function and inlines its local calls.
+  @compile {:inline, inlined_child: 1}
+
+  def child_spec_call, do: Module6.child_spec(Module2)
+
+  def child_with_literal, do: [%{id: 1, start: {Module5, :start_link, [Module2]}}]
+
+  def child_with_param(module), do: [%{id: 1, start: {Module5, :start_link, [module]}}]
+
+  def child_with_param_from_literal, do: child_with_param(Module2)
+
+  def child_with_param_from_state_value(component), do: child_with_param(component.state.module)
+
+  def child_with_state_value(component) do
+    [%{id: 1, start: {Module5, :start_link, [component.state.module]}}]
+  end
+
+  def direct_call, do: Module5.start_link(Module2)
+
+  def direct_call_and_child_with_state_value(component) do
+    {
+      Module5.start_link(Module2),
+      [%{id: 1, start: {Module5, :start_link, [component.state.module]}}]
+    }
+  end
+
+  def direct_call_and_module_child(component) do
+    {Module6.start_link(Module2), [{Module6, component.state.module}]}
+  end
+
+  def direct_call_and_unknown_runner(component) do
+    runner = :proc_lib
+
+    {
+      Module5.start_link(Module2),
+      [%{id: 1, start: {runner, :start_link, [Module5, :start_link, [component.state.module]]}}]
+    }
+  end
+
+  def direct_call_and_unknown_start(component) do
+    start = {Module5, :start_link, [component.state.module]}
+    {Module5.start_link(Module2), [%{id: 1, start: start}]}
+  end
+
+  def inlined_child(module), do: [%{id: 1, start: {Module5, :start_link, [module]}}]
+
+  def module_child(component), do: [{Module6, component.state.module}]
+
+  def only_unknown_module_with_literal(worker) do
+    [%{id: 1, start: {worker, :start_link, [Module2]}}]
+  end
+
+  def run_child_with_literal do
+    {
+      Module5.start_link(Module2),
+      [%{id: 1, start: {:proc_lib, :start_link, [Module5, :start_link, [Module2]]}}]
+    }
+  end
+
+  def run_child_with_state_value(component) do
+    {
+      Module5.start_link(Module2),
+      [
+        %{
+          id: 1,
+          start: {:proc_lib, :start_link, [Module5, :start_link, [component.state.module]]}
+        }
+      ]
+    }
+  end
+
+  def through_inlined_child_with_literal do
+    {Module5.start_link(Module2), inlined_child(Module2)}
+  end
+
+  def through_inlined_child_with_state_value(component) do
+    {Module5.start_link(Module2), inlined_child(component.state.module)}
+  end
 
   def unknown_args(args) do
     {Module5.start_link(Module2), [%{id: 1, start: {Module5, :start_link, args}}]}

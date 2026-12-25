@@ -165,6 +165,20 @@ defmodule Hologram.Compiler.MFARunners do
   def functions, do: @functions
 
   @doc """
+  Whether a call can be one of a function that runs the function its args name, when the IR of its
+  module, its function or its args list isn't written out, like in
+  `runner.start_link(MyModule, :run, [x])`. The parts that are written out have to be the ones of such
+  a function, and to name a function in the place where it takes one.
+  """
+  @spec might_run?(IR.t(), IR.t(), IR.t()) :: boolean
+  def might_run?(module, function, args) do
+    Enum.any?(@functions, fn {runner_module, runner_function, arity} ->
+      might_be?(module, runner_module) and might_be?(function, runner_function) and
+        might_name_call?(runner_module, runner_function, arity, args)
+    end)
+  end
+
+  @doc """
   Returns the calls the arguments of a call of the given function may name, for arguments that are IR.
   They are those `split_ir/3` names, and also:
 
@@ -234,6 +248,13 @@ defmodule Hologram.Compiler.MFARunners do
   @spec split_ir(module, atom, [IR.t()]) :: {[named_call(IR.t())], [IR.t()]} | nil
   def split_ir(module, function, args), do: split(module, function, args, &ir_shape/1)
 
+  @doc """
+  Whether the given IR is a literal or a function written on the spot, and not an expression that can
+  give any value, like a variable or a call.
+  """
+  @spec written_value?(IR.t()) :: boolean
+  def written_value?(%type{}), do: type in @no_target_types
+
   defp ir_shape(%IR.AtomType{value: value}), do: {:atom, value}
 
   defp ir_shape(%IR.ListType{data: data}), do: {:list, data}
@@ -241,6 +262,31 @@ defmodule Hologram.Compiler.MFARunners do
   defp ir_shape(%IR.TupleType{data: data}), do: {:tuple, data}
 
   defp ir_shape(_ir), do: nil
+
+  defp might_be?(%IR.AtomType{value: value}, atom), do: value == atom
+  defp might_be?(ir, _atom), do: not written_value?(ir)
+
+  defp might_be_atom?(%IR.AtomType{}), do: true
+  defp might_be_atom?(ir), do: not written_value?(ir)
+
+  defp might_be_list?(%IR.ListType{}), do: true
+  defp might_be_list?(ir), do: not written_value?(ir)
+
+  defp might_name_call?(module, function, arity, %IR.ListType{data: args}) do
+    length(args) == arity and
+      module
+      |> possible_calls(function, args)
+      |> Enum.any?(fn
+        :unknown ->
+          true
+
+        {named_module, named_function, named_args, _front_args} ->
+          might_be_atom?(named_module) and might_be_atom?(named_function) and
+            might_be_list?(named_args)
+      end)
+  end
+
+  defp might_name_call?(_module, _function, _arity, args), do: not written_value?(args)
 
   # The call of the form with a node or nodes first, when the third argument doesn't show the form.
   defp node_first_calls(args) do
@@ -296,6 +342,5 @@ defmodule Hologram.Compiler.MFARunners do
     Enum.flat_map(elements, &unknown_targets(:mfa_tuple, &1))
   end
 
-  defp unknown_targets(_kind, %type{}) when type in @no_target_types, do: []
-  defp unknown_targets(_kind, _arg), do: [:unknown]
+  defp unknown_targets(_kind, arg), do: if(written_value?(arg), do: [], else: [:unknown])
 end

@@ -16,6 +16,8 @@ defmodule Hologram.Compiler.OtpChildren do
   # The start functions of the child specs are read as calls too, also when they aren't written out,
   # since a child spec passes args to its start function like a call does (see list_start_calls/1).
 
+  import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
+
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.MFARunners
@@ -79,13 +81,18 @@ defmodule Hologram.Compiler.OtpChildren do
   Lists the calls that the child specs in the given IR make, in the order found, repeats kept: for
   each `{module, function, args}` start tuple, the call of the start function, and when that one is
   written out and runs the function its args name, like `:proc_lib.start_link/3`, the calls its args
-  name (see `Hologram.Compiler.MFARunners`). A start tuple is taken from the same places as in
-  `list/1`.
+  name (see `Hologram.Compiler.MFARunners.possible_calls/3`). A start tuple is taken from the same
+  places as in `list/1`.
+
+  A start that isn't written out, like one held in a variable, can run any function, so it's listed as
+  `:unknown`, and a literal that isn't a start tuple isn't listed. A start function that runs the
+  function its args name, or might be one, gives `:unknown` too when its module, its name or its args
+  list isn't written out, after the call of the start function itself.
 
   A call holds the IR of its module, its function and its args list, none of which has to be written
   out, and the number of args the start function puts in front of the list.
   """
-  @spec list_start_calls(IR.t()) :: [MFARunners.named_call(IR.t())]
+  @spec list_start_calls(IR.t()) :: [MFARunners.named_call(IR.t()) | :unknown]
   def list_start_calls(ir) do
     ir
     |> collect([])
@@ -114,7 +121,7 @@ defmodule Hologram.Compiler.OtpChildren do
     do: add_module(vertices, value)
 
   defp add_option(vertices, %IR.AtomType{value: :start}, value),
-    do: add_start(vertices, value)
+    do: [{:start, value} | vertices]
 
   defp add_option(vertices, _key, _value), do: vertices
 
@@ -137,13 +144,8 @@ defmodule Hologram.Compiler.OtpChildren do
     end
   end
 
-  defp add_start(vertices, %IR.TupleType{data: [module, function, args]}),
-    do: [{:start, {module, function, args}} | vertices]
-
-  defp add_start(vertices, _ir), do: vertices
-
-  # Collects the vertices of the children and of the servers, and a {:start, {module, function, args}}
-  # entry for each start tuple, the last found first.
+  # Collects the vertices of the children and of the servers, and a {:start, ir} entry for each value in
+  # the place of a start tuple, whatever it is, the last found first.
   defp collect(%IR.Clause{body: body}, vertices), do: collect(body, vertices)
 
   defp collect(%IR.ComprehensionBitstringGenerator{body: body}, vertices),
@@ -200,7 +202,7 @@ defmodule Hologram.Compiler.OtpChildren do
          vertices
        )
        when restart in @restarts do
-    collect(data, add_start(vertices, start))
+    collect(data, [{:start, start} | vertices])
   end
 
   defp collect(%IR.WithMatchClause{expression: expression}, vertices),
@@ -244,26 +246,36 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp collect_options(pairs, vertices), do: Enum.reduce(pairs, vertices, &collect_option/2)
 
-  # The functions that a start function runs, when it's written out and its args name them.
-  defp named_calls(
-         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args}}
+  # The functions that a start function may run, when it runs the function its args name. When the code
+  # doesn't show whether it's such a function, or which args it gets, that's any function.
+  defp run_calls(
+         %IR.AtomType{value: module},
+         %IR.AtomType{value: function},
+         %IR.ListType{data: args}
        ) do
-    case MFARunners.split_ir(module, function, args) do
-      nil -> []
-      {named_calls, _other_args} -> named_calls
-    end
+    if is_mfa_runner(module, function, length(args)),
+      do: MFARunners.possible_calls(module, function, args),
+      else: []
   end
 
-  defp named_calls(_not_written_out), do: []
-
-  defp start_calls({module, function, args} = start) do
-    [{module, function, args, 0} | named_calls(start)]
+  defp run_calls(module, function, args) do
+    if MFARunners.might_run?(module, function, args), do: [:unknown], else: []
   end
+
+  defp start_calls(%IR.TupleType{data: [module, function, args]}) do
+    [{module, function, args, 0} | run_calls(module, function, args)]
+  end
+
+  defp start_calls(start), do: unknown_calls(start)
 
   # The server that a start function starts, when it's written out.
-  defp start_servers(
-         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args}}
-       ),
+  defp start_servers(%IR.TupleType{
+         data: [
+           %IR.AtomType{value: module},
+           %IR.AtomType{value: function},
+           %IR.ListType{data: args}
+         ]
+       }),
        do: add_servers([], {module, function, length(args)}, args)
 
   defp start_servers(_not_written_out), do: []
@@ -277,4 +289,8 @@ defmodule Hologram.Compiler.OtpChildren do
 
     mfas ++ start_servers(start)
   end
+
+  # What a start tuple or an args list that isn't written out can run, which is any function. A literal
+  # in its place can't be one.
+  defp unknown_calls(ir), do: if(MFARunners.written_value?(ir), do: [], else: [:unknown])
 end

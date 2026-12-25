@@ -15,7 +15,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
   end
 
   # The calls that the child specs in the given code make, and the given calls, whose module, function
-  # and args list are code.
+  # and args list are code, or which are :unknown.
   defp start_calls(code) do
     code
     |> IR.for_code(%Context{})
@@ -23,12 +23,16 @@ defmodule Hologram.Compiler.OtpChildrenTest do
   end
 
   defp calls(calls) do
-    for {module, function, args, front_args} <- calls do
-      [module_ir, function_ir, args_ir] =
-        Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+    Enum.map(calls, fn
+      :unknown ->
+        :unknown
 
-      {module_ir, function_ir, args_ir, front_args}
-    end
+      {module, function, args, front_args} ->
+        [module_ir, function_ir, args_ir] =
+          Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+        {module_ir, function_ir, args_ir, front_args}
+    end)
   end
 
   describe "list/1, modules" do
@@ -321,6 +325,14 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
   end
 
+  test "list/1, start that isn't written out" do
+    assert children("%{id: 1, start: start}") == []
+    assert children("%{id: 1, start: {:proc_lib, :start_link, args}}") == []
+
+    assert children("%{id: 1, start: {:rpc, :multicall, [nodes, MyServer, fun, [x]]}}") ==
+             [otp_vertex(MyServer), {:rpc, :multicall, 4}]
+  end
+
   describe "list_start_calls/1" do
     test "each place a start tuple can be in" do
       for code <- [
@@ -340,8 +352,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             {"module", ":start_link", "[x]"},
             {"MyServer", "fun", "[x]"},
             {"MyServer", ":start_link", "args"},
-            {"MyServer", ":start_link", "[x | args]"},
-            {"module", "fun", "args"}
+            {"MyServer", ":start_link", "[x | args]"}
           ] do
         code = "%{id: 1, start: {#{module}, #{function}, #{args}}}"
         assert {code, start_calls(code)} == {code, calls([{module, function, args, 0}])}
@@ -376,18 +387,64 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
 
     test "start function that isn't written out and may run the function its args name" do
-      assert start_calls("%{id: 1, start: {:proc_lib, :start_link, args}}") ==
-               calls([{":proc_lib", ":start_link", "args", 0}])
+      for args <- ["args", "[:my_server | args]"] do
+        assert start_calls("%{id: 1, start: {:proc_lib, :start_link, #{args}}}") ==
+                 calls([{":proc_lib", ":start_link", args, 0}, :unknown])
+      end
 
       assert start_calls("%{id: 1, start: {module, :start_link, [:my_server, :init, [x]]}}") ==
-               calls([{"module", ":start_link", "[:my_server, :init, [x]]", 0}])
+               calls([{"module", ":start_link", "[:my_server, :init, [x]]", 0}, :unknown])
+
+      assert start_calls("%{id: 1, start: {module, fun, args}}") ==
+               calls([{"module", "fun", "args", 0}, :unknown])
+
+      assert start_calls("%{id: 1, start: {:proc_lib, fun, [:my_server, :init, [x]]}}") ==
+               calls([{":proc_lib", "fun", "[:my_server, :init, [x]]", 0}, :unknown])
+
+      assert start_calls("%{id: 1, start: {module, :start_link, [x]}}") ==
+               calls([{"module", ":start_link", "[x]", 0}])
     end
 
-    test "not a tuple of three elements" do
-      assert start_calls("%{id: 1, start: start}") == []
-      assert start_calls("%{id: 1, start: {MyServer, :start_link}}") == []
-      assert start_calls("%{id: 1, start: {MyServer, :start_link, [x], y}}") == []
-      assert start_calls("{1, start, :permanent, 5_000, :worker, []}") == []
+    test "start function with two forms, with the function it runs in a variable" do
+      runner_args = "[nodes, MyServer, fun, [x]]"
+
+      assert start_calls("%{id: 1, start: {:rpc, :multicall, #{runner_args}}}") ==
+               calls([
+                 {":rpc", ":multicall", runner_args, 0},
+                 {"nodes", "MyServer", "fun", 0},
+                 {"MyServer", "fun", "[x]", 0}
+               ])
+    end
+
+    test "start function that takes the function it runs in a tuple, with the tuple in a variable" do
+      runner_args = "[registry, key, target]"
+
+      assert start_calls("%{id: 1, start: {Registry, :dispatch, #{runner_args}}}") ==
+               calls([{"Registry", ":dispatch", runner_args, 0}, :unknown])
+    end
+
+    test "expression that can give a start tuple" do
+      for start <- ["start", "start(x)", "MyServer.start(x)", "case x do y -> y end", "x.start"],
+          code <- ["%{id: 1, start: #{start}}", "{1, #{start}, :permanent, 5_000, :worker, []}"] do
+        assert {code, start_calls(code)} == {code, [:unknown]}
+      end
+    end
+
+    test "literal that isn't a tuple of three elements" do
+      for start <- [
+            "nil",
+            "1",
+            "1.0",
+            ~s("start"),
+            "[MyServer, :start_link, [x]]",
+            "%{module: MyServer}",
+            "fn -> x end",
+            "{MyServer, :start_link}",
+            "{MyServer, :start_link, [x], y}"
+          ] do
+        code = "%{id: 1, start: #{start}}"
+        assert {code, start_calls(code)} == {code, []}
+      end
     end
 
     test "tuple that isn't a start tuple" do

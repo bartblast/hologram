@@ -818,6 +818,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         beam_elixir_modules: call_graph.beam_elixir_modules,
         held_types: gate_held_types,
         ir_plt: ir_plt,
+        pausable_execution?: call_graph.pausable_execution?,
         runtime: runtime_dynamic_calls
       }
 

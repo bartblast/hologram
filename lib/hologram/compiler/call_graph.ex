@@ -3100,7 +3100,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
   open through the runtime's functions and the runtime's indirect calls (see
-  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
+  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/5`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
   The `:exception_message_callers` are the callers of `Exception.message/1` that are not runtime
@@ -3125,7 +3125,8 @@ defmodule Hologram.Compiler.CallGraph do
       |> DynamicCallGate.runtime_dynamic_calls(
         runtime_mfas,
         ir_plt,
-        call_graph.beam_elixir_modules
+        call_graph.beam_elixir_modules,
+        call_graph.pausable_execution?
       )
       |> Map.merge(%{
         exception_message_callers: exception_message_callers(graph, runtime_mfas),

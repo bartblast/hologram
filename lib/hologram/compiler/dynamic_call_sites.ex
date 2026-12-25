@@ -77,6 +77,19 @@ defmodule Hologram.Compiler.DynamicCallSites do
   def call_args(clause, module, callee), do: call_args(clause, module, callee, :named)
 
   @doc """
+  Lists the calls of the given function that the child specs in the given clause make, in the form of
+  `call_args/3`: the start functions that write out its module and name, and the calls named that way
+  by a start function that runs them, like `:proc_lib.start_link/3` (see
+  `Hologram.Compiler.OtpChildren.list_start_calls/1`). When the args list isn't written out, the call
+  counts whatever the function's arity is, and its arguments are all `:other`.
+
+  A child spec passes the args only once a supervisor starts the child, which counts only with pausable
+  execution on, so these are apart from the calls the clause itself makes.
+  """
+  @spec child_start_args(IR.FunctionClause.t(), mfa) :: [[{arg_kind, IR.t()}]]
+  def child_start_args(clause, callee), do: child_start_args(clause, callee, :named)
+
+  @doc """
   Lists the calls in the given clause of a function of the given module that only might run the given
   function, since the code doesn't show which function they run, in the form of `call_args/3`. They
   are an apply/3, a call of a function that runs the one its arguments name and an
@@ -91,6 +104,16 @@ defmodule Hologram.Compiler.DynamicCallSites do
   """
   @spec possible_call_args(IR.FunctionClause.t(), module, mfa) :: [[{arg_kind, IR.t()}]]
   def possible_call_args(clause, module, callee), do: call_args(clause, module, callee, :possible)
+
+  @doc """
+  Lists the calls that the child specs in the given clause make and that only might run the given
+  function, in the form of `call_args/3`: those of `child_start_args/2` whose module or function isn't
+  written out, when they can run the callee, and each start that isn't written out at all, which can run
+  any function. Like those of `possible_call_args/3`, they don't explain why the call graph has an edge
+  to the callee.
+  """
+  @spec possible_child_start_args(IR.FunctionClause.t(), mfa) :: [[{arg_kind, IR.t()}]]
+  def possible_child_start_args(clause, callee), do: child_start_args(clause, callee, :possible)
 
   @doc """
   Returns the reflection functions, as `{name, arity}` tuples.
@@ -214,13 +237,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   defp add_named_call(calls, {module, function, args, front_args}, callee) do
-    case put_front_args(args, front_args) do
-      %IR.ListType{data: all_args} ->
-        add_call(calls, module, function, length(all_args), all_args, callee)
-
-      _args ->
-        add_call(calls, module, function, nil, nil, callee)
-    end
+    {arity, all_args} = shown_args(args, front_args)
+    add_call(calls, module, function, arity, all_args, callee)
   end
 
   # The given call is one that Hologram.Compiler.MFARunners or a child spec names.
@@ -301,6 +319,37 @@ defmodule Hologram.Compiler.DynamicCallSites do
     can_name?(module, callee_module) and can_name?(function, callee_function) and
       arity in [nil, callee_arity]
   end
+
+  # The arguments of the child spec calls that can run the callee and have the given certainty.
+  defp child_start_args(%IR.FunctionClause{params: params} = clause, callee, certainty) do
+    for call <- OtpChildren.list_start_calls(clause),
+        {^certainty, args} <- child_start_call(call, callee) do
+      Enum.map(args, &{arg_kind(&1, params), &1})
+    end
+  end
+
+  # The certainty and the arguments of a call that a child spec makes, in a list, which is empty when
+  # the call can't run the callee. Unlike add_call/6, it keeps the calls that name the function but not
+  # the rest, since a child spec gives the call graph an edge for some of them.
+  defp child_start_call(:unknown, {_module, _name, arity}) do
+    [{:possible, arg_placeholders(arity)}]
+  end
+
+  defp child_start_call(
+         {module, function, args, front_args},
+         {_module, _name, callee_arity} = callee
+       ) do
+    {arity, all_args} = shown_args(args, front_args)
+
+    if can_run?(module, function, arity, callee) do
+      [{child_start_certainty(module, function), all_args || arg_placeholders(callee_arity)}]
+    else
+      []
+    end
+  end
+
+  defp child_start_certainty(%IR.AtomType{}, %IR.AtomType{}), do: :named
+  defp child_start_certainty(_module, _function), do: :possible
 
   # Whether a call of the function the given IR names is sure to be one of it, which takes everything
   # written out, or only possibly one, when the code doesn't show the function's name.
@@ -696,4 +745,12 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   defp put_front_args(args, _front_args), do: args
+
+  # The arity and the arguments of a call with the given args list, or nils when it isn't written out.
+  defp shown_args(args, front_args) do
+    case put_front_args(args, front_args) do
+      %IR.ListType{data: all_args} -> {length(all_args), all_args}
+      _args -> {nil, nil}
+    end
+  end
 end

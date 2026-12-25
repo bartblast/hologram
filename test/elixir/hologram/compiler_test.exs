@@ -552,6 +552,7 @@ defmodule Hologram.CompilerTest do
       beam_elixir_modules: MapSet.new(),
       held_types: MapSet.new(),
       ir_plt: PLT.start(),
+      pausable_execution?: false,
       runtime: %{
         exception_message_callers: [],
         exposed: %{},
@@ -1709,7 +1710,7 @@ defmodule Hologram.CompilerTest do
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
 
-    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt} = gate
+    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: false} = gate
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
@@ -13644,6 +13645,7 @@ defmodule Hologram.CompilerTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -13785,6 +13787,7 @@ defmodule Hologram.CompilerTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},

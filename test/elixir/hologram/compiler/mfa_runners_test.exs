@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
   import Hologram.Compiler.MFARunners
 
+  alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
 
   defp shape(arg) when is_atom(arg), do: {:atom, arg}
@@ -207,6 +208,43 @@ defmodule Hologram.Compiler.MFARunnersTest do
     end
   end
 
+  describe "might_run?/3" do
+    defp might_run_code?(module, function, args) do
+      [module_ir, function_ir, args_ir] =
+        Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+      might_run?(module_ir, function_ir, args_ir)
+    end
+
+    test "module, function or args list not written out" do
+      assert might_run_code?("x", ":start_link", "[MyModule, :run, [y]]")
+      assert might_run_code?(":proc_lib", "x", "[MyModule, :run, [y]]")
+      assert might_run_code?(":proc_lib", ":start_link", "x")
+      assert might_run_code?(":proc_lib", ":start_link", "[x | y]")
+      assert might_run_code?("x", "y", "z")
+    end
+
+    test "function to run not written out" do
+      assert might_run_code?("x", ":start_link", "[y, z, args]")
+      assert might_run_code?("x", ":dispatch", "[y, z, target]")
+    end
+
+    test "module or function that isn't one of a runner" do
+      refute might_run_code?("MyModule", "x", "[MyModule, :run, [y]]")
+      refute might_run_code?("x", ":my_fun", "[MyModule, :run, [y]]")
+      refute might_run_code?(":proc_lib", ":init_p", "x")
+      refute might_run_code?("[x]", ":start_link", "y")
+    end
+
+    test "args that no runner with the written name takes" do
+      refute might_run_code?("x", ":start_link", "[y]")
+      refute might_run_code?("x", ":start_link", "[y, 1, [z]]")
+      refute might_run_code?("x", ":start_link", "[y, :run, :no_list]")
+      refute might_run_code?("x", ":start_link", "%{y: z}")
+      refute might_run_code?("x", ":dispatch", "[y, z, fn entries -> entries end]")
+    end
+  end
+
   describe "possible_calls/3" do
     @module %IR.AtomType{value: :m}
     @function %IR.AtomType{value: :f}
@@ -284,6 +322,18 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
     test "other functions" do
       assert split_ir(:erlang, :apply, [@module, @function, @args_list]) == nil
+    end
+  end
+
+  test "written_value?/1" do
+    for code <- [":a", "1", "1.0", ~s("a"), "[x]", "%{a: x}", "{x, y}", "fn -> x end"] do
+      ir = IR.for_code(code, %Context{})
+      assert {code, written_value?(ir)} == {code, true}
+    end
+
+    for code <- ["x", "x.a", "my_fun(x)", "MyModule.my_fun(x)", "[x | y]", "case x do y -> y end"] do
+      ir = IR.for_code(code, %Context{})
+      assert {code, written_value?(ir)} == {code, false}
     end
   end
 end
