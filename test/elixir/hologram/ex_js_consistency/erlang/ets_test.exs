@@ -2989,6 +2989,52 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
 
+    test "keys given in part" do
+      stored_keys = [
+        [:user, 2, 1],
+        {{:zone, 1}, 1},
+        {:user, 2},
+        {:user, 1, 1},
+        {:zone, 1},
+        [:item, 1],
+        {:item, 1},
+        {{:user, 1}, 1},
+        {:user},
+        [:zone, 1],
+        {:user, 1},
+        {{:item, 1}, 1},
+        [:user, 1],
+        {:item, 2},
+        {{:user, 2}, 2}
+      ]
+
+      objects = for key <- stored_keys, do: {key, :a}
+
+      for {keys, expected} <- [
+            {[{:user, :_}], [{:user, 1}, {:user, 2}]},
+            {[{{:user, :_}, :_}], [{{:user, 1}, 1}, {{:user, 2}, 2}]},
+            {[[:user | :_]], [[:user, 1], [:user, 2, 1]]},
+            {[[:user, 1 | :_]], [[:user, 1]]},
+            {[{:_, 1}],
+             [
+               {:item, 1},
+               {:user, 1},
+               {:zone, 1},
+               {{:item, 1}, 1},
+               {{:user, 1}, 1},
+               {{:zone, 1}, 1}
+             ]},
+            # The keys with :user are between the two groups.
+            {[{:zone, :_}, {:item, :_}], [{:item, 1}, {:item, 2}, {:zone, 1}]},
+            {[{:user, :_}, {:item, 1}], [{:item, 1}, {:user, 1}, {:user, 2}]},
+            {[{:team, :_}], []}
+          ] do
+        spec = for key <- keys, do: {{key, :_}, [], [:"$_"]}
+
+        assert_selected(objects, spec, for(key <- expected, do: {key, :a}))
+      end
+    end
+
     test "a key that is equal but not strictly equal" do
       object = {1.0, :a}
       integer_clause = {{1, :_}, [], [:"$_"]}
