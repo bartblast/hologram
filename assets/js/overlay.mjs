@@ -674,35 +674,17 @@ export default class Overlay {
     return inverse.reference ? null : inverse;
   }
 
-  // A confirmed edge is the server's, so the inverses reading it hold it too - promoted into the
-  // ids filed for the target row, where those are filed at all, so a confirmation landing before
-  // the frame carrying the same edge shows nothing in between. An unfiled set is not this client's
-  // to start: the row it would belong to was never sent with it.
-  static #promoteInverseEdge(write, apply) {
-    if (!Model.isEntityType(write.entity_type)) {
-      return;
-    }
-
-    const relationship = Model.relationships(write.entity_type)[
-      write.relationship
-    ];
-
-    if (!relationship || !Model.isEntityType(relationship.type)) {
-      return;
-    }
-
-    for (const [name, inverse] of Object.entries(
-      Model.inverses(relationship.type),
+  // A confirmed edge is the server's, so the inverses reading it hold it too: filing it in the base
+  // moves the ids filed for the target row, where those are filed at all (see LocalDatabase.addFact),
+  // so a confirmation landing before the frame carrying the same edge shows nothing in between. An
+  // unfiled set is not this client's to start: the row it would belong to was never sent with it.
+  static #markInverseAnswered(write) {
+    for (const {name, type} of Model.inversesReversing(
+      write.entity_type,
+      write.relationship,
     )) {
-      if (
-        !inverse.reference &&
-        inverse.forward === write.relationship &&
-        inverse.type === write.entity_type &&
-        LocalDatabase.hasFacts(relationship.type, name, write.target_id)
-      ) {
-        LocalDatabase.markAnswered(relationship.type, write.target_id);
-
-        apply(relationship.type, name, write.target_id, write.entity_id);
+      if (LocalDatabase.hasFacts(type, name, write.target_id)) {
+        LocalDatabase.markAnswered(type, write.target_id);
       }
     }
   }
@@ -716,6 +698,8 @@ export default class Overlay {
         return;
       }
 
+      Overlay.#markInverseAnswered(write);
+
       LocalDatabase.addFact(
         write.entity_type,
         write.relationship,
@@ -723,20 +707,18 @@ export default class Overlay {
         write.target_id,
       );
 
-      Overlay.#promoteInverseEdge(write, LocalDatabase.addFact);
-
       return;
     }
 
     if (write.op === "delete_relationship") {
+      Overlay.#markInverseAnswered(write);
+
       LocalDatabase.deleteFact(
         write.entity_type,
         write.relationship,
         write.entity_id,
         write.target_id,
       );
-
-      Overlay.#promoteInverseEdge(write, LocalDatabase.deleteFact);
 
       return;
     }
