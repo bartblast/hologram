@@ -8,9 +8,7 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
       failing:
         [
           {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
-             "and past that needs its BEAM file, which the browser doesn't have", [:doctests]},
-          {"needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",
-           [:short_jump]}
+             "and past that needs its BEAM file, which the browser doesn't have", [:doctests]}
         ] ++
           from_otp(29, [
             {"expects a draw without a seed to store one, which the client's port of rand:uniform/0 " <>

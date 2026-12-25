@@ -747,6 +747,443 @@ describe("Erlang_Crypto", () => {
     });
   });
 
+  // The aliases are only in the compiled :crypto.crypto_one_time/4 and :crypto.crypto_one_time/5, which
+  // turn them into full names, so the tests of those are only on the Elixir side.
+  describe("ng_crypto_one_time_nif/5", () => {
+    const ng_crypto_one_time_nif = Erlang_Crypto["ng_crypto_one_time_nif/5"];
+
+    const fromHex = (hex) =>
+      Bitstring.fromBytes(Uint8Array.from(Buffer.from(hex, "hex")));
+
+    const buildOptions = (options) =>
+      Type.list(
+        Object.entries(options).map(([name, value]) =>
+          Type.tuple([Type.atom(name), Type.atom(value)]),
+        ),
+      );
+
+    const emptyBinary = Type.bitstring("");
+    const key128 = "2b7e151628aed2a6abf7158809cf4f3c";
+
+    const plain =
+      "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51" +
+      "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710";
+
+    // The cipher, the key, and the plain text encrypted, from NIST SP 800-38A, appendix F.1.
+    const vectors = [
+      [
+        "aes_128_ecb",
+        key128,
+        "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf" +
+          "43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4",
+      ],
+      [
+        "aes_192_ecb",
+        "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
+        "bd334f1d6e45f25ff712a214571fa5cc974104846d0ad3ad7734ecb3ecee4eef" +
+          "ef7afd2270e2e60adce0ba2face6444e9a4b41ba738d6c72fb16691603c18e0e",
+      ],
+      [
+        "aes_256_ecb",
+        "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4",
+        "f3eed1bdb5d2a03c064b5a7e3db181f8591ccb10d410ed26dc5ba74a31362870" +
+          "b6ed21b99ca6f4f9f153e7b1beafed1d23304b7a39f9f3ff067d8d8f9e24ecc7",
+      ],
+    ];
+
+    const encrypted128 = vectors[0][2];
+
+    const run = (cipher, key, data, options) =>
+      toHex(
+        ng_crypto_one_time_nif(
+          Type.atom(cipher),
+          fromHex(key),
+          emptyBinary,
+          fromHex(data),
+          options,
+        ),
+      );
+
+    // Runs the first bytes of the data through AES-128 in ECB mode.
+    const run128 = (data, size, options) =>
+      run("aes_128_ecb", key128, data.slice(0, 2 * size), options);
+
+    // Valid arguments with the given ones in place of some of them.
+    const buildArgs = (changes) => {
+      const {cipher, key, iv, input, options} = {
+        cipher: Type.atom("aes_128_ecb"),
+        key: fromHex(key128),
+        iv: emptyBinary,
+        input: fromHex(plain),
+        options: Type.boolean(true),
+        ...changes,
+      };
+
+      return [cipher, key, iv, input, options];
+    };
+
+    const assertRaises = (changes, line, arg, message, id = "badarg") => {
+      const args = buildArgs(changes);
+
+      try {
+        ng_crypto_one_time_nif(...args);
+      } catch (error) {
+        assertNifError(error, "ng_crypto_one_time_nif", args, {
+          id,
+          file: "api_ng.c",
+          line,
+          arg,
+          message,
+        });
+
+        return;
+      }
+
+      assert.fail("expected an error");
+    };
+
+    const assertNotYetPorted = (changes, unportedCase) => {
+      assert.throw(
+        () => ng_crypto_one_time_nif(...buildArgs(changes)),
+        HologramInterpreterError,
+        `Function :crypto.ng_crypto_one_time_nif/5 is not yet ported for ${unportedCase}.`,
+      );
+    };
+
+    it("ECB mode with the NIST test vectors", () => {
+      for (const [cipher, key, encrypted] of vectors) {
+        assert.equal(run(cipher, key, plain, Type.boolean(true)), encrypted);
+        assert.equal(run(cipher, key, encrypted, Type.boolean(false)), plain);
+      }
+    });
+
+    it("ECB mode drops a partial last block", () => {
+      for (let size = 0; size <= 33; size++) {
+        const hexSize = 32 * Math.floor(size / 16);
+
+        assert.equal(
+          run128(plain, size, Type.boolean(true)),
+          encrypted128.slice(0, hexSize),
+        );
+
+        assert.equal(
+          run128(encrypted128, size, Type.boolean(false)),
+          plain.slice(0, hexSize),
+        );
+      }
+    });
+
+    it("ECB mode ignores the IV", () => {
+      for (const iv of [Type.bitstring("abc"), Type.atom("abc")]) {
+        assert.equal(
+          toHex(ng_crypto_one_time_nif(...buildArgs({iv}))),
+          encrypted128,
+        );
+      }
+    });
+
+    it("iolists", () => {
+      const toIolist = (hex) =>
+        Type.list([
+          Type.integer(parseInt(hex.slice(0, 2), 16)),
+          Type.improperList([
+            fromHex(hex.slice(2, 10)),
+            fromHex(hex.slice(10)),
+          ]),
+        ]);
+
+      const args = buildArgs({key: toIolist(key128), input: toIolist(plain)});
+
+      assert.equal(toHex(ng_crypto_one_time_nif(...args)), encrypted128);
+    });
+
+    it("leaves the key and the data as they are", () => {
+      const args = buildArgs({});
+      ng_crypto_one_time_nif(...args);
+
+      assert.deepStrictEqual(args, buildArgs({}));
+    });
+
+    it("options as a list", () => {
+      for (const options of [
+        {},
+        {encrypt: "true"},
+        {padding: "undefined"},
+        {padding: "undefined", encrypt: "true"},
+      ]) {
+        assert.equal(
+          run128(plain, 20, buildOptions(options)),
+          encrypted128.slice(0, 32),
+        );
+      }
+
+      assert.equal(
+        run128(encrypted128, 20, buildOptions({encrypt: "false"})),
+        plain.slice(0, 32),
+      );
+    });
+
+    it("padding :none with whole blocks", () => {
+      for (const size of [0, 16]) {
+        assert.equal(
+          run128(plain, size, buildOptions({padding: "none"})),
+          encrypted128.slice(0, 2 * size),
+        );
+
+        assert.equal(
+          run128(
+            encrypted128,
+            size,
+            buildOptions({encrypt: "false", padding: "none"}),
+          ),
+          plain.slice(0, 2 * size),
+        );
+      }
+    });
+
+    it("raises if a block is partial with padding :none", () => {
+      const input = fromHex(plain.slice(0, 40));
+
+      assertRaises(
+        {input, options: buildOptions({padding: "none"})},
+        608,
+        -1,
+        "Padding 'none' but unfilled last block",
+        "error",
+      );
+
+      assertRaises(
+        {input, options: buildOptions({encrypt: "false", padding: "none"})},
+        636,
+        -1,
+        "Can't finalize",
+        "error",
+      );
+    });
+
+    // It decrypts, but raises the error of encrypting.
+    it("encrypt :undefined", () => {
+      for (const options of [
+        Type.atom("undefined"),
+        buildOptions({encrypt: "undefined"}),
+      ]) {
+        assert.equal(run128(encrypted128, 20, options), plain.slice(0, 32));
+      }
+
+      assertRaises(
+        {
+          input: fromHex(encrypted128.slice(0, 40)),
+          options: buildOptions({encrypt: "undefined", padding: "none"}),
+        },
+        608,
+        -1,
+        "Padding 'none' but unfilled last block",
+        "error",
+      );
+    });
+
+    it("raises if the data is not iodata", () => {
+      for (const input of [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([Type.integer(256)]),
+      ]) {
+        assertRaises({input}, 851, 3, "expected binary as data");
+      }
+    });
+
+    it("raises if the options are not a boolean or a proper list", () => {
+      const pair = Type.tuple([Type.atom("encrypt"), Type.boolean(true)]);
+
+      for (const options of [
+        Type.nil(),
+        Type.integer(1),
+        Type.improperList([pair, Type.atom("abc")]),
+      ]) {
+        assertRaises(
+          {options},
+          122,
+          4,
+          "Options are not a boolean or a proper list",
+        );
+      }
+    });
+
+    it("raises if an option is wrong", () => {
+      const encrypt = Type.atom("encrypt");
+      const padding = Type.atom("padding");
+      const pair = Type.tuple([encrypt, Type.boolean(true)]);
+
+      for (const [items, line, message] of [
+        [[encrypt], 141, "Options must be a property list!"],
+        [
+          [Type.tuple([encrypt, encrypt, encrypt])],
+          141,
+          "Options must be a property list!",
+        ],
+        [[pair, pair], 146, "'encrypt' option is present more than once!"],
+        [
+          [Type.tuple([encrypt, Type.integer(1)])],
+          154,
+          "The 'encrypt' option must be a boolean!",
+        ],
+        [
+          [
+            Type.tuple([padding, Type.atom("none")]),
+            Type.tuple([padding, Type.atom("abc")]),
+          ],
+          159,
+          "The 'padding' option is present more than once!",
+        ],
+        [
+          [Type.tuple([padding, Type.atom("abc")])],
+          170,
+          "Bad 'padding' option value",
+        ],
+        [
+          [Type.tuple([Type.atom("abc"), Type.integer(1)])],
+          176,
+          "Bad tag in option: abc",
+        ],
+        [
+          [Type.tuple([Type.bitstring("ab".repeat(50)), Type.integer(1)])],
+          176,
+          'Bad tag in option: <<"ababababababababababababababababababababa',
+        ],
+      ]) {
+        assertRaises({options: Type.list(items)}, line, 4, message);
+      }
+    });
+
+    it("raises if the key is not iodata", () => {
+      for (const key of [Type.atom("abc"), Type.bitstring([1, 0, 1])]) {
+        assertRaises({key}, 230, 1, "Bad key");
+      }
+    });
+
+    it("raises if the cipher is not an atom", () => {
+      assertRaises(
+        {cipher: Type.bitstring("aes_128_ecb")},
+        237,
+        0,
+        "Cipher id is not an atom",
+      );
+    });
+
+    // The compiled functions leave an alias as it is when the key has a wrong size.
+    it("raises if the cipher is unknown", () => {
+      const key = Type.bitstring("abc");
+
+      for (const name of ["abc", "toString", "aes_ecb", "aes_cbc"]) {
+        assertRaises({cipher: Type.atom(name), key}, 244, 0, "Unknown cipher");
+      }
+    });
+
+    it("raises if the key has a wrong size", () => {
+      for (const [cipher, size] of [
+        ["aes_128_ecb", 0],
+        ["aes_128_ecb", 24],
+        ["aes_192_ecb", 16],
+        ["aes_256_ecb", 33],
+        ["aes_128_ctr", 15],
+      ]) {
+        assertRaises(
+          {cipher: Type.atom(cipher), key: buildData(size)},
+          246,
+          1,
+          "Bad key size",
+        );
+      }
+    });
+
+    it("raises if the IV is :undefined", () => {
+      assertRaises(
+        {iv: Type.atom("undefined")},
+        295,
+        -1,
+        "Dynamic IV is not supported since OTP 27.0",
+        "notsup",
+      );
+    });
+
+    it("raises the first error if two arguments are wrong", () => {
+      const wrong = Type.atom("abc");
+      const undefinedAtom = Type.atom("undefined");
+
+      assertRaises(
+        {input: wrong, options: wrong},
+        851,
+        3,
+        "expected binary as data",
+      );
+
+      assertRaises(
+        {options: wrong, key: wrong},
+        122,
+        4,
+        "Options are not a boolean or a proper list",
+      );
+
+      assertRaises({key: wrong, cipher: Type.integer(1)}, 230, 1, "Bad key");
+      assertRaises(
+        {cipher: wrong, iv: undefinedAtom},
+        244,
+        0,
+        "Unknown cipher",
+      );
+
+      assertRaises(
+        {key: Type.bitstring("abc"), iv: undefinedAtom},
+        246,
+        1,
+        "Bad key size",
+      );
+
+      assertRaises(
+        {iv: undefinedAtom, options: buildOptions({padding: "zero"})},
+        295,
+        -1,
+        "Dynamic IV is not supported since OTP 27.0",
+        "notsup",
+      );
+    });
+
+    // Client-only: the BEAM has no JavaScript failures.
+    it("passes on a JavaScript failure", () => {
+      const failure = new RangeError("Array buffer allocation failed");
+      const args = buildArgs({input: Type.list([Type.integer(1)])});
+      const stub = sinon.stub(Bitstring, "concat").throws(failure);
+      let caught;
+
+      try {
+        ng_crypto_one_time_nif(...args);
+      } catch (error) {
+        caught = error;
+      } finally {
+        stub.restore();
+      }
+
+      assert.strictEqual(caught, failure);
+    });
+
+    // Client-only: the BEAM has the ciphers.
+    it("raises a not yet ported error for a cipher the client doesn't have", () => {
+      for (const name of ["aes_128_cbc", "aes_128_ctr", "aes_128_gcm"]) {
+        assertNotYetPorted({cipher: Type.atom(name)}, `:${name}`);
+      }
+    });
+
+    // Client-only: the BEAM has the paddings.
+    it("raises a not yet ported error for a padding the client doesn't have", () => {
+      for (const padding of ["pkcs_padding", "random", "zero"]) {
+        assertNotYetPorted(
+          {options: buildOptions({padding})},
+          `padding: :${padding} in ECB mode`,
+        );
+      }
+    });
+  });
+
   describe("strong_rand_bytes_nif/1", () => {
     const strong_rand_bytes_nif = Erlang_Crypto["strong_rand_bytes_nif/1"];
 

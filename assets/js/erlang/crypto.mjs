@@ -1,7 +1,9 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -404,6 +406,37 @@ const Erlang_Crypto = {
   // End _aes_cipher/1
   // Deps: []
 
+  // Finishes the data the cipher state has taken in, and returns the binary that comes after the output
+  // of _cipher_update/2. It's always empty, since the paddings that add or remove bytes aren't ported.
+  // It sets the state's paddingSize when encrypting, even if it then raises. The call is the NIF call to
+  // raise the errors for, as {functionName, args}.
+  // Start _cipher_final/2
+  "_cipher_final/2": (state, call) => {
+    const {buffer, padding, takesEncryptPath} = state;
+
+    if (takesEncryptPath) {
+      state.paddingSize = (16 - buffer.length) % 16;
+    }
+
+    if (padding === "none" && buffer.length > 0) {
+      const [line, message] = takesEncryptPath
+        ? [608, "Padding 'none' but unfilled last block"]
+        : [636, "Can't finalize"];
+
+      Erlang_Crypto["_raise_error/3"](call.functionName, call.args, {
+        id: "error",
+        file: "api_ng.c",
+        line,
+        arg: -1,
+        message,
+      });
+    }
+
+    return Type.bitstring("");
+  },
+  // End _cipher_final/2
+  // Deps: [:crypto._raise_error/3]
+
   // Returns the properties of the cipher as {mode, keyLength, ivLength, blockSize, nid}, or null if the
   // BEAM's NIFs don't know it. They don't know the aliases like :aes_ctr either, which crypto.erl turns
   // into full names. The mode is "ctr" or "ecb". The nid is what OpenSSL's EVP_CIPHER_type() gives, and
@@ -451,6 +484,215 @@ const Erlang_Crypto = {
     return null;
   },
   // End _cipher_info/3
+  // Deps: []
+
+  // Returns the state of a cipher that has taken in no data yet, after the checks of get_init_args() in
+  // api_ng.c, in the same order. The options' argument number differs between the NIFs. The call is the
+  // NIF call to raise the errors for, as {functionName, args}.
+  //
+  // The buffer of a state holds the bytes that don't fill a block yet. The paddingSize is -1 until
+  // _cipher_final/2 sets it.
+  // Start _cipher_init/6
+  "_cipher_init/6": (cipher, key, iv, options, optionsArg, call) => {
+    const {args, functionName} = call;
+
+    const raise = (line, arg, message, id = "badarg") =>
+      Erlang_Crypto["_raise_error/3"](functionName, args, {
+        id,
+        file: "api_ng.c",
+        line,
+        arg,
+        message,
+      });
+
+    const atomName = (term) =>
+      Type.isAtom(term) ? Type.atomToString(term) : null;
+
+    const encryptValues = ["true", "false", "undefined"];
+
+    let encrypt = null;
+    let padding = null;
+
+    if (encryptValues.includes(atomName(options))) {
+      encrypt = atomName(options);
+    } else if (Type.isProperList(options)) {
+      for (const option of Type.listItems(options)) {
+        if (!Type.isTupleOfSize(option, 2)) {
+          raise(141, optionsArg, "Options must be a property list!");
+        }
+
+        const tag = Type.tupleGet(option, 0);
+        const value = atomName(Type.tupleGet(option, 1));
+
+        switch (atomName(tag)) {
+          case "encrypt":
+            if (encrypt !== null) {
+              raise(
+                146,
+                optionsArg,
+                "'encrypt' option is present more than once!",
+              );
+            }
+
+            if (!encryptValues.includes(value)) {
+              raise(154, optionsArg, "The 'encrypt' option must be a boolean!");
+            }
+
+            encrypt = value;
+            break;
+
+          case "padding":
+            if (padding !== null) {
+              raise(
+                159,
+                optionsArg,
+                "The 'padding' option is present more than once!",
+              );
+            }
+
+            if (
+              !["none", "pkcs_padding", "random", "undefined", "zero"].includes(
+                value,
+              )
+            ) {
+              raise(170, optionsArg, "Bad 'padding' option value");
+            }
+
+            padding = value;
+            break;
+
+          default:
+            // The BEAM writes the message to a buffer of 64 bytes, the last one for the null. It prints
+            // some tags in another way, like floats, maps and atoms or binaries with special characters.
+            raise(
+              176,
+              optionsArg,
+              `Bad tag in option: ${ERTS.erlangTermPrinter.print(tag)}`.slice(
+                0,
+                63,
+              ),
+            );
+        }
+      }
+    } else {
+      raise(122, optionsArg, "Options are not a boolean or a proper list");
+    }
+
+    encrypt ??= "true";
+    padding ??= "undefined";
+
+    const keyBytes = Erlang_Crypto["_iodata_to_bytes/1"](key);
+
+    if (keyBytes === null) {
+      raise(230, 1, "Bad key");
+    }
+
+    if (!Type.isAtom(cipher)) {
+      raise(237, 0, "Cipher id is not an atom");
+    }
+
+    const info = Erlang_Crypto["_cipher_info/3"](
+      cipher,
+      functionName,
+      args.length,
+    );
+
+    if (info === null) {
+      raise(244, 0, "Unknown cipher");
+    }
+
+    if (keyBytes.length !== info.keyLength) {
+      raise(246, 1, "Bad key size");
+    }
+
+    if (atomName(iv) === "undefined") {
+      raise(295, -1, "Dynamic IV is not supported since OTP 27.0", "notsup");
+    }
+
+    if (info.mode === "ctr") {
+      Interpreter.raiseNotYetPortedError(
+        "crypto",
+        functionName,
+        args.length,
+        `:${Type.atomToString(cipher)}`,
+      );
+    }
+
+    if (padding !== "undefined" && padding !== "none") {
+      Interpreter.raiseNotYetPortedError(
+        "crypto",
+        functionName,
+        args.length,
+        `padding: :${padding} in ECB mode`,
+      );
+    }
+
+    return {
+      [Symbol.for("hologram.crypto_state")]: "cipher",
+      aes: Erlang_Crypto["_aes_cipher/1"](keyBytes),
+      // For :undefined OpenSSL decrypts, but the BEAM ends the data as if it encrypted.
+      encrypts: encrypt === "true",
+      takesEncryptPath: encrypt !== "false",
+      padding,
+      paddingSize: -1,
+      size: 0,
+      buffer: new Uint8Array(0),
+    };
+  },
+  // End _cipher_init/6
+  // Deps: [:crypto._aes_cipher/1, :crypto._cipher_info/3, :crypto._iodata_to_bytes/1, :crypto._raise_error/3]
+
+  // Encrypts or decrypts the bytes, a Uint8Array, and returns the output for the blocks they fill, as a
+  // Uint8Array. Changes the state, as the BEAM's crypto_update/2 does.
+  // Start _cipher_update/2
+  "_cipher_update/2": (state, bytes) => {
+    const {aes, buffer, encrypts} = state;
+
+    const pending = new Uint8Array(buffer.length + bytes.length);
+    pending.set(buffer);
+    pending.set(bytes, buffer.length);
+
+    const outputSize = pending.length - (pending.length % 16);
+    const output = new Uint8Array(outputSize);
+
+    const pendingView = new DataView(pending.buffer);
+    const outputView = new DataView(output.buffer);
+
+    // Two blocks side by side, as _aes_cipher/1 takes them. A last block without a pair goes with what
+    // the words hold from before, and only its own output is read.
+    const words = new Int32Array(8);
+
+    for (let offset = 0; offset < outputSize; offset += 32) {
+      const wordCount = Math.min(8, (outputSize - offset) / 4);
+
+      for (let i = 0; i < wordCount; i++) {
+        words[2 * (i % 4) + (i >> 2)] = pendingView.getInt32(
+          offset + 4 * i,
+          true,
+        );
+      }
+
+      if (encrypts) {
+        aes.encryptBlocks(words);
+      } else {
+        aes.decryptBlocks(words);
+      }
+
+      for (let i = 0; i < wordCount; i++) {
+        outputView.setInt32(
+          offset + 4 * i,
+          words[2 * (i % 4) + (i >> 2)],
+          true,
+        );
+      }
+    }
+
+    state.buffer = pending.slice(outputSize);
+    state.size += bytes.length;
+
+    return output;
+  },
+  // End _cipher_update/2
   // Deps: []
 
   // Returns the state of the given kind, "hash" or "cipher", that the term refers to, or null if it
@@ -635,6 +877,28 @@ const Erlang_Crypto = {
   },
   // End _hash_update/2
   // Deps: [:crypto._sha256_hash_blocks/2, :crypto._sha512_hash_blocks/2]
+
+  // Returns the bytes of the iodata as a Uint8Array, or null if the term isn't iodata. They can be the
+  // term's own storage, so don't change them.
+  // Start _iodata_to_bytes/1
+  "_iodata_to_bytes/1": (term) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](term);
+    } catch (error) {
+      if (HologramBoxedError.isError(error)) {
+        return null;
+      }
+
+      // A JavaScript failure, like one to allocate the bytes, is passed on
+      throw error;
+    }
+
+    return Bitstring.toBytes(binary);
+  },
+  // End _iodata_to_bytes/1
+  // Deps: [:erlang.iolist_to_binary/1]
 
   // Raises the error of a :crypto NIF, which the compiled code of :crypto turns into the final one.
   // The error is {id, file, line, arg, message}: the position in OTP's C code, the 0-based number of
@@ -1047,6 +1311,44 @@ const Erlang_Crypto = {
   },
   // End hash_update_nif/2
   // Deps: [:crypto._get_state/2, :crypto._hash_update/2, :crypto._raise_error/3]
+
+  // The NIF behind :crypto.crypto_one_time/4 and :crypto.crypto_one_time/5, which are compiled.
+  // Start ng_crypto_one_time_nif/5
+  "ng_crypto_one_time_nif/5": (cipher, key, iv, data, options) => {
+    const functionName = "ng_crypto_one_time_nif";
+    const args = [cipher, key, iv, data, options];
+    const dataBytes = Erlang_Crypto["_iodata_to_bytes/1"](data);
+
+    if (dataBytes === null) {
+      Erlang_Crypto["_raise_error/3"](functionName, args, {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 851,
+        arg: 3,
+        message: "expected binary as data",
+      });
+    }
+
+    const call = {functionName, args};
+
+    const state = Erlang_Crypto["_cipher_init/6"](
+      cipher,
+      key,
+      iv,
+      options,
+      4,
+      call,
+    );
+
+    const output = Erlang_Crypto["_cipher_update/2"](state, dataBytes);
+
+    // Called for its errors, since what it returns is always empty.
+    Erlang_Crypto["_cipher_final/2"](state, call);
+
+    return Bitstring.fromBytes(output);
+  },
+  // End ng_crypto_one_time_nif/5
+  // Deps: [:crypto._cipher_final/2, :crypto._cipher_init/6, :crypto._cipher_update/2, :crypto._iodata_to_bytes/1, :crypto._raise_error/3]
 
   // The NIF behind :crypto.strong_rand_bytes/1, which is compiled. The BEAM raises with no error_info.
   // Start strong_rand_bytes_nif/1

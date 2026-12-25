@@ -50,12 +50,12 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
        "00112233445566778899aabbccddeeff", "8ea2b7ca516745bfeafc49904b496089"}
     ]
 
-    defp run_aes(cipher, key, blocks, encrypt?) do
+    defp run_aes(cipher, key, data, options) do
       cipher
       |> :crypto.crypto_one_time(
         Base.decode16!(key, case: :lower),
-        Base.decode16!(blocks, case: :lower),
-        encrypt?
+        Base.decode16!(data, case: :lower),
+        options
       )
       |> Base.encode16(case: :lower)
     end
@@ -416,6 +416,248 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
 
         assert {:badarg, {~c"hash.c", _line}, ~c"Bad state"} = error
       end
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.crypto_one_time/4 and
+  # :crypto.crypto_one_time/5.
+  describe "ng_crypto_one_time_nif/5" do
+    @key_128 "2b7e151628aed2a6abf7158809cf4f3c"
+
+    @plain "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51" <>
+             "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+
+    @encrypted_128 "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf" <>
+                     "43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4"
+
+    # The cipher, the key, and the plain text encrypted, from NIST SP 800-38A, appendix F.1.
+    @ecb_vectors [
+      {:aes_128_ecb, @key_128, @encrypted_128},
+      {:aes_192_ecb, "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
+       "bd334f1d6e45f25ff712a214571fa5cc974104846d0ad3ad7734ecb3ecee4eef" <>
+         "ef7afd2270e2e60adce0ba2face6444e9a4b41ba738d6c72fb16691603c18e0e"},
+      {:aes_256_ecb, "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4",
+       "f3eed1bdb5d2a03c064b5a7e3db181f8591ccb10d410ed26dc5ba74a31362870" <>
+         "b6ed21b99ca6f4f9f153e7b1beafed1d23304b7a39f9f3ff067d8d8f9e24ecc7"}
+    ]
+
+    defp from_hex(hex), do: Base.decode16!(hex, case: :lower)
+
+    # The hex digits of the first bytes.
+    defp take_bytes(hex, size), do: binary_part(hex, 0, 2 * size)
+
+    # Runs the first bytes of the data through AES-128 in ECB mode.
+    defp run_128(data, size, options) do
+      run_aes(:aes_128_ecb, @key_128, take_bytes(data, size), options)
+    end
+
+    # Valid arguments with the given ones in place of some of them.
+    defp run_with(changes) do
+      defaults = [
+        cipher: :aes_128_ecb,
+        key: from_hex(@key_128),
+        iv: "",
+        data: from_hex(@plain),
+        options: true
+      ]
+
+      args = Enum.map(defaults, fn {name, default} -> Keyword.get(changes, name, default) end)
+
+      apply(:crypto, :crypto_one_time, args)
+    end
+
+    defp assert_raises(changes, message, id \\ :badarg) do
+      error = catch_error(run_with(changes))
+
+      assert {^id, {~c"api_ng.c", _line}, ^message} = error
+    end
+
+    test "ECB mode with the NIST test vectors" do
+      for {cipher, key, encrypted} <- @ecb_vectors do
+        assert run_aes(cipher, key, @plain, true) == encrypted
+        assert run_aes(cipher, key, encrypted, false) == @plain
+      end
+    end
+
+    test "ECB mode drops a partial last block" do
+      for size <- 0..33 do
+        whole_size = 16 * div(size, 16)
+
+        assert run_128(@plain, size, true) == take_bytes(@encrypted_128, whole_size)
+        assert run_128(@encrypted_128, size, false) == take_bytes(@plain, whole_size)
+      end
+    end
+
+    test "ECB mode ignores the IV" do
+      for iv <- ["abc", :abc] do
+        assert run_with(iv: iv) == from_hex(@encrypted_128)
+      end
+    end
+
+    test "iolists" do
+      to_iolist = fn hex ->
+        <<byte, part::binary-size(4), rest::binary>> = from_hex(hex)
+        [byte, [part | rest]]
+      end
+
+      assert run_with(key: to_iolist.(@key_128), data: to_iolist.(@plain)) ==
+               from_hex(@encrypted_128)
+    end
+
+    test "leaves the key and the data as they are" do
+      key = from_hex(@key_128)
+      data = from_hex(@plain)
+      :crypto.crypto_one_time(:aes_128_ecb, key, data, true)
+
+      assert key == from_hex(@key_128)
+      assert data == from_hex(@plain)
+    end
+
+    # Server-only: the NIF doesn't know the aliases.
+    test "aliases" do
+      for {cipher, key, encrypted} <- @ecb_vectors do
+        assert run_aes(:aes_ecb, key, @plain, true) == encrypted
+        assert run_aes(:aes_ecb, key, @plain, true) == run_aes(cipher, key, @plain, true)
+      end
+    end
+
+    # Server-only: the error comes from :crypto.crypto_one_time/5, before it calls the NIF.
+    test "raises ArgumentError if the key is not iodata and the cipher is an alias" do
+      for key <- [:abc, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an iodata term"),
+                     fn -> run_with(cipher: :aes_ecb, key: key) end
+      end
+    end
+
+    test "options as a list" do
+      for options <- [
+            [],
+            [encrypt: true],
+            [padding: :undefined],
+            [padding: :undefined, encrypt: true]
+          ] do
+        assert run_128(@plain, 20, options) == take_bytes(@encrypted_128, 16)
+      end
+
+      assert run_128(@encrypted_128, 20, encrypt: false) == take_bytes(@plain, 16)
+    end
+
+    test "padding :none with whole blocks" do
+      for size <- [0, 16] do
+        assert run_128(@plain, size, padding: :none) == take_bytes(@encrypted_128, size)
+
+        assert run_128(@encrypted_128, size, encrypt: false, padding: :none) ==
+                 take_bytes(@plain, size)
+      end
+    end
+
+    test "raises if a block is partial with padding :none" do
+      data = from_hex(take_bytes(@plain, 20))
+
+      assert_raises(
+        [data: data, options: [padding: :none]],
+        ~c"Padding 'none' but unfilled last block",
+        :error
+      )
+
+      assert_raises(
+        [data: data, options: [encrypt: false, padding: :none]],
+        ~c"Can't finalize",
+        :error
+      )
+    end
+
+    # It decrypts, but raises the error of encrypting.
+    test "encrypt :undefined" do
+      for options <- [:undefined, [encrypt: :undefined]] do
+        assert run_128(@encrypted_128, 20, options) == take_bytes(@plain, 16)
+      end
+
+      assert_raises(
+        [
+          data: from_hex(take_bytes(@encrypted_128, 20)),
+          options: [encrypt: :undefined, padding: :none]
+        ],
+        ~c"Padding 'none' but unfilled last block",
+        :error
+      )
+    end
+
+    test "raises if the data is not iodata" do
+      for data <- [:abc, <<1::1, 0::1, 1::1>>, [256]] do
+        assert_raises([data: data], ~c"expected binary as data")
+      end
+    end
+
+    test "raises if the options are not a boolean or a proper list" do
+      for options <- [nil, 1, [{:encrypt, true} | :abc]] do
+        assert_raises([options: options], ~c"Options are not a boolean or a proper list")
+      end
+    end
+
+    test "raises if an option is wrong" do
+      for {options, message} <- [
+            {[:encrypt], ~c"Options must be a property list!"},
+            {[{:encrypt, :encrypt, :encrypt}], ~c"Options must be a property list!"},
+            {[encrypt: true, encrypt: true], ~c"'encrypt' option is present more than once!"},
+            {[encrypt: 1], ~c"The 'encrypt' option must be a boolean!"},
+            {[padding: :none, padding: :abc],
+             ~c"The 'padding' option is present more than once!"},
+            {[padding: :abc], ~c"Bad 'padding' option value"},
+            {[abc: 1], ~c"Bad tag in option: abc"},
+            {[{String.duplicate("ab", 50), 1}],
+             ~c"Bad tag in option: <<\"ababababababababababababababababababababa"}
+          ] do
+        assert_raises([options: options], message)
+      end
+    end
+
+    test "raises if the key is not iodata" do
+      for key <- [:abc, <<1::1, 0::1, 1::1>>] do
+        assert_raises([key: key], ~c"Bad key")
+      end
+    end
+
+    test "raises if the cipher is not an atom" do
+      assert_raises([cipher: "aes_128_ecb"], ~c"Cipher id is not an atom")
+    end
+
+    # :crypto.crypto_one_time/5 leaves an alias as it is when the key has a wrong size.
+    test "raises if the cipher is unknown" do
+      for cipher <- [:abc, :toString, :aes_ecb, :aes_cbc] do
+        assert_raises([cipher: cipher, key: "abc"], ~c"Unknown cipher")
+      end
+    end
+
+    test "raises if the key has a wrong size" do
+      for {cipher, size} <- [
+            aes_128_ecb: 0,
+            aes_128_ecb: 24,
+            aes_192_ecb: 16,
+            aes_256_ecb: 33,
+            aes_128_ctr: 15
+          ] do
+        assert_raises([cipher: cipher, key: build_data(size)], ~c"Bad key size")
+      end
+    end
+
+    test "raises if the IV is :undefined" do
+      assert_raises([iv: :undefined], ~c"Dynamic IV is not supported since OTP 27.0", :notsup)
+    end
+
+    test "raises the first error if two arguments are wrong" do
+      assert_raises([data: :abc, options: :abc], ~c"expected binary as data")
+      assert_raises([options: :abc, key: :abc], ~c"Options are not a boolean or a proper list")
+      assert_raises([key: :abc, cipher: 1], ~c"Bad key")
+      assert_raises([cipher: :abc, iv: :undefined], ~c"Unknown cipher")
+      assert_raises([key: "abc", iv: :undefined], ~c"Bad key size")
+
+      assert_raises(
+        [iv: :undefined, options: [padding: :zero]],
+        ~c"Dynamic IV is not supported since OTP 27.0",
+        :notsup
+      )
     end
   end
 
