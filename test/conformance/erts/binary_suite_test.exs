@@ -28,7 +28,7 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
           {"starts another node, which the client can't do",
            [:bad_binary_to_term_2, :cmp_old_impl, :local_ext]}
         ] ++
-          from_otp(29, [
+          from_otp("28.5.0.6", [
             {"uses up reductions with bump_reductions/1, which the client doesn't have yet (#2311)",
              [:binary_to_term_trap_crash]}
           ])
