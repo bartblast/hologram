@@ -91,6 +91,239 @@ describe("Erlang_Crypto", () => {
     ERTS.uniqueReference(),
   ];
 
+  // A private port behind the :crypto functions, so the Elixir side runs it through
+  // :crypto.crypto_one_time/4 in ECB mode, which encrypts each block on its own.
+  describe("_aes_cipher/1", () => {
+    const fromHex = (hex) => Uint8Array.from(Buffer.from(hex, "hex"));
+
+    // The key, a block, and the block encrypted, from FIPS-197, appendices B and C.
+    const vectors = [
+      [
+        "2b7e151628aed2a6abf7158809cf4f3c",
+        "3243f6a8885a308d313198a2e0370734",
+        "3925841d02dc09fbdc118597196a0b32",
+      ],
+      [
+        "000102030405060708090a0b0c0d0e0f",
+        "00112233445566778899aabbccddeeff",
+        "69c4e0d86a7b0430d8cdb78070b4c55a",
+      ],
+      [
+        "000102030405060708090a0b0c0d0e0f1011121314151617",
+        "00112233445566778899aabbccddeeff",
+        "dda97ca4864cdfe06eaf70a0ec0d7191",
+      ],
+      [
+        "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "00112233445566778899aabbccddeeff",
+        "8ea2b7ca516745bfeafc49904b496089",
+      ],
+    ];
+
+    const run = (functionName, key, blocks) => {
+      const cipher = Erlang_Crypto["_aes_cipher/1"](fromHex(key));
+      const input = Buffer.from(blocks.join(""), "hex");
+      const output = Buffer.alloc(32);
+      const words = new Int32Array(8);
+
+      for (let i = 0; i < 8; i++) {
+        words[2 * (i % 4) + (i >> 2)] = input.readInt32LE(4 * i);
+      }
+
+      cipher[functionName](words);
+
+      for (let i = 0; i < 8; i++) {
+        output.writeInt32LE(words[2 * (i % 4) + (i >> 2)], 4 * i);
+      }
+
+      const hex = output.toString("hex");
+
+      return [hex.slice(0, 32), hex.slice(32)];
+    };
+
+    it("encrypts the FIPS-197 test vectors", () => {
+      for (const [key, plain, encrypted] of vectors) {
+        assert.deepStrictEqual(run("encryptBlocks", key, [plain, plain]), [
+          encrypted,
+          encrypted,
+        ]);
+      }
+    });
+
+    it("decrypts the FIPS-197 test vectors", () => {
+      for (const [key, plain, encrypted] of vectors) {
+        assert.deepStrictEqual(
+          run("decryptBlocks", key, [encrypted, encrypted]),
+          [plain, plain],
+        );
+      }
+    });
+
+    it("two different blocks", () => {
+      const plain = [
+        "00112233445566778899aabbccddeeff",
+        "3243f6a8885a308d313198a2e0370734",
+      ];
+
+      const expected = [
+        [
+          vectors[1][0],
+          [
+            "69c4e0d86a7b0430d8cdb78070b4c55a",
+            "89ed5e6a05ca76338135085fe21c40bd",
+          ],
+        ],
+        [
+          vectors[2][0],
+          [
+            "dda97ca4864cdfe06eaf70a0ec0d7191",
+            "bc3aaab5d97baa7b325d7b8f69cd7ca8",
+          ],
+        ],
+        [
+          vectors[3][0],
+          [
+            "8ea2b7ca516745bfeafc49904b496089",
+            "9a198830ff9a4e39ec1501547d4a6b1b",
+          ],
+        ],
+      ];
+
+      for (const [key, encrypted] of expected) {
+        assert.deepStrictEqual(run("encryptBlocks", key, plain), encrypted);
+        assert.deepStrictEqual(run("decryptBlocks", key, encrypted), plain);
+      }
+    });
+  });
+
+  describe("cipher_info_nif/1", () => {
+    const cipher_info_nif = Erlang_Crypto["cipher_info_nif/1"];
+
+    const buildInfo = (type, mode, keyLength, ivLength, blockSize) =>
+      Type.map([
+        [Type.atom("type"), type],
+        [Type.atom("mode"), Type.atom(mode)],
+        [Type.atom("prop_aead"), Type.boolean(false)],
+        [Type.atom("key_length"), Type.integer(keyLength)],
+        [Type.atom("iv_length"), Type.integer(ivLength)],
+        [Type.atom("block_size"), Type.integer(blockSize)],
+      ]);
+
+    const assertInfoNifRaises = (type) => {
+      assertBoxedError(
+        () => cipher_info_nif(type),
+        "ArgumentError",
+        "argument error",
+      );
+
+      try {
+        cipher_info_nif(type);
+      } catch (error) {
+        const [frame] = error.stacktrace;
+
+        assert.strictEqual(frame.module, "crypto");
+        assert.strictEqual(frame.function, "cipher_info_nif");
+        assert.deepStrictEqual(frame.arityOrArgs, Type.list([type]));
+        assert.isNull(frame.errorInfo);
+      }
+    };
+
+    it("ciphers in CTR mode", () => {
+      for (const [name, keyLength] of [
+        ["aes_128_ctr", 16],
+        ["aes_192_ctr", 24],
+        ["aes_256_ctr", 32],
+      ]) {
+        assert.deepStrictEqual(
+          cipher_info_nif(Type.atom(name)),
+          buildInfo(Type.atom("undefined"), "ctr_mode", keyLength, 16, 1),
+        );
+      }
+    });
+
+    it("ciphers in ECB mode", () => {
+      for (const [name, keyLength, type] of [
+        ["aes_128_ecb", 16, 418],
+        ["aes_192_ecb", 24, 422],
+        ["aes_256_ecb", 32, 426],
+      ]) {
+        assert.deepStrictEqual(
+          cipher_info_nif(Type.atom(name)),
+          buildInfo(Type.integer(type), "ecb_mode", keyLength, 0, 16),
+        );
+      }
+    });
+
+    // The compiled :crypto.cipher_info/1 takes the error for an alias and calls the NIF again with a
+    // full name, so on the Elixir side the aliases give the info of the ciphers with 16-byte keys.
+    it("aliases", () => {
+      for (const name of ["aes_ctr", "aes_ecb"]) {
+        assertInfoNifRaises(Type.atom(name));
+      }
+    });
+
+    it("raises ArgumentError if the cipher is unknown or not an atom", () => {
+      for (const type of [
+        Type.atom("aes_512_ctr"),
+        Type.atom("toString"),
+        Type.bitstring("aes_128_ctr"),
+        Type.integer(128),
+      ]) {
+        assertInfoNifRaises(type);
+      }
+    });
+
+    // Client-only: the BEAM has these ciphers.
+    it("raises a not yet ported error for a cipher the client doesn't have", () => {
+      for (const name of [
+        "aes_128_cbc",
+        "aes_128_ccm",
+        "aes_128_cfb128",
+        "aes_128_cfb8",
+        "aes_128_gcm",
+        "aes_128_ofb",
+        "aes_192_cbc",
+        "aes_192_ccm",
+        "aes_192_cfb128",
+        "aes_192_cfb8",
+        "aes_192_gcm",
+        "aes_192_ofb",
+        "aes_256_cbc",
+        "aes_256_ccm",
+        "aes_256_cfb128",
+        "aes_256_cfb8",
+        "aes_256_gcm",
+        "aes_256_ofb",
+        "blowfish_cbc",
+        "blowfish_cfb64",
+        "blowfish_ecb",
+        "blowfish_ofb64",
+        "chacha20",
+        "chacha20_poly1305",
+        "des_cbc",
+        "des_cfb",
+        "des_ecb",
+        "des_ede3_cbc",
+        "des_ede3_cfb",
+        "rc2_cbc",
+        "rc4",
+        "sm4_cbc",
+        "sm4_ccm",
+        "sm4_cfb",
+        "sm4_ctr",
+        "sm4_ecb",
+        "sm4_gcm",
+        "sm4_ofb",
+      ]) {
+        assert.throw(
+          () => cipher_info_nif(Type.atom(name)),
+          HologramInterpreterError,
+          `Function :crypto.cipher_info_nif/1 is not yet ported for :${name}.`,
+        );
+      }
+    });
+  });
+
   describe("hash_final_nif/1", () => {
     it("state that has taken in no data", () => {
       const state = hash_init_nif(Type.atom("sha256"));

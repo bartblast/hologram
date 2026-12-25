@@ -35,6 +35,109 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
     |> Base.encode16(case: :lower)
   end
 
+  # A private port behind the :crypto functions. Here it's run through :crypto.crypto_one_time/4 in ECB
+  # mode, which encrypts each block on its own.
+  describe "_aes_cipher/1" do
+    # The cipher, the key, a block, and the block encrypted, from FIPS-197, appendices B and C.
+    @aes_vectors [
+      {:aes_128_ecb, "2b7e151628aed2a6abf7158809cf4f3c", "3243f6a8885a308d313198a2e0370734",
+       "3925841d02dc09fbdc118597196a0b32"},
+      {:aes_128_ecb, "000102030405060708090a0b0c0d0e0f", "00112233445566778899aabbccddeeff",
+       "69c4e0d86a7b0430d8cdb78070b4c55a"},
+      {:aes_192_ecb, "000102030405060708090a0b0c0d0e0f1011121314151617",
+       "00112233445566778899aabbccddeeff", "dda97ca4864cdfe06eaf70a0ec0d7191"},
+      {:aes_256_ecb, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+       "00112233445566778899aabbccddeeff", "8ea2b7ca516745bfeafc49904b496089"}
+    ]
+
+    defp run_aes(cipher, key, blocks, encrypt?) do
+      cipher
+      |> :crypto.crypto_one_time(
+        Base.decode16!(key, case: :lower),
+        Base.decode16!(blocks, case: :lower),
+        encrypt?
+      )
+      |> Base.encode16(case: :lower)
+    end
+
+    test "encrypts the FIPS-197 test vectors" do
+      for {cipher, key, plain, encrypted} <- @aes_vectors do
+        assert run_aes(cipher, key, plain <> plain, true) == encrypted <> encrypted
+      end
+    end
+
+    test "decrypts the FIPS-197 test vectors" do
+      for {cipher, key, plain, encrypted} <- @aes_vectors do
+        assert run_aes(cipher, key, encrypted <> encrypted, false) == plain <> plain
+      end
+    end
+
+    test "two different blocks" do
+      plain = "00112233445566778899aabbccddeeff" <> "3243f6a8885a308d313198a2e0370734"
+
+      expected = [
+        {:aes_128_ecb, "000102030405060708090a0b0c0d0e0f",
+         "69c4e0d86a7b0430d8cdb78070b4c55a" <> "89ed5e6a05ca76338135085fe21c40bd"},
+        {:aes_192_ecb, "000102030405060708090a0b0c0d0e0f1011121314151617",
+         "dda97ca4864cdfe06eaf70a0ec0d7191" <> "bc3aaab5d97baa7b325d7b8f69cd7ca8"},
+        {:aes_256_ecb, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+         "8ea2b7ca516745bfeafc49904b496089" <> "9a198830ff9a4e39ec1501547d4a6b1b"}
+      ]
+
+      for {cipher, key, encrypted} <- expected do
+        assert run_aes(cipher, key, plain, true) == encrypted
+        assert run_aes(cipher, key, encrypted, false) == plain
+      end
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.cipher_info/1.
+  describe "cipher_info_nif/1" do
+    test "ciphers in CTR mode" do
+      for {cipher, key_length} <- [aes_128_ctr: 16, aes_192_ctr: 24, aes_256_ctr: 32] do
+        assert :crypto.cipher_info(cipher) == %{
+                 type: :undefined,
+                 mode: :ctr_mode,
+                 prop_aead: false,
+                 key_length: key_length,
+                 iv_length: 16,
+                 block_size: 1
+               }
+      end
+    end
+
+    test "ciphers in ECB mode" do
+      for {cipher, key_length, type} <- [
+            {:aes_128_ecb, 16, 418},
+            {:aes_192_ecb, 24, 422},
+            {:aes_256_ecb, 32, 426}
+          ] do
+        assert :crypto.cipher_info(cipher) == %{
+                 type: type,
+                 mode: :ecb_mode,
+                 prop_aead: false,
+                 key_length: key_length,
+                 iv_length: 0,
+                 block_size: 16
+               }
+      end
+    end
+
+    # The NIF doesn't know the aliases. :crypto.cipher_info/1 calls it again with a full name.
+    test "aliases" do
+      assert :crypto.cipher_info(:aes_ctr) == :crypto.cipher_info(:aes_128_ctr)
+      assert :crypto.cipher_info(:aes_ecb) == :crypto.cipher_info(:aes_128_ecb)
+    end
+
+    test "raises ArgumentError if the cipher is unknown or not an atom" do
+      for type <- [:aes_512_ctr, :toString, "aes_128_ctr", 128] do
+        arg = wrap_term(type)
+
+        assert_error ArgumentError, "argument error", fn -> :crypto.cipher_info(arg) end
+      end
+    end
+  end
+
   # The NIF isn't exported, so it's called through :crypto.hash_final/1.
   describe "hash_final_nif/1" do
     test "state that has taken in no data" do

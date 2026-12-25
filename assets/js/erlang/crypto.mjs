@@ -10,6 +10,449 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Crypto = {
+  // Creates the AES block cipher for the key, a Uint8Array of 16, 24 or 32 bytes. Returns an object with
+  // these functions, which work in place on two blocks at once:
+  // - encryptBlocks(words)
+  // - decryptBlocks(words)
+  //
+  // The words are an Int32Array of 8 that holds the blocks side by side: word i of block b is
+  // words[2 * i + b], read as little-endian.
+  //
+  // It's bitsliced, as aes_ct in BearSSL, and not based on tables, which would be faster. The time of a
+  // table lookup depends on what the CPU has in its cache, so lookups by secret data can leak the key.
+  // Here the S-box is a circuit of XOR and AND, in the key schedule too, and nothing is looked up by
+  // secret data.
+  // Start _aes_cipher/1
+  "_aes_cipher/1": (key) => {
+    const ROUND_CONSTANTS = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54];
+
+    const keyWordCount = key.length / 4;
+    const roundCount = keyWordCount + 6;
+
+    const rotate = (word, bits) => (word >>> bits) | (word << (32 - bits));
+
+    // Swaps the bits of the word at index2 under the mask with the bits of the word at index1 that are
+    // the given number of places higher.
+    const swapBits = (words, index1, index2, places, mask) => {
+      const word1 = words[index1];
+      const word2 = words[index2];
+
+      words[index1] = (word1 & mask) | ((word2 & mask) << places);
+      words[index2] = ((word1 >>> places) & mask) | (word2 & (mask << places));
+    };
+
+    // Turns the words of two blocks into bit slices: slice i holds bit i of each of the 32 bytes. Turns
+    // slices back into words, too.
+    const transpose = (words) => {
+      for (const i of [0, 2, 4, 6]) {
+        swapBits(words, i, i + 1, 1, 0x55555555);
+      }
+
+      for (const i of [0, 1, 4, 5]) {
+        swapBits(words, i, i + 2, 2, 0x33333333);
+      }
+
+      for (const i of [0, 1, 2, 3]) {
+        swapBits(words, i, i + 4, 4, 0x0f0f0f0f);
+      }
+    };
+
+    // The S-box circuit of Boyar and Peralta, with their names. Their bit 0 is the highest one.
+    const substituteBytes = (slices) => {
+      const x0 = slices[7];
+      const x1 = slices[6];
+      const x2 = slices[5];
+      const x3 = slices[4];
+      const x4 = slices[3];
+      const x5 = slices[2];
+      const x6 = slices[1];
+      const x7 = slices[0];
+
+      // The top linear part.
+      const y14 = x3 ^ x5;
+      const y13 = x0 ^ x6;
+      const y9 = x0 ^ x3;
+      const y8 = x0 ^ x5;
+      const t0 = x1 ^ x2;
+      const y1 = t0 ^ x7;
+      const y4 = y1 ^ x3;
+      const y12 = y13 ^ y14;
+      const y2 = y1 ^ x0;
+      const y5 = y1 ^ x6;
+      const y3 = y5 ^ y8;
+      const t1 = x4 ^ y12;
+      const y15 = t1 ^ x5;
+      const y20 = t1 ^ x1;
+      const y6 = y15 ^ x7;
+      const y10 = y15 ^ t0;
+      const y11 = y20 ^ y9;
+      const y7 = x7 ^ y11;
+      const y17 = y10 ^ y11;
+      const y19 = y10 ^ y8;
+      const y16 = t0 ^ y11;
+      const y21 = y13 ^ y16;
+      const y18 = x0 ^ y16;
+
+      // The nonlinear part, an inversion in GF(2^8).
+      const t2 = y12 & y15;
+      const t3 = y3 & y6;
+      const t4 = t3 ^ t2;
+      const t5 = y4 & x7;
+      const t6 = t5 ^ t2;
+      const t7 = y13 & y16;
+      const t8 = y5 & y1;
+      const t9 = t8 ^ t7;
+      const t10 = y2 & y7;
+      const t11 = t10 ^ t7;
+      const t12 = y9 & y11;
+      const t13 = y14 & y17;
+      const t14 = t13 ^ t12;
+      const t15 = y8 & y10;
+      const t16 = t15 ^ t12;
+      const t17 = t4 ^ t14;
+      const t18 = t6 ^ t16;
+      const t19 = t9 ^ t14;
+      const t20 = t11 ^ t16;
+      const t21 = t17 ^ y20;
+      const t22 = t18 ^ y19;
+      const t23 = t19 ^ y21;
+      const t24 = t20 ^ y18;
+      const t25 = t21 ^ t22;
+      const t26 = t21 & t23;
+      const t27 = t24 ^ t26;
+      const t28 = t25 & t27;
+      const t29 = t28 ^ t22;
+      const t30 = t23 ^ t24;
+      const t31 = t22 ^ t26;
+      const t32 = t31 & t30;
+      const t33 = t32 ^ t24;
+      const t34 = t23 ^ t33;
+      const t35 = t27 ^ t33;
+      const t36 = t24 & t35;
+      const t37 = t36 ^ t34;
+      const t38 = t27 ^ t36;
+      const t39 = t29 & t38;
+      const t40 = t25 ^ t39;
+      const t41 = t40 ^ t37;
+      const t42 = t29 ^ t33;
+      const t43 = t29 ^ t40;
+      const t44 = t33 ^ t37;
+      const t45 = t42 ^ t41;
+      const z0 = t44 & y15;
+      const z1 = t37 & y6;
+      const z2 = t33 & x7;
+      const z3 = t43 & y16;
+      const z4 = t40 & y1;
+      const z5 = t29 & y7;
+      const z6 = t42 & y11;
+      const z7 = t45 & y17;
+      const z8 = t41 & y10;
+      const z9 = t44 & y12;
+      const z10 = t37 & y3;
+      const z11 = t33 & y4;
+      const z12 = t43 & y13;
+      const z13 = t40 & y5;
+      const z14 = t29 & y2;
+      const z15 = t42 & y9;
+      const z16 = t45 & y14;
+      const z17 = t41 & y8;
+
+      // The bottom linear part.
+      const t46 = z15 ^ z16;
+      const t47 = z10 ^ z11;
+      const t48 = z5 ^ z13;
+      const t49 = z9 ^ z10;
+      const t50 = z2 ^ z12;
+      const t51 = z2 ^ z5;
+      const t52 = z7 ^ z8;
+      const t53 = z0 ^ z3;
+      const t54 = z6 ^ z7;
+      const t55 = z16 ^ z17;
+      const t56 = z12 ^ t48;
+      const t57 = t50 ^ t53;
+      const t58 = z4 ^ t46;
+      const t59 = z3 ^ t54;
+      const t60 = t46 ^ t57;
+      const t61 = z14 ^ t57;
+      const t62 = t52 ^ t58;
+      const t63 = t49 ^ t58;
+      const t64 = z4 ^ t59;
+      const t65 = t61 ^ t62;
+      const t66 = z1 ^ t63;
+      const s0 = t59 ^ t63;
+      const s6 = t56 ^ ~t62;
+      const s7 = t48 ^ ~t60;
+      const t67 = t64 ^ t65;
+      const s3 = t53 ^ t66;
+      const s4 = t51 ^ t66;
+      const s5 = t47 ^ t65;
+      const s1 = t64 ^ ~s3;
+      const s2 = t55 ^ ~t67;
+
+      slices[7] = s0;
+      slices[6] = s1;
+      slices[5] = s2;
+      slices[4] = s3;
+      slices[3] = s4;
+      slices[2] = s5;
+      slices[1] = s6;
+      slices[0] = s7;
+    };
+
+    // The inverse of the affine step, which is the last step of the S-box.
+    const invertAffineStep = (slices) => {
+      const [q0, q1, q2, q3, q4, q5, q6, q7] = slices;
+
+      slices[0] = ~(q2 ^ q5 ^ q7);
+      slices[1] = q3 ^ q6 ^ q0;
+      slices[2] = ~(q4 ^ q7 ^ q1);
+      slices[3] = q5 ^ q0 ^ q2;
+      slices[4] = q6 ^ q1 ^ q3;
+      slices[5] = q7 ^ q2 ^ q4;
+      slices[6] = q0 ^ q3 ^ q5;
+      slices[7] = q1 ^ q4 ^ q6;
+    };
+
+    // The S-box is an inversion in GF(2^8), which undoes itself, and then the affine step. So the
+    // circuit between two inverse affine steps gives the inversion after the first one.
+    const invertSubstituteBytes = (slices) => {
+      invertAffineStep(slices);
+      substituteBytes(slices);
+      invertAffineStep(slices);
+    };
+
+    // Byte i of a slice holds the bits of row i, two for each column.
+    const shiftRows = (slices) => {
+      for (let i = 0; i < 8; i++) {
+        const slice = slices[i];
+
+        slices[i] =
+          (slice & 0x000000ff) |
+          ((slice & 0x0000fc00) >>> 2) |
+          ((slice & 0x00000300) << 6) |
+          ((slice & 0x00f00000) >>> 4) |
+          ((slice & 0x000f0000) << 4) |
+          ((slice & 0xc0000000) >>> 6) |
+          ((slice & 0x3f000000) << 2);
+      }
+    };
+
+    const invertShiftRows = (slices) => {
+      for (let i = 0; i < 8; i++) {
+        const slice = slices[i];
+
+        slices[i] =
+          (slice & 0x000000ff) |
+          ((slice & 0x00003f00) << 2) |
+          ((slice & 0x0000c000) >>> 6) |
+          ((slice & 0x000f0000) << 4) |
+          ((slice & 0x00f00000) >>> 4) |
+          ((slice & 0x03000000) << 6) |
+          ((slice & 0xfc000000) >>> 2);
+      }
+    };
+
+    // Each byte becomes 2 * (byte + next1) + next1 + next2 + next3 in GF(2^8), where next1 to next3 are
+    // the bytes below it in the column. The doubling moves the slices up by one, and adds the highest
+    // one to slices 0, 1, 3 and 4.
+    const mixColumns = (slices) => {
+      const [q0, q1, q2, q3, q4, q5, q6, q7] = slices;
+
+      const r0 = rotate(q0, 8);
+      const r1 = rotate(q1, 8);
+      const r2 = rotate(q2, 8);
+      const r3 = rotate(q3, 8);
+      const r4 = rotate(q4, 8);
+      const r5 = rotate(q5, 8);
+      const r6 = rotate(q6, 8);
+      const r7 = rotate(q7, 8);
+
+      const s0 = q0 ^ r0;
+      const s1 = q1 ^ r1;
+      const s2 = q2 ^ r2;
+      const s3 = q3 ^ r3;
+      const s4 = q4 ^ r4;
+      const s5 = q5 ^ r5;
+      const s6 = q6 ^ r6;
+      const s7 = q7 ^ r7;
+
+      slices[0] = s7 ^ r0 ^ rotate(s0, 16);
+      slices[1] = s0 ^ s7 ^ r1 ^ rotate(s1, 16);
+      slices[2] = s1 ^ r2 ^ rotate(s2, 16);
+      slices[3] = s2 ^ s7 ^ r3 ^ rotate(s3, 16);
+      slices[4] = s3 ^ s7 ^ r4 ^ rotate(s4, 16);
+      slices[5] = s4 ^ r5 ^ rotate(s5, 16);
+      slices[6] = s5 ^ r6 ^ rotate(s6, 16);
+      slices[7] = s6 ^ r7 ^ rotate(s7, 16);
+    };
+
+    // The matrix of the inverse is the one of mixColumns() times a simpler one, which adds
+    // 4 * (byte + next2) to each byte.
+    const invertMixColumns = (slices) => {
+      const [q0, q1, q2, q3, q4, q5, q6, q7] = slices;
+
+      const s0 = q0 ^ rotate(q0, 16);
+      const s1 = q1 ^ rotate(q1, 16);
+      const s2 = q2 ^ rotate(q2, 16);
+      const s3 = q3 ^ rotate(q3, 16);
+      const s4 = q4 ^ rotate(q4, 16);
+      const s5 = q5 ^ rotate(q5, 16);
+      const s6 = q6 ^ rotate(q6, 16);
+      const s7 = q7 ^ rotate(q7, 16);
+
+      slices[0] ^= s6;
+      slices[1] ^= s6 ^ s7;
+      slices[2] ^= s0 ^ s7;
+      slices[3] ^= s1 ^ s6;
+      slices[4] ^= s2 ^ s6 ^ s7;
+      slices[5] ^= s3 ^ s7;
+      slices[6] ^= s4;
+      slices[7] ^= s5;
+
+      mixColumns(slices);
+    };
+
+    // The S-box on the four bytes of a word of the key schedule.
+    const substituteWord = (word) => {
+      const slices = new Int32Array(8);
+      slices[0] = word;
+
+      transpose(slices);
+      substituteBytes(slices);
+      transpose(slices);
+
+      return slices[0];
+    };
+
+    const keyView = new DataView(key.buffer, key.byteOffset, key.byteLength);
+    const schedule = new Int32Array(4 * (roundCount + 1));
+
+    for (let i = 0; i < schedule.length; i++) {
+      if (i < keyWordCount) {
+        schedule[i] = keyView.getInt32(4 * i, true);
+        continue;
+      }
+
+      let word = schedule[i - 1];
+
+      if (i % keyWordCount === 0) {
+        word =
+          substituteWord(rotate(word, 8)) ^
+          ROUND_CONSTANTS[i / keyWordCount - 1];
+      } else if (keyWordCount === 8 && i % 8 === 4) {
+        word = substituteWord(word);
+      }
+
+      schedule[i] = schedule[i - keyWordCount] ^ word;
+    }
+
+    // The round keys as slices, 8 for each, with the same key for both blocks.
+    const roundKeys = new Int32Array(2 * schedule.length);
+
+    for (let offset = 0; offset < roundKeys.length; offset += 8) {
+      const roundKey = roundKeys.subarray(offset, offset + 8);
+
+      for (let i = 0; i < 8; i++) {
+        roundKey[i] = schedule[(offset >> 1) + (i >> 1)];
+      }
+
+      transpose(roundKey);
+    }
+
+    const addRoundKey = (slices, round) => {
+      for (let i = 0; i < 8; i++) {
+        slices[i] ^= roundKeys[8 * round + i];
+      }
+    };
+
+    const encryptBlocks = (words) => {
+      transpose(words);
+      addRoundKey(words, 0);
+
+      for (let round = 1; round < roundCount; round++) {
+        substituteBytes(words);
+        shiftRows(words);
+        mixColumns(words);
+        addRoundKey(words, round);
+      }
+
+      substituteBytes(words);
+      shiftRows(words);
+      addRoundKey(words, roundCount);
+      transpose(words);
+    };
+
+    const decryptBlocks = (words) => {
+      transpose(words);
+      addRoundKey(words, roundCount);
+
+      for (let round = roundCount - 1; round > 0; round--) {
+        invertShiftRows(words);
+        invertSubstituteBytes(words);
+        addRoundKey(words, round);
+        invertMixColumns(words);
+      }
+
+      invertShiftRows(words);
+      invertSubstituteBytes(words);
+      addRoundKey(words, 0);
+      transpose(words);
+    };
+
+    return {encryptBlocks, decryptBlocks};
+  },
+  // End _aes_cipher/1
+  // Deps: []
+
+  // Returns the properties of the cipher as {mode, keyLength, ivLength, blockSize, nid}, or null if the
+  // BEAM's NIFs don't know it. They don't know the aliases like :aes_ctr either, which crypto.erl turns
+  // into full names. The mode is "ctr" or "ecb". The nid is what OpenSSL's EVP_CIPHER_type() gives, and
+  // null when that's NID_undef. The function name and the arity are those of the NIF to raise the not
+  // yet ported error for.
+  // Start _cipher_info/3
+  "_cipher_info/3": (cipher, functionName, arity) => {
+    const name = Type.isAtom(cipher) ? Type.atomToString(cipher) : "";
+    const match = name.match(/^aes_(128|192|256)_(ctr|ecb)$/);
+
+    if (match) {
+      const [, keyBits, mode] = match;
+      const keyLength = Number(keyBits) / 8;
+
+      return mode === "ctr"
+        ? {mode, keyLength, ivLength: 16, blockSize: 1, nid: null}
+        : {
+            mode,
+            keyLength,
+            ivLength: 0,
+            blockSize: 16,
+            nid: {16: 418, 24: 422, 32: 426}[keyLength],
+          };
+    }
+
+    // The ciphers the BEAM has and the client doesn't.
+    const isNotPorted = [
+      /^aes_(128|192|256)_(cbc|ccm|cfb128|cfb8|gcm|ofb)$/,
+      /^blowfish_(cbc|cfb64|ecb|ofb64)$/,
+      /^chacha20(_poly1305)?$/,
+      /^des_(cbc|cfb|ecb|ede3_cbc|ede3_cfb)$/,
+      /^(rc2_cbc|rc4)$/,
+      /^sm4_(cbc|ccm|cfb|ctr|ecb|gcm|ofb)$/,
+    ].some((pattern) => pattern.test(name));
+
+    if (isNotPorted) {
+      Interpreter.raiseNotYetPortedError(
+        "crypto",
+        functionName,
+        arity,
+        `:${name}`,
+      );
+    }
+
+    return null;
+  },
+  // End _cipher_info/3
+  // Deps: []
+
   // Returns the state of the given kind, "hash" or "cipher", that the term refers to, or null if it
   // doesn't refer to one. The registry also holds the objects of Hologram.JS, which have no kind.
   // Start _get_state/2
@@ -500,6 +943,38 @@ const Erlang_Crypto = {
   },
   // End _sha512_hash_blocks/2
   // Deps: [:crypto._sha2_constants/0]
+
+  // The NIF behind :crypto.cipher_info/1, which is compiled. The BEAM raises with no error_info.
+  // Start cipher_info_nif/1
+  "cipher_info_nif/1": (type) => {
+    const info = Erlang_Crypto["_cipher_info/3"](type, "cipher_info_nif", 1);
+
+    if (info === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "crypto",
+        "cipher_info_nif",
+        [type],
+        null,
+      );
+    }
+
+    const {blockSize, ivLength, keyLength, mode, nid} = info;
+
+    return Type.map([
+      [Type.atom("block_size"), Type.integer(blockSize)],
+      [Type.atom("iv_length"), Type.integer(ivLength)],
+      [Type.atom("key_length"), Type.integer(keyLength)],
+      [Type.atom("mode"), Type.atom(`${mode}_mode`)],
+      [Type.atom("prop_aead"), Type.boolean(false)],
+      [
+        Type.atom("type"),
+        nid === null ? Type.atom("undefined") : Type.integer(nid),
+      ],
+    ]);
+  },
+  // End cipher_info_nif/1
+  // Deps: [:crypto._cipher_info/3]
 
   // The NIF behind :crypto.hash_final/1, which is compiled.
   // Start hash_final_nif/1

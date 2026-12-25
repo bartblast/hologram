@@ -363,6 +363,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:crypto, :_hash_update, 2}, {:crypto, :_sha512_hash_blocks, 2}},
     {{:crypto, :_sha256_hash_blocks, 2}, {:crypto, :_sha2_constants, 0}},
     {{:crypto, :_sha512_hash_blocks, 2}, {:crypto, :_sha2_constants, 0}},
+    {{:crypto, :cipher_info_nif, 1}, {:crypto, :_cipher_info, 3}},
     {{:crypto, :hash_final_nif, 1}, {:crypto, :_get_state, 2}},
     {{:crypto, :hash_final_nif, 1}, {:crypto, :_hash_final, 1}},
     {{:crypto, :hash_final_nif, 1}, {:crypto, :_raise_error, 3}},
