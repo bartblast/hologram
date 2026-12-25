@@ -45,6 +45,64 @@ defmodule Hologram.Compiler.CompileInputsTest do
     [opts: opts]
   end
 
+  # The BEAM of an Elixir module with an Erlang name that builds a struct of the given type, with debug
+  # info, which code compiled inside the test run carries only when asked for.
+  defp compile_struct_builder(module, type) do
+    [{^module, binary}] =
+      Code.compile_string("""
+      defmodule #{inspect(module)} do
+        @compile :debug_info
+
+        def build, do: %#{inspect(type)}{}
+      end
+      """)
+
+    # Compiling loads the module, which the tests find by its BEAM file instead.
+    unload(module)
+
+    binary
+  end
+
+  # Compiles an entity type with a server-only attribute, replacing an earlier version of the type. The
+  # compiler warns about the redefinition.
+  defp compile_entity_type(type, token_default) do
+    source = """
+    defmodule #{inspect(type)} do
+      use Hologram.Entity
+
+      attribute :token, :string, default: "#{token_default}", server_only: true
+    end
+    """
+
+    {[{^type, _binary}], _diagnostics} =
+      Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+    on_exit(fn -> unload(type) end)
+  end
+
+  # What the record holds of the module.
+  defp erlang_digest(module) do
+    module
+    |> CompiledErlang.info(Path.join(@js_dir, "erlang"))
+    |> Map.take([:digest, :named_types])
+  end
+
+  defp unload(module) do
+    :code.purge(module)
+    :code.delete(module)
+  end
+
+  # Writes the BEAM to the dir, over an earlier one, and puts the dir on the code path.
+  defp write_beam(binary, module, dir) do
+    dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(binary)
+
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+    on_exit(fn -> :code.del_path(path) end)
+  end
+
   describe "build/1" do
     test "digests the manifests", %{opts: opts} do
       assert build(opts).manifests == list_manifest_digests(@build_lib_dir)
@@ -88,7 +146,10 @@ defmodule Hologram.Compiler.CompileInputsTest do
       record =
         opts
         |> build()
-        |> Map.put(:erlang_digests, %{lists: "my_digest", my_module: :missing})
+        |> Map.put(:erlang_digests, %{
+          lists: %{digest: "my_digest", named_types: [Module1]},
+          my_module: %{digest: :missing, named_types: []}
+        })
         |> Map.put(:js_inputs, [{"/app/assets/js/hooks.mjs", {:digest, 123}}])
 
       dump(record, path)
@@ -115,10 +176,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
         |> Map.to_list()
 
       erlang_digests =
-        CompiledErlang.digests(
-          [:compile_inputs_test_nonexistent, :lists],
-          Path.join(@js_dir, "erlang")
-        )
+        Map.new([:compile_inputs_test_nonexistent, :lists], &{&1, erlang_digest(&1)})
 
       record =
         opts
@@ -159,17 +217,58 @@ defmodule Hologram.Compiler.CompileInputsTest do
     end
 
     test "an Erlang module changed", %{opts: opts, record: record} do
-      refute unchanged?(put_in(record.erlang_digests[:lists], "edited"), opts)
+      refute unchanged?(put_in(record.erlang_digests[:lists].digest, "edited"), opts)
     end
 
     test "an Erlang module is gone", %{opts: opts, record: record} do
-      stale_record = put_in(record.erlang_digests[:compile_inputs_test_nonexistent], "my_digest")
+      stale_record =
+        put_in(record.erlang_digests[:compile_inputs_test_nonexistent].digest, "my_digest")
 
       refute unchanged?(stale_record, opts)
     end
 
     test "an Erlang module that was missing is there", %{opts: opts, record: record} do
-      refute unchanged?(put_in(record.erlang_digests[:lists], :missing), opts)
+      refute unchanged?(put_in(record.erlang_digests[:lists].digest, :missing), opts)
+    end
+
+    @tag :tmp_dir
+    test "a default of an entity type a module names changed", %{
+      opts: opts,
+      record: record,
+      tmp_dir: tmp_dir
+    } do
+      module = :compile_inputs_test_changed_default
+      type = __MODULE__.ChangedDefaultType
+
+      compile_entity_type(type, "token-default")
+
+      module
+      |> compile_struct_builder(type)
+      |> write_beam(module, tmp_dir)
+
+      record = put_in(record.erlang_digests[module], erlang_digest(module))
+      assert unchanged?(record, opts)
+
+      compile_entity_type(type, "other-default")
+      refute unchanged?(record, opts)
+    end
+
+    @tag :tmp_dir
+    test "a module's BEAM file lost its debug info", %{
+      opts: opts,
+      record: record,
+      tmp_dir: tmp_dir
+    } do
+      module = :compile_inputs_test_no_debug_info
+      binary = compile_struct_builder(module, URI)
+      write_beam(binary, module, tmp_dir)
+
+      record = put_in(record.erlang_digests[module], erlang_digest(module))
+      assert unchanged?(record, opts)
+
+      {:ok, {^module, stripped_binary}} = :beam_lib.strip(binary)
+      write_beam(stripped_binary, module, tmp_dir)
+      refute unchanged?(record, opts)
     end
 
     test "an imported JavaScript file changed", %{opts: opts, record: record} do

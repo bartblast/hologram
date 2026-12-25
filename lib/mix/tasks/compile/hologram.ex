@@ -485,7 +485,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       ir_diff = put_struct_dependents(module_digests_diff, struct_dependents)
 
       # The Erlang modules of the graph whose digests changed since it was built: with their BEAM files,
-      # their hand ports or what compiles them (see Hologram.Compiler.CompiledErlang.digest/3). The
+      # their hand ports or what compiles them (see Hologram.Compiler.CompiledErlang.digest/4). The
       # module infos hold no Erlang module, so the diff of the beams has none of these.
       changed_erlang_modules = Compiler.list_changed_erlang_modules(call_graph)
 

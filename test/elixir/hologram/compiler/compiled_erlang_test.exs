@@ -43,35 +43,58 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   # Writes the module's BEAM file to the dir and puts the dir on the code path. Each test uses a
   # module name of its own, since the code path is shared by the whole VM.
   defp write_beam(source, module, dir) do
+    source
+    |> compile_erlang()
+    |> write_binary(module, dir)
+  end
+
+  # Writes the given BEAM to the dir, over an earlier one, and puts the dir on the code path.
+  defp write_binary(binary, module, dir) do
     dir
     |> Path.join("#{module}.beam")
-    |> File.write!(compile_erlang(source))
+    |> File.write!(binary)
 
     path = String.to_charlist(dir)
     true = :code.add_patha(path)
     on_exit(fn -> :code.del_path(path) end)
   end
 
-  # Compiles the source of an entity type with a server-only attribute, replacing an earlier version
-  # of the type. The compiler warns about the redefinition.
+  # Compiles the source of an entity type with a server-only attribute, see compile_type/2.
   defp compile_entity_type(type, token_opts, other_attributes \\ "") do
+    compile_type(type, """
+    use Hologram.Entity
+
+    attribute :label, :string
+    attribute :token, :string, #{token_opts}
+    #{other_attributes}
+    """)
+  end
+
+  # Compiles a struct type that isn't an entity type, with the fields compile_struct_builder/2 names.
+  defp compile_plain_type(type) do
+    compile_type(type, ~s/defstruct [:label, token: "token-default"]/)
+  end
+
+  # Compiles a struct type with the given body, replacing an earlier version of the type, which the
+  # compiler warns about. Returns its BEAM, which has debug info.
+  defp compile_type(type, body) do
     source = """
     defmodule #{inspect(type)} do
-      use Hologram.Entity
+      @compile :debug_info
 
-      attribute :label, :string
-      attribute :token, :string, #{token_opts}
-      #{other_attributes}
+      #{body}
     end
     """
 
-    {[{^type, _binary}], _diagnostics} =
+    {[{^type, binary}], _diagnostics} =
       Code.with_diagnostics(fn -> Code.compile_string(source) end)
 
     on_exit(fn ->
       :code.purge(type)
       :code.delete(type)
     end)
+
+    binary
   end
 
   # Compiles an Elixir module with an Erlang name that builds a struct of the given type, with debug
@@ -127,13 +150,9 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
   # Writes the BEAM of compile_struct_builder/2 to the dir and puts the dir on the code path.
   defp write_struct_builder(module, type, dir) do
-    dir
-    |> Path.join("#{module}.beam")
-    |> File.write!(compile_struct_builder(module, type))
-
-    path = String.to_charlist(dir)
-    true = :code.add_patha(path)
-    on_exit(fn -> :code.del_path(path) end)
+    module
+    |> compile_struct_builder(type)
+    |> write_binary(module, dir)
   end
 
   # The BEAM file of the module hide/1 makes of the binary, with the identity erlc gave it.
@@ -757,7 +776,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
   end
 
-  describe "digest/3" do
+  describe "digest/4" do
     setup %{tmp_dir: tmp_dir} = context do
       # Test-only: one module name per test.
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -778,15 +797,15 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
     @tag :tmp_dir
     test "stays the same when nothing changes", %{js_dir: js_dir, module: module} do
-      digest = digest(module, js_dir)
+      digest = digest(module, [], js_dir)
 
       assert is_binary(digest)
-      assert digest(module, js_dir) == digest
+      assert digest(module, [], js_dir) == digest
     end
 
     @tag :tmp_dir
     test "changes with the BEAM file", %{js_dir: js_dir, module: module, tmp_dir: tmp_dir} do
-      digest = digest(module, js_dir)
+      digest = digest(module, [], js_dir)
 
       binary =
         compile_erlang("""
@@ -799,7 +818,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       |> Path.join("#{module}.beam")
       |> File.write!(binary)
 
-      assert digest(module, js_dir) != digest
+      assert digest(module, [], js_dir) != digest
     end
 
     @tag :tmp_dir
@@ -808,13 +827,13 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       module: module,
       tmp_dir: tmp_dir
     } do
-      no_port_digest = digest(module, js_dir)
+      no_port_digest = digest(module, [], js_dir)
 
       write_port("// Start run/0\n// End run/0\n", module, tmp_dir)
-      port_digest = digest(module, js_dir)
+      port_digest = digest(module, [], js_dir)
 
       write_port("// Start run/0\n// changed\n// End run/0\n", module, tmp_dir)
-      changed_port_digest = digest(module, js_dir)
+      changed_port_digest = digest(module, [], js_dir)
 
       assert port_digest != no_port_digest
       assert changed_port_digest == port_digest
@@ -826,7 +845,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       module: module,
       tmp_dir: tmp_dir
     } do
-      digest = digest(module, js_dir)
+      digest = digest(module, [], js_dir)
 
       other_dir = Path.join(tmp_dir, "other")
       File.mkdir_p!(other_dir)
@@ -839,14 +858,14 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       |> Path.join("#{module}.beam")
       |> File.rename!(Path.join(other_dir, "#{module}.beam"))
 
-      other_digest = digest(module, js_dir)
+      other_digest = digest(module, [], js_dir)
 
       assert is_binary(other_digest)
       assert other_digest != digest
     end
 
     @tag :tmp_dir
-    test "covers the hidden values, the code of the compiler's modules, the OTP version and the pausable execution setting",
+    test "covers the code of the compiler's modules, the OTP and Elixir versions and the pausable execution setting",
          %{js_dir: js_dir, module: module} do
       path = beam_path(module)
 
@@ -859,16 +878,17 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], [], compiler_digests, otp_version, false, false}
-        |> :erlang.term_to_binary(minor_version: 2)
+        {path, beam_digest, [], [], [], compiler_digests, otp_version, System.version(), false,
+         false}
+        |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 
-      assert digest(module, js_dir) == expected
+      assert digest(module, [], js_dir) == expected
     end
 
     @tag :tmp_dir
     test "missing module", %{js_dir: js_dir} do
-      assert digest(:compiled_erlang_test_nonexistent, js_dir) == :missing
+      assert digest(:compiled_erlang_test_nonexistent, [], js_dir) == :missing
     end
 
     @tag :tmp_dir
@@ -879,11 +899,11 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       compile_entity_type(type, ~s/default: "token-default", server_only: true/)
       write_struct_builder(module, type, tmp_dir)
-      digest = digest(module, js_dir)
+      %{digest: digest, named_types: named_types} = info(module, js_dir)
 
       compile_entity_type(type, ~s/default: "other-default", server_only: true/)
 
-      assert digest(module, js_dir) != digest
+      assert digest(module, named_types, js_dir) != digest
     end
 
     @tag :tmp_dir
@@ -896,11 +916,11 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       compile_entity_type(type, ~s/default: "token-default"/)
       write_struct_builder(module, type, tmp_dir)
-      digest = digest(module, js_dir)
+      %{digest: digest, named_types: named_types} = info(module, js_dir)
 
       compile_entity_type(type, ~s/default: "token-default", server_only: true/)
 
-      assert digest(module, js_dir) != digest
+      assert digest(module, named_types, js_dir) != digest
     end
 
     @tag :tmp_dir
@@ -913,7 +933,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       compile_entity_type(type, ~s/default: "token-default", server_only: true/)
       write_struct_builder(module, type, tmp_dir)
-      digest = digest(module, js_dir)
+      %{digest: digest, named_types: named_types} = info(module, js_dir)
 
       compile_entity_type(
         type,
@@ -921,11 +941,99 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         "attribute :note, :string"
       )
 
-      assert digest(module, js_dir) != digest
+      assert digest(module, named_types, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes when a struct type the module names becomes an entity type with a server-only attribute",
+         %{js_dir: js_dir, tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_digest_plain_type
+      type = __MODULE__.DigestPlainType
+
+      compile_plain_type(type)
+      write_struct_builder(module, type, tmp_dir)
+      %{digest: digest, named_types: named_types} = info(module, js_dir)
+
+      assert digest(module, named_types, js_dir) == digest
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+
+      assert digest(module, named_types, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes with the default of a server-only attribute of the entity type itself", %{
+      js_dir: js_dir,
+      tmp_dir: tmp_dir
+    } do
+      type = __MODULE__.DigestOwnType
+
+      type
+      |> compile_entity_type(~s/default: "token-default", server_only: true/)
+      |> write_binary(type, tmp_dir)
+
+      %{digest: digest, named_types: named_types} = info(type, js_dir)
+
+      assert type in named_types
+      assert digest(type, named_types, js_dir) == digest
+
+      # These change the loaded type only, not its BEAM file.
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+      assert digest(type, named_types, js_dir) != digest
+
+      compile_plain_type(type)
+      assert digest(type, named_types, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "covers the hidden values and the struct keys, in an order that doesn't depend on the VM",
+         %{js_dir: js_dir, tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_digest_order
+      type = __MODULE__.DigestOrderType
+
+      # The VM creates the atom of token before the other two, but token sorts last.
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/, """
+      attribute :digest_order_z, :string, default: "z-default", server_only: true
+      attribute :digest_order_a, :string, default: "a-default", server_only: true
+      """)
+
+      write_struct_builder(module, type, tmp_dir)
+
+      [{^type, defaults}] = hidden = ServerOnlyDefaults.list_hidden_of_types([type])
+
+      # Without the option the order is the VM's own, so this test can tell the two apart.
+      assert map_size(defaults) == 3
+
+      assert :erlang.term_to_binary(defaults, minor_version: 2) !=
+               :erlang.term_to_binary(defaults, [:deterministic, minor_version: 2])
+
+      keys =
+        type
+        |> struct!()
+        |> Map.keys()
+        |> Enum.sort()
+
+      path = beam_path(module)
+
+      beam_digest =
+        path
+        |> File.read!()
+        |> :erlang.md5()
+
+      compiler_digests = Enum.map(compiler_modules(), & &1.module_info(:md5))
+      otp_version = {System.otp_release(), :erlang.system_info(:version)}
+
+      expected =
+        {path, beam_digest, hidden, [{type, keys}], [], compiler_digests, otp_version,
+         System.version(), false, false}
+        |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+        |> :erlang.md5()
+
+      assert digest(module, [type], js_dir) == expected
     end
   end
 
-  describe "digest/3, Elixir modules" do
+  describe "digest/4, Elixir modules" do
     test "covers the manually ported functions" do
       path = beam_path(String)
 
@@ -939,24 +1047,25 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], ported, compiler_digests, otp_version, false, true}
-        |> :erlang.term_to_binary(minor_version: 2)
+        {path, beam_digest, [], [], ported, compiler_digests, otp_version, System.version(),
+         false, true}
+        |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 
       assert ported != []
-      assert digest(String, @erlang_js_dir) == expected
+      assert digest(String, [], @erlang_js_dir) == expected
     end
 
     test "changes with the client stacktraces setting, unlike an Erlang module's" do
       on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
 
       Application.put_env(:hologram, :client_stacktraces, true)
-      elixir_digest = digest(Protocol1, @erlang_js_dir)
-      erlang_digest = digest(:lists, @erlang_js_dir)
+      elixir_digest = digest(Protocol1, [], @erlang_js_dir)
+      erlang_digest = digest(:lists, [], @erlang_js_dir)
 
       Application.put_env(:hologram, :client_stacktraces, false)
-      assert digest(Protocol1, @erlang_js_dir) != elixir_digest
-      assert digest(:lists, @erlang_js_dir) == erlang_digest
+      assert digest(Protocol1, [], @erlang_js_dir) != elixir_digest
+      assert digest(:lists, [], @erlang_js_dir) == erlang_digest
     end
 
     test "reads the given consolidated BEAM file" do
@@ -964,66 +1073,15 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert beam_path(Protocol1) != own_path
 
-      digest = digest(Protocol1, @erlang_js_dir, %{Protocol1 => own_path})
+      digest = digest(Protocol1, [], @erlang_js_dir, %{Protocol1 => own_path})
 
       assert is_binary(digest)
-      assert digest != digest(Protocol1, @erlang_js_dir)
+      assert digest != digest(Protocol1, [], @erlang_js_dir)
     end
 
     test "falls back to the code path when the given consolidated BEAM file is gone" do
-      assert digest(Protocol1, @erlang_js_dir, %{Protocol1 => ~c"/nonexistent/protocol.beam"}) ==
-               digest(Protocol1, @erlang_js_dir)
-    end
-  end
-
-  describe "digests/2" do
-    test "reads a protocol's consolidated BEAM file while its dir is off the code path" do
-      consolidated_digest = digest(Protocol1, @erlang_js_dir)
-      take_consolidated_protocol_off_code_path(Protocol1)
-
-      assert beam_path(Protocol1) == own_beam_path(Protocol1)
-      assert digests([Protocol1], @erlang_js_dir) == %{Protocol1 => consolidated_digest}
-    end
-
-    @tag :tmp_dir
-    test "gives each module's digest", %{tmp_dir: tmp_dir} do
-      missing_module = :compiled_erlang_test_nonexistent
-
-      assert digests([:lists, missing_module], tmp_dir) == %{
-               :lists => digest(:lists, tmp_dir),
-               missing_module => :missing
-             }
-    end
-
-    test "no modules" do
-      assert digests([], "/nonexistent") == %{}
-    end
-
-    @tag :tmp_dir
-    test "finds a BEAM file added to a cached code path directory", %{tmp_dir: tmp_dir} do
-      module = :compiled_erlang_test_digests_cached
-      path = String.to_charlist(tmp_dir)
-
-      true = :code.add_patha(path, :cache)
-      on_exit(fn -> :code.del_path(path) end)
-
-      # The first lookup lists the directory.
-      assert digests([module], tmp_dir) == %{module => :missing}
-
-      binary =
-        compile_erlang("""
-        -module(#{module}).
-        -export([run/0]).
-        run() -> 1.
-        """)
-
-      tmp_dir
-      |> Path.join("#{module}.beam")
-      |> File.write!(binary)
-
-      assert digest(module, tmp_dir) == :missing
-      assert %{^module => digest} = digests([module], tmp_dir)
-      assert is_binary(digest)
+      assert digest(Protocol1, [], @erlang_js_dir, %{Protocol1 => ~c"/nonexistent/protocol.beam"}) ==
+               digest(Protocol1, [], @erlang_js_dir)
     end
   end
 
@@ -1123,7 +1181,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       beam_file = Path.join(tmp_dir, "#{module}.beam")
 
       assert info.beam_path == String.to_charlist(beam_file)
-      assert info.digest == digest(module, js_dir)
+      assert info.digest == digest(module, info.named_types, js_dir)
       refute info.records?
       assert info.skipped == MapSet.new(ported: 1, wait: 0)
 
@@ -1217,7 +1275,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       info = info(module, @erlang_js_dir)
 
       assert compiled?(info, {:build, 1})
-      assert info.digest == digest(module, @erlang_js_dir)
+      assert info.digest == digest(module, info.named_types, @erlang_js_dir)
     end
 
     @tag :tmp_dir
@@ -1260,6 +1318,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                beam_path: nil,
                compiled: %{},
                digest: :missing,
+               named_types: [],
                otp_callbacks: [],
                pause_targets: %{},
                records?: false,
@@ -1269,12 +1328,23 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   end
 
   describe "info/3, Elixir modules" do
+    @tag :tmp_dir
+    test "lists the struct types the module names", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_info_named_types
+      type = __MODULE__.InfoNamedType
+
+      compile_plain_type(type)
+      write_struct_builder(module, type, tmp_dir)
+
+      assert info(module, @erlang_js_dir).named_types == [type]
+    end
+
     test "lists a manually ported function as compiled and skipped, with no pause targets" do
       info = info(String, @erlang_js_dir)
       ported = manually_ported_string_functions()
 
       assert {:trim, 1} in ported
-      assert info.digest == digest(String, @erlang_js_dir)
+      assert info.digest == digest(String, info.named_types, @erlang_js_dir)
 
       for function <- ported do
         assert compiled?(info, function)
@@ -1305,7 +1375,9 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       info = info(Protocol1, @erlang_js_dir, consolidated_beams)
 
       assert info.beam_path == own_path
-      assert info.digest == digest(Protocol1, @erlang_js_dir, consolidated_beams)
+
+      assert info.digest ==
+               digest(Protocol1, info.named_types, @erlang_js_dir, consolidated_beams)
 
       # Only the dispatcher that isn't consolidated looks for an implementation that doesn't exist.
       consolidated_info = info(Protocol1, @erlang_js_dir)
@@ -1320,6 +1392,178 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert info(Protocol1, @erlang_js_dir, consolidated_beams) ==
                info(Protocol1, @erlang_js_dir)
+    end
+  end
+
+  describe "list_changed/2" do
+    setup context do
+      # Test-only: one module name per test.
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      [module: :"compiled_erlang_test_list_changed_#{context.line}"]
+    end
+
+    @tag :tmp_dir
+    test "leaves out the unchanged modules, also a missing one", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      type = __MODULE__.ListChangedUnchangedType
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_builder(module, type, tmp_dir)
+
+      entries =
+        Map.new(
+          [:lists, :compiled_erlang_test_nonexistent, module],
+          &{&1, info(&1, @erlang_js_dir)}
+        )
+
+      assert type in entries[module].named_types
+      assert list_changed(entries, @erlang_js_dir) == []
+    end
+
+    @tag :tmp_dir
+    test "lists the edited, the removed and the returned modules, sorted", %{tmp_dir: tmp_dir} do
+      edited = :compiled_erlang_test_list_changed_edited
+      removed = :compiled_erlang_test_list_changed_a_removed
+      returned = :compiled_erlang_test_list_changed_z_returned
+
+      source = fn module, result ->
+        """
+        -module(#{module}).
+        -export([run/0]).
+        run() -> #{result}.
+        """
+      end
+
+      for module <- [edited, removed], do: write_beam(source.(module, 1), module, tmp_dir)
+
+      entries = Map.new([returned, edited, removed, :lists], &{&1, info(&1, tmp_dir)})
+
+      assert entries[returned].digest == :missing
+
+      write_beam(source.(edited, 2), edited, tmp_dir)
+      write_beam(source.(returned, 1), returned, tmp_dir)
+
+      tmp_dir
+      |> Path.join("#{removed}.beam")
+      |> File.rm!()
+
+      assert list_changed(entries, tmp_dir) == [removed, edited, returned]
+    end
+
+    @tag :tmp_dir
+    test "lists a module that names another type now", %{module: module, tmp_dir: tmp_dir} do
+      type = __MODULE__.ListChangedOldType
+      other_type = __MODULE__.ListChangedOtherType
+
+      for type <- [type, other_type] do
+        compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      end
+
+      # Compiled before the first BEAM is on the code path, where the compiler would find the module
+      # and warn about redefining it.
+      other_binary = compile_struct_builder(module, other_type)
+
+      write_struct_builder(module, type, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+
+      refute other_type in entries[module].named_types
+
+      write_binary(other_binary, module, tmp_dir)
+
+      assert list_changed(entries, @erlang_js_dir) == [module]
+    end
+
+    @tag :tmp_dir
+    test "lists only the modules that name a changed type", %{module: module, tmp_dir: tmp_dir} do
+      type = __MODULE__.ListChangedNamedType
+      other_type = __MODULE__.ListChangedUnnamedType
+      other_module = :compiled_erlang_test_list_changed_other
+
+      for type <- [type, other_type] do
+        compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      end
+
+      write_struct_builder(module, type, tmp_dir)
+      write_struct_builder(other_module, other_type, tmp_dir)
+
+      entries = Map.new([module, other_module], &{&1, info(&1, @erlang_js_dir)})
+
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+
+      assert list_changed(entries, @erlang_js_dir) == [module]
+    end
+
+    test "lists the modules a changed setting counts for" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      Application.put_env(:hologram, :client_stacktraces, true)
+      entries = Map.new([Protocol1, :lists], &{&1, info(&1, @erlang_js_dir)})
+
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert list_changed(entries, @erlang_js_dir) == [Protocol1]
+    end
+
+    @tag :tmp_dir
+    test "lists a module whose new BEAM file has no debug info", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_source(module, "def run, do: 1")
+      write_binary(binary, module, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+
+      {:ok, {^module, stripped_binary}} = :beam_lib.strip(binary)
+      write_binary(stripped_binary, module, tmp_dir)
+
+      assert list_changed(entries, @erlang_js_dir) == [module]
+
+      assert_raise Hologram.CompileError, ~r/has no debug info/, fn ->
+        info(module, @erlang_js_dir)
+      end
+    end
+
+    test "reads a protocol's consolidated BEAM file while its dir is off the code path" do
+      entries = %{Protocol1 => info(Protocol1, @erlang_js_dir)}
+      take_consolidated_protocol_off_code_path(Protocol1)
+
+      assert beam_path(Protocol1) == own_beam_path(Protocol1)
+      assert list_changed(entries, @erlang_js_dir) == []
+    end
+
+    test "no modules" do
+      assert list_changed(%{}, "/nonexistent") == []
+    end
+
+    @tag :tmp_dir
+    test "finds a BEAM file added to a cached code path directory", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      path = String.to_charlist(tmp_dir)
+
+      true = :code.add_patha(path, :cache)
+      on_exit(fn -> :code.del_path(path) end)
+
+      # The first lookup lists the directory.
+      entries = %{module => info(module, tmp_dir)}
+      assert list_changed(entries, tmp_dir) == []
+      assert digest(module, [], tmp_dir) == :missing
+
+      binary =
+        compile_erlang("""
+        -module(#{module}).
+        -export([run/0]).
+        run() -> 1.
+        """)
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> File.write!(binary)
+
+      assert digest(module, [], tmp_dir) == :missing
+      assert list_changed(entries, tmp_dir) == [module]
     end
   end
 end

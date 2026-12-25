@@ -38,7 +38,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   @ordering_bifs [:<, :>=]
 
   # Read at compile time, so a change in the list changes this module, and with it the digest that
-  # decides whether kept compiled code is still good (see Hologram.Compiler.CompiledErlang.digest/3).
+  # decides whether kept compiled code is still good (see Hologram.Compiler.CompiledErlang.digest/4).
   @server_only_mfas CallGraph.server_only_mfas()
 
   @doc """
