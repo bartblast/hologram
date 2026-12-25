@@ -93,6 +93,22 @@ describe("UncaughtErrorOverlay", () => {
       ]);
     });
 
+    it("lists all the frames, also equal ones in a row", () => {
+      const error = errorWith([]);
+
+      error.stacktrace = Array.from({length: 12}, () => ({
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      }));
+
+      // The message comes before the frames.
+      assert.equal(contentOf(error).length, 13);
+    });
+
     it("sets a frame's source location apart from what was running", () => {
       const frames = [
         frame(Type.alias("MyModule"), "my_fun", 1, [

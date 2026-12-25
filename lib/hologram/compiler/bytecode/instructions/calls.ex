@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.ExactComparisons
   alias Hologram.Compiler.Bytecode.GuardChecks
   alias Hologram.Compiler.Bytecode.SmallIntegers
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Encoder
 
   # Registers are JS locals of the function, so a frame needs no setup, and no GC accounting is
@@ -35,6 +36,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # erlc swaps the operands of > and =<, so it emits only these two ordering comparisons.
   @ordering_bifs [:<, :>=]
+
+  # Read at compile time, so a change in the list changes this module, and with it the digest that
+  # decides whether kept compiled code is still good (see Hologram.Compiler.CompiledErlang.digest/3).
+  @server_only_mfas CallGraph.server_only_mfas()
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -275,8 +280,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       do: {[], context}
 
   # Pausable code enters a function of the pausable set through the scheduler loop, and calls any
-  # other function directly.
-  defp split?(%Context{mode: :pausable} = context, mfa), do: Context.pausable?(context, mfa)
+  # other function directly. The pausable set can hold a server-only function, since it's worked out
+  # from the BEAM files, but no bundle has its entry: a call to one raises in place.
+  defp split?(%Context{mode: :pausable} = context, mfa),
+    do: mfa not in @server_only_mfas and Context.pausable?(context, mfa)
 
   defp split?(_context, _mfa), do: false
 
@@ -397,9 +404,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   # The BEAM drops the caller's frame on a tail call, but keeps it for a BIF, which runs without a
-  # frame of its own, apart from apply/2,3, which call their target as a tail call would.
+  # frame of its own, apart from apply/2,3, which call their target as a tail call would. A call to a
+  # server-only function raises in the caller itself, so its frame stays too.
+  defp tail_call_js(context, module, name, arity)
+       when {module, name, arity} in @server_only_mfas,
+       do: Context.location_js(context)
+
   defp tail_call_js(context, module, name, arity) do
-    if :erlang.is_builtin(module, name, arity) and {module, name} != {:erlang, :apply} do
+    if Context.c_function?(module, name, arity) do
       Context.location_js(context)
     else
       Context.tail_call_js(context)
@@ -569,6 +581,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp apply_js(_context, module, name, args_list),
     do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
 
+  # No bundle defines a server-only function (see CallGraph.server_only_mfas/0), so a call to one
+  # raises an error that names the function making it, as in the encoder. The raise is synchronous, so
+  # waiting code has nothing to await. Only the call is recorded, as for any other function: the
+  # constant would record the module as one the code names, which would add an edge to the call graph.
+  defp external_target(context, module, name, arity)
+       when {module, name, arity} in @server_only_mfas do
+    {module_js, constant_context} = Context.constant(context, module)
+    {args, args_context} = args(%{constant_context | calls: context.calls}, arity)
+    name_js = Encoder.encode_as_string("#{name}")
+
+    caller_js =
+      context
+      |> caller_text()
+      |> Encoder.encode_as_string()
+
+    {"Interpreter.raiseServerOnlyCallError(#{module_js}, #{name_js}, [#{args}], #{caller_js})",
+     put_external_call(args_context, {module, name, arity})}
+  end
+
   defp external_target(context, module, name, arity) do
     mfa = {module, name, arity}
     {args, args_context} = external_args(context, mfa)
@@ -585,6 +616,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       end
 
     {call, new_context}
+  end
+
+  # An anonymous function or a comprehension is a function of its own in the BEAM file, so the text
+  # names the function it was written in, which is the one the source has.
+  defp caller_text(%Context{arity: arity, function: function, module: module}) do
+    {module, name, arity} = CallGraph.enclosing_function({module, function, arity})
+    Exception.format_mfa(module, name, arity)
   end
 
   # The port of erlang:error/1,2,3 takes the function that raises as an extra argument.

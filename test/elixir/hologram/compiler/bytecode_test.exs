@@ -208,6 +208,9 @@ defmodule Hologram.Compiler.BytecodeTest do
              const f1 = Interpreter.defineErlangFunction(m, "safe", 1, (x0) => {
              let h;
              let label = 2;
+             const previous = HologramBoxedError.deferring;
+             HologramBoxedError.deferring = true;
+             try {
              body: for (;;) try {
              switch (label) {
              case 2:
@@ -218,6 +221,11 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
              } catch (error) {
              {label = 3; continue body;}
+             }
+             } catch (error) {
+             throw HologramBoxedError.settle(error, previous);
+             } finally {
+             HologramBoxedError.deferring = previous;
              }
              });
              const f2 = Interpreter.defineErlangFunction(m, "f", 0, () => {
@@ -237,6 +245,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     path = Path.join(tmp_dir, "module.mjs")
 
     File.write!(path, """
+    const HologramBoxedError = {deferring: false, settle: (error) => error};
     const Type = {atom: (name) => name};
     const Interpreter = {defineErlangFunction: (m, f, a, fn) => (globalThis[`${f}/${a}`] = fn)};
     #{compile(@beam_file, @families)}
@@ -249,6 +258,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   describe "a return after x0 is set" do
     @f_mfas MapSet.new([{:m, :f, 1}])
 
+    # Client stacktraces are off by default, as the location a call writes keeps x0.
     defp compile_f(body, opts \\ []) do
       f = %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
       g = %{name: :g, arity: 1, entry: 11, fail: 10, location: nil, body: [:return]}
@@ -256,7 +266,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       compile(
         %BeamFile{module: :m, exports: MapSet.new(f: 1), functions: [f, g]},
         families(),
-        opts
+        Keyword.put_new(opts, :stacktraces?, false)
       )
     end
 
@@ -308,10 +318,10 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "keeps x0 when the instruction has another statement before it" do
       body = [{:line, [{:location, ~c"m.erl", 5}]}, {:call, 1, {:m, :g, 1}}, :return]
 
-      assert compile_f(body) =~
+      assert compile_f(body, stacktraces?: true) =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 5);\nx0 = f1(x0);\nreturn x0;\n/
 
-      assert compile_f(body, stacktraces?: false) =~ "(x0) => {\nreturn f1(x0);\n});\n"
+      assert compile_f(body) =~ "(x0) => {\nreturn f1(x0);\n});\n"
     end
 
     test "keeps x0 when the instruction sets it under a condition" do
@@ -725,7 +735,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                body: for (;;) {
                switch (label) {
                case 2:
-               Interpreter.setFrameLocation("pausable_test.erl", 3);
+               Interpreter.setFrameLocation("pausable_test.erl", 3, 1);
                X[0] = x0; S.push(p, 3); return f2.entry;
                case 3:
                x0 = Type.tuple([c0, x0]);
@@ -1262,6 +1272,77 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert js =~ ~s/"local", [x0], "\/home\/me\/app\/location_test.erl", /
     end
 
+    # The numbers in the locations a function's code writes, 0 for a location without one.
+    defp sites(js, name) do
+      [code] = Regex.run(~r/"#{name}", 1, .*?\n}(?:, false)?\);\n/s, js)
+
+      ~r/Interpreter\.(?:setFrameLocation|markTailCall)\("m\.erl", (\d+)(?:, (\d+))?\);/
+      |> Regex.scan(code, capture: :all_but_first)
+      |> Enum.map(fn
+        [line] -> {String.to_integer(line), 0}
+        [line, site] -> {String.to_integer(line), String.to_integer(site)}
+      end)
+    end
+
+    test "on numbers the instructions of a function on the same line" do
+      function = fn name, entry, body ->
+        %{
+          name: name,
+          arity: 1,
+          entry: entry,
+          fail: entry - 1,
+          location: {~c"m.erl", 1},
+          body: body
+        }
+      end
+
+      line = &{:line, [{:location, ~c"m.erl", &1}]}
+      call = {:call, 1, {:m, :h, 1}}
+
+      # The second call is after a tail call, which writes a location only when h/1 isn't pausable.
+      f_body = [
+        line.(2),
+        {:test, :is_atom, {:f, 3}, [{:x, 0}]},
+        call,
+        {:call_only, 1, {:m, :h, 1}},
+        {:label, 3},
+        {:move, {:x, 0}, {:x, 1}},
+        call,
+        line.(3),
+        call,
+        line.(2),
+        call,
+        :return
+      ]
+
+      beam_file = %BeamFile{
+        module: :m,
+        exports: MapSet.new(f: 1, g: 1),
+        functions: [
+          function.(:f, 2, [{:allocate, 0, 1} | f_body]),
+          function.(:g, 11, [line.(2), call, :return]),
+          function.(:h, 21, [:return])
+        ]
+      }
+
+      plain = compile(beam_file, families(), [])
+
+      pausable =
+        compile(beam_file, families(),
+          pausable_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}, {:m, :h, 1}])
+        )
+
+      waiting = compile(beam_file, families(), async_mfas: MapSet.new([{:m, :f, 1}, {:m, :h, 1}]))
+
+      assert sites(plain, "f") == [{2, 1}, {2, 2}, {2, 4}, {3, 0}, {2, 5}]
+      assert sites(waiting, "f") == [{2, 1}, {2, 2}, {2, 4}, {3, 0}, {2, 5}]
+      assert waiting =~ "await "
+      assert sites(pausable, "f") == [{2, 1}, {2, 4}, {3, 0}, {2, 5}]
+
+      assert sites(plain, "g") == [{2, 0}]
+      assert sites(pausable, "g") == [{2, 0}]
+    end
+
     test "is on by default" do
       assert compile_locations([]) == compile_locations(stacktraces?: true)
     end
@@ -1655,6 +1736,77 @@ defmodule Hologram.Compiler.BytecodeTest do
                {:proc_lib, 1} => [{:m, :w, 1}, {:proc_lib, :hibernate, 3}],
                {:process, 1} => [{Process, :hibernate, 3}, {:m, :w, 1}]
              }
+    end
+
+    test "task, rpc and timer:tc calls with the module, the function and the args list written out" do
+      assert calls("""
+             -export([task/1, rpc/1, rpc_nodes/2, rpc_timeout/1, erpc/2, tc/1, start/1, args/1]).
+             task(X) -> 'Elixir.Task':async(m, w, [X]).
+             rpc(X) -> [rpc:call(node(), m, w, [X])].
+             rpc_nodes(Nodes, X) -> rpc:multicall(Nodes, m, w, [X]).
+             rpc_timeout(X) -> rpc:multicall(m, w, [X], 5000).
+             erpc(Node, X) -> erpc:call(Node, m, w, [X, a], 5000).
+             tc(X) -> timer:tc(m, w, [X]).
+             start(X) -> proc_lib:start_link(m, w, [X], infinity, []).
+             args(Args) -> rpc:call(node(), m, w, Args).
+             """) == %{
+               {:task, 1} => [{Task, :async, 3}, {:m, :w, 1}],
+               {:rpc, 1} => [{:erlang, :node, 0}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:rpc_nodes, 2} => [{:m, :w, 1}, {:rpc, :multicall, 4}],
+               {:rpc_timeout, 1} => [{:m, :w, 1}, {:rpc, :multicall, 4}],
+               {:erpc, 2} => [{:erpc, :call, 5}, {:m, :w, 2}],
+               {:tc, 1} => [{:m, :w, 1}, {:timer, :tc, 3}],
+               {:start, 1} => [{:m, :w, 1}, {:proc_lib, :start_link, 5}],
+               {:args, 1} => [{:erlang, :node, 0}, {:rpc, :call, 4}]
+             }
+    end
+
+    # erlc reads or computes the other arg after it builds the args list.
+    test "calls with the args list written out and another arg from a tuple, a list, a map or a BIF" do
+      assert calls("""
+             -export([tuple/2, late_tuple/2, late_list/2, late_map/2, late_bif/2, late_gc_bif/2]).
+             tuple(X, {_, N}) -> rpc:call(N, m, w, [X]).
+             late_tuple(X, T) -> A = [X], {N, _} = T, rpc:call(N, m, w, A).
+             late_list(X, L) -> A = [X], [_, N] = L, rpc:call(N, m, w, A).
+             late_map(X, M) -> A = [X], \#{n := N} = M, rpc:call(N, m, w, A).
+             late_bif(X, L) -> A = [X], rpc:call(hd(L), m, w, A).
+             late_gc_bif(X, T) -> A = [X], timer:apply_after(T * 2, m, w, A).
+             """) == %{
+               {:tuple, 2} => [{:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_tuple, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_list, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_map, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_bif, 2} => [{:erlang, :hd, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_gc_bif, 2} => [{:erlang, :*, 2}, {:m, :w, 1}, {:timer, :apply_after, 4}]
+             }
+    end
+
+    test "calls that take the module, the function and the args list in a tuple" do
+      assert calls("""
+             -export([dispatch/2, dispatch_swapped/3, literal/1, dispatch_fun/2, pmap/2, pmap_args/2, eval/1]).
+             dispatch(R, X) -> 'Elixir.Registry':dispatch(R, k, {m, w, [X]}).
+             dispatch_swapped(K, R, X) -> 'Elixir.Registry':dispatch(R, K, {m, w, [X]}).
+             literal(R) -> 'Elixir.Registry':dispatch(R, k, {m, w, [a]}, []).
+             dispatch_fun(R, F) -> 'Elixir.Registry':dispatch(R, k, F).
+             pmap(X, L) -> rpc:pmap({m, w}, [X, a], L).
+             pmap_args(Args, L) -> rpc:pmap({m, w}, Args, L).
+             eval(X) -> rpc:parallel_eval([{m, w, [X]}, {m, v, [X, {X}]}, {m, u, []}]).
+             """) == %{
+               {:dispatch, 2} => [{Registry, :dispatch, 3}, {:m, :w, 2}],
+               {:dispatch_swapped, 3} => [{Registry, :dispatch, 3}, {:m, :w, 2}],
+               {:literal, 1} => [{Registry, :dispatch, 4}, {:m, :w, 2}],
+               {:dispatch_fun, 2} => [{Registry, :dispatch, 3}],
+               {:pmap, 2} => [{:m, :w, 3}, {:rpc, :pmap, 3}],
+               {:pmap_args, 2} => [{:rpc, :pmap, 3}],
+               {:eval, 1} => [{:m, :u, 0}, {:m, :v, 2}, {:m, :w, 1}, {:rpc, :parallel_eval, 1}]
+             }
+    end
+
+    test "the functions gen starts OTP's servers in" do
+      gen_calls = stdlib_calls(:gen)
+
+      assert {:gen, :init_it, 6} in gen_calls[{:do_spawn, 5}]
+      assert {:gen, :init_it, 7} in gen_calls[{:do_spawn, 6}]
     end
 
     test "the function proc_lib:hibernate/3 wakes up in" do

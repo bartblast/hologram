@@ -18,6 +18,7 @@ import {box} from "../../../../assets/js/js_interop.mjs";
 
 import ERTS from "../../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../../assets/js/element_ref_registry.mjs";
+import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
@@ -1955,6 +1956,201 @@ describe("Elixir_Hologram_JS", () => {
 
         assert.deepStrictEqual(result, Type.bitstring("function"));
       });
+    });
+  });
+
+  // Each port runs JS that calls back into Elixir code that raises, and catches the error, the way
+  // a browser takes an error that escapes a listener.
+  describe("error reports under a catcher that puts them off", () => {
+    const callerModule = Type.alias("ErrorReportTestModule");
+
+    // fn -> raise ArgumentError, "my message" end
+    const raisingFun = Type.anonymousFunction(
+      0,
+      [
+        {
+          params: (_context) => [],
+          guards: [],
+          body: (_context) => Interpreter.raiseArgumentError("my message"),
+        },
+      ],
+      Interpreter.buildContext({module: "ErrorReportTestModule"}),
+    );
+
+    let caughtErrors, moduleProxy;
+
+    const runCallback = (callback) => {
+      try {
+        callback();
+      } catch (error) {
+        caughtErrors.push(error);
+      }
+
+      return 42;
+    };
+
+    const runRaisingFun = () => runCallback(unbox(raisingFun, callerModule));
+
+    const assertReportBuilt = (error) => {
+      assert.instanceOf(error, HologramBoxedError);
+      assert.isTrue(Object.hasOwn(error, "message"));
+      assert.include(error.message, "(ArgumentError) my message");
+    };
+
+    beforeEach(() => {
+      delete globalThis.Elixir_ErrorReportTestModule;
+
+      Interpreter.defineManuallyPortedFunction(
+        "ErrorReportTestModule",
+        "dummy/0",
+        "public",
+        () => {},
+      );
+
+      moduleProxy = Interpreter.moduleProxy(callerModule);
+      caughtErrors = [];
+
+      globalThis.__runRaisingFun__ = runRaisingFun;
+      HologramBoxedError.deferring = true;
+    });
+
+    afterEach(() => {
+      HologramBoxedError.deferring = false;
+      delete globalThis.__runRaisingFun__;
+      delete globalThis.__raisingGetter__;
+    });
+
+    const cases = {
+      "call/4": () => {
+        moduleProxy.__jsBindings__.set("receiver", {run: runCallback});
+
+        return [
+          Type.atom("receiver"),
+          Type.atom("run"),
+          Type.list([raisingFun]),
+          callerModule,
+        ];
+      },
+
+      "delete/3": () => {
+        const receiver = new Proxy(
+          {},
+          {
+            deleteProperty: () => {
+              runRaisingFun();
+              return true;
+            },
+          },
+        );
+
+        moduleProxy.__jsBindings__.set("receiver", receiver);
+
+        return [Type.atom("receiver"), Type.atom("prop"), callerModule];
+      },
+
+      "dispatch_event/5": () => {
+        const target = document.createElement("div");
+        target.addEventListener("my_event", runRaisingFun);
+
+        return [
+          box(target),
+          Type.atom("CustomEvent"),
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ];
+      },
+
+      "eval/1": () => [Type.bitstring("globalThis.__runRaisingFun__()")],
+
+      "exec/1": () => [Type.bitstring("globalThis.__runRaisingFun__();")],
+
+      "get/3": () => {
+        moduleProxy.__jsBindings__.set("receiver", {
+          get prop() {
+            return runRaisingFun();
+          },
+        });
+
+        return [Type.atom("receiver"), Type.atom("prop"), callerModule];
+      },
+
+      "instanceof/3": () => {
+        class MyClass {
+          static [Symbol.hasInstance]() {
+            return runRaisingFun() === 42;
+          }
+        }
+
+        moduleProxy.__jsBindings__.set("MyClass", MyClass);
+
+        return [Type.integer(1), Type.atom("MyClass"), callerModule];
+      },
+
+      "new/3": () => {
+        class MyClass {
+          constructor(callback) {
+            runCallback(callback);
+          }
+        }
+
+        moduleProxy.__jsBindings__.set("MyClass", MyClass);
+
+        return [Type.atom("MyClass"), Type.list([raisingFun]), callerModule];
+      },
+
+      "set/4": () => {
+        moduleProxy.__jsBindings__.set("receiver", {
+          set prop(callback) {
+            runCallback(callback);
+          },
+        });
+
+        return [
+          Type.atom("receiver"),
+          Type.atom("prop"),
+          raisingFun,
+          callerModule,
+        ];
+      },
+
+      "typeof/2": () => {
+        Object.defineProperty(globalThis, "__raisingGetter__", {
+          get: runRaisingFun,
+          configurable: true,
+        });
+
+        return [Type.atom("__raisingGetter__"), callerModule];
+      },
+    };
+
+    for (const [port, buildArgs] of Object.entries(cases)) {
+      it(`${port} builds the report of an error raised in the JS it runs`, () => {
+        Elixir_Hologram_JS[port](...buildArgs());
+
+        assert.isNotEmpty(caughtErrors);
+        caughtErrors.forEach(assertReportBuilt);
+        assert.isTrue(HologramBoxedError.deferring);
+      });
+    }
+
+    it("an error that leaves the port has its report built", () => {
+      moduleProxy.__jsBindings__.set("receiver", {
+        run: (callback) => callback(),
+      });
+
+      runCallback(() =>
+        Elixir_Hologram_JS["call/4"](
+          Type.atom("receiver"),
+          Type.atom("run"),
+          Type.list([raisingFun]),
+          callerModule,
+        ),
+      );
+
+      assert.lengthOf(caughtErrors, 1);
+      assertReportBuilt(caughtErrors[0]);
+      assert.isTrue(HologramBoxedError.deferring);
     });
   });
 });

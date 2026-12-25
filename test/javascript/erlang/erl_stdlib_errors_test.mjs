@@ -2442,7 +2442,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets select: a bad match spec, or only the table for a table cause", () => {
+    it("ets select, select_count and select_reverse: a bad match spec, or only the table for a table cause", () => {
       const args = Type.list([Type.atom("my_table"), Type.atom("a")]);
 
       for (const [argsOrArity, cause, expected] of [
@@ -2459,19 +2459,21 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           null,
         ],
       ]) {
-        const stacktrace = etsStacktrace("select", argsOrArity, cause);
-
         const expectedMap = Type.map(
           expected === null
             ? []
             : [[Type.integer(expected[0]), Type.bitstring(expected[1])]],
         );
 
-        for (const reason of ["badarg", "system_limit"]) {
-          assert.deepStrictEqual(
-            format_error(Type.atom(reason), stacktrace),
-            expectedMap,
-          );
+        for (const name of ["select", "select_count", "select_reverse"]) {
+          const stacktrace = etsStacktrace(name, argsOrArity, cause);
+
+          for (const reason of ["badarg", "system_limit"]) {
+            assert.deepStrictEqual(
+              format_error(Type.atom(reason), stacktrace),
+              expectedMap,
+            );
+          }
         }
       }
     });

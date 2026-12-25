@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert} from "../support/helpers.mjs";
+import {assert, sinon} from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -217,6 +217,133 @@ describe("CallStack", () => {
     });
   });
 
+  describe("boxFrames()", () => {
+    const functionNames = (stacktrace) =>
+      Type.listToArray(stacktrace).map((entry) =>
+        Type.atomToString(Type.tupleGet(entry, 1)),
+      );
+
+    const numberedFrames = (count) =>
+      Array.from({length: count}, (_elem, index) =>
+        buildFrame("MyModule", `fun_${index + 1}`),
+      );
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it("converts the frames, keeping their order", () => {
+      assert.deepStrictEqual(
+        CallStack.boxFrames([myModuleFrame, enumFrame]),
+        Type.list([
+          CallStack.boxFrame(myModuleFrame),
+          CallStack.boxFrame(enumFrame),
+        ]),
+      );
+    });
+
+    it("gives an empty list for no frames", () => {
+      assert.deepStrictEqual(CallStack.boxFrames([]), Type.list());
+    });
+
+    it("gives all of 8 frames", () => {
+      const result = CallStack.boxFrames(numberedFrames(8));
+
+      assert.equal(Type.listLength(result), 8);
+    });
+
+    it("gives the first 8 of more frames and boxes only those", () => {
+      const boxFrame = sinon.spy(CallStack, "boxFrame");
+      const result = CallStack.boxFrames(numberedFrames(10));
+
+      assert.deepStrictEqual(
+        functionNames(result),
+        [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `fun_${i}`),
+      );
+
+      sinon.assert.callCount(boxFrame, 8);
+    });
+
+    it("gives one entry for equal frames in a row, before it counts the entries", () => {
+      const recursive = Array.from({length: 20}, () => ({...myModuleFrame}));
+
+      const result = CallStack.boxFrames([
+        enumFrame,
+        ...recursive,
+        ...numberedFrames(10),
+      ]);
+
+      assert.deepStrictEqual(functionNames(result), [
+        "map",
+        "my_fun",
+        ...[1, 2, 3, 4, 5, 6].map((i) => `fun_${i}`),
+      ]);
+    });
+
+    it("keeps equal frames that aren't in a row", () => {
+      const result = CallStack.boxFrames([
+        myModuleFrame,
+        enumFrame,
+        myModuleFrame,
+      ]);
+
+      assert.deepStrictEqual(functionNames(result), [
+        "my_fun",
+        "map",
+        "my_fun",
+      ]);
+    });
+
+    const differences = {
+      arityOrArgs: 2,
+      errorInfo: Type.map(),
+      file: "lib/other.ex",
+      fun: Type.atom("my_fun"),
+      function: "other_fun",
+      line: 12,
+      module: "OtherModule",
+      moduleIsAtom: true,
+    };
+
+    for (const [field, value] of Object.entries(differences)) {
+      it(`keeps frames in a row that differ in ${field}`, () => {
+        const other = {...myModuleFrame, [field]: value};
+
+        assert.deepStrictEqual(
+          CallStack.boxFrames([other, myModuleFrame]),
+          Type.list([
+            CallStack.boxFrame(other),
+            CallStack.boxFrame(myModuleFrame),
+          ]),
+        );
+      });
+    }
+
+    it("keeps frames in a row that differ only in their site", () => {
+      const entry = CallStack.boxFrame(myModuleFrame);
+
+      const result = CallStack.boxFrames([
+        {...myModuleFrame, site: 1},
+        {...myModuleFrame, site: 2},
+        {...myModuleFrame, site: 2},
+      ]);
+
+      assert.deepStrictEqual(result, Type.list([entry, entry]));
+    });
+
+    it("takes a frame without a site as one whose site is 0", () => {
+      const result = CallStack.boxFrames([
+        myModuleFrame,
+        {...myModuleFrame, site: 0},
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([CallStack.boxFrame(myModuleFrame)]),
+      );
+    });
+  });
+
   describe("frames()", () => {
     it("returns the array of the current frames itself, innermost last", () => {
       const installed = [myModuleFrame];
@@ -340,6 +467,26 @@ describe("CallStack", () => {
       CallStack.revealApplyCaller();
 
       assert.isFalse(callerFrame.hidden);
+    });
+
+    it("leaves the caller's site alone when apply calls a function that raises", () => {
+      const callerFrame = {...buildFrame("my_module", "my_fun"), site: 3};
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "apply"));
+      CallStack.revealApplyCaller();
+
+      assert.equal(callerFrame.site, 3);
+    });
+
+    it("gives the caller a site no waiting frame has when apply itself fails", () => {
+      const callerFrame = {...buildFrame("my_module", "my_fun"), site: 3};
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "apply"));
+      CallStack.revealApplyCaller(true);
+
+      assert.equal(callerFrame.site, -1);
     });
 
     it("leaves the frames below the caller alone", () => {

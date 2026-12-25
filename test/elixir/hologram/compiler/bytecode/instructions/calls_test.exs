@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
+  alias Hologram.DB
 
   @families [Moves, Calls]
 
@@ -24,28 +25,37 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     %{name: name, arity: arity, entry: entry, fail: entry - 1, location: location, body: body}
   end
 
-  # f/1 with the given body, and g/1, which returns its arg.
+  # f/1 with the given body, and g/1, which returns its arg. Without a location it's compiled with
+  # client stacktraces off, which leaves only the instructions' own JS.
   defp compile(body, location \\ nil) do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 1, 4, [:return])])
-    |> Bytecode.compile(@families)
+    |> Bytecode.compile(@families, stacktraces?: location != nil)
   end
 
-  # f/1 with the given body, compiled in waiting mode, and g/1, which returns its arg.
+  # f/1 with the given body, compiled in waiting mode, and g/1, which returns its arg. Client
+  # stacktraces are off unless opts turn them on.
   defp compile_waiting(body, async_mfas \\ [], opts \\ []) do
     :m
     |> beam_file([function(:f, 1, 2, body), function(:g, 1, 4, [:return])])
     |> Bytecode.compile(
       @families,
-      [async_mfas: MapSet.new([{:m, :f, 1} | async_mfas])] ++ opts
+      Keyword.merge(
+        [async_mfas: MapSet.new([{:m, :f, 1} | async_mfas]), stacktraces?: false],
+        opts
+      )
     )
   end
 
-  # f/1 with the given body, compiled in pausable mode, and g/1, which returns its arg.
+  # f/1 with the given body, compiled in pausable mode, and g/1, which returns its arg. Client
+  # stacktraces are on only with a location, like in compile/2.
   defp compile_pausable(body, pausable_mfas \\ [], location \\ nil) do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 1, 4, [:return])])
-    |> Bytecode.compile(@families, pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas]))
+    |> Bytecode.compile(@families,
+      pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas]),
+      stacktraces?: location != nil
+    )
   end
 
   defp guard_bif?({:bif, name, {:f, label}, _args, _dst}, name), do: label > 0
@@ -112,8 +122,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "call_last and call_only to another local function mark the frame" do
       for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
-        assert compile([instruction]) =~
-                 "(x0) => {\nInterpreter.markTailCall();\nreturn f1(x0);\n});\n"
+        assert compile([instruction], {~c"m.erl", 5}) =~
+                 "(x0) => {\nInterpreter.markTailCall(\"m.erl\", 5);\nreturn f1(x0);\n});\n"
       end
     end
 
@@ -124,7 +134,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           function(:f, 0, 2, [{:call, 0, {:m, :g, 0}}, :return]),
           function(:g, 0, 4, [{:move, {:atom, :a}, {:x, 0}}, :return])
         ])
-        |> Bytecode.compile(@families)
+        |> Bytecode.compile(@families, stacktraces?: false)
 
       assert js =~ "\"f\", 0, () => {\nlet x0;\nreturn f1();\n});\n"
     end
@@ -136,7 +146,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           function(:f, 0, 2, [{:call, 3, {:m, :g, 3}}, :return]),
           function(:g, 3, 4, [:return])
         ])
-        |> Bytecode.compile(@families)
+        |> Bytecode.compile(@families, stacktraces?: false)
 
       assert js =~ "\"f\", 0, () => {\nlet x0, x1, x2;\nreturn f1(x0, x1, x2);\n"
     end
@@ -167,7 +177,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ "(x0) => {\nlet x1;\nInterpreter.markTailCall();\nreturn f1(x0, x1);\n});\n"
+      assert js =~
+               "(x0) => {\nlet x1;\nInterpreter.markTailCall(null, null);\nreturn f1(x0, x1);\n});\n"
     end
 
     # erlang:is_builtin/3 holds for erts_debug:copy_shared/2, so it has no JS name.
@@ -178,7 +189,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           function(:f, 2, 2, [{:call, 2, {:erts_debug, :copy_shared, 2}}, :return]),
           function(:copy_shared, 2, 4, [:return])
         ])
-        |> Bytecode.compile(@families)
+        |> Bytecode.compile(@families, stacktraces?: false)
 
       assert js =~ ~s/\nreturn Erlang_Erts_Debug["copy_shared\/2"](x0, x1);\n/
     end
@@ -205,7 +216,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert js =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("dir\/m.erl", 7);\nx0 = f1(x0);\n/ <>
-                 ~s/Interpreter.markTailCall("dir\/m.erl", 7);\nreturn f1(x0);\n});\n/
+                 ~s/Interpreter.markTailCall("dir\/m.erl", 7, 1);\nreturn f1(x0);\n});\n/
     end
 
     test "a line instruction sets the location of the calls after it" do
@@ -217,9 +228,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         :return
       ]
 
-      assert compile(body) =~
+      assert compile(body, {~c"m.erl", 1}) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 3);\nx0 = f1(x0);\n/ <>
-                 "return f1(x0);\n});\n"
+                 "Interpreter.setFrameLocation(null, null);\nx0 = f1(x0);\nreturn x0;\n});\n"
     end
 
     test "call_ext" do
@@ -232,8 +243,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_last, 1, {:extfunc, :lists, :reverse, 1}, 2},
             {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
           ] do
-        assert compile([instruction]) =~
-                 ~s/(x0) => {\nInterpreter.markTailCall();\n/ <>
+        assert compile([instruction], {~c"m.erl", 5}) =~
+                 ~s/(x0) => {\nInterpreter.markTailCall("m.erl", 5);\n/ <>
                    ~s/return (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
       end
     end
@@ -254,7 +265,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         |> beam_file([
           function(:f, 0, 2, [{:call_ext, 0, {:extfunc, :erlang, :self, 0}}, :return])
         ])
-        |> Bytecode.compile(@families)
+        |> Bytecode.compile(@families, stacktraces?: false)
 
       assert js =~ ~s/"f", 0, () => {\nlet x0;\nreturn Erlang["self\/0"]();\n});\n/
     end
@@ -268,7 +279,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile(body, {~c"m.erl", 9}) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
                  ~s/x0 = (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n/ <>
-                 ~s/Interpreter.markTailCall("m.erl", 9);\n/ <>
+                 ~s/Interpreter.markTailCall("m.erl", 9, 1);\n/ <>
                  ~s/return (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
     end
 
@@ -278,7 +289,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/return Erlang["atom_to_list\/1"](x0);\n});\n/
     end
 
-    test "an external tail call to a BIF without a location writes nothing" do
+    test "an external tail call to a BIF with client stacktraces off writes no location" do
       assert compile([{:call_ext_only, 1, {:extfunc, :erlang, :atom_to_list, 1}}]) =~
                ~s/(x0) => {\nreturn Erlang["atom_to_list\/1"](x0);\n});\n/
     end
@@ -338,6 +349,72 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert js =~ ~S/(x0, [m, "f\"g", 1]);/
     end
 
+    test "a call to a server-only function raises an error naming the caller" do
+      js =
+        compile(
+          [{:call_ext, 2, {:extfunc, DB, :sql, 2}}, {:call, 1, {:m, :g, 1}}, :return],
+          {~c"m.erl", 9}
+        )
+
+      assert js =~ ~s/const c0 = Type.atom("Elixir.Hologram.DB");\n/
+
+      assert js =~
+               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                 ~s/x0 = Interpreter.raiseServerOnlyCallError(c0, "sql", [x0, x1], ":m.f\/1");\n/
+    end
+
+    test "a tail call to a server-only function keeps the frame, since the caller raises" do
+      for instruction <- [
+            {:call_ext_last, 1, {:extfunc, DB, :sql!, 1}, 2},
+            {:call_ext_only, 1, {:extfunc, DB, :sql!, 1}}
+          ] do
+        assert compile([instruction], {~c"m.erl", 9}) =~
+                 ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   ~s/return Interpreter.raiseServerOnlyCallError(c0, "sql!", [x0], ":m.f\/1");\n});\n/
+      end
+    end
+
+    test "a call to a server-only function of arity 0 passes no args" do
+      assert compile([{:call_ext, 0, {:extfunc, DB, :schema_name, 0}}, :return]) =~
+               ~s/\nreturn Interpreter.raiseServerOnlyCallError(c0, "schema_name", [], ":m.f\/1");\n/
+    end
+
+    test "a server-only call in an anonymous function or a comprehension names the function around it" do
+      js =
+        """
+        -module('Elixir.Aaa.Bbb').
+        -export([action/3, list/1]).
+        action(X, _, _) -> fun(Y) -> 'Elixir.Hologram.DB':sql(X, Y) end.
+        list(Xs) -> [{'Elixir.Hologram.DB':sql(X)} || X <- Xs].
+        """
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(), [])
+
+      assert js =~ ~s/"-action\/3-fun-0-"/
+      assert js =~ ~r/raiseServerOnlyCallError\(c\d+, "sql", \[[^\]]+\], "Aaa.Bbb.action\/3"\)/
+
+      assert js =~ ~s/"-list\/1-lc$^0\/1-0-"/
+      assert js =~ ~r/raiseServerOnlyCallError\(c\d+, "sql", \[[^\]]+\], "Aaa.Bbb.list\/1"\)/
+    end
+
+    test "a server-only call records only the call, not its module as one the code names" do
+      beam_file = beam_file(Aaa.Bbb, [function(:f, 1, 2, [:return])])
+      module_context = Context.new(beam_file, MapSet.new(), MapSet.new())
+      [f] = beam_file.functions
+
+      for mode <- [:plain, :waiting, :pausable],
+          instruction <- [
+            {:call_ext, 1, {:extfunc, DB, :sql, 1}},
+            {:call_ext_only, 1, {:extfunc, DB, :sql, 1}}
+          ] do
+        {_js, context} =
+          Calls.encode(instruction, Context.for_function(module_context, f, mode))
+
+        assert context.calls == MapSet.new([{DB, :sql, 1}])
+      end
+    end
+
     test "an external call to erlang:apply/3 raises for a promise" do
       assert compile([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
                ~s/\nreturn Interpreter.applySync(x0, x1, x2);\n/
@@ -350,14 +427,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "apply_last marks the frame" do
-      assert compile([{:apply_last, 1, 2}]) =~
-               ~s/(x0) => {\nlet x1, x2;\nInterpreter.markTailCall();\n/ <>
-                 ~s/return Interpreter.applySync(x1, x2, Type.list([x0]));\n});\n/
-    end
-
-    test "apply_last marks the frame with the location" do
       assert compile([{:apply_last, 1, 2}], {~c"m.erl", 4}) =~
-               ~s/\nInterpreter.markTailCall("m.erl", 4);\nreturn Interpreter.applySync(/
+               ~s/(x0) => {\nlet x1, x2;\nInterpreter.markTailCall("m.erl", 4);\n/ <>
+                 ~s/return Interpreter.applySync(x1, x2, Type.list([x0]));\n});\n/
     end
 
     test "apply with no args" do
@@ -403,7 +475,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/x1 = Erlang["element\/2"](c0, x0);\nreturn x0;\n});\n/
     end
 
-    test "bif in a body without a location" do
+    test "bif in a body with client stacktraces off" do
       assert compile([{:bif, :length, {:f, 0}, [{:x, 0}], {:x, 0}}, :return]) =~
                ~s/(x0) => {\nreturn Erlang["length\/1"](x0);\n});\n/
     end
@@ -967,14 +1039,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "a local tail call to a function in the async set marks the frame and awaits it" do
       for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
-        assert compile_waiting([instruction], [{:m, :g, 1}]) =~
-                 "async (x0) => {\nInterpreter.markTailCall();\nreturn (await f1(x0));\n});\n"
+        assert compile_waiting([instruction], [{:m, :g, 1}], stacktraces?: true) =~
+                 "async (x0) => {\nInterpreter.markTailCall(null, null);\nreturn (await f1(x0));\n});\n"
       end
     end
 
     test "doesn't await a plain local function" do
-      assert compile_waiting([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}]) =~
-               "async (x0) => {\nx0 = f1(x0);\nInterpreter.markTailCall();\nreturn f1(x0);\n});\n"
+      assert compile_waiting([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}], [],
+               stacktraces?: true
+             ) =~
+               "async (x0) => {\nInterpreter.setFrameLocation(null, null);\nx0 = f1(x0);\nInterpreter.markTailCall(null, null, 1);\nreturn f1(x0);\n});\n"
     end
 
     test "a self tail call jumps to the entry label" do
@@ -1010,6 +1084,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/\nreturn (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n/
     end
 
+    test "a call to a server-only function raises in place, with nothing to await" do
+      assert compile_waiting([{:call_ext, 1, {:extfunc, DB, :sql, 1}}, :return]) =~
+               ~s/\nreturn Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1");\n/
+    end
+
     test "calls an :erlang function the plain way" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
                ~s/\nreturn Erlang["atom_to_list\/1"](x0);\n/
@@ -1032,8 +1111,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_last, 1, {:extfunc, :lists, :reverse, 1}, 2},
             {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
           ] do
-        assert compile_waiting([instruction]) =~
-                 ~s/async (x0) => {\nInterpreter.markTailCall();\n/ <>
+        assert compile_waiting([instruction], [], stacktraces?: true) =~
+                 ~s/async (x0) => {\nInterpreter.markTailCall(null, null);\n/ <>
                    ~s/return (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n});\n/
       end
     end
@@ -1042,8 +1121,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile_waiting([{:apply, 1}, :return]) =~
                ~s/\nreturn (await Interpreter.asyncApply(x1, x2, Type.list([x0])));\n/
 
-      assert compile_waiting([{:apply_last, 1, 2}]) =~
-               ~s/\nInterpreter.markTailCall();\n/ <>
+      assert compile_waiting([{:apply_last, 1, 2}], [], stacktraces?: true) =~
+               ~s/\nInterpreter.markTailCall(null, null);\n/ <>
                  ~s/return (await Interpreter.asyncApply(x1, x2, Type.list([x0])));\n/
     end
 
@@ -1055,8 +1134,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 1},
             {:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}}
           ] do
-        assert compile_waiting([instruction]) =~
-                 ~s/\nInterpreter.markTailCall();\nreturn (await Interpreter.asyncApply(x0, x1, x2));\n/
+        assert compile_waiting([instruction], [], stacktraces?: true) =~
+                 ~s/\nInterpreter.markTailCall(null, null);\nreturn (await Interpreter.asyncApply(x0, x1, x2));\n/
       end
     end
 
@@ -1068,12 +1147,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "awaits a local function's waiting copy" do
       js =
         compile_waiting([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}], [],
-          copy_mfas: MapSet.new([{:m, :g, 1}])
+          copy_mfas: MapSet.new([{:m, :g, 1}]),
+          stacktraces?: true
         )
 
       assert js =~
-               "async (x0) => {\nx0 = (await w1(x0));\n" <>
-                 "Interpreter.markTailCall();\nreturn (await w1(x0));\n});\n"
+               "async (x0) => {\nInterpreter.setFrameLocation(null, null);\nx0 = (await w1(x0));\n" <>
+                 "Interpreter.markTailCall(null, null, 1);\nreturn (await w1(x0));\n});\n"
 
       assert js =~
                ~s/const w1 = Interpreter.defineErlangFunctionCopy(m, "g", 1, async (x0) => {\n/ <>
@@ -1087,7 +1167,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           function(:f, 1, 2, [{:call, 1, {:m, :g, 1}}, :return]),
           function(:g, 1, 4, [:return])
         ])
-        |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :g, 1}]))
+        |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :g, 1}]), stacktraces?: false)
 
       assert js =~ ~s/Interpreter.defineErlangFunction(m, "f", 1, (x0) => {\nreturn f1(x0);\n/
     end
@@ -1110,7 +1190,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families,
           async_mfas: MapSet.new([{:m, :h, 1}]),
-          copy_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}])
+          copy_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}]),
+          stacktraces?: false
         )
 
       assert js =~
@@ -1194,7 +1275,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                case 2:
                y0 = x0;
                y1 = x0;
-               Interpreter.setFrameLocation("m.erl", 5);
+               Interpreter.setFrameLocation("m.erl", 5, 3);
                X[0] = x0; S.push(y0, y1, p, 3); return f1.entry;
                case 3:
                y1 = S.pop();
@@ -1297,6 +1378,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/X[0] = x0; X[1] = x1; S.push(p, 3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
     end
 
+    test "a call to a server-only function raises in place, even when it's in the set" do
+      raise_js = ~s/Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1")/
+
+      for pausable_mfas <- [[], [{DB, :sql, 1}]] do
+        assert compile_pausable(
+                 [{:call_ext, 1, {:extfunc, DB, :sql, 1}}, {:call, 1, {:m, :g, 1}}, :return],
+                 pausable_mfas
+               ) =~ "\nx0 = #{raise_js};\n"
+
+        assert compile_pausable([{:call_ext_only, 1, {:extfunc, DB, :sql, 1}}], pausable_mfas) =~
+                 "\nX[0] = #{raise_js}; return S.pop();\n"
+      end
+    end
+
     test "tail calls to a function of the set drop the frame and push nothing" do
       for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
         assert compile_pausable([instruction], [{:m, :g, 1}], {~c"m.erl", 5}) =~
@@ -1313,11 +1408,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "tail calls to any other function run it and return its result" do
-      assert compile_pausable([{:call_only, 1, {:m, :g, 1}}]) =~
-               "Interpreter.markTailCall();\nX[0] = f1(x0); return S.pop();\n"
+      assert compile_pausable([{:call_only, 1, {:m, :g, 1}}], [], {~c"m.erl", 5}) =~
+               ~s/Interpreter.markTailCall("m.erl", 5);\nX[0] = f1(x0); return S.pop();\n/
 
-      assert compile_pausable([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}]) =~
-               ~s/Interpreter.markTailCall();\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
+      assert compile_pausable(
+               [{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}],
+               [],
+               {~c"m.erl", 5}
+             ) =~
+               ~s/Interpreter.markTailCall("m.erl", 5);\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
     end
 
     test "a self tail call jumps to the entry label" do
@@ -1367,7 +1466,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                normalize_newlines("""
                case 2:
                y0 = x0;
-               Interpreter.setFrameLocation("m.erl", 5);
+               Interpreter.setFrameLocation("m.erl", 5, 2);
                S.push(y0, p, 3); if (f0.entry === p) {label = 2; continue body;} X[0] = x0; return f0.entry;
                case 3:
                y0 = S.pop();
@@ -1429,7 +1528,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert js =~
                normalize_newlines("""
                y1 = x0;
-               Interpreter.setFrameLocation("m.erl", 5);
+               Interpreter.setFrameLocation("m.erl", 5, 3);
                S.push(y0, y1, p, 3); return $.apply(x1, x2, Type.list([x0]));
                case 3:
                y1 = S.pop();
@@ -1524,7 +1623,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile_pausable(body, [], {~c"m.erl", 5}) =~
                normalize_newlines("""
                y0 = x0;
-               Interpreter.setFrameLocation("m.erl", 5);
+               Interpreter.setFrameLocation("m.erl", 5, 2);
                S.push(y0, p, 3); return $.yield;
                case 3:
                y0 = S.pop();
@@ -1590,7 +1689,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile_pausable(body, [], {~c"m.erl", 5}) =~
                normalize_newlines("""
                y0 = x0;
-               Interpreter.setFrameLocation("m.erl", 5);
+               Interpreter.setFrameLocation("m.erl", 5, 2);
                X[0] = x0; X[1] = x1; X[2] = x2; S.push(y0, p, 3); return $.hibernate;
                case 3:
                y0 = S.pop();
@@ -4049,6 +4148,47 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       calls = for kind <- [:direct, :apply], do: {:t, [kind, :nomod]}
 
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true, setup_js: setup_js)
+    end
+
+    test "a call to a server-only function raises an error naming the caller", %{tmp_dir: tmp_dir} do
+      source = """
+      -module('Elixir.CallsTest.ServerOnly').
+      -export([in_fun/1, in_list/1, middle/1, tail/1]).
+      middle(X) -> {'Elixir.Hologram.DB':sql(X)}.
+      tail(X) -> 'Elixir.Hologram.DB':'sql!'(X, [1]).
+      in_fun(X) -> F = fun(Y) -> 'Elixir.Hologram.DB':sql(X, Y) end, {F([])}.
+      in_list(Xs) -> ['Elixir.Hologram.DB':sql(X) || X <- Xs].
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:middle, ["select 1"]},
+        {:tail, ["select $1"]},
+        {:in_fun, ["select 1"]},
+        {:in_list, [["select 1"]]}
+      ]
+
+      expected =
+        for {caller, function, arity} <- [
+              {"middle/1", :sql, 1},
+              {"tail/1", :sql!, 2},
+              {"in_fun/1", :sql, 2},
+              {"in_list/1", :sql, 1}
+            ] do
+          {:error, :error,
+           %UndefinedFunctionError{
+             arity: arity,
+             function: function,
+             message:
+               "CallsTest.ServerOnly.#{caller} calls Hologram.DB.#{function}/#{arity}, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.",
+             module: DB,
+             reason: :"function not exported"
+           }}
+        end
+
+      assert run_js(binary, calls, tmp_dir) == expected
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
     end
 
     test "a call to a module the client doesn't have raises undef", %{tmp_dir: tmp_dir} do

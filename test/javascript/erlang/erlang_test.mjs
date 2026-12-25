@@ -147,6 +147,7 @@ function buildCallerFrame() {
     file: "lib/my_module.ex",
     line: 11,
     errorInfo: null,
+    site: 0,
   };
 }
 
@@ -160,6 +161,7 @@ function buildRaiserFrame() {
     file: null,
     line: null,
     errorInfo: null,
+    site: 0,
   };
 }
 
@@ -5266,6 +5268,19 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError if both arguments are invalid", () => {
+      for (const args of [
+        Type.atom("bad"),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ]) {
+        assertBoxedError(
+          () => apply(Type.atom("not_a_function"), args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
     it("raises BadArityError if arity doesn't match", () => {
       const args = Type.list([Type.integer(1)]);
 
@@ -5517,6 +5532,19 @@ describe("Erlang", () => {
         "ArgumentError",
         "argument error",
       );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", async () => {
+      for (const args of [
+        Type.atom("bad"),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ]) {
+        await assertBoxedErrorAsync(
+          () => apply(Type.atom("not_a_function"), args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
 
     it("raises BadArityError if arity doesn't match", async () => {
@@ -14660,6 +14688,22 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
+    // Client-only test with no Elixir consistency twin - a stacktrace doesn't
+    // show the site.
+    it("keeps the caller's site on the raising frame", () => {
+      CallStack.push({...buildCallerFrame(), site: 3});
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace[0].site, 3);
+    });
+
     // Client-only test with no Elixir consistency twin - the raiser is an extra
     // argument that only compiled code passes.
     it("names the raising frame after the raiser when the call stack is empty", () => {
@@ -15014,6 +15058,7 @@ describe("Erlang", () => {
           file: null,
           line: null,
           errorInfo: null,
+          site: 0,
         },
       ]);
     });
@@ -18175,6 +18220,228 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("fun_info_mfa", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("fun_to_list/1", () => {
+    const fun_to_list = Erlang["fun_to_list/1"];
+
+    const bytes = (text) =>
+      Type.list(
+        Array.from(new TextEncoder().encode(text), (byte) =>
+          Type.integer(byte),
+        ),
+      );
+
+    it("local function", () => {
+      const fun = Type.anonymousFunction(1, [], contextFixture());
+
+      assertBoxedStrictEqual(
+        fun_to_list(fun),
+        bytes(`#Fun<Elixir.MyModule.${fun.uniq}.${fun.uniq}>`),
+      );
+    });
+
+    it("compiled fun", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/1-fun-0-",
+        1,
+        3,
+        111932525,
+        [],
+        (x) => x,
+      );
+
+      assertBoxedStrictEqual(fun_to_list(fun), bytes("#Fun<u.3.111932525>"));
+    });
+
+    it("the module of a local function is written as UTF-8 bytes, with no quotes", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("é@ā"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      assertBoxedStrictEqual(fun_to_list(fun), bytes("#Fun<é@ā.0.123>"));
+    });
+
+    describe("capture", () => {
+      const capture = (module, name) =>
+        Type.functionCapture(`:${module}`, name, 1, [], contextFixture());
+
+      it("Elixir module", () => {
+        const fun = Type.functionCapture(
+          "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+          "fun_1",
+          1,
+          [],
+          contextFixture(),
+        );
+
+        assertBoxedStrictEqual(
+          fun_to_list(fun),
+          bytes(
+            "fun 'Elixir.Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1':fun_1/1",
+          ),
+        );
+      });
+
+      it("Erlang module", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("erlang", "abs")),
+          bytes("fun erlang:abs/1"),
+        );
+      });
+
+      it("the function name is quoted by the same rules", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("erlang", "+")),
+          bytes("fun erlang:'+'/1"),
+        );
+      });
+
+      it("a letter past ASCII gives its UTF-8 bytes", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("é", "x")),
+          Type.list(
+            [102, 117, 110, 32, 195, 169, 58, 120, 47, 49].map((byte) =>
+              Type.integer(byte),
+            ),
+          ),
+        );
+      });
+
+      it("a name of lowercase and uppercase letters, digits and underscores is bare", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("a1_Z", "x")),
+          bytes("fun a1_Z:x/1"),
+        );
+      });
+
+      it("a reserved word is bare", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("after", "x")),
+          bytes("fun after:x/1"),
+        );
+      });
+
+      it("a name of latin1 letters is bare", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("éÀ", "x")),
+          bytes("fun éÀ:x/1"),
+        );
+      });
+
+      it("a name that starts with an uppercase letter is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("Ab", "x")),
+          bytes("fun 'Ab':x/1"),
+        );
+      });
+
+      it("a name that starts with an uppercase latin1 letter is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("À", "x")),
+          bytes("fun 'À':x/1"),
+        );
+      });
+
+      it("a name that starts with a digit is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("1a", "x")),
+          bytes("fun '1a':x/1"),
+        );
+      });
+
+      it("a name that starts with an underscore is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("_a", "x")),
+          bytes("fun '_a':x/1"),
+        );
+      });
+
+      it("a name with an at sign is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("a@b", "x")),
+          bytes("fun 'a@b':x/1"),
+        );
+      });
+
+      it("a name with a latin1 sign that isn't a letter is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("a×÷", "x")),
+          bytes("fun 'a×÷':x/1"),
+        );
+      });
+
+      it("a name with a letter past latin1 is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("aā", "x")),
+          bytes("fun 'aā':x/1"),
+        );
+      });
+
+      it("an empty name is quoted", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("", "x")),
+          bytes("fun '':x/1"),
+        );
+      });
+
+      it("a quote and a backslash are escaped", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("'\\", "x")),
+          bytes("fun '\\'\\\\':x/1"),
+        );
+      });
+
+      it("control characters with a short escape", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("\b\t\n\v\f\r", "x")),
+          bytes("fun '\\b\\t\\n\\v\\f\\r':x/1"),
+        );
+      });
+
+      it("other control characters are escaped in octal", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture("\x00\x1b\x1f\x80\x9f", "x")),
+          bytes("fun '\\000\\033\\037\\200\\237':x/1"),
+        );
+      });
+
+      it("delete, a no-break space and a double quote aren't escaped", () => {
+        assertBoxedStrictEqual(
+          fun_to_list(capture('\x7f\xa0"', "x")),
+          bytes("fun '\x7f\xa0\"':x/1"),
+        );
+      });
+    });
+
+    it("raises ArgumentError if the arg is not a fun", () => {
+      assertBoxedError(
+        () => fun_to_list(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fun_to_list(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("fun_to_list", Type.list([Type.atom("abc")])),
       ]);
     });
   });
@@ -32739,6 +33006,47 @@ describe("Erlang", () => {
       }
 
       assert.equal(caught.stacktrace, stacktrace);
+    });
+
+    // Client-only
+    it("cuts the given stacktrace to 8 entries, keeping equal ones", () => {
+      const entries = [1, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) =>
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list([Type.tuple([Type.atom("line"), Type.integer(line)])]),
+        ]),
+      );
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), Type.list(entries));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, Type.list(entries.slice(0, 8)));
+    });
+
+    it("returns :badarg when an entry past the depth limit isn't valid", () => {
+      const entry = Type.tuple([
+        Type.atom("my_mod"),
+        Type.atom("my_fun"),
+        Type.integer(2),
+        Type.list(),
+      ]);
+
+      const stacktrace = Type.list([
+        ...new Array(100).fill(entry),
+        Type.atom("not_a_tuple"),
+      ]);
+
+      assert.deepStrictEqual(
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace),
+        Type.atom("badarg"),
+      );
     });
 
     it("renders the message of a throw with the given stacktrace", () => {

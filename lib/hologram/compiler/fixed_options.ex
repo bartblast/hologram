@@ -33,12 +33,9 @@ defmodule Hologram.Compiler.FixedOptions do
   # Two kinds of calls by name don't count, since they never call a guarded function: the dispatch of
   # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
 
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
-
-  alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
-  alias Hologram.Compiler.SpawnFunctions
+  alias Hologram.Compiler.MFARunners
 
   @rules %{
     # The pretty printer runs for ~p and ~P, and for the chars_limit option.
@@ -156,15 +153,6 @@ defmodule Hologram.Compiler.FixedOptions do
                     into: %{},
                     do: {module, rule}
 
-  # The functions besides the spawn functions that run the function their args name: the module, the
-  # function and its args list.
-  @applying_mfas [
-    {:erlang, :apply, 3}
-    | Enum.reject(NamedTargets.naming_mfas(), fn {module, function, arity} ->
-        is_spawn(module, function, arity)
-      end)
-  ]
-
   # The functions that make a fun of the function their args name: the module, the function and its
   # arity.
   @capturing_mfas [{:erlang, :make_fun, 3}, {Function, :capture, 3}]
@@ -180,9 +168,13 @@ defmodule Hologram.Compiler.FixedOptions do
   @type rule :: :pretty_print | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
-  # a list with a known number of elements, the module a protocol's impl_for!/1 returned, or anything
-  # else.
-  @type value :: {:fixed, term} | {:list, [value]} | :implementation | :unknown
+  # a list or a tuple with a known number of elements, the module a protocol's impl_for!/1 returned,
+  # or anything else.
+  @type value ::
+          {:fixed, term} | {:list, [value]} | {:tuple, [value]} | :implementation | :unknown
+
+  # The module, the function name and the args of a function that the args of another call name.
+  @type named_call :: {value, value, [value] | :unknown}
 
   # A sign that a function can need the gated code of a rule: it calls a guarded function, or it
   # calls one by a name alone or names one of the rule's modules, and then the guarded function may
@@ -287,9 +279,11 @@ defmodule Hologram.Compiler.FixedOptions do
     arg_values = Enum.map(args, &ir_value/1)
 
     with %IR.AtomType{value: module_atom} <- module,
-         {_module, _function, _args} = named_call <-
+         [_named_call | _rest] = named_calls <-
            split_named({module_atom, function, length(args)}, arg_values) do
-      named_call_signs(from, named_call, names)
+      named_calls
+      |> Enum.flat_map(&named_call_signs(from, &1, names))
+      |> Enum.uniq()
     else
       _no_named_function ->
         call_signs(from, ir_module_value(module, protocol?), {:fixed, function}, arg_values)
@@ -313,10 +307,10 @@ defmodule Hologram.Compiler.FixedOptions do
   end
 
   @doc """
-  Returns the signs of a call of the function that the args of another call name, as `split_named/2`
+  Returns the signs of a call of a function that the args of another call name, as `split_named/2`
   returns it. When its name isn't known, it's checked with each of the given names.
   """
-  @spec named_call_signs(mfa, {value, value, [value] | :unknown}, Enumerable.t(atom)) :: [sign]
+  @spec named_call_signs(mfa, named_call, Enumerable.t(atom)) :: [sign]
   def named_call_signs(from, {module, {:fixed, function}, args}, _names),
     do: call_signs(from, module, {:fixed, function}, args)
 
@@ -347,38 +341,44 @@ defmodule Hologram.Compiler.FixedOptions do
   end
 
   @doc """
-  Splits the args of a call of a function that runs, or makes a fun of, the function its args name,
-  like `:erlang.apply/3`, a spawn function or `:erlang.make_fun/3`: into the module, the function
-  name and the args the named function gets. Returns nil for any other function.
+  Returns the calls the args of the given function name, when it runs, or makes a fun of, a function
+  its args name, like `:erlang.apply/3`, one in `Hologram.Compiler.MFARunners` or
+  `:erlang.make_fun/3`. Returns nil for any other function.
+
+  When the function takes the names in a tuple and the code doesn't show it, that call has everything
+  unknown.
   """
-  @spec split_named(mfa, [value]) :: {value, value, [value] | :unknown} | nil
-  def split_named({spawn_module, spawn_function, arity}, args)
-      when is_spawn(spawn_module, spawn_function, arity) do
-    {module, function, args_list, _other_args} =
-      SpawnFunctions.split(
-        spawn_module,
-        spawn_function,
-        args,
-        &match?({:fixed, atom} when is_atom(atom), &1)
-      )
-
-    {module, function, list_values(args_list)}
-  end
-
-  def split_named(mfa, [module, function, args_list]) when mfa in @applying_mfas,
-    do: {module, function, list_values(args_list)}
+  @spec split_named(mfa, [value]) :: [named_call, ...] | nil
+  def split_named({:erlang, :apply, 3}, [module, function, args_list]),
+    do: [{module, function, list_values(args_list)}]
 
   def split_named(mfa, [module, function, arity]) when mfa in @capturing_mfas do
     case arity do
       {:fixed, number} when number in 0..255 ->
-        {module, function, List.duplicate(:unknown, number)}
+        [{module, function, List.duplicate(:unknown, number)}]
 
       _unknown ->
-        {module, function, :unknown}
+        [{module, function, :unknown}]
     end
   end
 
-  def split_named(_mfa, _args), do: nil
+  def split_named({runner_module, runner_function, _arity} = mfa, args) do
+    case MFARunners.split(runner_module, runner_function, args, &shape/1) do
+      nil ->
+        nil
+
+      {named_calls, other_args} ->
+        calls =
+          Enum.map(named_calls, fn {module, function, args_list, front_args} ->
+            {module, function, list_values(args_list, front_args)}
+          end)
+
+        # The other args of rpc:parallel_eval/1 are the tuples the code doesn't show.
+        if calls == [] or (mfa == {:rpc, :parallel_eval, 1} and other_args != []),
+          do: [{:unknown, :unknown, :unknown} | calls],
+          else: calls
+    end
+  end
 
   defp collect_names(%IR.AtomType{value: value}, names) when is_map_key(@guarded_names, value),
     do: [value | names]
@@ -442,6 +442,8 @@ defmodule Hologram.Compiler.FixedOptions do
 
   defp ir_value(%IR.StringType{value: value}), do: {:fixed, value}
 
+  defp ir_value(%IR.TupleType{data: data}), do: {:tuple, Enum.map(data, &ir_value/1)}
+
   defp ir_value(_ir), do: :unknown
 
   defp light_args?(:heavy, _args), do: false
@@ -492,13 +494,29 @@ defmodule Hologram.Compiler.FixedOptions do
 
   defp light_value?(:light_format, _value), do: false
 
-  defp list_values({:fixed, list}) when is_list(list) do
-    if List.improper?(list), do: :unknown, else: Enum.map(list, &{:fixed, &1})
+  # The args a function gets from an args list, after the given number of front args.
+  defp list_values(args_list, front_args \\ 0) do
+    case shape(args_list) do
+      {:list, values} -> List.duplicate(:unknown, front_args) ++ values
+      _unknown -> :unknown
+    end
   end
 
-  defp list_values({:list, values}), do: values
+  # What a value shows of an arg (see Hologram.Compiler.MFARunners).
+  defp shape({:fixed, atom}) when is_atom(atom), do: {:atom, atom}
 
-  defp list_values(_value), do: :unknown
+  defp shape({:fixed, list}) when is_list(list) do
+    if List.improper?(list), do: nil, else: {:list, Enum.map(list, &{:fixed, &1})}
+  end
+
+  defp shape({:fixed, tuple}) when is_tuple(tuple) do
+    elements = Tuple.to_list(tuple)
+    {:tuple, Enum.map(elements, &{:fixed, &1})}
+  end
+
+  defp shape({kind, _values} = value) when kind in [:list, :tuple], do: value
+
+  defp shape(_value), do: nil
 
   defp skip_number([?* | rest]), do: rest
 

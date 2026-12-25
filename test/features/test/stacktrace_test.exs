@@ -9,13 +9,13 @@ defmodule HologramFeatureTests.StacktraceTest do
 
   # The lines the pinned frames point at, in app/pages/stacktrace_page.ex and
   # app/stacktrace_fixture.ex.
-  @anonymous_call_line 64
-  @anonymous_raise_line 59
-  @fixture_raise_line 8
-  @local_call_line 75
-  @no_matching_clause_call_line 88
-  @only_tuple_clause_line 111
-  @remote_call_line 107
+  @anonymous_call_line 67
+  @anonymous_raise_line 62
+  @fixture_raise_line 22
+  @local_call_line 82
+  @no_matching_clause_call_line 95
+  @only_tuple_clause_line 118
+  @remote_call_line 114
 
   # The raising frame reports the raise expression's line and carries the
   # error_info naming the exception formatter. Each caller frame below it
@@ -37,9 +37,7 @@ defmodule HologramFeatureTests.StacktraceTest do
   end
 
   # An anonymous function's frame is named after its enclosing definition, the
-  # way the BEAM names it. The trailing fun counter is the client's own - the
-  # server numbers every generated function in the module, which no message
-  # depends on (see Hologram.Compiler.Encoder).
+  # way the BEAM names it.
   feature "raise inside an anonymous function names its frame after the definition",
           %{session: session} do
     expected =
@@ -124,21 +122,43 @@ defmodule HologramFeatureTests.StacktraceTest do
     end
   end
 
+  # The frames of Enum's own functions stand between the function given to Enum and the one that calls
+  # Enum. The page and the server run the same code, so the frames must be the same.
+  describe "frames of a function given to Enum match the server" do
+    feature "Enum.filter/2", %{session: session} do
+      assert_same_enum_frames(session, "Enum.filter", :filter)
+    end
+
+    feature "Enum.map/2", %{session: session} do
+      assert_same_enum_frames(session, "Enum.map", :map)
+    end
+
+    feature "Enum.reduce/3", %{session: session} do
+      assert_same_enum_frames(session, "Enum.reduce", :reduce)
+    end
+  end
+
+  defp assert_same_enum_frames(session, button_text, scenario) do
+    frames = StacktraceFixture.enum_frames(scenario)
+
+    # Makes sure the server's trace holds the frames the test is about.
+    assert Enum.any?(frames, &match?({Enum, _name, _arity}, &1))
+
+    session
+    |> visit(StacktracePage)
+    |> click(button(button_text))
+    |> assert_text(css("#result"), inspect(frames))
+  end
+
   defp assert_same_raising_function(session, button_text, scenario, expected_mfa) do
     {message, _name, _arity} = result = StacktraceFixture.raising_function(scenario)
 
     # Makes sure the server's optimizer left the construct as the test needs it.
     assert message == "no function clause matching in #{expected_mfa}"
 
-    # The client's fun counter is always 0, unlike the server's.
-    expected =
-      result
-      |> inspect()
-      |> String.replace(~r/-fun-\d+-/, "-fun-0-")
-
     session
     |> visit(StacktracePage)
     |> click(button(button_text))
-    |> assert_text(css("#result"), expected)
+    |> assert_text(css("#result"), inspect(result))
   end
 end

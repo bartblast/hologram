@@ -5288,6 +5288,14 @@ end
 
 Only a create takes `%ServerOnly{}`, and only in a server-only attribute. An update that names a server-only attribute with it raises a `Hologram.MisuseError`, and so does a create or an update that writes it to any other attribute or to a relationship's `_id` field. Updating another field of an entity that holds it is fine.
 
+A function the server sends, like one `init/3` puts in the state, finds `%ServerOnly{}` in place of a default too once it runs in the browser. This one returns the title as it is on the server, but adds the `!` in the browser, since `%ServerOnly{}` isn't `false`:
+
+```elixir
+fn title -> if(%Task{}.flagged, do: "! " <> title, else: title) end
+```
+
+Such a function can also raise an `UndefinedFunctionError` when the browser calls it. That happens when the default decides what code the function compiles to, as it can when you match on it, like in `case %Task{} do %{flagged: false} -> ... end`. If the browser may know the result, work it out on the server and send that instead of the function.
+
 To tell the struct from a value, call `server_only?/1`, which pages and components import. It works on the server and in the browser. In a template:
 
 ```elixir
@@ -10131,7 +10139,9 @@ To fail the build when a bundle grows past a size, see `max_bundle_size` in the 
 
 ### Client Runtime
 
-Hologram compiles Elixir functions to JavaScript, so they run in the browser. Many Elixir standard library functions also call Erlang functions, which get there in one of two ways: ported to JavaScript by hand, or compiled from their BEAM bytecode. This reference tracks which Elixir and Erlang functions run in the browser.
+Hologram compiles the BEAM bytecode of Elixir modules to JavaScript, so their functions run in the browser. It does this for your app's modules, its deps' and the standard library's, and some Elixir functions are ported to JavaScript by hand. Many standard library functions also call Erlang functions, which get there in the same two ways. This reference tracks which Elixir and Erlang functions run in the browser.
+
+An Elixir module the client uses needs its debug info, and without it the build fails with an error that names the module. Mix includes debug info by default, so this matters only if you or a dep turned the `:debug_info` compiler option off or stripped the BEAM files.
 
 The reference covers Elixir 1.19 on OTP 28, and Elixir 1.20 on OTP 28 and OTP 29. Its pages show one Elixir and OTP pair at a time, picked in the version switcher, and the newest pair by default.
 

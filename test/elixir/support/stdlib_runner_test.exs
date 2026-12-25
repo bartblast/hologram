@@ -190,9 +190,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert statuses == [passes: :passed]
     end
 
-    test "runs the cases of a suite that gets and sets the internal state of the BEAM", %{
-      tmp_dir: tmp_dir
-    } do
+    test "runs the cases of a suite that uses the BEAM's debug switch", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir
         |> Path.join("stdlib/internal_state_SUITE.erl")
@@ -200,14 +198,10 @@ defmodule Hologram.Test.StdlibRunnerTest do
         |> run_suite(tmp_dir, [])
 
       assert statuses == [
+               gets_other_state: :passed,
                gets_reductions: :passed,
-               sets_items: :passed,
-               gets_other_item:
-                 {:failed,
-                  "HologramInterpreterError: the test page has no {:binary_info, <<1>>} internal state item to get"},
-               sets_other_item:
-                 {:failed,
-                  "HologramInterpreterError: the test page has no :my_item internal state item to set"}
+               gets_switch: :passed,
+               sets_state: :passed
              ]
     end
 

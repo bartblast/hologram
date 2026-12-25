@@ -14,10 +14,10 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
           {"expects an atom that doesn't exist to be refused, which the client doesn't do yet (#2571)",
            [:safe_binary_to_term2]},
           {"needs a port, and the client has none", [:ordering]},
+          {"needs a port, and the client has none, and past that spawns a process, which the " <>
+             "client can't do yet (#2304)", [:bad_terms, :terms]},
           {"overflows the browser's stack until compiled code can pause (#2304), and past that starts " <>
              "another node, which the client can't do", [:t2b_deterministic]},
-          {"prints a fun, which needs fun_to_list/1 (#2816), and past that needs a port, " <>
-             "and the client has none", [:bad_terms, :terms]},
           {"reads files, which the client can't do yet (#1532)", [:more_bad_terms, :otp_8180]},
           {"sets a process flag, which the client can't do until compiled code can pause (#2304)",
            [:otp_6817]},

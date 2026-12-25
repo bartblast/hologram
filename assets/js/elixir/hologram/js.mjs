@@ -6,6 +6,7 @@ import Bitstring from "../../bitstring.mjs";
 import DeepWalk, {MAX_DEPTH} from "../../deep_walk.mjs";
 import ERTS from "../../erts.mjs";
 import ElementRefRegistry from "../../element_ref_registry.mjs";
+import HologramBoxedError from "../../errors/boxed_error.mjs";
 import HologramInterpreterError from "../../errors/interpreter_error.mjs";
 import Identifier from "../../identifier.mjs";
 import Interpreter from "../../interpreter.mjs";
@@ -283,38 +284,45 @@ function unboxNativeValue(term) {
   }
 }
 
+// The ports that run the user's JS build error reports at once, even when a caller catches the error.
+// That JS can call back into Elixir from a listener, a callback or a promise, where an error can
+// escape to the browser without passing through the caller. They're wrapped whole, as boxing and
+// unboxing can run getters too.
 const Elixir_Hologram_JS = {
-  "call/4": (receiver, methodOrFunction, args, callerModule) => {
-    let jsFunction;
+  "call/4": (receiver, methodOrFunction, args, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      let jsFunction;
 
-    if (Type.isNil(receiver)) {
-      jsFunction = resolveBinding(methodOrFunction, callerModule);
-    } else {
+      if (Type.isNil(receiver)) {
+        jsFunction = resolveBinding(methodOrFunction, callerModule);
+      } else {
+        const jsReceiver = resolveBinding(receiver, callerModule);
+        jsFunction =
+          jsReceiver[Type.atomToString(methodOrFunction)].bind(jsReceiver);
+      }
+
+      return box(jsFunction(...unbox(args, callerModule)));
+    }),
+
+  "delete/3": (receiver, property, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
       const jsReceiver = resolveBinding(receiver, callerModule);
-      jsFunction =
-        jsReceiver[Type.atomToString(methodOrFunction)].bind(jsReceiver);
-    }
+      const jsPropertyName = Type.atomToString(property);
 
-    return box(jsFunction(...unbox(args, callerModule)));
-  },
+      delete jsReceiver[jsPropertyName];
 
-  "delete/3": (receiver, property, callerModule) => {
-    const jsReceiver = resolveBinding(receiver, callerModule);
-    const jsPropertyName = Type.atomToString(property);
+      return receiver;
+    }),
 
-    delete jsReceiver[jsPropertyName];
+  "dispatch_event/5": (target, eventType, eventName, opts, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsTarget = resolveBinding(target, callerModule);
+      const EventClass = resolveBinding(eventType, callerModule);
+      const jsEventName = Bitstring.toText(eventName);
+      const jsOpts = unbox(opts, callerModule);
 
-    return receiver;
-  },
-
-  "dispatch_event/5": (target, eventType, eventName, opts, callerModule) => {
-    const jsTarget = resolveBinding(target, callerModule);
-    const EventClass = resolveBinding(eventType, callerModule);
-    const jsEventName = Bitstring.toText(eventName);
-    const jsOpts = unbox(opts, callerModule);
-
-    return box(jsTarget.dispatchEvent(new EventClass(jsEventName, jsOpts)));
-  },
+      return box(jsTarget.dispatchEvent(new EventClass(jsEventName, jsOpts)));
+    }),
 
   // A native value is returned as it is, so code that takes a ref or an element alike can pass
   // either here. :window and :document name the window and the document, which no template
@@ -353,52 +361,59 @@ const Elixir_Hologram_JS = {
     return box(element);
   },
 
-  "eval/1": (expression) => {
-    return box(
-      Interpreter.evaluateJavaScriptCode(
-        "return (" + Bitstring.toText(expression) + ")",
+  "eval/1": (expression) =>
+    HologramBoxedError.withoutDeferring(() =>
+      box(
+        Interpreter.evaluateJavaScriptCode(
+          "return (" + Bitstring.toText(expression) + ")",
+        ),
       ),
-    );
-  },
+    ),
 
-  "exec/1": (code) => {
-    return box(Interpreter.evaluateJavaScriptCode(Bitstring.toText(code)));
-  },
+  "exec/1": (code) =>
+    HologramBoxedError.withoutDeferring(() =>
+      box(Interpreter.evaluateJavaScriptCode(Bitstring.toText(code))),
+    ),
 
-  "get/3": (receiver, property, callerModule) => {
-    const jsReceiver = resolveBinding(receiver, callerModule);
-    const jsPropertyName = Type.atomToString(property);
+  "get/3": (receiver, property, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsReceiver = resolveBinding(receiver, callerModule);
+      const jsPropertyName = Type.atomToString(property);
 
-    return box(jsReceiver[jsPropertyName]);
-  },
+      return box(jsReceiver[jsPropertyName]);
+    }),
 
-  "instanceof/3": (value, className, callerModule) => {
-    const jsValue = resolveBinding(value, callerModule);
-    const jsClass = resolveBinding(className, callerModule);
+  "instanceof/3": (value, className, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsValue = resolveBinding(value, callerModule);
+      const jsClass = resolveBinding(className, callerModule);
 
-    return box(jsValue instanceof jsClass);
-  },
+      return box(jsValue instanceof jsClass);
+    }),
 
-  "new/3": (className, args, callerModule) => {
-    const jsClass = resolveBinding(className, callerModule);
+  "new/3": (className, args, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsClass = resolveBinding(className, callerModule);
 
-    return box(new jsClass(...unbox(args, callerModule)));
-  },
+      return box(new jsClass(...unbox(args, callerModule)));
+    }),
 
-  "set/4": (receiver, property, value, callerModule) => {
-    const jsReceiver = resolveBinding(receiver, callerModule);
-    const jsPropertyName = Type.atomToString(property);
+  "set/4": (receiver, property, value, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsReceiver = resolveBinding(receiver, callerModule);
+      const jsPropertyName = Type.atomToString(property);
 
-    jsReceiver[jsPropertyName] = unbox(value, callerModule);
+      jsReceiver[jsPropertyName] = unbox(value, callerModule);
 
-    return receiver;
-  },
+      return receiver;
+    }),
 
-  "typeof/2": (value, callerModule) => {
-    const jsValue = unbox(value, callerModule);
+  "typeof/2": (value, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsValue = unbox(value, callerModule);
 
-    return box(typeof jsValue);
-  },
+      return box(typeof jsValue);
+    }),
 };
 
 export {resolveBinding, unbox};

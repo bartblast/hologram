@@ -9,13 +9,16 @@ import Type from "../type.mjs";
 // runs as scheduler blocks has its frame pushed and popped by the scheduler instead.
 //
 // Frames are cheap plain objects
-// {module, moduleIsAtom, function, arityOrArgs, file, line, errorInfo, hidden}, converted to boxed
-// Erlang terms only when a trace is captured or formatted, never on the hot path. moduleIsAtom says
-// the module is named by its full atom text, like "lists", "Foo" or "Elixir.Foo" for the frames of
-// Erlang functions, rather than by an Elixir module's name without its prefix, like "Foo".
+// {module, moduleIsAtom, function, arityOrArgs, file, line, errorInfo, hidden, site}, converted to
+// boxed Erlang terms only when a trace is captured or formatted, never on the hot path.
+// moduleIsAtom says the module is named by its full atom text, like "lists", "Foo" or "Elixir.Foo"
+// for the frames of Erlang functions, rather than by an Elixir module's name without its prefix,
+// like "Foo".
 // A hidden frame stays on the stack until its function returns but is left out of every trace, as
 // the BEAM shows no frame for it: a function that made a tail call, or apply/2,3 once it has called
 // its target.
+// The site is a number that tells apart the calls and raises of one function on the same line, as the
+// BEAM does by their addresses. It never shows in a trace. A frame can lack it, which stands for 0.
 // The raising frame of a call of a fun without code also has a fun, which stands in place of the
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
 //
@@ -23,6 +26,10 @@ import Type from "../type.mjs";
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
 // scheduler loop it is the root process's stack.
 export default class CallStack {
+  // The most entries a stacktrace that code gets has: the default of the BEAM's backtrace_depth
+  // system flag.
+  static MAX_TRACE_DEPTH = 8;
+
   static #frames = [];
 
   // Converts a frame to the boxed Erlang stacktrace entry tuple
@@ -84,6 +91,28 @@ export default class CallStack {
     ]);
   }
 
+  // Boxes frames, given innermost first, to the stacktrace the BEAM gives code: at most
+  // MAX_TRACE_DEPTH entries, and one entry for the frames in a row that the same recursive call
+  // made. Different calls on one line keep an entry each, as they have different sites. Only the
+  // frames that get an entry are boxed.
+  static boxFrames(frames) {
+    const entries = [];
+
+    for (let i = 0; i < frames.length; ++i) {
+      if (i > 0 && $.#isSameFrame(frames[i], frames[i - 1])) {
+        continue;
+      }
+
+      entries.push($.boxFrame(frames[i]));
+
+      if (entries.length === $.MAX_TRACE_DEPTH) {
+        break;
+      }
+    }
+
+    return Type.list(entries);
+  }
+
   // Returns the array of the current frames itself, innermost last, not a copy.
   static frames() {
     return $.#frames;
@@ -117,8 +146,10 @@ export default class CallStack {
   // Unhides the frame below the innermost erlang:apply frames, the one that
   // called apply. A tail call hid it, but the BEAM keeps it, at the line of the
   // call, when apply/3 calls exit/1, throw/1 or error/1,2,3, or when apply
-  // itself fails.
-  static revealApplyCaller() {
+  // itself fails. In the latter case the frame gets a site that no waiting frame
+  // has, since the BEAM has it at the call, and the frames of the same function
+  // below after it. The next location compiled code sets replaces it.
+  static revealApplyCaller(applyFailed = false) {
     let index = $.#frames.length - 1;
 
     while (index >= 0 && $.#isErlangFrame($.#frames[index], "apply")) {
@@ -127,6 +158,10 @@ export default class CallStack {
 
     if (index >= 0) {
       $.#frames[index].hidden = false;
+
+      if (applyFailed) {
+        $.#frames[index].site = -1;
+      }
     }
   }
 
@@ -182,6 +217,22 @@ export default class CallStack {
 
   static #isErlangFrame(frame, functionName) {
     return frame.module === "erlang" && frame.function === functionName;
+  }
+
+  // Whether two frames stand at the same place of the same function, so they box to the same entry.
+  // Terms are compared by identity, as only a raising frame carries any.
+  static #isSameFrame(frame1, frame2) {
+    return (
+      frame1.line === frame2.line &&
+      (frame1.site ?? 0) === (frame2.site ?? 0) &&
+      frame1.function === frame2.function &&
+      frame1.module === frame2.module &&
+      Boolean(frame1.moduleIsAtom) === Boolean(frame2.moduleIsAtom) &&
+      frame1.arityOrArgs === frame2.arityOrArgs &&
+      frame1.file === frame2.file &&
+      frame1.errorInfo === frame2.errorInfo &&
+      frame1.fun === frame2.fun
+    );
   }
 
   // Returns the map of the first {:error_info, map} entry in a location list, or null when there

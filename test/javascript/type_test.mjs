@@ -401,6 +401,23 @@ describe("Type", () => {
     });
   });
 
+  describe("capturedModuleName()", () => {
+    it("Elixir module", () => {
+      assert.equal(Type.capturedModuleName(Type.alias("Aaa.Bbb")), "Aaa.Bbb");
+    });
+
+    it("Erlang module", () => {
+      assert.equal(Type.capturedModuleName(Type.atom("lists")), ":lists");
+    });
+
+    it("Elixir module whose name starts with a colon after the prefix", () => {
+      assert.equal(
+        Type.capturedModuleName(Type.atom("Elixir.:foo")),
+        ":Elixir.:foo",
+      );
+    });
+  });
+
   describe("charlist()", () => {
     it("converts ASCII string to list of character code points", () => {
       const result = Type.charlist("abc");

@@ -7,8 +7,8 @@ defmodule Hologram.Conformance.ERTS.NumBifSuiteTest do
       # default limit.
       case_timeout: 50_000,
       not_run: [
-        {"makes tens of thousands of failing calls, and caught errors are slow on the client (#2843), " <>
-           "so it takes longer than a case may run", [:t_string_to_integer]}
+        {"converts over a thousand numbers in each of 35 bases and makes tens of thousands of failing " <>
+           "calls, which takes more than half the time a case may run", [:t_string_to_integer]}
       ]
     )
   end

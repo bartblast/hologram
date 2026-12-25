@@ -185,6 +185,34 @@ export function assertCallbackCantWaitError(callable, caller = null) {
   );
 }
 
+// Asserts that an error raised in the JS a page replaced a console function with has its report, also
+// when the call that prints runs under a catcher that puts reports off. The stub is the one of the
+// console function.
+export function assertConsoleErrorReported(consoleStub, callable) {
+  const errors = [];
+
+  consoleStub.callsFake(() => {
+    try {
+      Interpreter.raiseArgumentError("my message");
+    } catch (error) {
+      errors.push(error);
+    }
+  });
+
+  HologramBoxedError.deferring = true;
+
+  try {
+    callable();
+    assert.isTrue(HologramBoxedError.deferring);
+  } finally {
+    HologramBoxedError.deferring = false;
+  }
+
+  assert.lengthOf(errors, 1);
+  assert.isTrue(Object.hasOwn(errors[0], "message"));
+  assert.include(errors[0].message, "(ArgumentError) my message");
+}
+
 function assertCapturedBoxedError(
   error,
   expectedErrorType,

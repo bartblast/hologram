@@ -50,6 +50,8 @@ describe("Erlang_Ets", () => {
   const ets_rename = Erlang_Ets["rename/2"];
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
   const ets_select = Erlang_Ets["select/2"];
+  const ets_select_count = Erlang_Ets["select_count/2"];
+  const ets_select_reverse = Erlang_Ets["select_reverse/2"];
   const ets_setopts = Erlang_Ets["setopts/2"];
   const ets_slot = Erlang_Ets["slot/2"];
   const ets_take = Erlang_Ets["take/2"];
@@ -3734,7 +3736,7 @@ describe("Erlang_Ets", () => {
     });
   });
 
-  describe("select/2", () => {
+  describe("select/2, select_count/2 and select_reverse/2", () => {
     const any = atom("_");
     const exit = atom("EXIT");
     const one = integer(1);
@@ -3761,13 +3763,39 @@ describe("Erlang_Ets", () => {
       return table;
     }
 
+    // Checks select_count/2 and select_reverse/2 against the result of select/2.
+    function assertCountAndReverse(type, table, spec, result) {
+      const results = Type.listToArray(result);
+
+      assert.deepStrictEqual(
+        ets_select_count(table, spec),
+        integer(results.filter((term) => term === isTrue).length),
+      );
+
+      assert.deepStrictEqual(
+        ets_select_reverse(table, spec),
+        type === "ordered_set" ? Type.list(results.toReversed()) : result,
+      );
+    }
+
+    // Checks the count in each type of table.
+    function assertCounted(stored, clauses, expected) {
+      for (const type of TABLE_TYPES) {
+        assert.deepStrictEqual(
+          ets_select_count(newTableWith(type, stored), Type.list(clauses)),
+          integer(expected),
+        );
+      }
+    }
+
     // Checks the results in each type of table. They're in key order only in an ordered set.
     function assertSelected(stored, clauses, expected, options = []) {
       const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
 
       for (const type of TABLE_TYPES) {
         const table = newTableWith(type, stored, options);
-        const result = ets_select(table, Type.list(clauses));
+        const spec = Type.list(clauses);
+        const result = ets_select(table, spec);
 
         assert.isTrue(Type.isProperList(result));
 
@@ -3779,6 +3807,8 @@ describe("Erlang_Ets", () => {
             sort(expected),
           );
         }
+
+        assertCountAndReverse(type, table, spec, result);
       }
     }
 
@@ -3946,23 +3976,39 @@ describe("Erlang_Ets", () => {
       ]) {
         const clauses = [key1, key2].map((key) => clause(tuple([key, any])));
 
+        const countClauses = [key1, key2].map((key) =>
+          clause(tuple([key, any]), isTrue),
+        );
+
         for (const type of TABLE_TYPES) {
           const isOrdered = type === "ordered_set";
 
-          for (const [spec, foundKeys] of [
-            [clauses, isOrdered ? expected : storedKeys],
-            [clauses.toReversed(), isOrdered ? expectedReversed : storedKeys],
+          for (const [specClauses, countSpecClauses, foundKeys] of [
+            [clauses, countClauses, isOrdered ? expected : storedKeys],
+            [
+              clauses.toReversed(),
+              countClauses.toReversed(),
+              isOrdered ? expectedReversed : storedKeys,
+            ],
           ]) {
             const table = newTableWith(
               type,
               storedKeys.map((key) => tuple([key, a])),
             );
 
-            const result = Type.listToArray(ets_select(table, Type.list(spec)));
+            const spec = Type.list(specClauses);
+            const result = ets_select(table, spec);
 
             assert.sameDeepMembers(
-              result,
+              Type.listToArray(result),
               foundKeys.map((key) => tuple([key, a])),
+            );
+
+            assertCountAndReverse(type, table, spec, result);
+
+            assert.deepStrictEqual(
+              ets_select_count(table, Type.list(countSpecClauses)),
+              integer(foundKeys.length),
             );
           }
         }
@@ -3987,22 +4033,73 @@ describe("Erlang_Ets", () => {
       const record = (name) =>
         nativeRecordFixture([atom(name)], {fieldNames: ["x"]});
 
-      const recordClause = clause(tuple([record("$30"), atom("$30")]), one);
-      const otherClause = clause(tuple([one, any]), one);
+      const recordClause = clause(tuple([record("$30"), atom("$30")]), isTrue);
+      const otherClause = clause(tuple([one, any]), isTrue);
 
       for (const type of TABLE_TYPES) {
         const table = newTableWith(type, [tuple([record("$0"), one])]);
-        const inRange = type === "ordered_set" ? [one] : [];
+        const inRange = type === "ordered_set" ? [isTrue] : [];
 
         for (const [clauses, expected] of [
           [[recordClause], []],
           [[recordClause, otherClause], inRange],
         ]) {
-          assert.deepStrictEqual(
-            ets_select(table, Type.list(clauses)),
-            Type.list(expected),
-          );
+          const spec = Type.list(clauses);
+          const result = ets_select(table, spec);
+
+          assert.deepStrictEqual(result, Type.list(expected));
+          assertCountAndReverse(type, table, spec, result);
         }
+      }
+    });
+
+    it("select_count/2 counts only the objects whose body gives true", () => {
+      const isAboveOne = tuple([atom(">"), var2, one]);
+
+      assertCounted(objects, [], 0);
+      assertCounted(objects, [clause(any, isTrue)], 3);
+      assertCounted(objects, [clause(any, one)], 0);
+      assertCounted(objects, [clause(tuple([any, var2]), isAboveOne)], 2);
+      assertCounted(objects, [clause(tuple([any, var2]), failingCall)], 0);
+    });
+
+    it("select_count/2 with bound keys", () => {
+      assertCounted(
+        objects,
+        [
+          clause(tuple([atom("c"), any]), isTrue),
+          clause(tuple([a, any]), isTrue),
+        ],
+        2,
+      );
+    });
+
+    it("select_count/2 with a repeated object", () => {
+      for (const [type, expected] of [
+        ["bag", 2],
+        ["duplicate_bag", 3],
+      ]) {
+        const table = newTableWith(type, [objectA, objectB, objectA]);
+
+        assert.deepStrictEqual(
+          ets_select_count(table, Type.list([clause(any, isTrue)])),
+          integer(expected),
+        );
+      }
+    });
+
+    it("select_reverse/2 gives reverse key order in an ordered set", () => {
+      const table = newTableWith("ordered_set", objects);
+
+      const boundClauses = [atom("c"), a, b].map((key) =>
+        clause(tuple([key, any])),
+      );
+
+      for (const clauses of [[clause(any)], boundClauses]) {
+        assert.deepStrictEqual(
+          ets_select_reverse(table, Type.list(clauses)),
+          Type.list([objectC, objectB, objectA]),
+        );
       }
     });
 
@@ -4088,51 +4185,95 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("select_count/2 and select_reverse/2 raise the errors of select/2", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 100_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const table = newTableWith("set", objects);
+      const specMessage = buildArgumentErrorMsg(
+        2,
+        "not a valid match specification",
+      );
+
+      for (const fun of [ets_select_count, ets_select_reverse]) {
+        assertBoxedError(() => fun(table, a), "ArgumentError", specMessage);
+
+        assertBoxedError(
+          () => fun(table, Type.list([clause(any, deep)])),
+          "SystemLimitError",
+          `a system limit has been reached due to ${specMessage.replace("were found ", "")}`,
+        );
+
+        assertBoxedError(
+          () => fun(tableName, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier does not refer to an existing ETS table",
+          ),
+        );
+      }
+    });
+
     // Client-only
     it("goes through all objects only when a key isn't bound", () => {
       for (const type of TABLE_TYPES) {
-        const table = newTableWith(type, objects);
-        const etsTable = ERTS.etsTables.find(table, "read");
-        let scanCount = 0;
+        for (const select of [
+          ets_select,
+          ets_select_count,
+          ets_select_reverse,
+        ]) {
+          const table = newTableWith(type, objects);
+          const etsTable = ERTS.etsTables.find(table, "read");
+          let scanCount = 0;
 
-        etsTable.allObjects = () => {
-          ++scanCount;
-          return [];
-        };
+          etsTable.allObjects = () => {
+            ++scanCount;
+            return [];
+          };
 
-        ets_select(
-          table,
-          Type.list([clause(tuple([a, any])), clause(tuple([]))]),
-        );
+          select(
+            table,
+            Type.list([clause(tuple([a, any])), clause(tuple([]))]),
+          );
 
-        assert.strictEqual(scanCount, 0);
+          assert.strictEqual(scanCount, 0);
 
-        // The variable's number makes the BEAM renumber the variables, which doesn't change the keys.
-        for (const key of [a, nativeRecordFixture([a], {fieldNames: ["x"]})]) {
-          ets_select(table, Type.list([clause(tuple([key, atom("$30")]))]));
+          // The variable's number makes the BEAM renumber the variables, which doesn't change the keys.
+          for (const key of [
+            a,
+            nativeRecordFixture([a], {fieldNames: ["x"]}),
+          ]) {
+            select(table, Type.list([clause(tuple([key, atom("$30")]))]));
+          }
+
+          assert.strictEqual(scanCount, 0);
+
+          select(
+            table,
+            Type.list([clause(tuple([a, any])), clause(tuple([var1, any]))]),
+          );
+
+          assert.strictEqual(scanCount, 1);
         }
-
-        assert.strictEqual(scanCount, 0);
-
-        ets_select(
-          table,
-          Type.list([clause(tuple([a, any])), clause(tuple([var1, any]))]),
-        );
-
-        assert.strictEqual(scanCount, 1);
       }
     });
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace(
-        "ets",
-        Erlang_Ets,
-        "select",
-        [tableName, Type.list()],
-        "_select",
-        2,
-      );
+      for (const name of ["select", "select_count", "select_reverse"]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          name,
+          [tableName, Type.list()],
+          "_select",
+          2,
+        );
+      }
     });
   });
 

@@ -995,7 +995,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets select: a bad match spec, or only the table for a table cause" do
+    test "ets select, select_count and select_reverse: a bad match spec, or only the table for a table cause" do
       args = [:my_table, :a]
       id_message = "the table identifier does not refer to an existing ETS table"
 
@@ -1005,8 +1005,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
             {2, @error_info, %{}},
             {[:my_table | :a], @error_info, %{}}
           ],
+          fun <- [:select, :select_count, :select_reverse],
           reason <- [:badarg, :system_limit] do
-        stacktrace = [{:ets, :select, args_or_arity, error_info}]
+        stacktrace = [{:ets, fun, args_or_arity, error_info}]
 
         assert :erl_stdlib_errors.format_error(reason, stacktrace) == expected
       end

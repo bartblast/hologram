@@ -21,7 +21,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   require Hologram.NativeRecord
 
   alias Hologram.Compiler.Bytecode.BeamFile
-  alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.Bytecode.RegisterValues
   alias Hologram.Compiler.FixedOptions
   alias Hologram.NativeRecord
 
@@ -29,7 +29,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
   @local_calls [:call, :call_last, :call_only]
 
-  @no_writes NamedTargets.no_writes()
+  @no_writes RegisterValues.no_writes()
 
   # The tests that hold the register they write among their args.
   @writing_tests [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32, :bs_start_match2]
@@ -179,8 +179,11 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
     args = args(known, arity)
 
     case FixedOptions.split_named({module, function, arity}, args) do
-      nil -> FixedOptions.call_signs(from, {:fixed, module}, {:fixed, function}, args)
-      named_call -> FixedOptions.named_call_signs(from, named_call, atoms)
+      nil ->
+        FixedOptions.call_signs(from, {:fixed, module}, {:fixed, function}, args)
+
+      named_calls ->
+        Enum.flat_map(named_calls, &FixedOptions.named_call_signs(from, &1, atoms))
     end
   end
 

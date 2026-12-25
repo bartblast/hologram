@@ -48,6 +48,15 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
                 "const {isSafeInteger: $Number_isSafeInteger} = Number;"}
     end
 
+    test "a static method of HologramBoxedError, but not its other uses" do
+      js =
+        "HologramBoxedError.deferring = true; error instanceof HologramBoxedError; throw HologramBoxedError.settle(error, previous);"
+
+      assert extract_with_declarations(js) ==
+               {"HologramBoxedError.deferring = true; error instanceof HologramBoxedError; throw $HologramBoxedError_settle(error, previous);",
+                "const {settle: $HologramBoxedError_settle} = HologramBoxedError;"}
+    end
+
     test "a module reference" do
       js = ~s'#{Encoder.encode_module_ref(:lists, :my_module)}["reverse/2"](x0, x1)'
 

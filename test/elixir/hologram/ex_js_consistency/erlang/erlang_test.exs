@@ -2723,6 +2723,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    fn -> :erlang.apply(fun, args) end
     end
 
+    test "raises ArgumentError if both arguments are invalid" do
+      fun = prevent_term_typing_violation(:not_a_function)
+
+      for args <- [:bad, [1 | 2]] do
+        args = prevent_term_typing_violation(args)
+
+        assert_error ArgumentError,
+                     "argument error",
+                     fn -> :erlang.apply(fun, args) end
+      end
+    end
+
     test "raises BadArityError if arity doesn't match", %{fun_multiple_args: fun} do
       expected_msg = build_bad_arity_error_msg(fun, [1])
 
@@ -9833,6 +9845,158 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :fun_info_mfa, [:abc], @erts_info}
+    end
+  end
+
+  describe "fun_to_list/1" do
+    test "local function" do
+      fun = fn x -> x + 1 end
+      {:index, index} = :erlang.fun_info(fun, :index)
+      {:uniq, uniq} = :erlang.fun_info(fun, :uniq)
+
+      assert :erlang.fun_to_list(fun) == ~c"#Fun<#{__MODULE__}.#{index}.#{uniq}>"
+    end
+
+    test "the module of a local function is written as UTF-8 bytes, with no quotes" do
+      <<131, pid::binary>> = :erlang.term_to_binary(self())
+
+      # NEW_FUN_EXT of a fun of a module that isn't loaded
+      binary =
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, 5, "é@ā", 97, 0, 97, 123, pid::binary>>
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_to_list(fun) == :erlang.binary_to_list("#Fun<é@ā.0.123>")
+    end
+
+    test "capture, Elixir module" do
+      assert :erlang.fun_to_list(&Module1.fun_1/1) ==
+               ~c"fun 'Elixir.Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1':fun_1/1"
+    end
+
+    test "capture, Erlang module" do
+      assert :erlang.fun_to_list(&:erlang.abs/1) == ~c"fun erlang:abs/1"
+    end
+
+    test "capture, the function name is quoted by the same rules" do
+      assert :erlang.fun_to_list(&:erlang.+/1) == ~c"fun erlang:'+'/1"
+    end
+
+    test "capture, a letter past ASCII gives its UTF-8 bytes" do
+      module = wrap_term(:é)
+
+      assert :erlang.fun_to_list(&module.x/1) == [102, 117, 110, 32, 195, 169, 58, 120, 47, 49]
+    end
+
+    test "capture, a name of lowercase and uppercase letters, digits and underscores is bare" do
+      module = wrap_term(:a1_Z)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun a1_Z:x/1")
+    end
+
+    test "capture, a reserved word is bare" do
+      module = wrap_term(:after)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun after:x/1")
+    end
+
+    test "capture, a name of latin1 letters is bare" do
+      module = wrap_term(:éÀ)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun éÀ:x/1")
+    end
+
+    test "capture, a name that starts with an uppercase letter is quoted" do
+      module = wrap_term(:Ab)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun 'Ab':x/1")
+    end
+
+    test "capture, a name that starts with an uppercase latin1 letter is quoted" do
+      module = wrap_term(:À)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun 'À':x/1")
+    end
+
+    test "capture, a name that starts with a digit is quoted" do
+      module = wrap_term(:"1a")
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun '1a':x/1")
+    end
+
+    test "capture, a name that starts with an underscore is quoted" do
+      module = wrap_term(:_a)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun '_a':x/1")
+    end
+
+    test "capture, a name with an at sign is quoted" do
+      module = wrap_term(:a@b)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun 'a@b':x/1")
+    end
+
+    test "capture, a name with a latin1 sign that isn't a letter is quoted" do
+      module = wrap_term(:"a×÷")
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun 'a×÷':x/1")
+    end
+
+    test "capture, a name with a letter past latin1 is quoted" do
+      module = wrap_term(:aā)
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun 'aā':x/1")
+    end
+
+    test "capture, an empty name is quoted" do
+      module = wrap_term(:"")
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun '':x/1")
+    end
+
+    test "capture, a quote and a backslash are escaped" do
+      module = wrap_term(:"'\\")
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun '\\'\\\\':x/1")
+    end
+
+    test "capture, control characters with a short escape" do
+      module = wrap_term(:"\b\t\n\v\f\r")
+
+      assert :erlang.fun_to_list(&module.x/1) ==
+               :erlang.binary_to_list("fun '\\b\\t\\n\\v\\f\\r':x/1")
+    end
+
+    test "capture, other control characters are escaped in octal" do
+      module = wrap_term(:"\0\e\x1F\u0080\u009F")
+
+      assert :erlang.fun_to_list(&module.x/1) ==
+               :erlang.binary_to_list("fun '\\000\\033\\037\\200\\237':x/1")
+    end
+
+    test "capture, delete, a no-break space and a double quote aren't escaped" do
+      module = wrap_term(:"\d\u00A0\"")
+
+      assert :erlang.fun_to_list(&module.x/1) == :erlang.binary_to_list("fun '\d\u00A0\"':x/1")
+    end
+
+    test "raises ArgumentError if the arg is not a fun" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :fun_to_list, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.fun_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :fun_to_list, [:abc], @erts_info}
     end
   end
 
@@ -18401,6 +18565,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "raise/3" do
+    # The client-only test has no counterpart here:
+    # "cuts the given stacktrace to 8 entries, keeping equal ones" (ExUnit raises the limit)
+
     test "raises with the given kind and reason" do
       reason = :my_reason
 
@@ -18511,6 +18678,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns :badarg when a stacktrace entry is not a tuple" do
       stacktrace = [:not_a_tuple]
+
+      result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
+
+      assert result == :badarg
+    end
+
+    test "returns :badarg when an entry past the depth limit isn't valid" do
+      entries = List.duplicate({:my_mod, :my_fun, 2, []}, 100)
+      stacktrace = Enum.concat(entries, [:not_a_tuple])
 
       result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
 

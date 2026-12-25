@@ -45,13 +45,21 @@ defmodule Hologram.Test.StdlibPageTest do
       {"runner", runner_js} = List.last(scripts)
 
       for {module, name, arity} <- [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] do
-        assert defined_in_minified?(runner_js, "defineErlangFunction", module, name, arity)
+        assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
       end
 
-      # The suite's own modules come from bytecode only, the others from the page script.
-      refute functions_js =~ ~s'Function("Hologram.Test.Fixtures.Stdlib.'
       assert runner_js =~ ~s'defineFunctionClauseHeads("Code","ensure_compiled",1'
-      assert functions_js =~ ~s'defineElixirFunction("ExUnit.Assertions","assert",2'
+
+      # The modules that aren't the suite's come from bytecode too.
+      assert defined_in_minified?(
+               functions_js,
+               "defineErlangFunction",
+               ExUnit.Assertions,
+               :assert,
+               2
+             )
+
+      refute functions_js =~ "defineElixirFunction("
     end
 
     test "defines all the functions the called modules export", %{tmp_dir: tmp_dir} do
@@ -163,18 +171,20 @@ defmodule Hologram.Test.StdlibPageTest do
              ]
     end
 
-    test "take a config with tuples of any size from init_per_group, but only pairs from init_per_suite",
+    test "take a config with any terms from init_per_group, but only pairs from init_per_suite",
          %{tmp_dir: tmp_dir} do
       functions_js = """
       init_per_suite: (_config) => Type.list([Type.tuple([Type.atom("my_flag")])]),
-      init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("my_flag")])]),
+      init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("my_flag")]), Type.atom("my_atom")]),
+      my_case: (config) => config,
       """
 
-      calls = [["openScope", nil], ["openScope", "my_group"]]
+      calls = [["openScope", nil], ["openScope", "my_group"], ["runCase", "my_case"]]
 
       assert run_calls(tmp_dir, calls, [init_per_suite: 1, init_per_group: 2], functions_js) == [
                %{"init" => {:ok, [{:my_flag}]}},
-               %{}
+               %{},
+               %{"case" => {:ok, [{:my_flag}, :my_atom]}}
              ]
     end
 
@@ -309,6 +319,23 @@ defmodule Hologram.Test.StdlibPageTest do
                %{"init" => {:crash, "Error: not a term: undefined"}},
                %{"init" => {:ok, [{} | {}]}},
                %{"init" => {:ok, :no_list}}
+             ]
+    end
+
+    test "doesn't run the case when init_per_testcase passes on a bare atom from init_per_group",
+         %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_group: (_name, _config) => Type.list([Type.atom("my_atom")]),
+      init_per_testcase: (_name, config) => config,
+      my_case: (_config) => Type.atom("ran"),
+      """
+
+      calls = [["openScope", "my_group"], ["runCase", "my_case"]]
+      callbacks = [init_per_group: 2, init_per_testcase: 2]
+
+      assert run_calls(tmp_dir, calls, callbacks, functions_js) == [
+               %{},
+               %{"init" => {:ok, [:my_atom]}}
              ]
     end
 

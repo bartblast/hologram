@@ -6,11 +6,26 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
   import Hologram.Test.OtpModules
 
+  alias Hologram.Compiler.CallGraph
+
   @moduletag :tmp_dir
 
   setup do
     on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
     Application.put_env(:hologram, :pausable_execution, true)
+  end
+
+  # Runs the calls of the module on nothing but the given functions it calls and what they reach, and
+  # checks that the results are the BEAM's.
+  defp assert_reached_like_beam(source, calls, mfas, tmp_dir) do
+    binary = compile_erlang(source)
+
+    js_results =
+      run_js(binary, calls, tmp_dir, other_modules: reached_modules(mfas), pausable: :all)
+
+    assert js_results == run_beam(binary, calls)
+
+    js_results
   end
 
   # Runs f/0 of the module, which calls the given functions.
@@ -130,7 +145,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     mfas = [
       {:gen_server, :stop, 1},
-      {:hologram_kernel, :start, 1},
+      {:hologram_kernel, :start_kernel_sup, 1},
       {:supervisor, :which_children, 1},
       {:sys, :get_state, 2},
       {:sys, :replace_state, 3}
@@ -163,6 +178,407 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals
+  # are untrapped at the end of each function, so the test VM stays as it was.
+  describe "System.trap_signal/2,3 and System.untrap_signal/2" do
+    @describetag :skip_on_windows
+
+    defp run_signals_on_reached_like_beam(source, calls, mfas, tmp_dir) do
+      binary = compile_erlang(source)
+      other_modules = reached_modules(mfas, elixir_modules: [Enum, System, System.SignalHandler])
+
+      js_results = run_js(binary, calls, tmp_dir, other_modules: other_modules, pausable: :all)
+
+      assert js_results == run_beam(binary, calls)
+
+      js_results
+    end
+
+    # Elixir's own "vm signals" test, also on a signal the BEAM doesn't handle by itself, which is put
+    # back to its default once its last function is untrapped.
+    test "trap and untrap a signal", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_signals).
+      -export([f/1]).
+      f(Signal) ->
+        Fun = fun() -> ok end,
+        First = 'Elixir.System':trap_signal(Signal, example, Fun),
+        Again = 'Elixir.System':trap_signal(Signal, example, Fun),
+        {ok, Ref} = 'Elixir.System':trap_signal(Signal, Fun),
+        Untrapped = 'Elixir.System':untrap_signal(Signal, example),
+        Retrapped = 'Elixir.System':trap_signal(Signal, example, Fun),
+        SameRef = 'Elixir.System':trap_signal(Signal, Ref, Fun),
+        Untraps = [
+          'Elixir.System':untrap_signal(sigusr1, example),
+          'Elixir.System':untrap_signal(Signal, example),
+          'Elixir.System':untrap_signal(Signal, example),
+          'Elixir.System':untrap_signal(Signal, Ref),
+          'Elixir.System':untrap_signal(Signal, Ref)
+        ],
+        {First, Again, is_reference(Ref), Untrapped, Retrapped, SameRef, Untraps}.
+      """
+
+      trapped = {:ok, :example}
+      registered = {:error, :already_registered}
+      not_found = {:error, :not_found}
+
+      expected =
+        {:ok,
+         {trapped, registered, true, :ok, trapped, registered,
+          [not_found, :ok, not_found, :ok, not_found]}}
+
+      mfas = [{System, :trap_signal, 2}, {System, :trap_signal, 3}, {System, :untrap_signal, 2}]
+
+      assert run_signals_on_reached_like_beam(
+               source,
+               [f: [:sigquit], f: [:sighup]],
+               mfas,
+               tmp_dir
+             ) == [expected, expected]
+    end
+
+    # Notifies erl_signal_server like the BEAM does when a signal comes, since a browser can't send one.
+    # OTP's own handler ignores both signals.
+    test "run the function when its signal comes, and not when another one does", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(otp_bundles_test_signal_comes).
+      -export([f/0]).
+      f() ->
+        Self = self(),
+        Fun = fun() -> Self ! {called, self() =:= whereis(erl_signal_server)}, ok end,
+        {ok, example} = 'Elixir.System':trap_signal(sighup, example, Fun),
+        ok = gen_event:sync_notify(erl_signal_server, sigusr2),
+        Other = received(),
+        ok = gen_event:sync_notify(erl_signal_server, sighup),
+        Own = received(),
+        ok = 'Elixir.System':untrap_signal(sighup, example),
+        ok = gen_event:sync_notify(erl_signal_server, sighup),
+        {Other, Own, received()}.
+      received() -> receive Msg -> Msg after 0 -> none end.
+      """
+
+      mfas = [
+        {System, :trap_signal, 3},
+        {System, :untrap_signal, 2},
+        {:gen_event, :sync_notify, 2}
+      ]
+
+      assert run_signals_on_reached_like_beam(source, [f: []], mfas, tmp_dir) ==
+               [ok: {:none, {:called, true}, :none}]
+    end
+
+    # A run has every port, so it doesn't show whether they're reached.
+    test "reach the port that sets a signal" do
+      for mfa <- [{System, :trap_signal, 3}, {System, :untrap_signal, 2}] do
+        assert {:os, :set_signal, 2} in reached_mfas([mfa], elixir_modules: [System])
+      end
+    end
+  end
+
+  # OTP's behaviours call some functions of their own modules through a variable.
+  describe "servers of OTP's behaviours" do
+    test "gen_statem with state functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_state_functions).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, f/0, init/1, off/3, on/3, terminate/3]).
+      f() ->
+        {ok, Pid} = gen_statem:start_link(otp_bundles_test_state_functions, self(), []),
+        ok = gen_statem:cast(Pid, push),
+        Count = gen_statem:call(Pid, count),
+        State = sys:get_state(Pid),
+        Replaced = sys:replace_state(Pid, fun({Name, {Parent, N}}) -> {Name, {Parent, N + 10}} end),
+        ok = gen_statem:cast(Pid, push),
+        NewCount = gen_statem:call(Pid, count),
+        Stopped = gen_statem:stop(Pid),
+        Terminated = receive {terminated, _, _} = Msg -> Msg after 20000 -> none end,
+        {Count, element(1, State), element(2, element(2, State)), element(1, Replaced), NewCount,
+          Stopped, Terminated}.
+      callback_mode() -> state_functions.
+      init(Parent) -> {ok, off, {Parent, 0}}.
+      off(cast, push, {Parent, N}) -> {next_state, on, {Parent, N + 1}};
+      off({call, From}, count, {_, N}) -> {keep_state_and_data, [{reply, From, {off, N}}]}.
+      on(cast, push, Data) -> {next_state, off, Data};
+      on({call, From}, count, {_, N}) -> {keep_state_and_data, [{reply, From, {on, N}}]}.
+      terminate(Reason, State, {Parent, _}) -> Parent ! {terminated, Reason, State}.
+      """
+
+      mfas = [
+        {:gen_statem, :call, 2},
+        {:gen_statem, :cast, 2},
+        {:gen_statem, :start_link, 3},
+        {:gen_statem, :stop, 1},
+        {:sys, :get_state, 1},
+        {:sys, :replace_state, 2}
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{:on, 1}, :on, 1, :on, {:off, 11}, :ok, {:terminated, :normal, :off}}
+             ]
+    end
+
+    test "gen_statem with handle_event/4", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_handle_event).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, f/0, handle_event/4, init/1]).
+      f() ->
+        Name = otp_bundles_test_handle_event_server,
+        {ok, {Pid, Ref}} =
+          gen_statem:start_monitor({local, Name}, otp_bundles_test_handle_event, self(), []),
+        Name ! hello,
+        Entered = receive {entered, _} = Msg1 -> Msg1 after 20000 -> none end,
+        State = gen_statem:call(Name, state),
+        TimedOut = receive {entered, _} = Msg2 -> Msg2 after 20000 -> none end,
+        ok = gen_statem:stop(Name),
+        Down = receive {'DOWN', Ref, process, Pid, Reason} -> Reason after 20000 -> none end,
+        {Entered, State, TimedOut, Down}.
+      callback_mode() -> [handle_event_function, state_enter].
+      init(Parent) -> {ok, {step, 0}, Parent}.
+      handle_event(enter, _, {step, 0}, _) -> keep_state_and_data;
+      handle_event(enter, _, State, Parent) -> Parent ! {entered, State}, keep_state_and_data;
+      handle_event(info, hello, {step, 0}, Data) -> {next_state, {step, 1}, Data};
+      handle_event({call, From}, state, State, _) ->
+        {keep_state_and_data, [{reply, From, State}, {state_timeout, 5, next}]};
+      handle_event(state_timeout, next, {step, 1}, Data) -> {next_state, {step, 2}, Data}.
+      """
+
+      mfas = [
+        {:gen_statem, :call, 2},
+        {:gen_statem, :start_monitor, 4},
+        {:gen_statem, :stop, 1}
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{:entered, {:step, 1}}, {:step, 1}, {:entered, {:step, 2}}, :normal}
+             ]
+    end
+
+    test "gen_event with a handler", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_gen_event).
+      -behaviour(gen_event).
+      -export([f/0, handle_call/2, handle_event/2, handle_info/2, init/1, terminate/2]).
+      f() ->
+        Handler = otp_bundles_test_gen_event,
+        {ok, Pid} = gen_event:start_link(),
+        ok = gen_event:add_handler(Pid, Handler, []),
+        ok = gen_event:notify(Pid, a),
+        ok = gen_event:sync_notify(Pid, b),
+        Pid ! c,
+        Events = gen_event:call(Pid, Handler, events),
+        State = sys:get_state(Pid),
+        Replaced = sys:replace_state(Pid, fun({Mod, Id, S}) -> {Mod, Id, [d | S]} end),
+        Handlers = gen_event:which_handlers(Pid),
+        Deleted = gen_event:delete_handler(Pid, Handler, done),
+        {Events, State, Replaced, Handlers, Deleted, gen_event:which_handlers(Pid),
+          gen_event:stop(Pid), is_process_alive(Pid)}.
+      init(State) -> {ok, State}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_call(events, State) -> {ok, State, State}.
+      handle_info(Msg, State) -> {ok, [{info, Msg} | State]}.
+      terminate(Args, State) -> {Args, State}.
+      """
+
+      mfas = [
+        {:gen_event, :add_handler, 3},
+        {:gen_event, :call, 3},
+        {:gen_event, :delete_handler, 3},
+        {:gen_event, :notify, 2},
+        {:gen_event, :start_link, 0},
+        {:gen_event, :stop, 1},
+        {:gen_event, :sync_notify, 2},
+        {:gen_event, :which_handlers, 1},
+        {:sys, :get_state, 1},
+        {:sys, :replace_state, 2}
+      ]
+
+      handler = :otp_bundles_test_gen_event
+      events = [{:info, :c}, :b, :a]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok:
+                 {events, [{handler, false, events}], [{handler, false, [:d | events]}],
+                  [handler], {:done, [:d | events]}, [], :ok, false}
+             ]
+    end
+
+    test "supervisor_bridge", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_supervisor_bridge).
+      -behaviour(supervisor_bridge).
+      -export([child_ends/0, init/1, stopped/0, terminate/2]).
+      child_ends() ->
+        {Bridge, Child} = start(),
+        Child ! stop,
+        exit_reason(Bridge).
+      stopped() ->
+        {Bridge, Child} = start(),
+        ok = gen_server:cast(Bridge, ignored),
+        Children = gen_server:call(Bridge, which_children),
+        Other = gen_server:call(Bridge, other),
+        ok = gen_server:stop(Bridge),
+        {Children, Other, exit_reason(Bridge), exit_reason(Child)}.
+      start() ->
+        process_flag(trap_exit, true),
+        {ok, Bridge} = supervisor_bridge:start_link(otp_bundles_test_supervisor_bridge, self()),
+        receive {child, Child} -> {Bridge, Child} after 20000 -> none end.
+      exit_reason(Pid) -> receive {'EXIT', Pid, Reason} -> Reason after 20000 -> none end.
+      init(Parent) ->
+        Child = spawn(fun() -> link(Parent), receive stop -> exit(shutdown) end end),
+        Parent ! {child, Child},
+        {ok, Child, {state, Child}}.
+      terminate(normal, {state, Child}) -> Child ! stop.
+      """
+
+      mfas = [
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :stop, 1},
+        {:supervisor_bridge, :start_link, 2}
+      ]
+
+      assert assert_reached_like_beam(source, [child_ends: [], stopped: []], mfas, tmp_dir) == [
+               ok: :shutdown,
+               ok: {[], {:error, :badcall}, :normal, :shutdown}
+             ]
+    end
+  end
+
+  # Only the functions of the module that starts the servers are given, so the callbacks are there
+  # only when the call graph finds them.
+  describe "servers written in Erlang" do
+    # Writes the BEAM file of each module to the dir and puts the dir on the code path.
+    defp write_beams(sources, dir) do
+      for {module, source} <- sources do
+        dir
+        |> Path.join("#{module}.beam")
+        |> File.write!(compile_erlang(source))
+      end
+
+      path = String.to_charlist(dir)
+      true = :code.add_patha(path)
+
+      on_exit(fn ->
+        :code.del_path(path)
+
+        for {module, _source} <- sources do
+          :code.purge(module)
+          :code.delete(module)
+        end
+      end)
+    end
+
+    defp server_source(module) do
+      """
+      -module(#{module}).
+      -behaviour(gen_server).
+      -export([handle_call/3, handle_cast/2, init/1, start_link/0, start_link/1]).
+      start_link() -> start_link(0).
+      start_link(X) -> gen_server:start_link({local, #{module}}, #{module}, X, []).
+      init(X) -> {ok, X}.
+      handle_call(add, _, X) -> {reply, X + 1, X + 1}.
+      handle_cast(_, X) -> {noreply, X}.
+      """
+    end
+
+    test "gen_server registered under the name of its module", %{tmp_dir: tmp_dir} do
+      server = :otp_bundles_test_erlang_server
+      write_beams([{server, server_source(server)}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_server_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{server}:start_link(5),
+        {gen_server:call(#{server}, add), gen_server:call(Pid, add), gen_server:stop(Pid)}.
+      """
+
+      mfas = [{server, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [ok: {6, 7, :ok}]
+    end
+
+    test "supervisor with child specs in each form", %{tmp_dir: tmp_dir} do
+      supervisor = :otp_bundles_test_erlang_supervisor
+      child_1 = :otp_bundles_test_erlang_child_1
+      child_2 = :otp_bundles_test_erlang_child_2
+      child_3 = :otp_bundles_test_erlang_child_3
+      child_4 = :otp_bundles_test_erlang_child_4
+      children = [child_1, child_2, child_3, child_4]
+
+      supervisor_source = """
+      -module(#{supervisor}).
+      -behaviour(supervisor).
+      -export([init/1, start_link/1]).
+      start_link(X) -> supervisor:start_link(#{supervisor}, X).
+      init(X) -> {ok, {{one_for_one, 1, 5}, literals() ++ built(X)}}.
+      literals() ->
+        [\#{id => a, start => {#{child_1}, start_link, []}},
+         {b, {#{child_2}, start_link, []}, permanent, 5000, worker, [#{child_2}]}].
+      built(X) ->
+        [\#{id => c, start => {#{child_3}, start_link, [X]}},
+         {d, {#{child_4}, start_link, [X]}, permanent, 5000, worker, [#{child_4}]}].
+      """
+
+      child_sources = for child <- children, do: {child, server_source(child)}
+      write_beams([{supervisor, supervisor_source} | child_sources], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_supervisor_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{supervisor}:start_link(5),
+        Results = {gen_server:call(#{child_1}, add), gen_server:call(#{child_2}, add),
+          gen_server:call(#{child_3}, add), gen_server:call(#{child_4}, add)},
+        {Results, gen_server:stop(Pid)}.
+      """
+
+      mfas = [{supervisor, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{1, 1, 6, 6}, :ok}
+             ]
+    end
+
+    test "module that only an atom names is not reached", %{tmp_dir: tmp_dir} do
+      server = :otp_bundles_test_erlang_named_server
+      caller = :otp_bundles_test_erlang_naming
+
+      caller_source = """
+      -module(#{caller}).
+      -export([f/0]).
+      f() -> gen_server:call(#{server}, add).
+      """
+
+      write_beams([{server, server_source(server)}, {caller, caller_source}], tmp_dir)
+
+      reached_mfas = reached_mfas([{caller, :f, 0}])
+
+      assert {:gen_server, :call, 2} in reached_mfas
+      refute Enum.any?(reached_mfas, &(elem(&1, 0) == server))
+    end
+
+    test "kernel_sup leads to no other server" do
+      reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 1}])
+
+      assert {:supervisor, :init, 1} in reached_mfas
+      assert Enum.filter(reached_mfas, &CallGraph.otp_vertex?/1) == [{:supervisor, :"$otp", 0}]
+
+      # The children of the BEAM's own kernel_sup, which the client's one doesn't start
+      start_mfas =
+        for {id, _pid, _type, _modules} <- :supervisor.which_children(:kernel_sup) do
+          {:ok, %{start: {module, function, args}}} = :supervisor.get_childspec(:kernel_sup, id)
+          {module, function, length(args)}
+        end
+
+      assert {:kernel_config, :start_link, 0} in start_mfas
+      assert Enum.filter(start_mfas, &(&1 in reached_mfas)) == []
+    end
+  end
+
   # timer_server runs under kernel_sup, which starts with the first timer.
   describe "timers of timer_server" do
     # Each source ends with these. stopped/1 waits until no message comes, since one can still be on
@@ -175,15 +591,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     """
 
     defp assert_runs_on_reached_like_beam(source, calls, timer_functions, tmp_dir) do
-      binary = compile_erlang(source <> @timer_helpers)
       mfas = for {name, arity} <- timer_functions, do: {:timer, name, arity}
-
-      js_results =
-        run_js(binary, calls, tmp_dir, other_modules: reached_modules(mfas), pausable: :all)
-
-      assert js_results == run_beam(binary, calls)
-
-      js_results
+      assert_reached_like_beam(source <> @timer_helpers, calls, mfas, tmp_dir)
     end
 
     test "send_interval/2 and cancel/1", %{tmp_dir: tmp_dir} do

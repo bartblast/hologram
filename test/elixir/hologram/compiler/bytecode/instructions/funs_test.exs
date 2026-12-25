@@ -25,11 +25,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
     %{name: name, arity: arity, entry: entry, fail: entry - 1, location: location, body: body}
   end
 
-  # f/1 with the given body, and g/3, which returns its first arg.
+  # f/1 with the given body, and g/3, which returns its first arg. Without a location it's compiled
+  # with client stacktraces off, which leaves only the instructions' own JS.
   defp compile(body, location \\ nil) do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
-    |> Bytecode.compile(@families)
+    |> Bytecode.compile(@families, stacktraces?: location != nil)
   end
 
   # The same with f/1 compiled in pausable mode.
@@ -37,7 +38,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
     |> Bytecode.compile([Collections, Exceptions | @families],
-      pausable_mfas: MapSet.new([{:m, :f, 1}])
+      pausable_mfas: MapSet.new([{:m, :f, 1}]),
+      stacktraces?: location != nil
     )
   end
 
@@ -166,6 +168,38 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
              ]
     end
 
+    test "make_fun3 of a lambda with an MD5 of its own passes that one as the new uniq" do
+      body = [
+        {:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, [{:atom, :a}]}},
+        {:make_fun3, {:m, :h, 3}, 0, 456, {:x, 0}, {:list, [{:atom, :a}]}},
+        :return
+      ]
+
+      functions = [
+        function(:f, 1, 2, body),
+        function(:g, 3, 4, [:return]),
+        function(:h, 3, 6, [:return])
+      ]
+
+      js =
+        Bytecode.compile(
+          %{
+            beam_file(:m, functions)
+            | md5: Base.decode16!("00112233445566778899AABBCCDDEEFF"),
+              lambda_md5s: %{{:h, 3} => Base.decode16!("FFEEDDCCBBAA99887766554433221100")}
+          },
+          @families
+        )
+
+      assert js =~ ~s/c0 = Bitstring.fromHex("00112233445566778899aabbccddeeff", 0)/
+      assert js =~ ~s/c2 = Bitstring.fromHex("ffeeddccbbaa99887766554433221100", 0)/
+
+      assert registrations(js) == [
+               ~s/const l0 = Interpreter.defineCompiledLambda(m, "g", 3, 0, 123, f1, c0);/,
+               ~s/const l1 = Interpreter.defineCompiledLambda(m, "h", 3, 0, 456, f2, c2);/
+             ]
+    end
+
     test "call_fun takes the fun from the register after the args" do
       assert compile([{:call_fun, 2}, :return]) =~
                ~s/(x0) => {\nlet x1, x2;\nreturn Interpreter.callFun(x2, [x0, x1]);\n/
@@ -175,7 +209,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       js =
         :m
         |> beam_file([function(:f, 0, 2, [{:call_fun, 0}, :return])])
-        |> Bytecode.compile(@families)
+        |> Bytecode.compile(@families, stacktraces?: false)
 
       assert js =~ ~s/"f", 0, () => {\nlet x0;\nreturn Interpreter.callFun(x0, []);\n/
     end
@@ -200,7 +234,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert compile(body, {~c"m.erl", 8}) =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
                  ~s/x0 = Interpreter.callFun(x1, [x0]);\n/ <>
-                 ~s/Interpreter.setFrameLocation("m.erl", 8);\n/ <>
+                 ~s/Interpreter.setFrameLocation("m.erl", 8, 1);\n/ <>
                  ~s/x0 = Interpreter.callFun(x1, [x0]);\n/
     end
 
@@ -248,7 +282,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         js =
           :m
           |> beam_file([function(:f, 1, 2, body)])
-          |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
+          |> Bytecode.compile(@families,
+            async_mfas: MapSet.new([{:m, :f, 1}]),
+            stacktraces?: false
+          )
 
         assert js =~
                  ~s/async (x0) => {\nlet x1;\nreturn (await Interpreter.asyncCallFunLast(x1, [x0]));\n}/
@@ -374,7 +411,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         assert compile_pausable(body, {~c"m.erl", 8}) =~
                  normalize_newlines("""
                  y1 = x0;
-                 Interpreter.setFrameLocation("m.erl", 8);
+                 Interpreter.setFrameLocation("m.erl", 8, 3);
                  S.push(y0, y1, p, 3); return $.callFun(x1, [x0]);
                  case 3:
                  y1 = S.pop();
@@ -460,7 +497,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert compile_pausable(body, {~c"m.erl", 8}) =~
                normalize_newlines("""
-               Interpreter.setFrameLocation("m.erl", 8);
+               Interpreter.setFrameLocation("m.erl", 8, 3);
                { const next = $.funEntry(x1, [x0]); if (next !== null) { S.push(handler, y0, y1, p, 8); return next; } }
                x0 = Interpreter.callFun(x1, [x0]);
                {label = 9; continue body;}

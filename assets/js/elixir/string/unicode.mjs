@@ -282,7 +282,7 @@ function oldContextOf(char) {
     : context;
 }
 
-function downcaseText(text, mode) {
+export function downcaseText(text, mode) {
   let result = text;
 
   if (mode === "turkic") {

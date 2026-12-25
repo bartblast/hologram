@@ -270,7 +270,9 @@ defmodule Hologram.ReflectionTest do
                protocol_functions: nil,
                implementation_for: nil,
                implemented_protocol: nil,
-               query_shapes: []
+               query_shapes: [],
+               otp_callbacks: [],
+               child_spec?: false
              } = beam_info(beam_path)
 
       assert is_integer(digest)
@@ -301,6 +303,58 @@ defmodule Hologram.ReflectionTest do
 
       assert length(shapes) == 4
       assert %{query_shapes: ^shapes} = beam_info(:code.which(module))
+    end
+
+    test "module that uses GenServer" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule Hologram.Test.Fixtures.Reflection.GenServerModule do
+          use GenServer
+
+          def init(arg), do: {:ok, arg}
+
+          def handle_continue(_arg, state), do: {:noreply, state}
+        end
+        """)
+
+      # The functions that the module doesn't define are the defaults of use GenServer.
+      assert %{
+               otp_callbacks: [
+                 handle_call: 3,
+                 handle_cast: 2,
+                 handle_continue: 2,
+                 handle_info: 2,
+                 init: 1,
+                 terminate: 2
+               ],
+               child_spec?: true
+             } = beam_info(bytecode)
+    end
+
+    test "module with two OTP behaviours and no child_spec/1" do
+      code = """
+      defmodule Hologram.Test.Fixtures.Reflection.TwoOtpBehavioursModule do
+        @behaviour Supervisor
+        @behaviour :gen_statem
+
+        def init(arg), do: arg
+
+        def callback_mode, do: :state_functions
+
+        def open(_type, _event, data), do: {:keep_state, data}
+      end
+      """
+
+      # The compiler warns that both behaviours define init/1.
+      {bytecode, _warnings} =
+        ExUnit.CaptureIO.with_io(:stderr, fn -> compile_with_debug_info(code) end)
+
+      assert %{otp_callbacks: [callback_mode: 0, init: 1, open: 3], child_spec?: false} =
+               beam_info(bytecode)
+    end
+
+    test "module with child_spec/1 and no OTP behaviour" do
+      assert %{otp_callbacks: [], child_spec?: true} = beam_info(:code.which(Task))
     end
 
     test "source path is the one the loaded module reports" do
@@ -520,6 +574,19 @@ defmodule Hologram.ReflectionTest do
   describe "beam_source/1" do
     test "module whose beam file exists" do
       assert beam_source(Hologram.Reflection) == :code.which(Hologram.Reflection)
+    end
+
+    test "module recompiled in memory, with object code in the code path" do
+      module = Hologram.Test.Fixtures.Reflection.Module1
+      {^module, bytecode, _beam_path} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, [], bytecode)
+
+      on_exit(fn ->
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end)
+
+      assert beam_source(module) == bytecode
     end
 
     # Reproduces the state Phoenix's code reloader leaves behind when it purges a

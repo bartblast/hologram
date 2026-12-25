@@ -184,12 +184,14 @@ import Type from "../type.mjs";
 // BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
 // a message. The sender of a message timer's message is the root process here.
 //
-// OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
-// code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
-// registeredNames() and unregister() goes through lookupName(), so each of them starts it. When it
-// ends, the next ask starts a new one, because the BEAM stops the whole node then, which a page can't
-// do. While it lives without its name, nothing starts another. Its group leader is user, whoever asked
-// for it, since on the BEAM its output doesn't go to the asker's group leader either.
+// Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
+// for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
+// page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
+// of them starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server
+// that's because the BEAM stops the whole node then, which a page can't do. For elixir_config it's
+// because its supervisor on the BEAM starts a new one. While a server lives without its name, nothing
+// starts another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't
+// go to the asker's group leader either.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -238,6 +240,14 @@ const PID_ID_LIMIT = 2 ** 28;
 // The numbers below are the root process's and the ones of the standard output devices.
 const FIRST_SPAWNED_NUMBER = 3;
 
+// The servers that start when something asks for their name (see the header): the key of the
+// function in the hologram_kernel module that starts each, by the name's string.
+const ON_DEMAND_SERVERS = new Map([
+  ["elixir_config", "start_elixir_config/1"],
+  ["erl_signal_server", "start_erl_signal_server/1"],
+  ["kernel_sup", "start_kernel_sup/1"],
+]);
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes and the standard output devices by their number. The root process isn't
@@ -262,8 +272,9 @@ let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 // Null until then and after reset().
 let rootProcess = null;
 
-// The last kernel_sup started, or null before the first.
-let kernelSupervisor = null;
+// The last process started for each name in ON_DEMAND_SERVERS, by the name's string. A name has none
+// before the first.
+const onDemandProcesses = new Map();
 
 // The active message timers by the map key of their reference. An entry is {timer, process, key}:
 // the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
@@ -360,9 +371,9 @@ function dropReceiveTimer(process) {
   }
 }
 
-// The boxed stacktrace for the exit reason and the crash report of a boxed error. Empty with client
-// stacktraces off, when an error can still carry the frame that raised it or a trace given to
-// erlang:raise/3.
+// The boxed stacktrace for the exit reason of a boxed error, limited like any that code gets. Empty
+// with client stacktraces off, when an error can still carry the frame that raised it or a trace
+// given to erlang:raise/3.
 function crashStacktrace(error) {
   return globalThis.Hologram.config.stacktraces
     ? Interpreter.boxStacktrace(error)
@@ -715,7 +726,10 @@ function formatCrash(error) {
       type: reported.type,
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       text: reported.text,
-      stacktrace: crashStacktrace(error),
+      // Without the limit of crashStacktrace(), but empty in the same case.
+      stacktrace: globalThis.Hologram.config.stacktraces
+        ? error.stacktrace
+        : Type.list(),
     });
   } catch {
     // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
@@ -836,12 +850,18 @@ function logCrash(process, error) {
 
 // Logs an exit signal that would have ended the root process, with the reason it would have ended
 // with. Never throws, also when console.error does, since that would leave the signals after it
-// undelivered.
+// undelivered. A block of a process can send the signal, so the deferring flag can be on here, and a
+// page can replace console.error with JS that reaches Elixir code. An error raised there can go
+// straight to the browser, so it must have its report. logCrash() runs only with the flag off.
 function logIgnoredExit(from, reason) {
   const title = `Process ${inspectPid(ERTS.INIT_PID)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
 
   try {
-    console.error(`${title}\n${new ProcessExit(reason).message}`);
+    const {message} = new ProcessExit(reason);
+
+    HologramBoxedError.withoutDeferring(() =>
+      console.error(`${title}\n${message}`),
+    );
   } catch {
     // There is nowhere left to report it.
   }
@@ -949,24 +969,36 @@ function removeMessageAt(process, offset) {
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
 // that value. An error goes to the nearest continuation that catches it above base, a length of the
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
+//
+// The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
+// continuation catches doesn't build its report. It's written directly in the finally block, since a
+// call there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
+  const previousDeferring = HologramBoxedError.deferring;
+  HologramBoxedError.deferring = true;
 
-  for (;;) {
-    try {
-      while (block !== null && block !== undefined) {
-        block =
-          typeof block === "number" ? stack.pop()(stack, block) : block(stack);
-      }
+  try {
+    for (;;) {
+      try {
+        while (block !== null && block !== undefined) {
+          block =
+            typeof block === "number"
+              ? stack.pop()(stack, block)
+              : block(stack);
+        }
 
-      return block;
-    } catch (error) {
-      block = unwind(process, error, base);
+        return block;
+      } catch (error) {
+        block = unwind(process, error, base);
 
-      if (block === null) {
-        throw error;
+        if (block === null) {
+          throw HologramBoxedError.settle(error, previousDeferring);
+        }
       }
     }
+  } finally {
+    HologramBoxedError.deferring = previousDeferring;
   }
 }
 
@@ -1019,25 +1051,34 @@ function signalEndReason({from, process, reason, kind}) {
   return reason;
 }
 
-// Starts OTP's kernel_sup, registered from the start, so what's sent to it before it runs waits in
-// its mailbox. Returns its process, or null when the page doesn't have its code. The key has to be the
-// module's own, since a module gives a stub for a function it doesn't have. Returns null too when the
-// last one still lives, so when unregister() took its name.
-function startKernelSupervisor() {
-  if (kernelSupervisor !== null && kernelSupervisor.exitReason === null) {
+// Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
+// what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
+// such server or the page doesn't have its code. The key has to be the module's own, since a module
+// gives a stub for a function it doesn't have. Returns null too when the last one still lives, so when
+// unregister() took its name.
+function startOnDemand(nameText) {
+  const startKey = ON_DEMAND_SERVERS.get(nameText);
+
+  if (startKey === undefined) {
+    return null;
+  }
+
+  const lastProcess = onDemandProcesses.get(nameText);
+
+  if (lastProcess !== undefined && lastProcess.exitReason === null) {
     return null;
   }
 
   const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
 
-  if (module === undefined || !Object.hasOwn(module, "start/1")) {
+  if (module === undefined || !Object.hasOwn(module, startKey)) {
     return null;
   }
 
-  const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
+  const process = Scheduler.spawn(module[startKey].entry, [ERTS.INIT_PID]);
   process.groupLeader = ERTS.standardDevices.userPid;
-  Scheduler.register(Type.atom("kernel_sup"), process);
-  kernelSupervisor = process;
+  Scheduler.register(Type.atom(nameText), process);
+  onDemandProcesses.set(nameText, process);
 
   return process;
 }
@@ -1453,7 +1494,7 @@ export default class Scheduler {
   }
 
   // The live process registered under the name (an atom), or null when nobody has it. Starts
-  // kernel_sup when it's asked for and doesn't run (see the header).
+  // the server when the name is of one started on demand that doesn't run (see the header).
   static lookupName(name) {
     installDevices();
 
@@ -1464,7 +1505,7 @@ export default class Scheduler {
       return process;
     }
 
-    return nameText === "kernel_sup" ? startKernelSupervisor() : null;
+    return startOnDemand(nameText);
   }
 
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
@@ -1600,7 +1641,7 @@ export default class Scheduler {
     processAliases.clear();
     nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
-    kernelSupervisor = null;
+    onDemandProcesses.clear();
     queue.length = 0;
     queueHead = 0;
     running = false;
@@ -1705,6 +1746,9 @@ export default class Scheduler {
         process.next = null;
         process.status = "running";
 
+        // The loop runs with the deferring flag off, so an error thrown here has its report built, and
+        // the crash log can read it. An error whose report can't be built is already replaced by what
+        // building it raised.
         try {
           const returned = runBlocks(process, block, 0);
 

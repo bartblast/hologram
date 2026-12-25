@@ -12,6 +12,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Framework
   alias Hologram.Reflection
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
@@ -105,13 +106,14 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
-  describe "list_calls/2, a function that names kernel_sup" do
+  describe "list_calls/2, a function that names a server started on demand" do
     setup do
       source = """
       -module(#{@module}).
-      -export([operand/0, literal/0, neither/0]).
+      -export([operand/0, literal/0, other_server/0, neither/0]).
       operand() -> supervisor:which_children(kernel_sup).
       literal() -> {local, kernel_sup}.
+      other_server() -> {local, erl_signal_server}.
       neither() -> {local, kernel_safe_sup}.
       """
 
@@ -128,10 +130,14 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     } do
       enable_pausable_execution()
       calls = list_calls(beam_file)
-      starter = {:hologram_kernel, :start, 1}
+      starter = {:hologram_kernel, :start_kernel_sup, 1}
 
       assert calls[{:operand, 0}] == MapSet.new([starter, {:supervisor, :which_children, 1}])
       assert calls[{:literal, 0}] == MapSet.new([starter])
+
+      assert calls[{:other_server, 0}] ==
+               MapSet.new([{:hologram_kernel, :start_erl_signal_server, 1}])
+
       assert calls[{:neither, 0}] == MapSet.new()
     end
 
@@ -142,6 +148,94 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert calls[{:operand, 0}] == MapSet.new([{:supervisor, :which_children, 1}])
       assert calls[{:literal, 0}] == MapSet.new()
+      assert calls[{:other_server, 0}] == MapSet.new()
+    end
+  end
+
+  describe "list_calls/2, a function that starts a server or holds a child spec" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([init/1, start_link/0]).
+      start_link() -> gen_server:start_link({local, #{@module}}, #{@module}, [], []).
+      init(X) -> {ok, {\#{}, [\#{id => my_id, start => {my_child, start_link, [X]}}]}}.
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    test "calls what OTP runs when pausable execution is on", %{beam_file: beam_file} do
+      enable_pausable_execution()
+      calls = list_calls(beam_file)
+
+      assert calls[{:start_link, 0}] ==
+               MapSet.new([{:gen_server, :start_link, 4}, {:otp, @module}])
+
+      assert calls[{:init, 1}] == MapSet.new([{:my_child, :start_link, 1}])
+    end
+
+    test "doesn't call what OTP runs when pausable execution is off", %{beam_file: beam_file} do
+      calls = list_calls(beam_file)
+
+      assert calls[{:start_link, 0}] == MapSet.new([{:gen_server, :start_link, 4}])
+      assert calls[{:init, 1}] == MapSet.new()
+    end
+  end
+
+  describe "list_calls/2, a call that names the function to run by its module, name and args" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([agent_start/1, agent_update/2, args/1, proc_lib_spawn/1, proc_lib_start/1]).
+      -export([stream/2, supervisor/2, task/1]).
+      agent_start(X) -> 'Elixir.Agent':start_link(m, w, [X]).
+      agent_update(A, X) -> ['Elixir.Agent':update(A, m, w, [X])].
+      args(Args) -> 'Elixir.Task':async(m, w, Args).
+      proc_lib_spawn(X) -> proc_lib:spawn(m, w, [X]).
+      proc_lib_start(X) -> proc_lib:start_link(m, w, [X], 5000).
+      stream(S, L) -> 'Elixir.Task.Supervisor':async_stream(S, L, m, w, []).
+      supervisor(S, X) -> 'Elixir.Task.Supervisor':start_child(S, m, w, [X]).
+      task(X) -> 'Elixir.Task':async(m, w, [X]).
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    # The arities of the calls of m:w that each function has.
+    defp named_arities(beam_file) do
+      beam_file
+      |> list_calls()
+      |> Map.new(fn {{name, _arity}, calls} ->
+        {name, for({:m, :w, arity} <- calls, do: arity)}
+      end)
+      |> Map.reject(fn {_name, arities} -> arities == [] end)
+    end
+
+    test "calls the function whether pausable execution is on or off", %{beam_file: beam_file} do
+      expected = %{
+        agent_start: [1],
+        agent_update: [2],
+        proc_lib_spawn: [1],
+        proc_lib_start: [1],
+        stream: [1],
+        supervisor: [1],
+        task: [1]
+      }
+
+      assert named_arities(beam_file) == expected
+
+      enable_pausable_execution()
+      assert named_arities(beam_file) == expected
     end
   end
 
@@ -217,6 +311,24 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       refute {:hibernate, 0} in on_info.skipped
       assert on_info.compiled[{:hibernate, 0}] == MapSet.new()
       assert on_info.pause_targets[{:hibernate, 0}] == :pauses
+    end
+  end
+
+  describe "Framework" do
+    # The build takes seconds, and far longer on a busy machine.
+    @tag timeout: 300_000
+    test "erlang_funs_availability/1 with pausable execution on" do
+      enable_pausable_execution()
+
+      mfas =
+        @erlang_js_dir
+        |> Framework.erlang_funs_availability()
+        |> Map.keys()
+
+      assert Enum.filter(mfas, &CallGraph.otp_vertex?/1) == []
+
+      # Only prim_tty names this module, in a call that adds it as a handler to a gen_event.
+      assert {:prim_tty_sighandler, :handle_event, 2} in mfas
     end
   end
 

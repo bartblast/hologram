@@ -97,13 +97,14 @@ describe("Erlang_Code", () => {
       assert.deepStrictEqual(ensure_modules_loaded(modules), ok);
     });
 
-    it("gives each non-existing module once, in descending order", () => {
+    it("gives each non-existing module once", () => {
       const result = ensure_modules_loaded(
         Type.list([module2, Type.atom("lists"), module1, module3, module1]),
       );
 
       const nofile = Type.atom("nofile");
 
+      // The order is the client's own, OTP doesn't promise one.
       const expected = Type.tuple([
         Type.atom("error"),
         Type.list([

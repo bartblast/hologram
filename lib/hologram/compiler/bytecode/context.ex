@@ -13,11 +13,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas are
-  # module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
-  # BeamFile.read/1), or nil. async_mfas holds the functions of the build that wait for what they
-  # call (the async set), which are compiled as async JS functions. copy_mfas holds the functions of
-  # the build that get a waiting copy besides their plain version (the copy set). pausable_mfas
+  # md5, lambda_md5s, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas
+  # are module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
+  # BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have another
+  # one (see BeamFile). async_mfas holds the functions of the build that wait for what they call
+  # (the async set), which are compiled as async JS functions. copy_mfas holds the functions the
+  # bundle has a waiting copy of besides their plain version (from the copy set). pausable_mfas
   # holds the functions of the build that run as blocks of the scheduler loop (the pausable set).
   # mode is :waiting for the code of a function of the async set or of a waiting copy, which awaits
   # what may wait, :pausable for the code of a function of the pausable set, and :plain otherwise.
@@ -36,18 +37,20 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # constant_order lists the terms newest first. lambdas maps each lambda the compiled functions
   # make a fun of to the JS name of its definition and the JS that gives its function. location is
   # the {file, line} of the last line instruction, or nil, and head_location the line of the
-  # function head (its func_info), or nil. registers holds the registers the function uses, locals
-  # the other function-local JS variables, labels the labels a jump can target, last_label the
-  # highest label the function has, or in a group the highest one its members have so far, jumps?
-  # whether the function jumps to one of its labels, catch the JS of the function's catch block,
-  # or nil, calls what the function's code calls or refers to, and error_info_formatters the
-  # formatters its literals name in an error_info option, which it calls when it raises through
-  # erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps
-  # it builds at runtime). names_modules? says whether the module is Elixir-named, which makes the
-  # alias atoms it names calls. stacktraces? says whether the code writes source locations, for
-  # client stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are
-  # compiled to calls on the client's StringUnicode class (see
-  # Hologram.Compiler.Bytecode.UnicodeTables).
+  # function head (its func_info), or nil. site is the number of the current instruction among those
+  # with its location, location_counts how many of them each location had so far, and previous_call
+  # the location and site of the instruction before it when that's a call whose frames wait right
+  # after it, or nil (see put_site/2). registers holds the registers the function uses, locals the
+  # other function-local JS variables, labels the labels a jump can target, last_label the highest
+  # label the function has, or in a group the highest one its members have so far, jumps? whether
+  # the function jumps to one of its labels, catch the JS of the function's catch block, or nil,
+  # calls what the function's code calls or refers to, and error_info_formatters the formatters its
+  # literals name in an error_info option, which it calls when it raises through erlang:error/3
+  # (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps it builds at
+  # runtime). names_modules? says whether the module is Elixir-named, which makes the alias atoms it
+  # names calls. stacktraces? says whether the code writes source locations, for client stacktraces.
+  # unicode_lookups holds the table lookups of :unicode_util, which are compiled to calls on the
+  # client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
@@ -67,18 +70,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
           head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
+          lambda_md5s: %{{atom, arity} => binary},
           lambdas: %{lambda => {String.t(), String.t()}},
           last_label: non_neg_integer,
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
+          location_counts: %{(BeamFile.location() | nil) => pos_integer},
           md5: binary | nil,
           mode: mode,
           module: module,
           names_modules?: boolean,
           pausable_mfas: MapSet.t(mfa),
+          previous_call: {BeamFile.location() | nil, non_neg_integer} | nil,
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
           self_calls?: boolean,
+          site: non_neg_integer,
           stacktraces?: boolean,
           unicode_lookups: MapSet.t({atom, arity})
         }
@@ -86,7 +93,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
   # run time, the native record definitions of a module, an Elixir module its code names by its
-  # alias atom, or the code that only some option values of the functions it calls need (see
+  # alias atom, a module whose callbacks OTP calls because the code starts a server with it, or the
+  # code that only some option values of the functions it calls need (see
   # Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
@@ -94,6 +102,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           | :callback
           | {:records, module}
           | {:module, module}
+          | {:otp, module}
           | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
@@ -124,18 +133,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
             head_location: nil,
             jumps?: false,
             labels: nil,
+            lambda_md5s: %{},
             lambdas: %{},
             last_label: 0,
             locals: nil,
             location: nil,
+            location_counts: %{},
             md5: nil,
             mode: :plain,
             module: nil,
             names_modules?: false,
             pausable_mfas: nil,
+            previous_call: nil,
             registers: nil,
             resume_labels: [],
             self_calls?: false,
+            site: 0,
             stacktraces?: true,
             unicode_lookups: nil
 
@@ -148,7 +161,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   """
   @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
-        %BeamFile{module: module, functions: functions, md5: md5},
+        %BeamFile{module: module, functions: functions, md5: md5, lambda_md5s: lambda_md5s},
         async_mfas \\ MapSet.new(),
         copy_mfas \\ MapSet.new(),
         pausable_mfas \\ MapSet.new()
@@ -166,6 +179,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
       error_info_formatters: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
+      lambda_md5s: lambda_md5s,
       locals: MapSet.new(),
       md5: md5,
       module: module,
@@ -206,11 +220,14 @@ defmodule Hologram.Compiler.Bytecode.Context do
         last_label: Enum.max([function.fail | MapSet.to_list(labels)]),
         locals: MapSet.new(),
         location: function.location,
+        location_counts: %{},
         mode: mode,
+        previous_call: nil,
         registers: MapSet.new(),
         resume_labels: [],
         self_calls?:
-          mode == :pausable and not catches? and self_calls?(context.module, [function])
+          mode == :pausable and not catches? and self_calls?(context.module, [function]),
+        site: 0
     }
   end
 
@@ -382,6 +399,14 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def put_alias(context, _atom), do: context
 
   @doc """
+  Returns the new uniq of the funs made of the given lambda (its name and its arity with the env
+  values counted in), or nil when the module's MD5 isn't known.
+  """
+  @spec new_uniq(t, {atom, arity}) :: binary | nil
+  def new_uniq(%Context{lambda_md5s: lambda_md5s, md5: md5}, lambda),
+    do: Map.get(lambda_md5s, lambda, md5)
+
+  @doc """
   Returns the JS name of the definition of a lambda the compiled functions make a fun of, recording
   the lambda, with the JS that gives its function, on its first use. The names are l0, l1, ... in the
   order of first use.
@@ -542,33 +567,66 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def return_js(_context, result), do: ["return ", result, ";"]
 
   @doc """
-  Returns the statement that sets the frame's file and line before a call or a raise, so a
-  stacktrace points at the source line. Returns an empty iodata when no line is known or client
-  stacktraces are off.
+  Returns whether the BEAM implements the function in C, so that calling it keeps the caller's frame
+  and leaves no frame waiting. It does for apply too, but that one goes on to call another function.
+  """
+  @spec c_function?(module, atom, arity) :: boolean
+  def c_function?(:erlang, :apply, _arity), do: false
+
+  def c_function?(module, name, arity), do: :erlang.is_builtin(module, name, arity)
+
+  @doc """
+  Returns the statement that sets the frame's file, line and site (see `put_site/2`) before a call
+  or a raise, so a stacktrace points at the source line and keeps an entry for each call on it. With
+  no line known, it clears the file and line, as the BEAM gives none there. Returns an empty iodata
+  when client stacktraces are off.
   """
   @spec location_js(t) :: iodata
   def location_js(%Context{stacktraces?: false}), do: []
 
-  def location_js(%Context{location: nil}), do: []
-
-  def location_js(%Context{location: location} = context) do
-    {file_js, line_js} = encode_location(context, location)
-    "Interpreter.setFrameLocation(#{file_js}, #{line_js});\n"
-  end
+  def location_js(context), do: "Interpreter.setFrameLocation(#{location_args_js(context)});\n"
 
   @doc """
-  Returns the statement that sets the frame's file and line before a tail call and hides the
-  frame from stacktraces, since the BEAM drops the caller's frame on a tail call. With no line
-  known, it only hides the frame. Returns an empty iodata when client stacktraces are off.
+  Returns the statement that sets the frame's file, line and site before a tail call, as
+  `location_js/1` does, and hides the frame from stacktraces, since the BEAM drops the caller's
+  frame on a tail call. Returns an empty iodata when client stacktraces are off.
   """
   @spec tail_call_js(t) :: iodata
   def tail_call_js(%Context{stacktraces?: false}), do: []
 
-  def tail_call_js(%Context{location: nil}), do: "Interpreter.markTailCall();\n"
+  def tail_call_js(context), do: "Interpreter.markTailCall(#{location_args_js(context)});\n"
 
-  def tail_call_js(%Context{location: location} = context) do
-    {file_js, line_js} = encode_location(context, location)
-    "Interpreter.markTailCall(#{file_js}, #{line_js});\n"
+  @doc """
+  Sets the site of the instruction about to be compiled: the number of instructions before it in the
+  function with the same location, or without one.
+
+  Two calls on one line have different return addresses on the BEAM, so its stacktraces keep an entry
+  for each. The site tells them apart on the client. All instructions count, whether or not they write
+  a location, since the plain, waiting and pausable versions of a function write it for different
+  ones, and a call must have the same site in each.
+
+  A call of a function the BEAM implements in C has the address right before it when it raises. When a
+  call of another function comes right before it, like in `error(f(x))`, that's the address the frames
+  of that call wait at, so the two share a site. Labels and line instructions have no code on the
+  BEAM, so they can stand between the two, and this function isn't called for them.
+  """
+  @spec put_site(t, BeamFile.instruction()) :: t
+  def put_site(%Context{location: location, location_counts: counts} = context, instruction) do
+    count = Map.get(counts, location, 0)
+    bif_call? = bif_call?(instruction)
+
+    site =
+      case context.previous_call do
+        {^location, call_site} when bif_call? -> call_site
+        _no_call -> count
+      end
+
+    %{
+      context
+      | location_counts: Map.put(counts, location, count + 1),
+        previous_call: if(not bif_call? and call?(instruction), do: {location, site}),
+        site: site
+    }
   end
 
   @doc """
@@ -589,6 +647,30 @@ defmodule Hologram.Compiler.Bytecode.Context do
     |> Enum.any?(fn instruction ->
       match?({:call, _arity, _mfa}, instruction) and MapSet.member?(mfas, elem(instruction, 2))
     end)
+  end
+
+  # Whether the instruction calls a function the BEAM implements in C. The guard BIFs with an
+  # instruction of their own, like hd/1, raise at an address of their own.
+  defp bif_call?({name, _arity, {:extfunc, module, function, arity}})
+       when name in [:call_ext, :call_ext_only],
+       do: c_function?(module, function, arity)
+
+  defp bif_call?({:call_ext_last, arity, mfa, _dealloc}), do: bif_call?({:call_ext, arity, mfa})
+
+  defp bif_call?(_instruction), do: false
+
+  # Whether the instruction calls a function and goes on after it, so not a tail call.
+  defp call?(instruction),
+    do:
+      is_tuple(instruction) and
+        elem(instruction, 0) in [:apply, :call, :call_ext, :call_fun, :call_fun2]
+
+  # The args that give the frame its location. A site of 0 is left out, since it's the default.
+  defp location_args_js(%Context{location: location, site: site} = context) do
+    {file_js, line_js} =
+      if location == nil, do: {"null", "null"}, else: encode_location(context, location)
+
+    if site == 0, do: "#{file_js}, #{line_js}", else: "#{file_js}, #{line_js}, #{site}"
   end
 
   # A module compiled without a source file has the file [], which the BEAM names
