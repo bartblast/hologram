@@ -2485,8 +2485,9 @@ defmodule HologramFeatureTests.Helpers do
   Blocks until the `session`'s own SSE process records `user_id`, then returns
   the `session`. Gates on a handler-driven identity change (login or logout)
   having propagated to the connection before its effects are asserted - e.g.
-  before broadcasting to check whether a binding was kept or dropped. Raises if
-  the value does not appear within `@max_wait_time`.
+  before broadcasting to check whether a binding was kept or dropped. A `nil`
+  `user_id` matches only a connection with nobody logged in, not a missing one.
+  Raises if the value does not appear within `@max_wait_time`.
 
   Resolves this browser's connection specifically, so another tab of the same
   session lingering in the registry does not affect it. A departed tab's SSE
@@ -2496,8 +2497,9 @@ defmodule HologramFeatureTests.Helpers do
   def wait_for_user_id(session, user_id, start_time \\ nil) do
     start_time = start_time || current_time()
 
+    # Compares the entry itself, since current_user_id/1 answers nil for a missing one too.
     cond do
-      current_user_id(session) == user_id ->
+      match?(%{user_id: ^user_id}, registry_entry(session)) ->
         session
 
       timed_out?(start_time) ->
