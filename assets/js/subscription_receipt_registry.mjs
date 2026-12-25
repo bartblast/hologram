@@ -12,18 +12,56 @@ export default class SubscriptionReceiptRegistry {
   // The copies of `entries` that page requests still on their way claimed (see `claim/0`).
   static claims = new Set();
 
-  // The keys each claim held when it was taken, which the page request's adds and drops were worked
-  // out from (see `mergeReply/2`).
-  static #claimedKeys = new WeakMap();
+  // The id of the last subscription granted from outside a handler that the live connection told of,
+  // and the handshake id of the stream it came on. Ids are comparable only within one stream.
+  static lastGrantId = 0;
+  static streamHandshakeId = null;
+
+  // What is known of each claim besides its receipts:
+  // - claimedKeys: the keys it held when it was taken, which the page request's adds and drops were
+  //   worked out from (see `mergeReply/2`)
+  // - grantedKeys: the keys the live connection granted since, which the page's switch leaves bound
+  //   on the server (see `mount/3`)
+  // - lastGrant: the last grant the tab had heard of when it was taken (see `lastGrant/0`)
+  static #claimStates = new WeakMap();
 
   // A copy of the entries, which a page request claims and the page's mount starts the registry
-  // from (see Hologram.#mountPage). Kept in `claims` until the next mount, or until the request
+  // from (see PageMount.#mount). Kept in `claims` until the next mount, or until the request
   // brings no page, so that what the live connection sends meanwhile goes into it too (see
   // `mergeStreamed/2` and `refreshStreamed/1`).
-  static claim() {
+  //
+  // A request that goes on with the navigation of an earlier one, as after a redirect, gives that
+  // one's claim, which is released here. What was granted during the earlier request counts as
+  // granted during this one, unless the stream was opened again since. Its receipts are taken over
+  // too, since the entries can have lost one to a drop that the server refused (see `mergeReply/3`).
+  // A key with no receipt left in that claim is left out: a handshake removed it after a change of
+  // user (see Sse.#dropRefusedReceipts).
+  static claim(previousClaim = null) {
     const claim = new Map($.entries);
+    const previous = $.#claimStates.get(previousClaim);
+
+    const continues =
+      previous !== undefined &&
+      previous.lastGrant?.handshakeId === $.lastGrant()?.handshakeId;
+
+    const grantedKeys = continues
+      ? [...previous.grantedKeys].filter((key) => previousClaim.has(key))
+      : [];
+
+    $.#claimStates.set(claim, {
+      claimedKeys: new Set(claim.keys()),
+      grantedKeys: new Set(grantedKeys),
+      lastGrant: continues ? previous.lastGrant : $.lastGrant(),
+    });
+
+    for (const key of grantedKeys) {
+      if (!claim.has(key)) {
+        claim.set(key, previousClaim.get(key));
+      }
+    }
+
+    $.releaseClaim(previousClaim);
     $.claims.add(claim);
-    $.#claimedKeys.set(claim, new Set(claim.keys()));
 
     return claim;
   }
@@ -31,6 +69,18 @@ export default class SubscriptionReceiptRegistry {
   // Whether the registry holds a receipt for the given Hologram-typed channel and cid.
   static has(channel, cid) {
     return $.entries.has(Type.encodeMapKey(Type.tuple([channel, cid])));
+  }
+
+  // What a request that switches the tab's subscriptions tells the server, so that the ones granted
+  // later, which the request can't name, stay bound. Null before the first stream opens.
+  static lastGrant() {
+    return $.streamHandshakeId === null
+      ? null
+      : {handshakeId: $.streamHandshakeId, id: $.lastGrantId};
+  }
+
+  static lastGrantOf(claim) {
+    return $.#claimStates.get(claim)?.lastGrant ?? null;
   }
 
   // Removes the dropped {channel, cid} keys (idempotent if absent), then adds
@@ -55,7 +105,7 @@ export default class SubscriptionReceiptRegistry {
     const claimDrops = dropsRefused ? Type.list() : drops;
 
     for (const claim of $.claims) {
-      const claimedKeys = $.#claimedKeys.get(claim);
+      const {claimedKeys} = $.#claimStates.get(claim);
 
       const claimedAdds = adds.data.filter((triple) => {
         const [channel, cid] = triple.data;
@@ -63,18 +113,51 @@ export default class SubscriptionReceiptRegistry {
       });
 
       $.#mergeInto(claim, Type.list(claimedAdds), claimDrops);
+      $.#forgetGrants(claim, claimDrops);
     }
   }
 
   // Merges what the live connection sends into the entries and into every claim. The connection
   // speaks for the tab whatever page is mounted, so the page a claim is mounted with keeps it -
-  // unlike a command's reply, which speaks for the page that sent the command.
-  static mergeStreamed(adds, drops) {
+  // unlike a command's reply, which speaks for the page that sent the command. The adds are
+  // subscriptions granted from outside a handler, and come with the id of the grant.
+  static mergeStreamed(adds, drops, grantId = null) {
     $.merge(adds, drops);
+
+    if (grantId !== null) {
+      $.lastGrantId = grantId;
+    }
 
     for (const claim of $.claims) {
       $.#mergeInto(claim, adds, drops);
+      $.#forgetGrants(claim, drops);
+
+      const {grantedKeys} = $.#claimStates.get(claim);
+
+      for (const triple of adds.data) {
+        grantedKeys.add($.#encodeKey(triple));
+      }
     }
+  }
+
+  // Starts the entries from the claim of the mounted page's request, and merges the page's adds and
+  // drops. A drop of a key granted since the claim is left out: the page's answer was worked out
+  // before the grant, and the server keeps the subscription. A page that comes with no claim, as on
+  // a document load, merges into the entries there are.
+  static mount(claim, adds, drops) {
+    if (!claim) {
+      $.merge(adds, drops);
+      return;
+    }
+
+    const grantedKeys = $.#claimStates.get(claim)?.grantedKeys;
+
+    const keptDrops = drops.data.filter(
+      (drop) => !grantedKeys?.has(Type.encodeMapKey(drop)),
+    );
+
+    $.populate(claim);
+    $.merge(adds, Type.list(keptDrops));
   }
 
   // Puts the receipts the live connection renewed into the entries, and into every claim that
@@ -123,6 +206,31 @@ export default class SubscriptionReceiptRegistry {
   // Called by a mount: no page fetched before it is mounted after it.
   static releaseClaims() {
     $.claims.clear();
+  }
+
+  // Called once a new stream has opened. The server keeps nothing of what the previous stream
+  // granted, so the claims don't either.
+  static startStream(handshakeId) {
+    $.lastGrantId = 0;
+    $.streamHandshakeId = handshakeId;
+
+    for (const claim of $.claims) {
+      $.#claimStates.get(claim).grantedKeys.clear();
+    }
+  }
+
+  // The encoded {channel, cid} key of a {channel, cid, token} triple.
+  static #encodeKey(triple) {
+    return Type.encodeMapKey(Type.tuple(triple.data.slice(0, 2)));
+  }
+
+  // The server forgets the grant of a key it drops.
+  static #forgetGrants(claim, drops) {
+    const {grantedKeys} = $.#claimStates.get(claim);
+
+    for (const drop of drops.data) {
+      grantedKeys.delete(Type.encodeMapKey(drop));
+    }
   }
 
   static #mergeInto(entries, adds, drops) {

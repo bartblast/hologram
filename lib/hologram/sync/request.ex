@@ -27,6 +27,11 @@ defmodule Hologram.Sync.Request do
   # The browser's own requests stay far below it: a page of the rows it holds is the biggest.
   @max_size 1_000_000
 
+  # The most bytes the JSON of a request may take. The browser's spelling, which has no whitespace,
+  # takes at most 6 characters a byte of @max_size, which is what a control character in a string
+  # takes, so every request within that fits.
+  @max_body_size 8_000_000
+
   # The digits of the highest number a row can carry, which Postgres stores in 64 bits.
   @max_seq_digits 19
 
@@ -104,6 +109,12 @@ defmodule Hologram.Sync.Request do
   end
 
   def encode(_number, _replaced, _spellings), do: :error
+
+  @doc """
+  Returns how many bytes the body of a request may take.
+  """
+  @spec max_body_size() :: pos_integer
+  def max_body_size, do: @max_body_size
 
   @doc """
   Returns the number of the given encoded request, which no other request a client makes of one
@@ -206,10 +217,9 @@ defmodule Hologram.Sync.Request do
   defp parse_seq(_spelling), do: :error
 
   defp read_args([_version, _data] = spelling) do
-    case Deserializer.deserialize(spelling) do
-      args when is_list(args) -> args
-      _not_a_list -> nil
-    end
+    args = Deserializer.deserialize(spelling)
+
+    if is_list(args) and not List.improper?(args), do: args
   end
 
   defp read_args(_spelling), do: nil

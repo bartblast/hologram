@@ -108,6 +108,19 @@ defmodule Hologram.Template.TokenizerTest do
                symbol: "\\{"
              ]
     end
+
+    test "elixir, starting with a map" do
+      assert tokenize("\#{%{") == [symbol: "\#{", symbol: "%", symbol: "{"]
+    end
+
+    test "elixir, starting with a struct" do
+      assert tokenize("\#{%Version{") == [
+               symbol: "\#{",
+               symbol: "%",
+               string: "Version",
+               symbol: "{"
+             ]
+    end
   end
 
   describe "for block" do
@@ -135,6 +148,14 @@ defmodule Hologram.Template.TokenizerTest do
                string: "for",
                symbol: "\\}"
              ]
+    end
+
+    test "hash before block start" do
+      assert tokenize("\#{%for") == [{:symbol, "#"}, {:symbol, "{%for"}]
+    end
+
+    test "dollar sign before block start" do
+      assert tokenize("${%for") == [{:symbol, "$"}, {:symbol, "{%for"}]
     end
 
     test "hash before block end" do
@@ -189,6 +210,22 @@ defmodule Hologram.Template.TokenizerTest do
              ]
     end
 
+    test "hash before block start" do
+      assert tokenize("\#{%if") == [{:symbol, "#"}, {:symbol, "{%if"}]
+    end
+
+    test "dollar sign before block start" do
+      assert tokenize("${%if") == [{:symbol, "$"}, {:symbol, "{%if"}]
+    end
+
+    test "hash before else subblock" do
+      assert tokenize("\#{%else}") == [{:symbol, "#"}, {:symbol, "{%else}"}]
+    end
+
+    test "dollar sign before else subblock" do
+      assert tokenize("${%else}") == [{:symbol, "$"}, {:symbol, "{%else}"}]
+    end
+
     test "hash before block end" do
       assert tokenize("\#{/if}") == [{:symbol, "#"}, {:symbol, "{/if}"}]
     end
@@ -229,6 +266,14 @@ defmodule Hologram.Template.TokenizerTest do
                string: "raw",
                symbol: "\\}"
              ]
+    end
+
+    test "hash before block start" do
+      assert tokenize("\#{%raw}") == [{:symbol, "#"}, {:symbol, "{%raw}"}]
+    end
+
+    test "dollar sign before block start" do
+      assert tokenize("${%raw}") == [{:symbol, "$"}, {:symbol, "{%raw}"}]
     end
 
     test "hash before block end" do

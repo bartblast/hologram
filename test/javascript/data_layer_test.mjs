@@ -40,6 +40,7 @@ import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import ReplicaCookie from "../../assets/js/replica_cookie.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -2276,6 +2277,28 @@ describe("DataLayer", () => {
       DataLayer.flush();
 
       sinon.assert.calledOnceWithExactly(flushing);
+    });
+  });
+
+  describe("queuedReplicaId()", () => {
+    beforeEach(() => {
+      Replica.adopt({id: "replica-1", token: "token-1"});
+    });
+
+    afterEach(() => {
+      Replica.reset();
+    });
+
+    it("is the replica in use while a write is queued", () => {
+      sinon.stub(Batches, "pendingCount").returns(1);
+
+      assert.equal(DataLayer.queuedReplicaId(), "replica-1");
+    });
+
+    it("is null with nothing queued", () => {
+      sinon.stub(Batches, "pendingCount").returns(0);
+
+      assert.isNull(DataLayer.queuedReplicaId());
     });
   });
 
@@ -6205,6 +6228,719 @@ describe("DataLayer", () => {
     });
   });
 
+  describe("a counter move a page's row includes", () => {
+    const POST = "MyApp.Post";
+
+    const move = (seq, amount = 1) => ({
+      actorKey: null,
+      id: `batch-${seq}`,
+      seq,
+      syncedWriteIndexes: [],
+      writes: [
+        {
+          attribute_ops: {likes: {increment: amount}},
+          entity_id: "p1",
+          entity_type: POST,
+          op: "update",
+          stamp: 150,
+        },
+      ],
+    });
+
+    const likes = () => LocalDatabase.getRow(POST, "p1").likes;
+
+    // Mounts a page whose render read the post with the given likes, last moved by another browser
+    // unless the revision says otherwise.
+    const mount = (count, syncApplied, revision = 200) =>
+      DataLayer.ingestMountData({
+        actorKey: null,
+        syncApplied,
+        syncPoint: "10",
+        syncRows: {
+          put_entity: {
+            [POST]: [post(count, revision)],
+          },
+        },
+      });
+
+    const post = (count, revision) => ({
+      $revisions: {likes: revision},
+      id: "p1",
+      likes: count,
+    });
+
+    // Takes a frame patching the post, which says up to which batch its values go.
+    const patch = (changes, appliedSeq) =>
+      SyncStream.receiveFrame("sync_deltas", {
+        applied_seq: appliedSeq,
+        cursor: null,
+        deltas: {patch_entity: {[POST]: [changes]}},
+        final_seq: null,
+        log_seq: null,
+        sync_tokens_digest: null,
+      });
+
+    // Reads a store holding the given batches, and the records the given function restores.
+    const restore = (batches, restoreRows = null) => {
+      sinon.stub(Durability, "restore").callsFake(() => {
+        restoreRows?.();
+
+        return {
+          batches,
+          cursor: null,
+          seq: batches.at(-1).seq,
+          tookRows: restoreRows !== null,
+        };
+      });
+
+      DataLayer.restore();
+    };
+
+    const confirm = (seq) =>
+      Batches.settle(seq, {
+        overridden_values: {},
+        replacement_values: {},
+        status: "confirmed",
+      });
+
+    const reset = () => {
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+      LocalDatabase.actorKey = null;
+      Model.reset();
+
+      DataLayer.isStoreRestored = false;
+      SyncStream.syncCursor = null;
+    };
+
+    beforeEach(() => {
+      reset();
+
+      globalThis.Hologram.sync = {
+        model: {
+          [POST]: {
+            attributes: {id: "id", likes: "integer", title: "string"},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Replica.adopt({id: "replica-1", token: "token-1"});
+
+      sinon.stub(Batches, "flush");
+      sinon.stub(OldDatabases, "drain");
+      sinon.stub(SyncStream, "scheduleRender");
+      sinon.stub(Tabs, "post");
+      sinon.stub(Tabs, "ready");
+    });
+
+    afterEach(reset);
+
+    describe("the replica cookie an earlier load left", () => {
+      const COOKIE = "hologram_replica=replica-1";
+
+      let originalMode;
+
+      beforeEach(() => {
+        originalMode = Durability.mode;
+        Durability.mode = "indexeddb";
+
+        ReplicaCookie.set("replica-1");
+      });
+
+      afterEach(() => {
+        Durability.mode = originalMode;
+        ReplicaCookie.clear();
+      });
+
+      it("goes when no stored batch moves a counter", () => {
+        restore([{...move(1), writes: []}]);
+
+        assert.equal(document.cookie, "");
+      });
+
+      it("stays while a stored batch moves a counter", () => {
+        restore([move(1)]);
+
+        assert.equal(document.cookie, COOKIE);
+      });
+
+      it("stays in a tab that doesn't send", () => {
+        sinon.stub(Tabs, "sends").returns(false);
+
+        restore([{...move(1), writes: []}]);
+
+        assert.equal(document.cookie, COOKIE);
+      });
+
+      it("stays in a tab with no store", () => {
+        Durability.mode = "memory";
+
+        restore([{...move(1), writes: []}]);
+
+        assert.equal(document.cookie, COOKIE);
+      });
+    });
+
+    it("isn't added again after a reload", () => {
+      mount(2, {replicaId: "replica-1", seq: 1});
+      restore([move(1)]);
+
+      assert.equal(likes(), 2);
+    });
+
+    it("isn't added again when the store names the replica only as it is read", () => {
+      Replica.reset();
+      Replica.offer({id: "replica-2", token: "token-2"});
+
+      mount(2, {replicaId: "replica-1", seq: 1});
+      restore([move(1)], () =>
+        Replica.adopt({id: "replica-1", token: "token-1"}),
+      );
+
+      assert.equal(likes(), 2);
+    });
+
+    it("isn't added again when there is nothing to restore", () => {
+      sinon.stub(Durability, "restore").returns(null);
+
+      mount(2, {replicaId: "replica-1", seq: 1});
+      Batches.adopt([move(1)]);
+      DataLayer.restore();
+
+      assert.equal(likes(), 2);
+    });
+
+    it("still shows for a batch above the page's number", () => {
+      mount(2, {replicaId: "replica-1", seq: 1});
+      restore([move(1), move(2, 10)]);
+
+      assert.equal(likes(), 12);
+    });
+
+    it("still shows when the page names no number", () => {
+      mount(2, null);
+      restore([move(1)]);
+
+      assert.equal(likes(), 3);
+    });
+
+    it("still shows when the page names another replica", () => {
+      mount(2, {replicaId: "replica-2", seq: 1});
+      restore([move(1)]);
+
+      assert.equal(likes(), 3);
+    });
+
+    it("is added to the stored copy that goes over the page's", () => {
+      mount(2, {replicaId: "replica-1", seq: 1});
+
+      restore([move(1)], () =>
+        LocalDatabase.restore(
+          [{facts: {}, id: "p1", row: post(1, 100), type: POST}],
+          null,
+          null,
+          false,
+          null,
+          [move(1)],
+        ),
+      );
+
+      assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+      assert.equal(likes(), 2);
+    });
+
+    it("is judged by the page that filed the row, not by a later one", () => {
+      mount(1, null);
+      mount(2, {replicaId: "replica-1", seq: 1});
+      restore([move(1)]);
+
+      assert.equal(likes(), 2);
+      assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+    });
+
+    it("isn't judged by a page whose rows went before the store was read", () => {
+      mount(2, {replicaId: "replica-1", seq: 1});
+      LocalDatabase.reset();
+      mount(1, null);
+      restore([move(1)]);
+
+      assert.equal(likes(), 2);
+    });
+
+    it("isn't judged by a page whose row went before the store was read", () => {
+      mount(2, {replicaId: "replica-1", seq: 1});
+      LocalDatabase.deleteRow(POST, "p1");
+      mount(1, null);
+      restore([move(1)]);
+
+      assert.equal(likes(), 2);
+    });
+
+    describe("told by the counter's revision", () => {
+      const withWrites = (seq, writes) => ({
+        ...move(seq),
+        writes: writes.map((write) => ({...move(seq).writes[0], ...write})),
+      });
+
+      it("isn't added again when the page names no number", () => {
+        mount(2, null, 150);
+        restore([move(1)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again when the page is from a server that says nothing of numbers", () => {
+        mount(2, undefined, 150);
+        restore([move(1)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again when the page names another replica", () => {
+        mount(2, {replicaId: "replica-2", seq: 7}, 150);
+        restore([move(1)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again when the page's number is below the batch", () => {
+        mount(2, {replicaId: "replica-1", seq: 1}, 150);
+        restore([move(2)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again on a page mounted after the store was read", () => {
+        DataLayer.isStoreRestored = true;
+        Batches.adopt([move(1)]);
+
+        mount(2, null, 150);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("still shows over a lower revision", () => {
+        mount(2, null, 149);
+        restore([move(1)]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows over a higher revision", () => {
+        mount(2, null, 151);
+        restore([move(1)]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows over a row with no revision of the counter", () => {
+        mount(2, null, undefined);
+        LocalDatabase.baseRow(POST, "p1").$revisions = {title: 150};
+        restore([move(1)]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows for a batch behind the head", () => {
+        const behind = withWrites(2, [
+          {attribute_ops: {likes: {increment: 10}}, stamp: 160},
+        ]);
+
+        mount(2, null, 160);
+        restore([move(1), behind]);
+
+        assert.equal(likes(), 13);
+      });
+
+      it("still shows over the stored copy that goes over the page's", () => {
+        mount(2, null, 150);
+
+        restore([move(1)], () =>
+          LocalDatabase.restore(
+            [{facts: {}, id: "p1", row: post(1, 100), type: POST}],
+            null,
+            null,
+            false,
+            null,
+            [move(1)],
+          ),
+        );
+
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+        assert.equal(likes(), 2);
+      });
+
+      it("is judged by the last of the batch's moves", () => {
+        const batch = withWrites(1, [{stamp: 150}, {stamp: 151}]);
+
+        mount(3, null, 151);
+        restore([batch]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows when only an earlier move's stamp is the revision", () => {
+        const batch = withWrites(1, [{stamp: 150}, {stamp: 151}]);
+
+        mount(1, null, 150);
+        restore([batch]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("is judged by a value the batch sets after the move", () => {
+        const batch = withWrites(1, [
+          {stamp: 150},
+          {attribute_ops: {}, new_data: {likes: 7}, stamp: 151},
+        ]);
+
+        mount(7, null, 151);
+        restore([batch]);
+
+        assert.equal(likes(), 7);
+      });
+
+      describe("for a batch that writes more of the row", () => {
+        const mountWith = (revisions) => {
+          mount(2, null, 150);
+          Object.assign(
+            LocalDatabase.baseRow(POST, "p1").$revisions,
+            revisions,
+          );
+        };
+
+        const batch = withWrites(1, [{new_data: {title: "new"}}]);
+
+        it("isn't added again when the other field's revision is higher", () => {
+          mountWith({title: 160});
+          restore([batch]);
+
+          assert.equal(likes(), 2);
+        });
+
+        it("isn't added again when the page sent no revision of the other field", () => {
+          mountWith({});
+          restore([batch]);
+
+          assert.equal(likes(), 2);
+        });
+
+        it("isn't added again when an earlier write of the batch set the other field", () => {
+          mount(2, null, 151);
+          LocalDatabase.baseRow(POST, "p1").$revisions.title = 150;
+
+          restore([
+            withWrites(1, [
+              {attribute_ops: {}, new_data: {title: "new"}},
+              {stamp: 151},
+            ]),
+          ]);
+
+          assert.equal(likes(), 2);
+        });
+
+        it("still shows when the other field's revision is lower", () => {
+          mountWith({title: 149});
+          restore([batch]);
+
+          assert.equal(likes(), 3);
+        });
+      });
+
+      it("isn't told by the revision of another field", () => {
+        const batch = withWrites(1, [{new_data: {title: "new"}}]);
+
+        mount(2, null, 140);
+        LocalDatabase.baseRow(POST, "p1").$revisions.title = 150;
+        restore([batch]);
+
+        assert.equal(likes(), 3);
+      });
+    });
+
+    it("isn't added again when its answer comes", () => {
+      mount(2, {replicaId: "replica-1", seq: 1});
+      restore([move(1)]);
+      confirm(1);
+
+      assert.deepStrictEqual(Batches.pending, []);
+      assert.equal(likes(), 2);
+    });
+
+    describe("on a page mounted after the store was read", () => {
+      beforeEach(() => {
+        DataLayer.isStoreRestored = true;
+        Batches.adopt([move(1)]);
+      });
+
+      it("isn't added again", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+
+        assert.equal(likes(), 2);
+      });
+
+      it("still shows over a row the page didn't file", () => {
+        Deltas.apply({put_entity: {[POST]: [post(1, 100)]}});
+        mount(2, {replicaId: "replica-1", seq: 1});
+
+        assert.equal(likes(), 2);
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+      });
+
+      it("still shows for a batch with no number yet", () => {
+        const batch = Batches.open("page");
+
+        batch.append(move(null, 10).writes[0]);
+        Batches.pending.push(batch);
+
+        mount(2, {replicaId: "replica-1", seq: 1});
+
+        assert.isNull(batch.seq);
+        assert.equal(likes(), 12);
+      });
+
+      it("shows again over an older whole row a frame brings", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        Deltas.apply({put_entity: {[POST]: [post(1, 100)]}});
+
+        assert.equal(likes(), 2);
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+
+        confirm(1);
+
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 2);
+      });
+
+      it("shows again over an older value a patch brings", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        patch({$revisions: {likes: 210}, id: "p1", likes: 5}, 0);
+
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 5);
+        assert.equal(likes(), 6);
+
+        confirm(1);
+
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 6);
+      });
+
+      it("isn't added again over a patch of another field", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        patch({$revisions: {title: 210}, id: "p1", title: "new"}, 0);
+
+        assert.equal(LocalDatabase.getRow(POST, "p1").title, "new");
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again over a patch that has it", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        patch({$revisions: {likes: 210}, id: "p1", likes: 5}, 1);
+
+        assert.equal(likes(), 5);
+
+        confirm(1);
+
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 5);
+      });
+
+      describe("in a batch that sets a value too", () => {
+        const setTitle = {
+          entity_id: "p1",
+          entity_type: POST,
+          new_data: {title: "mine"},
+          op: "update",
+          stamp: 150,
+        };
+
+        const shown = () => LocalDatabase.getRow(POST, "p1");
+
+        // The page's row after the batch, and a frame read before it, which has an older title.
+        const mountAndPatch = (writes) => {
+          Batches.reset();
+          Batches.adopt([{...move(1), writes}]);
+
+          mountIncluded();
+          patch({$revisions: {title: 140}, id: "p1", title: "older"}, 0);
+        };
+
+        const mountIncluded = () =>
+          DataLayer.ingestMountData({
+            actorKey: null,
+            syncApplied: {replicaId: "replica-1", seq: 1},
+            syncPoint: "10",
+            syncRows: {
+              put_entity: {
+                [POST]: [
+                  {
+                    ...post(2, 150),
+                    $revisions: {likes: 150, title: 150},
+                    title: "mine",
+                  },
+                ],
+              },
+            },
+          });
+
+        for (const [what, writes] of [
+          ["alone", [setTitle]],
+          [
+            "in the write that moves the counter",
+            [{...move(1).writes[0], new_data: {title: "mine"}}],
+          ],
+          ["beside the move", [setTitle, move(1).writes[0]]],
+        ]) {
+          it(`keeps showing the value over an older one a patch brings, set ${what}`, () => {
+            mountAndPatch(writes);
+
+            assert.equal(LocalDatabase.baseRow(POST, "p1").title, "older");
+            assert.equal(shown().title, "mine");
+            assert.equal(shown().likes, 2);
+            assert.equal(LocalDatabase.getTable(POST).p1.title, "mine");
+            assert.equal(LocalDatabase.getTable(POST).p1.likes, 2);
+
+            confirm(1);
+
+            assert.equal(LocalDatabase.baseRow(POST, "p1").title, "mine");
+            assert.equal(shown().title, "mine");
+            assert.equal(shown().likes, 2);
+          });
+        }
+
+        it("shows a newer value a patch brings", () => {
+          mountAndPatch([setTitle]);
+          patch({$revisions: {title: 160}, id: "p1", title: "newer"}, 0);
+
+          assert.equal(shown().title, "newer");
+
+          confirm(1);
+
+          assert.equal(shown().title, "newer");
+        });
+
+        it("leaves the page's row as it is", () => {
+          Batches.reset();
+          Batches.adopt([
+            {
+              ...move(1),
+              writes: [{...move(1).writes[0], new_data: {title: "mine"}}],
+            },
+          ]);
+
+          mountIncluded();
+          const row = LocalDatabase.baseRow(POST, "p1");
+
+          assert.strictEqual(shown(), row);
+          assert.strictEqual(LocalDatabase.getTable(POST).p1, row);
+
+          confirm(1);
+
+          assert.strictEqual(LocalDatabase.baseRow(POST, "p1"), row);
+        });
+      });
+
+      describe("in a batch that cancels a job", () => {
+        const JOB = "MyApp.ImportJob";
+
+        const job = (status, revision) => ({
+          $revisions: {status: revision},
+          id: "j1",
+          status,
+        });
+
+        const patchJob = (changes, appliedSeq) =>
+          SyncStream.receiveFrame("sync_deltas", {
+            applied_seq: appliedSeq,
+            cursor: null,
+            deltas: {patch_entity: {[JOB]: [{id: "j1", ...changes}]}},
+            final_seq: null,
+            log_seq: null,
+            sync_tokens_digest: null,
+          });
+
+        const shown = () => LocalDatabase.getRow(JOB, "j1").status;
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[JOB] = {
+            attributes: {id: "id", label: "string", status: "enum"},
+            enumValues: {
+              status: ["queued", "running", "done", "failed", "cancelled"],
+            },
+            relationships: {},
+            serverOnly: [],
+          };
+
+          Model.reset();
+          Batches.reset();
+
+          Batches.adopt([
+            {
+              ...move(1),
+              writes: [{entity_id: "j1", entity_type: JOB, op: "cancel"}],
+            },
+          ]);
+
+          DataLayer.ingestMountData({
+            actorKey: null,
+            syncApplied: {replicaId: "replica-1", seq: 1},
+            syncPoint: "10",
+            syncRows: {put_entity: {[JOB]: [job("cancelled", 150)]}},
+          });
+        });
+
+        it("keeps showing the job as cancelled over an older status a patch brings", () => {
+          patchJob(job("running", 140), 0);
+
+          assert.equal(LocalDatabase.baseRow(JOB, "j1").status, "running");
+          assert.equal(shown(), "cancelled");
+          assert.equal(LocalDatabase.getTable(JOB).j1.status, "cancelled");
+
+          Batches.settle(1, {
+            overridden_values: {},
+            replacement_values: {
+              0: {$revisions: {status: 150}, status: "cancelled"},
+            },
+            status: "confirmed",
+          });
+
+          assert.equal(LocalDatabase.baseRow(JOB, "j1").status, "cancelled");
+          assert.equal(shown(), "cancelled");
+        });
+
+        it("shows the job as ended when a patch says so", () => {
+          patchJob(job("done", 160), 0);
+
+          assert.equal(shown(), "done");
+        });
+      });
+
+      it("shows again over a stored copy put in place of the page's", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        LocalDatabase.putStored(POST, post(1, 100), undefined);
+
+        assert.equal(likes(), 2);
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+      });
+
+      it("is judged anew when the row went and another page brings it", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        LocalDatabase.deleteRow(POST, "p1");
+        mount(1, null);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("is judged anew when every row went", () => {
+        mount(2, {replicaId: "replica-1", seq: 1});
+        LocalDatabase.reset();
+        mount(1, null);
+
+        assert.equal(likes(), 2);
+      });
+    });
+  });
+
   // Over a real store and a real election, for what the pieces do together.
   describe("taking up the store of a running group", () => {
     const TASK = "MyApp.Task";
@@ -6253,7 +6989,7 @@ describe("DataLayer", () => {
             serverOnly: [],
           },
           [USER]: {
-            attributes: {id: "id", points: "integer"},
+            attributes: {id: "id", name: "string", points: "integer"},
             relationships: {},
             serverOnly: [],
           },
@@ -6464,6 +7200,96 @@ describe("DataLayer", () => {
         assert.equal(LocalDatabase.baseRow(TASK, "t1").title, kept);
       });
     }
+
+    // The first page includes the move and the store has no copy of the row. A patch of another field
+    // then stores the whole row, move included, and the second load reads it back.
+    it("counts a move once after a second reload over a page's row a patch stored", async () => {
+      const move = new Batch(null);
+
+      move.actorKey = "u1";
+      move.append({
+        attribute_ops: {points: {increment: 1}},
+        entity_id: "u5",
+        entity_type: USER,
+        op: "update",
+        stamp: 150,
+      });
+      move.seal(1);
+
+      await writeStore((transaction) => {
+        putMeta(transaction, {
+          actorKey: "u1",
+          clock: 0,
+          cursor: "12.7.1700000000000000.digest-1.p0.t0",
+          "replica:u1": {id: "replica-1", token: "token-1"},
+          seq: 1,
+        });
+
+        transaction.objectStore("queue").put(move.record());
+      });
+
+      const points = () => LocalDatabase.getRow(USER, "u5").points;
+
+      await DataLayer.boot({
+        readActorKey: () => "u1",
+        replica: {id: "replica-2", token: "token-2"},
+      });
+
+      DataLayer.ingestMountData({
+        actorKey: "u1",
+        identityPeriod: IdentityTracker.period,
+        syncApplied: {replicaId: "replica-1", seq: 1},
+        syncPoint: "20",
+        syncRows: {
+          put_entity: {
+            [USER]: [{$revisions: {points: 200}, id: "u5", points: 2}],
+          },
+        },
+      });
+
+      DataLayer.restore();
+
+      assert.equal(points(), 2);
+
+      const listeners = {};
+
+      SyncStream.listen({
+        addEventListener: (type, listener) => {
+          listeners[type] = listener;
+        },
+      });
+
+      const persisting = sinon.spy(Durability, "persistFrame");
+
+      listeners.sync_deltas({
+        data: JSON.stringify({
+          applied_seq: null,
+          cursor: null,
+          data_model_digest: "model-a",
+          deltas: {
+            patch_entity: {
+              [USER]: [{$revisions: {name: 210}, id: "u5", name: "new"}],
+            },
+          },
+        }),
+      });
+
+      await persisting.firstCall.returnValue;
+
+      // The second load, whose page carries no row.
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+      DataLayer.isStoreRestored = false;
+      SyncStream.syncCursor = null;
+
+      await Durability.load();
+      DataLayer.restore();
+
+      assert.equal(LocalDatabase.getRow(USER, "u5").name, "new");
+      assert.equal(Batches.pending.length, 1);
+      assert.equal(points(), 2);
+    });
 
     // The tab files a move between its follow and its join. The tab leading the new user's group
     // sends it, and stores the frame and the landed mark before this tab reads, but the answer

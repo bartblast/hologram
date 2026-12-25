@@ -536,6 +536,11 @@ defmodule Hologram.Compiler.Encoder do
     "Interpreter.consOperator(#{encode_ir(head, context)}, #{encode_ir(tail, context)})"
   end
 
+  # In a guard the operator only reads a map key, it never calls a module's function.
+  def encode_ir(%IR.DotOperator{left: left, right: right}, %{guard?: true} = context) do
+    "Interpreter.guardDotOperator(#{encode_ir(left, context)}, #{encode_ir(right, context)})"
+  end
+
   def encode_ir(%IR.DotOperator{left: left, right: right, line: line}, context) do
     left_js = encode_ir(left, context)
     right_js = encode_ir(right, context)

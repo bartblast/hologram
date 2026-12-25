@@ -9,6 +9,8 @@ import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LiveReload from "./live_reload.mjs";
+import PageEpochs from "./page_epochs.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import Type from "./type.mjs";
 
@@ -18,10 +20,10 @@ export default class Navigation {
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
 
-  // The navigations begun so far: every click on a link and every page an action puts, every page
-  // loadNewPage is asked for, and every popstate. A page on its way - its fetch, a redirect's hop,
-  // the frame it is shown in - is dropped when a navigation was begun after it, so that what the
-  // visitor did last is what they get.
+  // The navigations begun so far: every click on a link, every page an action puts, every redirect
+  // of a command that is followed, every page loadNewPage is asked for, and every popstate. A page
+  // on its way - its fetch, a redirect's hop, the frame it is shown in - is dropped when a
+  // navigation was begun after it, so that what the visitor did last is what they get.
   static count = 0;
 
   // Takes the next number for a navigation the visitor began (see count).
@@ -29,6 +31,30 @@ export default class Navigation {
     $.count += 1;
 
     return $.count;
+  }
+
+  // Goes where the middleware that ended a command said to go, by asking for the page it named, so
+  // that the page's middleware and init/3 run once.
+  //
+  // Given the epoch of the page the command belongs to and the count of navigations when it was
+  // sent. The redirect is dropped once that page is left, and when a navigation was begun since:
+  // what the visitor did last is what they get, and only the first of two redirects a double click
+  // brings is followed.
+  //
+  // A stopped tab hands the target to the browser before anything is fetched, since loadNewPage
+  // checks for the stop only after the fetch, and the target would run twice.
+  static async followCommandRedirect(redirect, epoch, navigation) {
+    if (PageEpochs.isLeft(epoch) || $.isTakenOver(navigation)) {
+      return;
+    }
+
+    const ownNavigation = $.begin();
+
+    if ($.isStopped()) {
+      return $.loadAfresh(ownNavigation, redirect.to);
+    }
+
+    return $.#followRedirect(redirect, 0, null, ownNavigation);
   }
 
   static async goTo(toParam) {
@@ -121,8 +147,6 @@ export default class Navigation {
     // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
     // the previous identity too.
     if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
       return $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -132,10 +156,7 @@ export default class Navigation {
       );
     }
 
-    // The page it leads to is fetched with a claim of its own.
     if (payload.type === "redirect") {
-      $.releaseClaimOf(payload);
-
       return $.#followRedirect(payload, hopCount, historyEntryId, navigation);
     }
 
@@ -201,10 +222,13 @@ export default class Navigation {
     await Client.settleIdentity();
 
     if ($.isTakenOver(navigation)) {
+      $.releaseClaimOf(payload);
+
       return null;
     }
 
     return $.#fetchNextPage(
+      payload,
       payload.fetchedPage,
       pagePath,
       hopCount,
@@ -213,7 +237,10 @@ export default class Navigation {
     );
   }
 
+  // The request goes on with the navigation of the one that brought the payload, so it takes over its
+  // claim.
   static #fetchNextPage(
+    payload,
     toParam,
     pagePath,
     hopCount,
@@ -221,6 +248,8 @@ export default class Navigation {
     navigation,
   ) {
     if (hopCount >= $.#MAX_REDIRECT_HOPS) {
+      $.releaseClaimOf(payload);
+
       throw new HologramRuntimeError(
         `Too many redirects (over ${$.#MAX_REDIRECT_HOPS}), last one to: ${pagePath}`,
       );
@@ -241,7 +270,7 @@ export default class Navigation {
 
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
-      {isTakenOver},
+      {isTakenOver, previousClaim: payload.claimedSubReceipts ?? null},
     );
   }
 
@@ -255,6 +284,8 @@ export default class Navigation {
   // the page's frame (see loadNewPage).
   static #followRedirect(payload, hopCount, historyEntryId, navigation) {
     if (!payload.pageModule) {
+      $.releaseClaimOf(payload);
+
       return $.loadAfresh(navigation, payload.to, historyEntryId !== null);
     }
 
@@ -264,6 +295,7 @@ export default class Navigation {
     ]);
 
     return $.#fetchNextPage(
+      payload,
       toParam,
       payload.to,
       hopCount,
@@ -312,8 +344,6 @@ export default class Navigation {
 
     // The identity can have changed while the snapshot was saved or the frame was awaited.
     if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
       $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -335,6 +365,10 @@ export default class Navigation {
       BackForward.entryUrl() !== savedUrl
     ) {
       BackForward.savePageSnapshot();
+    } else if (historyEntryId === null) {
+      // Its actions went on running since it was saved too. When this write is lost, a Back from
+      // another document restores the earlier save, and an action that ran since runs again.
+      BackForward.savePageAgainIfActionsChanged();
     }
 
     // The entry's id is taken in the frame that shows the page. Until then the page being left
@@ -347,7 +381,7 @@ export default class Navigation {
     // focused element scrolled into view, as on a document load, rather than being scrolled
     // back off screen.
     window.scrollTo(0, 0);
-    Hologram.showNewPage(payload);
+    PageTransition.show(payload);
 
     $.#putInHistory(pagePath, historyEntryId);
   }

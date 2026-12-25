@@ -101,6 +101,10 @@ export default class LocalDatabase {
 
   static #actorKey = null;
 
+  // What the page that filed each row before the store was read said of the batches the row includes,
+  // null when it said nothing, by "<type> <id>" (see keepApplied).
+  static #carriedApplied = new Map();
+
   // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
   // the final limit their renders read under (see Hologram.Template.Renderer). UNKNOWN once any of
   // them came without a readable one or named no digest of the sync tokens, or two of them named
@@ -743,6 +747,7 @@ export default class LocalDatabase {
   // A row leaving takes its relationship facts with it - the pairs it was the source of say
   // nothing once there is no row to read them from.
   static deleteRow(type, id) {
+    LocalDatabase.forgetPageCopy(type, id);
     LocalDatabase.#removals += 1;
     LocalDatabase.#forgetLogSeq(type, id);
     LocalDatabase.#promotedSeqs.delete(`${type}${SEPARATOR}${id}`);
@@ -906,6 +911,15 @@ export default class LocalDatabase {
         }
       }
     }
+  }
+
+  // The copy of the row a page brought goes, for another copy or for none, and with it what the page
+  // said of the batches it includes. A patch leaves the copy standing, so it doesn't come here: it
+  // takes back only what was said of the counters it names (see Deltas.apply).
+  static forgetPageCopy(type, id) {
+    LocalDatabase.#carriedApplied.delete(`${type} ${id}`);
+
+    Overlay.forgetIncluded(type, id);
   }
 
   // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
@@ -1252,6 +1266,19 @@ export default class LocalDatabase {
     return inverse !== undefined && !inverse.reference;
   }
 
+  // Keeps what a page said of this browser's batches with the rows it filed, each row its own page's
+  // word, for a page mounted before the store was read: the queue it is about comes from the store
+  // (see DataLayer.restore). A stored record going over a row takes it away, since the record can
+  // lack a batch the page's copy had.
+  //
+  // The rows of a page that said nothing are kept too, with null: their revisions can still tell of a
+  // batch (see Batches.landIncluded).
+  static keepApplied(syncApplied, rowKeys) {
+    for (const rowKey of rowKeys) {
+      LocalDatabase.#carriedApplied.set(rowKey, syncApplied ?? null);
+    }
+  }
+
   // The types the bundle declares lazy.
   static lazyTypes() {
     return [...LocalDatabase.#lazyTypes()];
@@ -1595,6 +1622,15 @@ export default class LocalDatabase {
     return rowKeys;
   }
 
+  // Hands over what keepApplied kept, as [row key, what its page said] pairs, and forgets it.
+  static takeApplied() {
+    const applied = Array.from(LocalDatabase.#carriedApplied);
+
+    LocalDatabase.#carriedApplied = new Map();
+
+    return applied;
+  }
+
   // Answers the rows whose inverse sets the last frame moved with a pair of a to-many, keyed as
   // `records` takes them, for the tab storing the frame, and forgets them. The frame needn't name
   // such a row, so they aren't among the rows it wrote, and no pending write lands by them. A row
@@ -1816,7 +1852,9 @@ export default class LocalDatabase {
   // So does the record of a row one of the given queued batches moves a counter of, in any tab, also
   // one leading from a store that isn't past the page. The page can have been rendered after the
   // server applied the batch, while its move is still added to whatever is held here, and would
-  // count twice over the page's value.
+  // count twice over the page's value. A row with no record keeps the page's value, and what the page
+  // said of the batches it includes, or the counter's revision, settles whether the move is added
+  // (see Batches.landIncluded).
   //
   // The record goes in whole as well when the place's rebuild seq is above the lowest one noted (see
   // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild
@@ -1930,6 +1968,7 @@ export default class LocalDatabase {
           isWhole = true;
         }
 
+        LocalDatabase.forgetPageCopy(type, id);
         LocalDatabase.unmarkCarried(type, id);
         replaced.add(`${type} ${id}`);
 
@@ -2076,6 +2115,8 @@ export default class LocalDatabase {
   // store's point doesn't reach goes back beside the row, as `restore` does with it. The caller notes
   // the record's `logSeq` once it has filed the record's sets too (see noteFiledLogSeq).
   static putStored(type, row, waiting, shown = {}) {
+    LocalDatabase.forgetPageCopy(type, row.id);
+
     const kept = Object.entries(
       Object.assign({}, LocalDatabase.#waiting[type]?.[row.id]?.shown),
     )
@@ -2282,14 +2323,18 @@ export default class LocalDatabase {
 
   // The overlay is deliberately NOT reset here. This runs on a resync, which replaces what the
   // SERVER said - and what this client has written and not yet sent is not the server's to take
-  // away. Overlay.reset() exists for the callers that do mean it.
+  // away. Overlay.reset() exists for the callers that do mean it. Only what it noted of the rows'
+  // copies goes with them (see forgetPageCopy).
   static reset() {
+    Overlay.forgetAllIncluded();
+
     LocalDatabase.dropCounts();
     LocalDatabase.syncCountsPeriod = null;
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
     LocalDatabase.#answeredRows = new Set();
     LocalDatabase.#carried = new Set();
+    LocalDatabase.#carriedApplied = new Map();
     LocalDatabase.#answers = new Map();
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#carriedPolicyDigest = null;

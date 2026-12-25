@@ -27,6 +27,26 @@ defmodule Hologram.Template.Parser do
   # The tokens that open a tag, a public comment or a doctype.
   @tag_opening_symbols ~w(< <! <!-- </)
 
+  @block_symbols ["{%raw}", "{/raw}", "{%else}", "{%for", "{/for}", "{%if", "{/if}"]
+
+  @block_between_attributes_details StringUtils.normalize_newlines("""
+                                    Reason:
+                                    Block between attributes or properties detected.
+
+                                    Hint:
+                                    Use an expression as the value instead, e.g. disabled={@locked}.
+                                    An attribute is not rendered when its value is nil or false.
+                                    """)
+
+  @block_inside_attribute_value_details StringUtils.normalize_newlines("""
+                                        Reason:
+                                        Block inside attribute or property value detected.
+
+                                        Hint:
+                                        Use an expression instead, e.g. class={if @a do "b" end}.
+                                        To put a curly bracket in the value as text, escape it: '\\{'.
+                                        """)
+
   @default_error_details StringUtils.normalize_newlines("""
                          Reason:
                          Unknown reason.
@@ -110,6 +130,7 @@ defmodule Hologram.Template.Parser do
               attribute_value: [],
               attributes: [],
               block_name: nil,
+              block_parent_node_type: nil,
               delimiter_stack: [],
               line: 1,
               lines?: false,
@@ -134,23 +155,26 @@ defmodule Hologram.Template.Parser do
             | :javascript_interpolation
             | :single_quote
 
+    @type node_type ::
+            :attribute
+            | :block
+            | :dynamic_end_tag
+            | :dynamic_start_tag
+            | :public_comment
+            | :spread
+            | :tag
+            | :text
+
     @type t :: %__MODULE__{
             attribute_name: String.t() | nil,
             attribute_value: list(attribute_value_part),
             attributes: list({String.t(), list(attribute_value_part())} | {:spread, String.t()}),
             block_name: String.t() | nil,
+            block_parent_node_type: node_type | nil,
             delimiter_stack: list(delimiter),
             line: pos_integer,
             lines?: boolean,
-            node_type:
-              :attribute
-              | :block
-              | :dynamic_end_tag
-              | :dynamic_start_tag
-              | :public_comment
-              | :spread
-              | :tag
-              | :text,
+            node_type: node_type,
             prev_status: Parser.status() | nil,
             processed_tags: list(Parser.parsed_tag()),
             processed_tokens: list(Tokenizer.token()),
@@ -262,6 +286,17 @@ defmodule Hologram.Template.Parser do
     |> parse_tokens(:expression, rest)
   end
 
+  def parse_tokens(context, :attribute_assignment, [{:symbol, symbol} = token | rest])
+      when symbol in @block_symbols do
+    raise_error(
+      @block_inside_attribute_value_details,
+      context,
+      :attribute_assignment,
+      token,
+      rest
+    )
+  end
+
   # --- ATTRIBUTE NAME ---
 
   def parse_tokens(context, :attribute_name, [{:whitespace, _value} = token | rest]) do
@@ -301,6 +336,11 @@ defmodule Hologram.Template.Parser do
 
   def parse_tokens(context, :attribute_name, [{:string, _str} = token | rest]) do
     parse_attribute_name(context, token, rest)
+  end
+
+  def parse_tokens(context, :attribute_name, [{:symbol, symbol} = token | rest])
+      when symbol in @block_symbols do
+    raise_error(@block_between_attributes_details, context, :attribute_name, token, rest)
   end
 
   # --- DOCTYPE ---
@@ -547,7 +587,7 @@ defmodule Hologram.Template.Parser do
     |> pop_delimiter_stack()
     |> reset_token_buffer()
     |> set_prev_status(:expression)
-    |> set_node_type(:text)
+    |> set_node_type(context.block_parent_node_type)
     |> parse_tokens(:text, rest)
   end
 
@@ -746,6 +786,11 @@ defmodule Hologram.Template.Parser do
     raise_error(@unclosed_start_tag_before_tag_details, context, :start_tag, token, rest)
   end
 
+  def parse_tokens(context, :start_tag, [{:symbol, symbol} = token | rest])
+      when symbol in @block_symbols do
+    raise_error(@block_between_attributes_details, context, :start_tag, token, rest)
+  end
+
   def parse_tokens(context, :start_tag, [{:symbol, "/>"} = token | rest]) do
     parse_start_tag_end(context, token, rest, true)
   end
@@ -836,16 +881,23 @@ defmodule Hologram.Template.Parser do
     |> parse_tokens(:start_tag, rest)
   end
 
-  def parse_tokens(%{script_or_style?: true, delimiter_stack: []} = context, :text, [
-        {:symbol, "\""} = token | rest
-      ]) do
+  # The attributes of a script or style tag are read with the script or style mode already on, but
+  # quotes are tracked only in the tag's content. In an attribute value they are plain text.
+  def parse_tokens(
+        %{node_type: :text, script_or_style?: true, delimiter_stack: []} = context,
+        :text,
+        [
+          {:symbol, "\""} = token | rest
+        ]
+      ) do
     context
     |> push_delimiter_stack(:double_quote)
     |> parse_text(token, rest)
   end
 
   def parse_tokens(
-        %{script_or_style?: true, delimiter_stack: [:double_quote | _tail]} = context,
+        %{node_type: :text, script_or_style?: true, delimiter_stack: [:double_quote | _tail]} =
+          context,
         :text,
         [
           {:symbol, "\""} = token | rest
@@ -856,16 +908,21 @@ defmodule Hologram.Template.Parser do
     |> parse_text(token, rest)
   end
 
-  def parse_tokens(%{script_or_style?: true, delimiter_stack: []} = context, :text, [
-        {:symbol, "'"} = token | rest
-      ]) do
+  def parse_tokens(
+        %{node_type: :text, script_or_style?: true, delimiter_stack: []} = context,
+        :text,
+        [
+          {:symbol, "'"} = token | rest
+        ]
+      ) do
     context
     |> push_delimiter_stack(:single_quote)
     |> parse_text(token, rest)
   end
 
   def parse_tokens(
-        %{script_or_style?: true, delimiter_stack: [:single_quote | _tail]} = context,
+        %{node_type: :text, script_or_style?: true, delimiter_stack: [:single_quote | _tail]} =
+          context,
         :text,
         [
           {:symbol, "'"} = token | rest
@@ -876,16 +933,21 @@ defmodule Hologram.Template.Parser do
     |> parse_text(token, rest)
   end
 
-  def parse_tokens(%{script_or_style?: true, delimiter_stack: []} = context, :text, [
-        {:symbol, "`"} = token | rest
-      ]) do
+  def parse_tokens(
+        %{node_type: :text, script_or_style?: true, delimiter_stack: []} = context,
+        :text,
+        [
+          {:symbol, "`"} = token | rest
+        ]
+      ) do
     context
     |> push_delimiter_stack(:backtick)
     |> parse_text(token, rest)
   end
 
   def parse_tokens(
-        %{script_or_style?: true, delimiter_stack: [:backtick | _tail]} = context,
+        %{node_type: :text, script_or_style?: true, delimiter_stack: [:backtick | _tail]} =
+          context,
         :text,
         [
           {:symbol, "`"} = token | rest
@@ -963,6 +1025,21 @@ defmodule Hologram.Template.Parser do
     |> parse_tokens(:text, rest)
   end
 
+  # An attribute value is a list of text and expressions, so there's nowhere to put a block. Inside a
+  # raw block the block symbols are text, except for the one that ends the raw block.
+  def parse_tokens(%{node_type: :attribute, raw?: false} = context, :text, [
+        {:symbol, symbol} = token | rest
+      ])
+      when symbol in ["{%raw}", "{%else}", "{%for", "{/for}", "{%if", "{/if}"] do
+    raise_error(@block_inside_attribute_value_details, context, :text, token, rest)
+  end
+
+  def parse_tokens(%{node_type: :attribute, raw?: true} = context, :text, [
+        {:symbol, "{/raw}"} = token | rest
+      ]) do
+    raise_error(@block_inside_attribute_value_details, context, :text, token, rest)
+  end
+
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "{%raw}"} = token | rest]) do
     context
     |> mark_tag_line()
@@ -1009,30 +1086,23 @@ defmodule Hologram.Template.Parser do
     parse_block_end(context, "if", token, rest)
   end
 
+  # The "#" or "$" is text, and the "{" after it starts an expression the way any other does.
   def parse_tokens(%{raw?: false} = context, :text, [{:symbol, "\#{"} | rest]) do
-    context
-    |> mark_tag_line()
-    |> buffer_token({:symbol, "#"})
-    |> maybe_add_text_tag()
-    |> add_processed_token({:symbol, "#"})
-    |> reset_token_buffer()
-    |> set_prev_status(:text)
-    |> push_delimiter_stack(:expression)
-    |> parse_expression({:symbol, "{"}, rest)
+    parse_text(context, {:symbol, "#"}, [{:symbol, "{"} | rest])
+  end
+
+  # The attributes of a script or style tag are read with the script or style mode already on, but
+  # "${" is JavaScript's own interpolation only in the tag's content.
+  def parse_tokens(%{raw?: false, node_type: :attribute} = context, :text, [
+        {:symbol, "${"} | rest
+      ]) do
+    parse_text(context, {:symbol, "$"}, [{:symbol, "{"} | rest])
   end
 
   def parse_tokens(%{raw?: false, script_or_style?: false} = context, :text, [
         {:symbol, "${"} | rest
       ]) do
-    context
-    |> mark_tag_line()
-    |> buffer_token({:symbol, "$"})
-    |> maybe_add_text_tag()
-    |> add_processed_token({:symbol, "$"})
-    |> reset_token_buffer()
-    |> set_prev_status(:text)
-    |> push_delimiter_stack(:expression)
-    |> parse_expression({:symbol, "{"}, rest)
+    parse_text(context, {:symbol, "$"}, [{:symbol, "{"} | rest])
   end
 
   def parse_tokens(%{raw?: false, node_type: :attribute} = context, :text, [
@@ -1326,7 +1396,7 @@ defmodule Hologram.Template.Parser do
   end
 
   # A tag's line is the line its opening token sits on. Attribute values are parsed in the text
-  # status too, so a block or expression symbol inside one doesn't move the line of its tag.
+  # status too, so an expression symbol inside one doesn't move the line of its tag.
   defp mark_tag_line(%{node_type: :attribute} = context), do: context
 
   defp mark_tag_line(context) do
@@ -1379,6 +1449,7 @@ defmodule Hologram.Template.Parser do
     |> maybe_add_text_tag()
     |> add_processed_token(token)
     |> push_delimiter_stack(:expression)
+    |> set_block_parent_node_type()
     |> set_node_type(:block)
     |> set_block_name(block_name)
     |> reset_token_buffer()
@@ -1501,6 +1572,12 @@ defmodule Hologram.Template.Parser do
 
   defp set_block_name(context, name) do
     %{context | block_name: name}
+  end
+
+  # A block's start is read as a node of its own, so the node it sits in is kept to go back to once
+  # the start ends.
+  defp set_block_parent_node_type(%{node_type: node_type} = context) do
+    %{context | block_parent_node_type: node_type}
   end
 
   defp set_expression_tag_name(%{token_buffer: token_buffer} = context) do

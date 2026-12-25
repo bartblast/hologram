@@ -8,6 +8,7 @@ import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deserializer from "./deserializer.mjs";
+import EtsStorage from "./ets_storage.mjs";
 import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import InitialScripts from "./initial_scripts.mjs";
@@ -19,9 +20,12 @@ import MountedPage from "./mounted_page.mjs";
 import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -111,6 +115,11 @@ export default class BackForward {
   // the entry it went to while the history id still names the page being left, and nothing else
   // says a navigation is under way (see #isNavigationUnderWay).
   static #popstatesDeciding = 0;
+
+  // What the stored copy of the page last saved or restored has of its scheduled actions: the page's
+  // list (see PendingActions), the entries the copy has, and the scroll position it was saved with,
+  // null for a restored page. Null until a page is saved or restored.
+  static #savedPendingActions = null;
 
   // For each snapshot restore in flight, the chunks it waits for (see #loadSnapshotChunks).
   static #restoresInFlight = new Set();
@@ -276,9 +285,9 @@ export default class BackForward {
       return Navigation.loadAfresh(navigation, null);
     }
 
-    // The same boundary as Hologram.showNewPage, on the history's side of it. It cannot wait for
+    // The same boundary as PageTransition.show, on the history's side of it. It cannot wait for
     // the restore below, which a popstate carrying no snapshot skips.
-    Hologram.disarmLeftPage();
+    PageTransition.disarmLeftPage();
 
     let pageSnapshot, refusal;
 
@@ -310,6 +319,10 @@ export default class BackForward {
       if (isOvertaken()) {
         return;
       }
+
+      // The page being left was still running while the snapshot was read. Not waited for, as in
+      // Navigation's frame.
+      $.savePageAgainIfActionsChanged();
 
       // What the registry answers for is about to change either way: a restore swaps it for the
       // snapshot's, a snapshot that cannot be restored gives way to the page the server renders,
@@ -428,14 +441,14 @@ export default class BackForward {
 
           $.#restore(pageSnapshot);
 
-          Hologram.mountWhenReady(isPageModuleRegistered);
+          PageMount.mountWhenReady(isPageModuleRegistered);
         });
       });
     };
 
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
     // the tab (see LiveReload.handleReload()).
-    Hologram.loadingPageModule = pageModule;
+    PageTransition.beginLoading(pageModule);
 
     if (PageCode.isPageModuleRegistered(pageModule)) {
       MountGate.require([]);
@@ -632,10 +645,27 @@ export default class BackForward {
 
   // Notes that the list of entries the tab left untagged can go stale (see
   // untaggedEntriesMayBeStale) when the page is left, for good or into the browser's back/forward
-  // cache, where other documents of the tab can change the list.
+  // cache, where other documents of the tab can change the list. The page is also saved again when
+  // the actions it waits for changed since it was last saved or restored, as it goes on running after
+  // beforeunload until the next document's response arrives. Some browsers don't fire beforeunload,
+  // so a page this document has neither saved nor restored is saved here too: a copy stored before a
+  // reload could otherwise run its actions again. The ETS tables are saved along with it, as on
+  // beforeunload, since the actions that ran can have changed them too.
   static listenForPagehide() {
     window.addEventListener("pagehide", () => {
       $.untaggedEntriesMayBeStale = true;
+
+      const isPageRecorded =
+        $.#savedPendingActions?.list ===
+        PendingActions.list(PageEpochs.componentsEpoch);
+
+      if (!isPageRecorded || $.#havePendingActionsChanged()) {
+        $.savePageSnapshot(true);
+
+        if (EtsStorage.isRestored) {
+          EtsStorage.save();
+        }
+      }
     });
   }
 
@@ -647,11 +677,15 @@ export default class BackForward {
   // The fetch is a round trip, and a navigation the visitor began meanwhile takes over from it even
   // before its own page has arrived to move the epoch on: a click on a link, or a page an action
   // put.
+  //
+  // A page asked for again in place of one that was fetched already goes on with that one's
+  // navigation, and is given its claim (see SubscriptionReceiptRegistry.claim).
   static async loadHistoryEntryPage(
     historyEntryId,
     pageSnapshot,
     epoch,
     navigation,
+    previousClaim = null,
   ) {
     const isSuperseded = () =>
       PageEpochs.latest() !== epoch || Navigation.isTakenOver(navigation);
@@ -693,7 +727,7 @@ export default class BackForward {
 
           Navigation.loadAfresh(navigation, null);
         },
-        {isTakenOver: isSuperseded},
+        {isTakenOver: isSuperseded, previousClaim},
       );
     } catch (error) {
       // The mount that would have closed this transition is never going to run.
@@ -759,6 +793,25 @@ export default class BackForward {
     BrowserLocation.reload();
   }
 
+  // The snapshots in memory a Back or Forward in this document would restore the page of the given
+  // epoch from, with the actions it waits for, going by what the document knows now: not one of a
+  // page that live reload rebuilt since, for one. The server can still name another bundle of the
+  // page when it's asked.
+  static restorableSnapshots(epoch) {
+    return PageSnapshots.holding(PendingActions.list(epoch)).filter(
+      (pageSnapshot) =>
+        $.#refusalOf(pageSnapshot, {
+          isDocumentLoad: false,
+          pageDigest: LiveReload.heldPageDigest(pageSnapshot.pageModule),
+          url: null,
+        }) === null &&
+        !LiveReload.holdsOldPageBundle(
+          pageSnapshot.pageModule,
+          pageSnapshot.pageDigest,
+        ),
+    );
+  }
+
   // Made public to make tests easier
   //
   // Restores the given snapshot into the document it was found for, before the document's mount.
@@ -821,13 +874,30 @@ export default class BackForward {
     }
   }
 
+  // Saves the page on screen again when the scheduled actions it waits for changed since it was
+  // saved, as it goes on running until it is left. The snapshot in memory shares the page's list, but
+  // the stored copy doesn't: one that still names an action that has run would have another
+  // document run it again, and one that lacks an action scheduled since would lose it. The scroll
+  // position stays the one saved before, since on Back or Forward the browser can have scrolled to
+  // the position of the entry it went to by now.
+  static async savePageAgainIfActionsChanged() {
+    if ($.#havePendingActionsChanged()) {
+      await $.savePageSnapshot(false, $.#savedPendingActions.scrollPosition);
+    }
+  }
+
   // Saves the page on screen under its history entry's id and the URL it stands under. That is the
   // address bar's URL while the page is at it, which app code can have changed without a popstate.
   // Otherwise the address bar shows the URL of the entry the browser went to, which is another
-  // page's, and the page is saved under its own (see pageUrl).
-  static async savePageSnapshot(forceSync = false) {
-    const {pageModule, pageParams, requestedPage, scrollPosition} =
-      MountedPage.state();
+  // page's, and the page is saved under its own (see pageUrl). The scroll position is the given one,
+  // or the document's of now when none is given.
+  static async savePageSnapshot(forceSync = false, savedScrollPosition = null) {
+    const {
+      pageModule,
+      pageParams,
+      requestedPage,
+      scrollPosition: awaitedScrollPosition,
+    } = MountedPage.state();
 
     // The document has neither mounted a page nor restored one yet, while it starts and while the
     // entry's snapshot waits to be restored. There is no state to save, and a save would put one
@@ -847,11 +917,26 @@ export default class BackForward {
     // entry, where it was saved when it was left, and a save now would put it under the entry of
     // the page on its way. A history restore waiting for its page is not such a case: the page
     // being left is still on screen under its own entry, and is saved there.
-    if (Hologram.isPageOnItsWay) {
+    if (PageTransition.isPageOnItsWay) {
       return;
     }
 
     $.#refreshPageUrl();
+
+    ActionScheduler.refreshPendingActions(PageEpochs.componentsEpoch);
+
+    const pendingActions = PendingActions.list(PageEpochs.componentsEpoch);
+
+    // A restored page is scrolled to its own position in the frame of its first render. Until then
+    // the document still holds the left page's.
+    const scrollPosition = awaitedScrollPosition ??
+      savedScrollPosition ?? [window.scrollX, window.scrollY];
+
+    $.#savedPendingActions = {
+      list: pendingActions,
+      entries: [...pendingActions],
+      scrollPosition: scrollPosition,
+    };
 
     const pageSnapshot = {
       // The server's numbers the page is showing, which a document loaded later has no other way
@@ -859,9 +944,7 @@ export default class BackForward {
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
       // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
       // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
-      chunkDigests: Array.from(PageCode.chunkDigests).filter((digest) =>
-        ScriptRegistry.isLoaded([digest]),
-      ),
+      chunkDigests: PageCode.loadedChunkDigests(),
       // The digest of every chunk file of the build the document was served from (see
       // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
       chunksDigest: PageCode.chunksDigest(),
@@ -879,11 +962,14 @@ export default class BackForward {
       pageDigest: LiveReload.heldPageDigest(pageModule),
       pageModule: pageModule,
       pageParams: pageParams,
+      // The scheduled actions the page still waits for. Those of the page whose components the
+      // registry holds, since a restore waiting for its page has moved the registry's epoch on. By
+      // reference, like the registry's entries: actions still run between the save and the moment
+      // the page is left.
+      pendingActions: pendingActions,
       requestedPage: requestedPage,
       runtimeDigest: PageCode.runtimeDigest(),
-      // A restored page is scrolled to its own position in the frame of its first render. Until
-      // then the document still holds the left page's.
-      scrollPosition: scrollPosition ?? [window.scrollX, window.scrollY],
+      scrollPosition: scrollPosition,
       subscriptionReceipts: Array.from(
         App.subscriptionReceiptRegistry.entries.entries(),
       ),
@@ -894,6 +980,17 @@ export default class BackForward {
     };
 
     await PageSnapshots.put($.historyId, $.pageUrl, pageSnapshot, forceSync);
+  }
+
+  // Stores the given snapshots in memory again, after an action was added to the list they hold. The
+  // state they share with the page can have changed since they were saved too, as the page went on
+  // running until it was left, so they get every chunk loaded by now, not only the action's. Those
+  // include the ones each had: its page ran in this document, with all of them loaded.
+  static storeAgain(pageSnapshots) {
+    for (const pageSnapshot of pageSnapshots) {
+      pageSnapshot.chunkDigests = PageCode.loadedChunkDigests();
+      PageSnapshots.putAgain(pageSnapshot);
+    }
   }
 
   // Takes over the popstates from the shell (see Hologram.UI.Runtime), once the runtime listens for
@@ -1157,6 +1254,19 @@ export default class BackForward {
     );
   }
 
+  // Whether the scheduled actions the page on screen waits for are other ones than its stored copy
+  // has. False when the last save or restore was of another page.
+  static #havePendingActionsChanged() {
+    const list = PendingActions.list(PageEpochs.componentsEpoch);
+    const saved = $.#savedPendingActions;
+
+    return (
+      saved?.list === list &&
+      (saved.entries.length !== list.length ||
+        saved.entries.some((entry, index) => entry !== list[index]))
+    );
+  }
+
   // What names the entry a document reloads into: its id and the URL it is under.
   static #historyReloadMarker() {
     return `${history.state} ${$.entryUrl()}`;
@@ -1229,7 +1339,9 @@ export default class BackForward {
   // ahead of the screen, or it is mounting.
   static #isNavigationUnderWay() {
     return (
-      $.#popstatesDeciding > 0 || !PageEpochs.isSettled() || Hologram.isMounting
+      $.#popstatesDeciding > 0 ||
+      !PageEpochs.isSettled() ||
+      PageMount.isMounting
     );
   }
 
@@ -1508,9 +1620,18 @@ export default class BackForward {
   // mount to render. The digest of the page's bundle has to be recorded by then (see
   // #restoreAnswers).
   static #restore(pageSnapshot) {
+    // Before the mount, which can drop some of them.
+    const savedEntries = [...(pageSnapshot.pendingActions ?? [])];
+
     // The snapshot is of the identity that lasts now, so the page belongs to the period that lasts
     // now, whichever document took it.
-    Hologram.restorePageState(pageSnapshot, IdentityTracker.period);
+    PageMount.restorePageState(pageSnapshot, IdentityTracker.period);
+
+    $.#savedPendingActions = {
+      list: PendingActions.list(PageEpochs.componentsEpoch),
+      entries: savedEntries,
+      scrollPosition: null,
+    };
 
     // A document that hasn't mounted yet learns who it is for from its boot data. Its first period
     // still lasts: no snapshot is found restorable once that period has ended, before this document

@@ -25,6 +25,8 @@ defmodule HologramFeatureTests.QueriesTest do
   alias HologramFeatureTests.Queries.Page12
   alias HologramFeatureTests.Queries.Page13
   alias HologramFeatureTests.Queries.Page14
+  alias HologramFeatureTests.Queries.Page15
+  alias HologramFeatureTests.Queries.Page16
   alias HologramFeatureTests.Queries.Page3
   alias HologramFeatureTests.Queries.Page4
   alias HologramFeatureTests.Queries.Page5
@@ -851,6 +853,41 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # The stream is held back, so what is on screen once the page has mounted is the browser's render
+  # over the rows the page came with. The filter reads general's draft, at 0, and the recent list
+  # leaves it out - without the draft among those rows the browser finds no message to show. The
+  # text is read once, since waiting for it would let the stream bring the draft.
+  feature "keeps the first render when a filter and an included derived field read different rows",
+          %{session: session} do
+    seed_busy_channels()
+
+    session
+    |> simulate_slow_sse_attach(5_000)
+    |> visit("/queries/15")
+    |> await_page_mount(Page15)
+    |> assert_script_result(
+      "return document.getElementById('messages').textContent;",
+      "hi=again/there;there=again/there;again=again/there"
+    )
+  end
+
+  # The filter reads only the live posts under the reply, and the include asks for all of them, so
+  # the deleted one has to come with the page too. It is read before the stream, like above.
+  feature "keeps the first render when a filter narrows the rows an include asks for", %{
+    session: session
+  } do
+    seed_post_thread()
+
+    session
+    |> simulate_slow_sse_attach(5_000)
+    |> visit("/queries/16")
+    |> await_page_mount(Page16)
+    |> assert_script_result(
+      "return document.getElementById('posts').textContent;",
+      "reply=gone/live"
+    )
+  end
+
   # Waits until the server has told label messages under the new name with the given op, so a test
   # can't pass because nothing was renamed.
   defp await_renamed_label_messages(session, op) do
@@ -1031,6 +1068,29 @@ defmodule HologramFeatureTests.QueriesTest do
     end
 
     rows
+  end
+
+  # A starter with one reply, which has a live and a deleted reply of its own.
+  defp seed_post_thread do
+    starter =
+      %{body: "starter"}
+      |> Post.new()
+      |> DB.create!()
+
+    reply =
+      %{body: "reply", parent_id: starter.id}
+      |> Post.new()
+      |> DB.create!()
+
+    %{body: "live", parent_id: reply.id}
+    |> Post.new()
+    |> DB.create!()
+
+    %{body: "gone", deleted: true, parent_id: reply.id}
+    |> Post.new()
+    |> DB.create!()
+
+    :ok
   end
 
   # A deleted starter with a standing reply, and a standing post of its own.

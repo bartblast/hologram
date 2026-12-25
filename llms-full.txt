@@ -698,6 +698,8 @@ Both approaches work for regular HTML attributes and component props:
 <MyComponent count={Enum.count(@items)} label="Welcome, {@count}" />
 ```
 
+A block, like `{%if}` or `{%raw}`, can't go inside an attribute or prop value. Use an expression there, like `class={if @active? do "active" end}`.
+
 ###### Conditional Attributes
 
 When an attribute expression evaluates to a falsy value (`nil` or `false`), the attribute is not rendered at all. This is useful for conditional attributes:
@@ -1025,6 +1027,20 @@ You can use standard HTML comments in your templates:
   <p>Content</p>
 </div>
 ```
+
+Hologram still evaluates expressions and blocks inside a comment:
+
+```holo
+<!-- Version {@version}{%if @debug?}, debug mode{/if} -->
+```
+
+To keep them as text, for example when you comment out a part of a template, wrap them in a `{%raw}` block:
+
+```holo
+<!-- {%raw}Version {@version}{/raw} -->
+```
+
+If that part has a `{%raw}` block of its own, escape the end of the inner block as `\{/raw}`. Otherwise it ends the outer block too early.
 
 ### Components
 
@@ -2629,6 +2645,8 @@ Common use cases include:
 
 Note: The delay parameter is only available for actions, not commands.
 
+If the visitor leaves the page before the delay runs out, the action doesn't run on the page they moved to. It runs on its own page, once Back or Forward restores it. The delay keeps running while the visitor is away, so an action whose time has passed runs right after the page is back, even if it navigates or sends a command. When the page loads fresh instead, like through a link or after a login, the action doesn't run. See the Browser History section of the Navigation documentation for when Hologram restores a page.
+
 #### Execution Order
 
 A component's actions run one at a time, in the order they were dispatched. Each action sees the state the previous one left, so two clicks in quick succession never overwrite each other's updates.
@@ -2838,6 +2856,10 @@ A command's params can't hold HTML marked with `trust_html/1`. A command whose p
 
 An entity the browser sends in a command's params never carries `trust()`, even one the server trusted before sending it, so the rules judge any write of it. A query can't be sent at all. A command whose params hold one fails before it runs. Send the values the query is built from and build it in the command.
 
+A function can't be sent either, not even a capture like `&String.length/1`. Send an atom instead, and choose the function for it in the command. The same goes for a stream over something the server holds, like a `%File.Stream{}` or a database stream. Send the data itself.
+
+Check a param's type before you rely on it, for example with `is_list/1` before you go through a list.
+
 Many writes don't need a command, since an action can write entities itself.
 
 #### Triggering Commands
@@ -2864,7 +2886,27 @@ By default, commands are executed on the component that contains them. If the co
 
 #### Leaving the Page Before the Reply
 
-The action a command puts with `put_action` runs on the page the command was sent from. If the visitor navigates to another page before that action runs, it is dropped and the browser console notes it. The command's server-side effects, such as session and cookie changes, database writes and broadcasts to other tabs, still apply.
+The action a command puts with `put_action` runs on the page the command was sent from, never on another one. If the visitor navigates to another page before that action runs, it runs once Back or Forward restores its page. If the action has a delay, the delay starts when the reply arrives and keeps running while the visitor is away. When the page loads fresh instead, like through a link or after a login, the action doesn't run. See the Browser History section of the Navigation documentation for when Hologram restores a page.
+
+A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action.
+
+Leaving the page doesn't stop the command on the server, so its database writes and broadcasts to other tabs still apply. Its session and cookie changes come to the browser with the reply, so a full page load before the reply arrives can lose them too.
+
+#### Size Limits
+
+A command can take up to 8,000,000 bytes, counted as the JSON the browser sends. No setting changes this limit yet. The request body limit of `Plug.Parsers` in the app's own endpoint doesn't apply to commands. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header, or the limit of the app's parsers applies again.
+
+Decoding a command may take up to 128 MB of the server's memory. Lists take many times the size of their JSON, and so does text with many quotes or line breaks. The server can refuse those below the size limit, like a list of small maps from about 4 MB, or a list of small integers from about 2.5 MB. Send such data in several commands.
+
+A command's params can also hold at most 500 regexes, with at most 1,000,000 bytes of source in total.
+
+The server doesn't run a command that goes over one of these limits. It answers 413 and logs a warning, and the browser raises an error that names the limit, like this one:
+
+```
+command failed: the command takes more than the limit of 8000000 bytes
+```
+
+No action tells the app about it, so check the size of what users can send, like a pasted text, before you put the command. A proxy in front of the app has a limit of its own. Let request bodies of at least 8,000,000 bytes through to `/hologram/command`. nginx allows 1 MB by default, and its `client_max_body_size` directive raises it. When the proxy refuses a command, the error is just `command failed: 413`.
 
 ### Navigation
 
@@ -2939,6 +2981,8 @@ Hologram properly maintains the browser's history stack, ensuring that:
 - Jumps to a `#fragment` within a page are left to the browser, so the page keeps its state
 
 Hologram restores a page only under the URL it was left at, query string included. Your own JavaScript can push history entries for a query string of the page's own, like `?tab=2`. Moving between those entries leaves the page on screen as it is. When the visitor comes back to one of them from another page, Hologram restores the state saved under that entry's URL, or renders the page fresh if there is none.
+
+A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. See the Actions and Commands documentation for the details.
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
@@ -3854,6 +3898,15 @@ defmodule MyApp.Middleware.RequireAdmin do
 end
 ```
 
+Middleware runs before a command, so it can stop the command from running. Say a visitor clicks Save after their session has expired. The middleware sees they aren't logged in and calls `put_redirect(server, LoginPage)`. The browser opens the login page, and the Save command never runs.
+
+The command itself can't redirect. Calling `put_redirect` or `put_status` in `command/3` raises an error. To open another page from a command, return an action that calls `put_page`.
+
+Middleware can also stop a command without a redirect:
+
+- **A 2xx status** leaves the page as it is and reports no error. Hologram doesn't send the body you set.
+- **An error status** leaves the page as it is too, and the browser reports an uncaught error like `command failed: 403`. To show the visitor why, check in the command itself and put an action.
+
 A page's `init/3` can end the request the same way, as described in the Pages documentation. A component's or layout's `init/3` and a command can't. A status set there raises. Broadcasts queued before the response are sent. See the Realtime documentation.
 
 #### Proxy and Trust Model
@@ -3889,8 +3942,8 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 - `get_response_header(server, name)` - reads a header already set on the response.
 - `put_redirect(server, url_or_page)` - a 302 redirect to either a URL string or a page module. It sets a status, so it works in the same places as `put_status`.
 - `put_redirect(server, page, params)` - a 302 redirect to a page module with route params.
-- `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`. With an error status, the body is sent instead of the app's error page.
-- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware or a page's `init/3` ends with `put_status`. Anywhere else it raises.
+- `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`. With an error status, the body is sent instead of the app's error page. When middleware ends a command, Hologram sends the body only with an error status, and not when middleware also changed subscriptions.
+- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware or a page's `init/3` ends with `put_status`. Anywhere else it raises. When middleware ends a command with a redirect or a 2xx status, or after changing subscriptions, Hologram writes the body itself and drops both headers.
 - `put_status(server, status)` - sets the response status and ends the request. Works in middleware and in a page's `init/3`. On a page request, an error status with no body shows the app's error page for it. In a component's or layout's `init/3` and in a command, a status raises. `status` is an integer like `403` or an atom alias like `:forbidden` or `:not_found`. An unknown alias or out-of-range integer raises. The full alias set is in Status Aliases below.
 
 ##### Identity
@@ -4054,7 +4107,7 @@ In `dev` and `test`, an overlay on top of the error page shows the exception's m
 
 #### When No Error Page Is Shown
 
-Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status.
+Hologram sends the response as it is when it has a body (an empty string counts as one) and when no error page covers its status. A status set by a command's middleware never shows an error page. The Middleware documentation describes what it does in the browser.
 
 URLs that no route matches don't show an error page, and neither do these exceptions:
 
@@ -4452,9 +4505,11 @@ When working with cookies, consider the following security best practices:
 - **Minimal data** - Store only necessary data in cookies to keep them lightweight and secure
 - **Set expiration** - Use `max_age` to limit cookie lifetime
 
-The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file or HTML marked with `trust_html/1`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires or your app sets it again.
+The browser can change a cookie before sending it back, so Hologram refuses some values in one. `put_cookie/3` and `put_cookie/4` raise `Hologram.MisuseError` for a value that holds a function, a dropped file, HTML marked with `trust_html/1` or a stream over something the server holds, like a `%File.Stream{}`, at any depth. When a cookie that comes back can't be decoded or holds such a value, Hologram leaves it out of `server.cookies` and logs a warning with its name, so your code sees it as missing. The browser keeps it until it expires, or until your app sets it again or deletes it with `delete_cookie/2`.
 
 With the data layer, a query is refused too, and an entity read from a cookie never carries `trust()`, so the access rules judge any write of it.
+
+The data layer also sets a cookie of its own, `hologram_replica`, while a change made with `increment` or `decrement` waits for the server's answer. It holds a random ID of the browser's local data, so that a page loaded in the meantime doesn't count the change twice. Hologram leaves it out of `server.cookies`.
 
 #### Common Use Cases
 
@@ -4520,7 +4575,7 @@ That's why a broadcast can't leak from a handler that fails partway through. On 
 
 Middleware can broadcast too. Inline middleware calls `put_broadcast` the way a handler does. A `use Hologram.Middleware` module doesn't import it, so call `Hologram.Component.put_broadcast` there.
 
-A response that middleware or a page's `init/3` ends with a status isn't a failure, so the broadcasts queued before it are sent. When Hologram shows an error page for that status, it sends them once the error page has rendered, and drops them if the error page raises. Subscriptions queued before a page request ends this way are dropped, since the requested page never opens. The error page's own subscriptions take effect.
+A response that middleware or a page's `init/3` ends with a status isn't a failure, so the broadcasts queued before it are sent. When Hologram shows an error page for that status, it sends them once the error page has rendered, and drops them if the error page raises. Subscriptions queued before a page request ends this way are dropped, since the requested page never opens. The error page's own subscriptions take effect. When middleware ends a command with a 2xx or an error status, the subscription changes queued before it take effect. A page opened by a redirect has its own subscriptions.
 
 #### Realtime Functions
 
@@ -4565,7 +4620,7 @@ end
 
 ##### Subscription Lifecycle
 
-A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page declared. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
+A subscription is sticky for the page's lifetime and is cleaned up automatically - you don't unsubscribe on navigation or tab close. When the visitor navigates to another page, Hologram drops the subscriptions the old page had. If the next page re-declares the same subscription (for example, a layout-level subscription that spans a same-layout navigation), it's preserved without any churn. If a command finishes after the visitor has moved to another page, Hologram ignores its `put_subscription` and `delete_subscription` calls, so the page they moved to keeps its own subscriptions. A few rare timings, like the connection dropping and coming back while the command runs, can still let them through.
 
 Because cleanup is automatic, `delete_subscription` is only needed when you want to remove a subscription mid-page.
 
@@ -4641,7 +4696,9 @@ put_broadcast_except(
 
 Yes. With `put_broadcast`, the instance that triggered the broadcast receives it too, on any of its components subscribed to the channel. In the typing example above, the person typing would see their own indicator, through the same `show_typing` handler as everyone else. If you don't want that, exclude your own instance with `put_broadcast_except` and `{:instance, server.instance_id}`.
 
-When middleware or a page's `init/3` ends the request with a status, the instance gets its copy only if it's already connected and still subscribed to the channel. On a first load it isn't connected yet. When Hologram shows an error page, the instance gets its copy on the error page's components subscribed to the channel, as on any page.
+When middleware or a page's `init/3` ends a page request with a status, the instance gets its copy only if it's already connected and still subscribed to the channel. On a first load it isn't connected yet. When Hologram shows an error page, the instance gets its copy on the error page's components subscribed to the channel, as on any page.
+
+When middleware ends a command with a 2xx status, the reply brings the instance its own copy, as it does after a command that ran. The same goes for an error status when middleware also changed subscriptions. With a redirect, or with an error status and no subscription changes, the instance gets its copy only if it's connected and still subscribed to the channel.
 
 ##### Inspecting Queued Broadcasts
 
@@ -4761,6 +4818,10 @@ Hologram.Realtime.unsubscribe_all({:user, 7}, {:room, 42})
 ```
 
 These calls act on the instances that are connected right now.
+
+A subscription made with `subscribe` while a tab is moving to another page carries over to that page, also when the move goes through a redirect. One that had already reached the tab when it started moving goes away with the page it was on, unless the next page declares it too.
+
+The `"page"` cid means whichever page the tab shows, so a subscription that carries over sends its broadcasts to the next page. Give every page that can be the next one an action for them.
 
 ##### Example: Notifying a User Across Their Tabs
 
@@ -6545,7 +6606,7 @@ The server rebuilds the query by running the field's own function, with the valu
 
 Every lazy query a browser asks for may use up to 100 MB of memory and 15 seconds on the server, not counting the wait for a database connection. The same holds each time the server runs the query again. A page the server renders isn't held to these limits, so cap the numbers that come from its URL too. When a query goes over, the server refuses it and closes it, and logs an error that names the module and the field, never the arguments. The field keeps its last answer, `ready?` is `false` for it, and the tab shows a notice asking the user to reload. Going over stops only that query. The limits are per query, though, and a user can open many connections. Bound the arguments, so that each query stays cheap. A function that raises on the server is refused the same way, without a log entry.
 
-Arguments have a size limit too. When they are too big to send, the browser says so in the console and the field stays not ready. A browser can have 256 lazy queries open at once, counting every tab. A field that doesn't fit waits, and isn't ready until another query closes.
+Arguments have a size limit too. The server takes a request of up to 1,000,000 bytes, counted in Erlang's external term format, and a value the query filters by counts twice. As with a command, decoding the request may take up to 128 MB of the server's memory. When the arguments are too big to send, the browser says so in the console and the field stays not ready. A browser can have 256 lazy queries open at once, counting every tab. A field that doesn't fit waits, and isn't ready until another query closes.
 
 ##### Reading Outside a Field
 
@@ -6553,7 +6614,7 @@ You can't use `DB.read` on a lazy type in an action. The browser has only the la
 
 If a field already loaded the entities you need, read that field, like `component.derived.products`. To load different ones, change the state that the field's query uses. For anything else, use a command.
 
-The argument of a lazy field can't hold a query. Pass plain values and build the query in the field.
+The argument of a lazy field can't hold a query, a function or a stream over something the server holds, like a `%File.Stream{}`. Pass plain values and build the query in the field.
 
 Offline, a field whose query is open keeps its answer. The user's own writes show in it as described above. A field that needs a new answer keeps its last one and isn't ready. An app can't tell yet whether that is because the browser is offline or because the answer is on its way. Sync and Offline covers reconnecting and deploys.
 
@@ -6780,6 +6841,8 @@ end
 ```
 
 An action that rescues the error keeps the writes it made before, and can go on with smaller ones. To undo the earlier writes too, make them all in a `DB.transaction` and rescue the error outside it. To write more than one batch can hold, like a big import, split the writes between chained actions.
+
+The server can also refuse a batch under this limit, because decoding a batch may take only up to 128 MB of its memory by default. The browser doesn't check that, so the action raises no error. A batch of up to about 2 MB fits whatever it holds, and one of many short values fits up to about 4 MB. Text with many quotes or line breaks takes the most memory. Split bigger writes between chained actions.
 
 A proxy in front of the app has a limit of its own, which can be lower. Sync and Offline covers what to set there.
 
@@ -7533,6 +7596,8 @@ Some migrations merge fields, like one that fills `full_name` from `first_name` 
 
 Once someone has edited `full_name` itself, an update that set only one of the names is left out, and `full_name` stays as it is. The same happens when the server's log can't tell what the other name was. An update that set both names doesn't need the log for that, so it competes with the edit of `full_name`, and the newer one wins.
 
+An entity created in an old tab can get a value from the log too, when the migration filled an attribute from a related entity and then deleted the attribute it read. Say tasks got a `client_name` from `project.client_name`, and the migration then deleted it from projects. A task created in an old tab gets the `client_name` its project had when the migration deleted it, or a newer one the same batch set. The user has to be allowed to read the project, and the deleted attribute can't have been server-only. Otherwise the task's `client_name` stays empty, or the server refuses the batch if it's required. The same happens when the log can't tell the value, or when the value breaks the validation rules of the task's `client_name`. It also happens when the server can't save the task with the value, like when `client_name` is unique and another task already has it. When the value is a link to an entity deleted after the tab's copy, that entity comes back, as with any write that points at one.
+
 The server refuses the batch when it can't fill in a required value or convert a value to an attribute's new type. It also refuses one that creates or updates an entity of a deleted type, sets a deleted enum value, or grants a deleted role.
 
 Sometimes the server can't tell from its migrations what the tab's writes mean, like after a rollback to code that doesn't know the tab's data model. Then the tab shows the notice and holds its writes, on screen and in the queue, until the user reloads.
@@ -7574,6 +7639,8 @@ Apart from the writes kept after a deploy because the server can't tell what the
 Hologram stops a batch that gets too big in the action that makes it, as Writing Data describes. So only two things refuse a batch for its size: a proxy in front of the app with a lower limit, and the server when the app lowered `max_write_batch_size` after the browser queued the batch, or while a tab opened before that deploy still checks against the old limit. Either answers 413, and the browser drops the batch, undoes its writes and doesn't store a copy. The browser console says how big the request was, how big a request the proxy has to let through, and that lowering `max_write_batch_size` under `:sync` is the other way out. It leaves the request's size out when a tab running an older Hologram version passed the answer on. When the server refused the request itself, it says instead that no proxy setting lets the request through, and that a tab which loaded with a higher `max_write_batch_size` than the server's checks its batches against that one until it reloads. The app isn't told yet. The batches behind it go. A proxy that cuts the connection instead looks like being offline, so the batch stays in the queue and the ones behind it wait.
 
 To avoid both, let request bodies of at least 8,064,000 bytes through to `/hologram/write`. That's 8,000,000 for the writes, the default of `max_write_batch_size`, and 64,000 for the rest of the request. With a higher `max_write_batch_size`, add 64,000 to it. nginx allows 1 MB by default, and its `client_max_body_size` directive raises it. If the proxy's limit has to stay lower, set `max_write_batch_size` 64,000 bytes below it, so actions stop a batch before the proxy would refuse it. For nginx's default of 1 MB, which is 1,048,576 bytes, that's at most 984,576. The request body limit in the app's own endpoint doesn't apply to this path. Hologram reads the body itself, so the browser sends it without a `Content-Type` header, which makes `Plug.Parsers` leave it unread. Nothing in front of the app may add that header. The app's parsers would read the body first, and no batch would get through.
+
+The server also answers 413 to a batch that takes too much memory to decode, more than 128 MB, or 16 bytes for each byte of `max_write_batch_size` when that's more. The browser drops that batch and undoes its writes too. The console names the memory limit and says to split the action's writes into several actions. One Action, One Batch in the Writing Data documentation says how big a batch can safely be.
 
 Writes can wait offline for days, with no limit on how many or how long. What can end them is the browser clearing the site's storage, which Safari does to a site not visited for seven days. Hologram asks the browser to keep the storage when the browser allows that without asking the user, and an app the user installed to the home screen keeps its storage.
 
@@ -9799,13 +9866,15 @@ How the server keeps browsers in sync. The keys:
 - `pool_size` - how many database connections each server opens for first loads and catch-ups, 4 by default.
 - `rebuild_local_databases` - whether every browser downloads its data again, `false` by default.
 
-`max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request over the limit plus 64,000 bytes for the rest of the request. The default is the same as the default length of Phoenix's `Plug.Parsers`, and like that one, it can be raised. It takes any positive integer, and any other value raises an `ArgumentError`.
+`max_write_batch_size` sets the limit in the browser and on the server. A write that would take an action's batch past it raises a `Hologram.WriteBatchTooLargeError`, and the server refuses a request over the limit plus 64,000 bytes for the rest of the request. It takes any positive integer, and any other value raises an `ArgumentError`.
 
 ```elixir
 config :hologram, :sync, max_write_batch_size: 984_576
 ```
 
-Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses batches whose request is over the new limit plus 64,000 bytes when browsers queued them before the change, or when tabs opened before the deploy made them, since those tabs keep checking against the old limit. A higher limit lets one write request take more of the server's memory while the server reads it.
+Lower it when a proxy in front of the app refuses bigger requests. A request carries up to 64,000 bytes besides the writes, so set it that much below the proxy's limit, like 984,576 for nginx's default of 1 MB. Lowering it also refuses batches whose request is over the new limit plus 64,000 bytes when browsers queued them before the change, or when tabs opened before the deploy made them, since those tabs keep checking against the old limit. A higher limit lets one write request take more of the server's memory.
+
+Decoding a write request may take up to 128 MB of memory, or 16 bytes for each byte of `max_write_batch_size` when that's more, which it is once you raise the limit over its default. The server refuses a batch that needs more, even one under the size limit. Commands and the requests of lazy queries may take up to 128 MB too, whatever this setting says. Commands also have a size limit of their own, 8,000,000 bytes, which no setting changes yet. See Size Limits in the Commands documentation.
 
 Unlike the other `:sync` settings, `max_write_batch_size` belongs in `config/config.exs`, not `config/runtime.exs`. Compiling puts it into the runtime bundle, where the browser checks batches against it. When the server reads a different value, the app refuses to start with an error that names both. See One Action, One Batch in the Writing Data documentation and Offline Writes and Retries in the Sync and Offline documentation.
 
@@ -9844,6 +9913,7 @@ Escaping makes a value safe where it stands as text. It can't help when a value 
 - **An interpolation without quotes in a `<script>` or `<style>`**, as in `const id = {@id};`. A value like `1;alert(document.domain)` runs as code, and the page's nonce covers it, since the script is yours. Put the value in quotes, `"{@id}"`, and convert it in JavaScript, or pass it through JS interop.
 - **User input in code you pass to `JS.eval/1` or `JS.exec/1`**, as in `JS.exec("highlight('#{query}')")`. The string runs as code, with the page's nonce. Pass the value as an argument with `JS.call/3` instead. The `~JS` sigil doesn't interpolate, so its code is always yours.
 - **A user-supplied URL in `href` or `src`.** It can be a `javascript:` URL. Check the scheme before you render it.
+- **A user-supplied URL in `put_redirect`**, as in `put_redirect(server, params.return_to)`. Hologram refuses to open a `javascript:` target, but other schemes and other sites still go through, so a crafted link can send your visitor to a phishing page. Redirect to a page module, or check the URL against a list of your own.
 - **Attribute names or tag names taken from user input**, through an attribute spread or a dynamic tag. Build them from values you control.
 - **HTML marked with `trust_html/1`.** It goes on the page as markup, unescaped and unsanitized, with its `<script>` elements removed. Sanitize anything a user wrote before you trust it.
 - **A statement you build for `DB.sql` from user input**, as in `DB.sql("SELECT * FROM hologram_data.task WHERE title = '#{title}'")`. Write `$1` in the statement and pass the value in the list after it: `DB.sql("SELECT * FROM hologram_data.task WHERE title = $1", [title])`.
@@ -10006,7 +10076,7 @@ Everything a request carries comes from the client and can be faked: a page's pa
 
 A command can be sent to any component, not only through the buttons a page shows, and only the middleware of the component it names runs. A gate on a page doesn't cover its components' commands, so attach it to each component that needs it. The Middleware documentation shows how.
 
-Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file or trusted HTML. See the Cookies documentation.
+Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. A command whose params hold a function, even a capture like `&String.length/1`, or a stream over something the server holds, like a `%File.Stream{}`, fails the same way. Send an atom the command maps to a function, or the data itself. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file, trusted HTML or such a stream. See the Cookies documentation.
 
 With the data layer, an entity a command gets in its params or reads from a cookie never carries `trust()`, so the access rules judge any write of it. A query can't come from the client at all. A command whose params hold one fails before it runs. Send the values the query is built from and build it in the command.
 

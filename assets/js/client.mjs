@@ -14,6 +14,7 @@ import HttpTransport from "./http_transport.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
+import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import Serializer from "./serializer.mjs";
 import Sse from "./sse.mjs";
@@ -37,7 +38,7 @@ export default class Client {
   // Starts at the current time, not at 0: a reloaded document can take its instance id from a
   // snapshot while the previous document's stream is still registered on the server, which would
   // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
-  // when the clock went back in between (see Hologram.restorePageState).
+  // when the clock went back in between (see PageMount.restorePageState).
   static switchNumber = Date.now();
 
   // The run that binds the mounted page's subscriptions on the server, if any (see
@@ -198,8 +199,16 @@ export default class Client {
   // build without a data model sends neither, having no rows to file.
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
-  // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
-  static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
+  // Any other request carries the number of the switch it makes (see #nextSwitchNumber), and the last
+  // grant the tab had heard of (see SubscriptionReceiptRegistry.lastGrant).
+  //
+  // The replica is named while writes of it are queued, so that the page says which of them its rows
+  // include (see DataLayer.queuedReplicaId).
+  static buildPageRequestPayload(
+    isPrefetch = false,
+    switchNumber = null,
+    lastGrant = null,
+  ) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -218,18 +227,25 @@ export default class Client {
       );
     }
 
+    // String keys from here on, since a server of an earlier release, which a rolling deploy can still
+    // be running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+    const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
+
+    if (replicaId !== null) {
+      entries.push([Type.bitstring("replica_id"), Type.bitstring(replicaId)]);
+    }
+
     if (isPrefetch) {
-      // A string key, since a server of an earlier release, which a rolling deploy can still be
-      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
     }
 
     if (switchNumber !== null) {
-      // A string key for the same reason.
       entries.push([
         Type.bitstring("switch_number"),
         Type.integer(switchNumber),
       ]);
+
+      entries.push(...$.#lastGrantEntries(lastGrant));
     }
 
     return Type.map(entries);
@@ -322,11 +338,14 @@ export default class Client {
   // doesn't wait. A navigation another one took over from during the wait, as isTakenOver tells,
   // isn't sent: its request would bind the tab to a page that is never shown. It ends in onNotPage,
   // where the caller lets go of what it holds for the page, as for any late answer.
+  //
+  // A request that goes on with the navigation of an earlier one gives the claim of that one, which
+  // is let go of here (see SubscriptionReceiptRegistry.claim).
   static async fetchPage(
     toParam,
     onSuccess,
     onNotPage,
-    {isPrefetch = false, isTakenOver = () => false} = {},
+    {isPrefetch = false, isTakenOver = () => false, previousClaim = null} = {},
   ) {
     let claimedSubReceipts, pageModule, queryString;
 
@@ -345,6 +364,7 @@ export default class Client {
       }
 
       if (isTakenOver()) {
+        App.subscriptionReceiptRegistry.releaseClaim(previousClaim);
         return onNotPage();
       }
     }
@@ -355,7 +375,7 @@ export default class Client {
 
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
       // together with the payload, so that the two hold the same entries.
-      claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
+      claimedSubReceipts = App.subscriptionReceiptRegistry.claim(previousClaim);
 
       // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
       // switches nothing.
@@ -365,7 +385,11 @@ export default class Client {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: Serializer.serialize(
-          $.buildPageRequestPayload(isPrefetch, switchNumber),
+          $.buildPageRequestPayload(
+            isPrefetch,
+            switchNumber,
+            App.subscriptionReceiptRegistry.lastGrantOf(claimedSubReceipts),
+          ),
           "server",
         ),
         redirect: "manual",
@@ -389,11 +413,11 @@ export default class Client {
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
         payload.fetchedPage = toParam;
 
-        // The mount starts the registry from these (see Hologram.#mountPage).
+        // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
-        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // (see PageMount.#mount). A navigation's payload can get the mark later (see
         // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;
@@ -454,26 +478,38 @@ export default class Client {
     return {period, settling};
   }
 
-  // The epoch stamps the next action the reply carries: it is the page the command was sent from,
-  // so that a reply landing after a navigation is dropped as stale instead of running against the
-  // destination. A command the user triggered passes the displayed page's epoch, a command an
-  // action put passes that action's. The default reads the registry when the command is sent,
-  // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
+  // The epoch stamps the next action the reply carries: it is the page the command was sent from, so
+  // that the action of a reply landing after a navigation waits for that page to be restored instead
+  // of running against the destination (see ActionScheduler.schedulePushed). A command the user
+  // triggered passes the displayed page's epoch, a command an action put passes that action's. The
+  // default reads the registry when the command is sent, never when the reply arrives. The reply's
+  // self echoes are not stamped with it: see below.
   //
   // A command the CSRF check refused because the browser moved to another session of the same user,
   // which another tab loading at the same time can cause, is sent once more after the tab takes the
   // session's token and reattaches its stream under it (see #recoverToken). One whose browser moved
   // to another user reloads the page instead, so a command never runs as someone else than the user
   // the page shows.
+  //
+  // A redirect the reply carries, which the command's middleware ended it with, is followed only
+  // when no navigation began since the command was sent, so that what the visitor did last is what
+  // they get.
   static async sendCommand(command, epoch = PageEpochs.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
 
+    const navigation = Navigation.count;
+
     // Serialized once: a command sent again goes as it went the first time, to the module it was
-    // sent to even when the user has navigated since.
-    const body = Serializer.serialize(
-      $.buildCommandPayload(command, sentIdentity),
-      "server",
+    // sent to even when the user has navigated since. Sent as bytes, since a browser adds a content
+    // type to a string and none to bytes. The host's Plug.Parsers leaves a body without one unread,
+    // whatever it is configured with, so the server's command endpoint reads it, with a limit of its
+    // own.
+    const body = new TextEncoder().encode(
+      Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     );
 
     const sentCommand = {command};
@@ -484,13 +520,22 @@ export default class Client {
         command,
         epoch,
         sentIdentity,
+        navigation,
         body,
         true,
       );
 
       if (refusal !== null) {
         await $.#recoverToken(refusal);
-        await $.#postCommand(command, epoch, sentIdentity, body, false);
+
+        await $.#postCommand(
+          command,
+          epoch,
+          sentIdentity,
+          navigation,
+          body,
+          false,
+        );
       }
     } finally {
       $.sentCommands.delete(sentCommand);
@@ -514,7 +559,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -525,16 +569,22 @@ export default class Client {
       headers["X-Hologram-User-Seal"] = sentSeal;
     }
 
-    const opts = {
-      method: "POST",
-      headers,
-      body: Utils.stringifyWellFormed({
+    // Sent as bytes, so that the browser adds no content type and the server's sync endpoint reads
+    // the body itself (see sendCommand).
+    const body = new TextEncoder().encode(
+      Utils.stringifyWellFormed({
         instance_id: App.instanceId,
         number,
         ops,
         replaces,
         token,
       }),
+    );
+
+    const opts = {
+      method: "POST",
+      headers,
+      body,
       signal: controller.signal,
     };
 
@@ -621,7 +671,14 @@ export default class Client {
   // CSRF check refused it, the browser having moved to another session of the same user, and
   // mayRecover allows it, and null otherwise.
   // Deps: [:maps.get/2]
-  static async #postCommand(command, epoch, sentIdentity, body, mayRecover) {
+  static async #postCommand(
+    command,
+    epoch,
+    sentIdentity,
+    navigation,
+    body,
+    mayRecover,
+  ) {
     // The user the page on screen acts for, which a refusal by the CSRF check is answered by. Read
     // before the wait below, during which another page can take the place of the command's own, and
     // on each call, so that a command sent again goes with the seal the page holds by then.
@@ -653,7 +710,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -676,6 +732,16 @@ export default class Client {
       // than the one the client knew, and this reply is where the client learns of it.
       identity = $.observeIdentity(response);
 
+      const takeReply = () =>
+        $.#takeReply(
+          response,
+          command,
+          epoch,
+          sentIdentity,
+          navigation,
+          identity,
+        );
+
       if (!response.ok) {
         const refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
 
@@ -687,120 +753,25 @@ export default class Client {
           return refusal;
         }
 
-        $.#failCommand(response.status);
-      }
-
-      // The chunks are the ones the struct types in the next action and in the self echoes need
-      // (see ActionScheduler.schedulePushed). A reply from a server that names none has none.
-      const {
-        action,
-        chunks = [],
-        identity: replyIdentity,
-        selfEchoChannels: serializedSelfEchoChannels,
-        selfEchoes: serializedSelfEchoes,
-        status,
-        subReceiptAdds: serializedSubReceiptAdds,
-        subReceiptDrops: serializedSubReceiptDrops,
-        subReceiptDropsRefused = false,
-      } = await response.json();
-
-      if (status === 0) {
-        $.#failCommand(action);
-      }
-
-      const nextAction = Deserializer.deserialize(action);
-      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
-
-      // A reply that names no identity was made for the one the command was sent under. Null when
-      // the command named none, and then there is nothing to compare.
-      const replyTag =
-        replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
-
-      // Another identity than the latest one the tab knows, say because it changed while the reply
-      // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
-      // write as the one it holds.
-      if (replyTag !== null && replyTag !== IdentityTracker.tag) {
-        if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
-          console.warn(
-            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), command),
-            ),
-          );
+        // Set only when the server itself refused the command over one of its limits, which the body
+        // names. The body of a proxy's 413 can be anything, an HTML page say.
+        if (response.headers.get("hologram-command-too-large") === "true") {
+          $.#failCommand(await response.text());
         }
 
-        return null;
-      }
-
-      // Past the identity check, so that a reply made for another identity changes no receipts
-      // either. A reply whose page has been left changes none: the registry answers for the page
-      // mounted since, whose subscriptions the left page's command knew nothing of.
-      if (!PageEpochs.isLeft(epoch)) {
-        App.subscriptionReceiptRegistry.mergeReply(
-          Deserializer.deserialize(serializedSubReceiptAdds),
-          Deserializer.deserialize(serializedSubReceiptDrops),
-          subReceiptDropsRefused,
-        );
-      }
-
-      // The command ran as the user the reply's seal names, which a command that signs a user in
-      // makes another one than the page's period was rendered for. The page on screen acts for that
-      // user from now on. Taken only here, past the identity check: a reply made for another
-      // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
-      // of a reply whose period isn't the one lasting now, which the check above doesn't see when
-      // the command named no identity: the tab had moved past its identity when it arrived, or
-      // moved on while its body was on its way. Nor is the seal of a reply whose page has been left:
-      // the page mounted since was answered for a user of its own, which a login kept in a session
-      // entry of the app's can change without the period moving on.
-      const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
-
-      if (
-        userSeal !== null &&
-        identity.period === IdentityTracker.period &&
-        !PageEpochs.isLeft(epoch)
-      ) {
-        globalThis.Hologram.pageUserSeal = userSeal;
-      }
-
-      if (replyIdentity) {
-        // So that the tab holds the new user when what the reply pushes is scheduled.
-        Hologram.dataLayer?.followReplyIdentity(replyIdentity);
-      }
-
-      if (!Type.isNil(nextAction)) {
-        ActionScheduler.schedulePushed(nextAction, chunks, epoch);
-      }
-
-      // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
-      // another tab goes: to the page on screen when it arrives, since the subscription it answers
-      // may have survived a navigation (a layout's, say), and nowhere when its target is not on
-      // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
-      // picked the targets from the subscriptions the command was sent with, so one of them can
-      // be a component only the page since left had, or one the page mounted since holds without
-      // the subscription. So once the page the command was sent from has been left, an echo also
-      // needs the receipt for its {channel, target}. While that page is still the one mounted, the
-      // targets are its own subscriptions, and the receipt check is skipped: a receipt another
-      // command's reply carries may still be on its way. A reply from a server of an earlier release
-      // names no channels, and its echoes get the target check alone.
-      const selfEchoChannels =
-        serializedSelfEchoChannels === undefined || !PageEpochs.isLeft(epoch)
-          ? null
-          : Deserializer.deserialize(serializedSelfEchoChannels).data;
-
-      selfEchoes.data.forEach((action, index) => {
-        const target = Erlang_Maps["get/2"](Type.atom("target"), action);
-
-        if (
-          ComponentRegistry.isCidRegistered(target) &&
-          (selfEchoChannels === null ||
-            App.subscriptionReceiptRegistry.has(
-              selfEchoChannels[index],
-              target,
-            ))
-        ) {
-          ActionScheduler.schedulePushed(action, chunks);
+        // Middleware that ended the command with this status changed its subscriptions first, and
+        // the body is a reply that carries their receipts. Without the header it can be anything.
+        // A body that can't be read doesn't hide the status the command failed with.
+        try {
+          if (response.headers.get("hologram-command-reply") === "true") {
+            await takeReply();
+          }
+        } finally {
+          $.#failCommand(response.status);
         }
-      });
+      }
+
+      await takeReply();
 
       return null;
     } catch (error) {
@@ -902,6 +873,19 @@ export default class Client {
     await $.#recovery;
   }
 
+  // The payload entries of the last grant the tab had heard of. Before its first stream opens they
+  // name no stream, which tells the server that the tab has heard of none. String keys, as for the
+  // switch number in buildPageRequestPayload.
+  static #lastGrantEntries(lastGrant) {
+    return [
+      [Type.bitstring("last_grant_id"), Type.integer(lastGrant?.id ?? 0)],
+      [
+        Type.bitstring("stream_handshake_id"),
+        Type.bitstring(lastGrant?.handshakeId ?? ""),
+      ],
+    ];
+  }
+
   // Numbers a request that switches the tab's subscriptions. The server can handle such requests out
   // of order, and refuses a switch with a lower number than the last one it applied. Always higher
   // than the number before, also when the clock stands still or goes back.
@@ -931,6 +915,7 @@ export default class Client {
         [Type.atom("receipts"), Type.list(receipts)],
         // A string key, as in buildPageRequestPayload.
         [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
+        ...$.#lastGrantEntries(App.subscriptionReceiptRegistry.lastGrant()),
       ]);
 
       const response = await fetch("/hologram/subscriptions", {
@@ -1016,6 +1001,153 @@ export default class Client {
     if (answer !== null) {
       IdentityTracker.observe(answer);
     }
+  }
+
+  // Takes in what a command's reply carries: its receipts, its user, the actions it pushes and the
+  // redirect the command's middleware ended it with. Takes what observeIdentity answered for the
+  // response.
+  // Deps: [:maps.get/2]
+  static async #takeReply(
+    response,
+    command,
+    epoch,
+    sentIdentity,
+    navigation,
+    identity,
+  ) {
+    // The chunks are the ones the struct types in the next action and in the self echoes need
+    // (see ActionScheduler.schedulePushed). A reply from a server that names none has none.
+    const {
+      action,
+      chunks = [],
+      identity: replyIdentity,
+      redirect = null,
+      selfEchoChannels: serializedSelfEchoChannels,
+      selfEchoes: serializedSelfEchoes,
+      status,
+      subReceiptAdds: serializedSubReceiptAdds,
+      subReceiptDrops: serializedSubReceiptDrops,
+      subReceiptDropsRefused = false,
+    } = await response.json();
+
+    if (status === 0) {
+      $.#failCommand(action);
+    }
+
+    const nextAction = Deserializer.deserialize(action);
+    const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
+
+    // A reply that names no identity was made for the one the command was sent under. Null when
+    // the command named none, and then there is nothing to compare.
+    const replyTag =
+      replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
+
+    // Another identity than the latest one the tab knows, say because it changed while the reply
+    // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
+    // write as the one it holds. A redirect is dropped with it.
+    if (replyTag !== null && replyTag !== IdentityTracker.tag) {
+      if (!Type.isNil(nextAction) || selfEchoes.data.length > 0 || redirect) {
+        $.#warnOfDroppedActions(command);
+      }
+
+      return;
+    }
+
+    // Past the identity check, so that a reply made for another identity changes no receipts
+    // either. A reply whose page has been left changes none, also when the page has been restored
+    // since: the registry answers for the page mounted since, whose subscriptions the left page's
+    // command knew nothing of.
+    if (!PageEpochs.isLeft(epoch)) {
+      App.subscriptionReceiptRegistry.mergeReply(
+        Deserializer.deserialize(serializedSubReceiptAdds),
+        Deserializer.deserialize(serializedSubReceiptDrops),
+        subReceiptDropsRefused,
+      );
+    }
+
+    // The command ran as the user the reply's seal names, which a command that signs a user in
+    // makes another one than the page's period was rendered for. The page on screen acts for that
+    // user from now on. Taken only here, past the identity check: a reply made for another
+    // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
+    // of a reply whose period isn't the one lasting now, which the check above doesn't see when
+    // the command named no identity: the tab had moved past its identity when it arrived, or
+    // moved on while its body was on its way. Nor is the seal of a reply whose page has been left:
+    // the page mounted since was answered for a user of its own, which a login kept in a session
+    // entry of the app's can change without the period moving on.
+    const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
+
+    if (
+      userSeal !== null &&
+      identity.period === IdentityTracker.period &&
+      !PageEpochs.isLeft(epoch)
+    ) {
+      globalThis.Hologram.pageUserSeal = userSeal;
+    }
+
+    if (replyIdentity) {
+      // So that the tab holds the new user when what the reply pushes is scheduled.
+      Hologram.dataLayer?.followReplyIdentity(replyIdentity);
+    }
+
+    if (!Type.isNil(nextAction)) {
+      ActionScheduler.schedulePushed(nextAction, chunks, epoch);
+    }
+
+    // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
+    // another tab goes: to the page on screen when it arrives, since the subscription it answers
+    // may have survived a navigation (a layout's, say), and nowhere when its target is not on
+    // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
+    // picked the targets from the subscriptions the command was sent with, so one of them can
+    // be a component only the page since left had, or one the page mounted since holds without
+    // the subscription. So once the page the command was sent from has been left, an echo also
+    // needs the receipt for its {channel, target}. While that page is still the one mounted, the
+    // targets are its own subscriptions, and the receipt check is skipped: a receipt another
+    // command's reply carries may still be on its way. A reply from a server of an earlier release
+    // names no channels, and its echoes get the target check alone.
+    const selfEchoChannels =
+      serializedSelfEchoChannels === undefined || !PageEpochs.isLeft(epoch)
+        ? null
+        : Deserializer.deserialize(serializedSelfEchoChannels).data;
+
+    selfEchoes.data.forEach((action, index) => {
+      const target = Erlang_Maps["get/2"](Type.atom("target"), action);
+
+      if (
+        ComponentRegistry.isCidRegistered(target) &&
+        (selfEchoChannels === null ||
+          App.subscriptionReceiptRegistry.has(selfEchoChannels[index], target))
+      ) {
+        ActionScheduler.schedulePushed(action, chunks);
+      }
+    });
+
+    if (redirect) {
+      // The check above doesn't see a stale reply when the command named no identity.
+      if ($.#isReplyStale(response, identity)) {
+        $.#warnOfDroppedActions(command);
+        return;
+      }
+
+      // Not awaited: a page that fails to load reports itself, and checking the stream's identity
+      // doesn't wait for a page.
+      Navigation.followCommandRedirect(redirect, epoch, navigation);
+    }
+  }
+
+  // Whether the tab is known to have moved past the identity a reply was made for, before the reply
+  // arrived or while its body was on its way. A superseded reply that isn't older doesn't count: one
+  // for a cleared session is superseded too, and its redirect to a login page has to be followed.
+  static #isReplyStale(response, identity) {
+    return identity.period === IdentityTracker.SUPERSEDED
+      ? IdentityTracker.isOlder(response.headers.get(IdentityTracker.HEADER))
+      : identity.period !== IdentityTracker.period;
+  }
+
+  static #warnOfDroppedActions(command) {
+    console.warn(
+      "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+      Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
+    );
   }
 
   static #failCommand(message) {

@@ -98,15 +98,31 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> click(button("Catch struct throw"))
       |> assert_text(css("#result"), "{:caught, 1}")
     end
+
+    feature "moves on to the next clause when a guard raises", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch raising guard"))
+      |> assert_text(css("#result"), ":second")
+    end
+
+    feature "re-raises the original when a guard raises and no other clause matches", %{
+      session: session
+    } do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch unmatched after raising guard"))
+      |> assert_text(css("#result"), "{:rethrown, []}")
+    end
   end
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 306
+    @raise_line 352
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 228
+    @reraise_line 274
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =
@@ -139,6 +155,13 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> visit(TryPage)
       |> click(button("Else with a match"))
       |> assert_text(css("#result"), ":else_two")
+    end
+
+    feature "moves on to the next clause when a guard raises", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Else with a raising guard"))
+      |> assert_text(css("#result"), ":second")
     end
 
     feature "raises TryClauseError when no clause matches", %{session: session} do

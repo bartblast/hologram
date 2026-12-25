@@ -25,6 +25,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -3398,6 +3399,56 @@ describe("Sse", () => {
       );
     });
 
+    // On a fake clock, as an opened stream sets timers that would outlive the test.
+    it("takes the event's id for the last grant heard of", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+        await Sse.connect();
+        Sse.eventSource.onopen({});
+
+        Sse.eventSource.listeners.add_sub_receipts({
+          data: serializedText(Type.list([receiptA])),
+          lastEventId: "7",
+        });
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 7,
+        });
+      } finally {
+        timers.restore();
+      }
+    });
+
+    it("starts from no grant on a new stream once it opens", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+        SubscriptionReceiptRegistry.startStream("old-handshake-id");
+        SubscriptionReceiptRegistry.lastGrantId = 7;
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "old-handshake-id",
+          id: 7,
+        });
+
+        Sse.eventSource.onopen({});
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 0,
+        });
+      } finally {
+        timers.restore();
+      }
+    });
+
     // The page the request brings mounts with what it claimed.
     it("inserts the entries into the claim of a page request on its way", async () => {
       stubHandshakeResponse();
@@ -3585,7 +3636,7 @@ describe("Sse", () => {
         .returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
-      sinon.stub(Hologram, "loadingPageModule").value(loadingPageModule);
+      sinon.stub(PageTransition, "loadingPageModule").value(loadingPageModule);
 
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 

@@ -12,6 +12,7 @@ import Logger from "./logger.mjs";
 import Model from "./model.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
@@ -278,12 +279,15 @@ export default class SyncStream {
       //
       // Not awaited. What is on screen is already correct, and what this buys is only whether it
       // is still there after a reload. The other tabs are told once it has landed (see tell).
+      const records = $.#recordsToStore(written);
+
       const stored = Durability.persistFrame(
-        $.#recordsToStore(written),
+        records,
         frame.cursor,
         LocalDatabase.takeStoredFactRemovals(),
         LocalDatabase.finalSeq(),
         {appliedSeq: frame.applied_seq, rowKeys: written},
+        $.#includedOn(records),
       );
 
       $.tell("sync_deltas", frame, stored);
@@ -406,6 +410,8 @@ export default class SyncStream {
               frame.cursor || null,
               factRemovals,
               LocalDatabase.finalSeq(),
+              null,
+              $.#includedOn(records),
             )
           : null;
 
@@ -726,11 +732,11 @@ export default class SyncStream {
 
   // The rows the session found this client may read, as the tab leading the group tells of them: the
   // ids, the links at them, and the rows a tab that follows can hold only as a page carried them,
-  // or not at all.
-  static receiveGroupHeld(idsByType, links, records) {
+  // or not at all. `landed` are that tab's marks on those rows (see Batches.landedOn).
+  static receiveGroupHeld(idsByType, links, records, landed) {
     $.#relink(idsByType, links);
 
-    LazyQueries.takeHeldRecords(records);
+    LazyQueries.takeHeldRecords(records, landed);
 
     // The records are of the rows another tab lacks alone, and this one holds the others.
     LocalDatabase.workOutConfirmedInverses(idsByType);
@@ -895,7 +901,7 @@ export default class SyncStream {
       // treated as a page arriving. The mount renders what was taken up.
       if (
         MountedPage.module() === null ||
-        Hologram.isMounting ||
+        PageMount.isMounting ||
         !PageEpochs.isSettled()
       ) {
         return;
@@ -986,6 +992,12 @@ export default class SyncStream {
     }
 
     const records = $.#recordsToStore(written);
+
+    // Stored with the rows, or the next load would count a move over a copy that holds it. In this
+    // tab they stay page marks: a patch read before the move can still come, and it takes them away
+    // (see Batch.forgetIncludedMoves).
+    const included = $.#includedOn(records);
+
     const factRemovals = LocalDatabase.takeStoredFactRemovals();
 
     const stored =
@@ -995,6 +1007,8 @@ export default class SyncStream {
             null,
             factRemovals,
             LocalDatabase.finalSeq(),
+            null,
+            included,
           )
         : null;
 
@@ -1005,6 +1019,7 @@ export default class SyncStream {
       const message = {
         ids: idsByType,
         kind: "held",
+        landed: Batches.landedOn(told),
         links,
         records: LocalDatabase.records(told),
       };
@@ -1020,6 +1035,13 @@ export default class SyncStream {
     }
 
     LazyQueries.held(idsByType);
+  }
+
+  // The page marks standing on the rows of the given records, the ones whose inverse sets moved too:
+  // a page's copy the store read kept counts as the stream's, so it can go down with those (see
+  // LocalDatabase.restore).
+  static #includedOn(records) {
+    return Batches.includedOn(records.map(({id, type}) => `${type} ${id}`));
   }
 
   // The records of the given rows, keyed "<type> <id>", and of the ones whose inverse sets moved

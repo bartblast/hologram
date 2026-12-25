@@ -856,6 +856,10 @@ export default class Durability {
   // writable per user: they say what the server's rows hold, and a later fill brings those rows.
   // Whenever the rows do go down, the marks go down with them.
   //
+  // `included`, [{indexes, seq}], are the page marks standing on the rows (see Batches.includedOn).
+  // They say something of these copies alone, so unlike the frame's they go down only when the rows
+  // do: beside another copy, which can lack the write, they would hide it.
+  //
   // The rows go down under a fresh write id (see writeId), whether or not the frame names a place: a
   // tab that closes before telling the group of the frame leaves a store whose place can be the one
   // every other tab holds, and only the id says its rows are others (see repair). This tab's id moves
@@ -867,6 +871,7 @@ export default class Durability {
     factRemovals = [],
     finalSeq = null,
     landing = null,
+    included = [],
   ) {
     const marks = Number.isInteger(landing?.appliedSeq)
       ? {
@@ -878,7 +883,11 @@ export default class Durability {
 
     const syncTokensDigest = LocalDatabase.syncTokensDigest();
 
-    const stores = marks === null ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
+    const stores =
+      marks === null && included.length === 0
+        ? [ENTITIES, META]
+        : [ENTITIES, META, QUEUE];
+
     const writeId = Utils.uuidv7();
 
     Durability.writeId = writeId;
@@ -901,6 +910,7 @@ export default class Durability {
         }
 
         Durability.#removeStoredFacts(entities, factRemovals);
+        Durability.#markQueued(transaction, included);
 
         meta.put(writeId, "write");
 
@@ -1358,14 +1368,19 @@ export default class Durability {
   // lacks says nothing about this tab's rows, so the tab keeps its place and works from memory.
   // Over this user's store it takes up the current claim, since it leaves the store matching this
   // tab, or starts over from it.
-  static async repair(records, cursor, finalSeq = null) {
+  //
+  // `included` are the page marks standing on the rows, as for persistFrame.
+  static async repair(records, cursor, finalSeq = null, included = []) {
     const held = Durability.writeId;
     const syncTokensDigest = LocalDatabase.syncTokensDigest();
     const writeId = Utils.uuidv7();
 
     let startsOver = false;
 
-    await Durability.#write([ENTITIES, META], (transaction) => {
+    const stores =
+      included.length === 0 ? [ENTITIES, META] : [ENTITIES, META, QUEUE];
+
+    await Durability.#write(stores, (transaction) => {
       const entities = transaction.objectStore(ENTITIES);
       const meta = transaction.objectStore(META);
 
@@ -1401,6 +1416,8 @@ export default class Durability {
             for (const record of records) {
               entities.put(record);
             }
+
+            Durability.#markQueued(transaction, included);
 
             meta.put(cursor, "cursor");
             Durability.#putOrDelete(meta, "finalSeq", finalSeq);
@@ -2280,6 +2297,44 @@ export default class Durability {
     stored.onsuccess = () => {
       meta.put(Math.max(stored.result ?? 0, Clock.last()), "clock");
     };
+  }
+
+  // Adds the given marks, [{indexes, seq}], to the queue records, in the transaction storing the rows
+  // they were made on (see persistFrame). Only over a record the queue still holds, and only of this
+  // tab's user, with the marks it holds kept, as for a frame's (see #landQueued). Call it in
+  // #whileOwned, so the rows went down.
+  static #markQueued(transaction, marks) {
+    if (marks.length === 0) {
+      return;
+    }
+
+    const owner = LocalDatabase.actorKey ?? null;
+    const queue = transaction.objectStore(QUEUE);
+
+    for (const {indexes, seq} of marks) {
+      const stored = queue.get(seq);
+
+      stored.onsuccess = () => {
+        const record = stored.result;
+
+        if (record === undefined || record.actorKey !== owner) {
+          return;
+        }
+
+        // A record can predate the marks (see Batch#record): none stored is none landed.
+        const syncedWriteIndexes = new Set([
+          ...(record.syncedWriteIndexes ?? []),
+          ...indexes,
+        ]);
+
+        queue.put({
+          ...record,
+          syncedWriteIndexes: Array.from(syncedWriteIndexes).sort(
+            (left, right) => left - right,
+          ),
+        });
+      };
+    }
   }
 
   // Runs the given write only if the store is this tab's user's and has not been claimed since this

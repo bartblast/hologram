@@ -26,6 +26,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
   alias Hologram.Router.SearchTree
+  alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Deserializer
@@ -51,6 +52,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module110
   alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module112
+  alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -139,6 +141,37 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module98
   alias Hologram.Test.Fixtures.Controller.Module99
   alias Plug.Conn.WrapperError
+
+  defmodule LiveReloadStub do
+    use GenServer
+
+    @impl GenServer
+    def init(test_pid), do: {:ok, test_pid}
+
+    # Takes a while, so that a time read before the wait is told from one read after it.
+    @impl GenServer
+    def handle_call(:await_model, _from, test_pid) do
+      Process.sleep(5)
+      send(test_pid, {:model_awaited, System.system_time(:millisecond)})
+
+      {:reply, :ok, test_pid}
+    end
+  end
+
+  # A connection whose body stops arriving after its first byte.
+  defmodule StalledAdapter do
+    @spec read_req_body(any, keyword) :: {:more, binary, any}
+    def read_req_body(state, _opts) do
+      send(self(), :body_read)
+
+      {:more, "[", state}
+    end
+
+    @spec send_resp(any, Plug.Conn.status(), Plug.Conn.headers(), iodata) :: {:ok, iodata, any}
+    def send_resp(state, _status, _headers, body), do: {:ok, body, state}
+  end
+
+  @max_command_size 8_000_000
 
   @page_modules Reflection.list_pages()
 
@@ -502,7 +535,7 @@ defmodule Hologram.ControllerTest do
   # numbered replacement, as the connection does.
   defp apply_subscription_replacements(instance_id) do
     receive do
-      {:replace_subscriptions, sub_keys, user_id, switch_number} ->
+      {:replace_subscriptions, sub_keys, user_id, switch_number, _last_grant} ->
         SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id, switch_number)
         [sub_keys | apply_subscription_replacements(instance_id)]
 
@@ -550,6 +583,71 @@ defmodule Hologram.ControllerTest do
     {log, error}
   end
 
+  # The JSON of a command as the browser spells it, with the given JSON as its only param.
+  defp command_json(param_json, name \\ :my_command_reporting_run) do
+    ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+      ~s(["aname","a#{name}"],["aparams",{"t":"m","d":[["avalue",#{param_json}]]}],) <>
+      ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
+  end
+
+  # The JSON of a command whose only param is a string, taking the given number of bytes.
+  defp command_json_of_size(size) do
+    padding_size = size - byte_size(command_json(~s("s")))
+
+    command_json(~s("s) <> String.duplicate("a", padding_size) <> ~s("))
+  end
+
+  # A command as the browser sends it: its body unread, with no content type.
+  defp command_conn(body, csrf_token \\ @masked_csrf_token) do
+    :post
+    |> Plug.Test.conn("/hologram/command", body)
+    |> Plug.Test.init_test_session(@session)
+    |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
+  end
+
+  defp stalled_command_conn do
+    ""
+    |> command_conn()
+    |> stall_body()
+  end
+
+  # Makes the conn's body stop arriving, and reports when it is read and when the session is fetched.
+  defp stall_body(conn) do
+    test_pid = self()
+
+    fetch_session = fn conn ->
+      send(test_pid, :session_fetched)
+
+      conn
+    end
+
+    conn
+    |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
+    |> Map.put(:adapter, {StalledAdapter, nil})
+  end
+
+  # What Plug.Parsers of an app makes of the conn, with the given limit on the body.
+  defp parse_body(conn, max_length) do
+    opts =
+      Plug.Parsers.init(parsers: [:json], pass: ["*/*"], json_decoder: Jason, length: max_length)
+
+    Plug.Parsers.call(conn, opts)
+  end
+
+  defp assert_command_too_large(conn, message) do
+    {refused_conn, log} = with_log(fn -> handle_command_request(conn) end)
+
+    assert refused_conn.halted == true
+    assert refused_conn.state == :sent
+    assert refused_conn.status == 413
+    assert refused_conn.resp_body == message
+    assert Plug.Conn.get_resp_header(refused_conn, "hologram-command-too-large") == ["true"]
+    assert ["text/plain" <> _charset] = Plug.Conn.get_resp_header(refused_conn, "content-type")
+
+    assert log =~ "Command refused: #{message}"
+    refute_received :my_command_reporting_run_ran
+  end
+
   # Create a test connection with parsed JSON body_params (simulating what Plug.Parsers does)
   defp conn_with_parsed_json(method, path, parsed_json, session \\ @session) do
     method
@@ -577,6 +675,44 @@ defmodule Hologram.ControllerTest do
     |> handle_command_request()
   end
 
+  # A command that the middleware of Module113 ends with the given response.
+  defp execute_ended_command_request(
+         response,
+         instance_id \\ "test-instance-id",
+         sub_receipts \\ []
+       ) do
+    execute_command_request(%{
+      instance_id: instance_id,
+      module: Module113,
+      name: :my_command,
+      params: %{response: response},
+      sub_receipts: sub_receipts,
+      target: "my_target_1"
+    })
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and broadcasts there. The test process gets the broadcast.
+  defp execute_ended_command_request_broadcasting(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:room_b))
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and unsubscribes it from :room_a, which the connection holds.
+  defp execute_ended_command_request_changing_subscriptions(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
   # A command whose token is for another session than the one it comes with, sent with the given
   # seal header, or none for nil.
   defp execute_refused_command_request(session, seal, name \\ :my_command_a) do
@@ -594,6 +730,41 @@ defmodule Hologram.ControllerTest do
     |> Plug.Conn.put_req_header("x-csrf-token", another_masked_token)
     |> Map.update!(:req_headers, &(seal_headers ++ &1))
     |> handle_command_request()
+  end
+
+  # The sender gets its copy of the broadcast on :room_b in the reply alone.
+  defp assert_broadcast_echoed(conn) do
+    response = Jason.decode!(conn.resp_body)
+
+    assert response["selfEchoChannels"] == serialized_term([:room_b])
+
+    assert response["selfEchoes"] ==
+             serialized_term([
+               %Component.Action{
+                 name: :my_broadcast_action,
+                 params: %{text: "hi"},
+                 target: "my_target_1"
+               }
+             ])
+
+    assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
+                    [{:instance, "my-instance-id"}]}
+  end
+
+  defp assert_subscription_changes_applied(conn) do
+    assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+             {:room_b, "my_target_1"} => nil
+           }
+
+    response = Jason.decode!(conn.resp_body)
+
+    assert [
+             4,
+             %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_b", "smy_target_1", _token]}]}
+           ] = response["subReceiptAdds"]
+
+    assert response["subReceiptDrops"] == serialized_term([{:room_a, "my_target_1"}])
+    assert response["subReceiptDropsRefused"] == false
   end
 
   defp execute_successful_command_request do
@@ -673,6 +844,14 @@ defmodule Hologram.ControllerTest do
     )
   end
 
+  # What a client sends of the last grant it heard of, with the id given as the serialized term.
+  defp last_grant_entries(serialized_grant_id) do
+    [
+      last_grant_id: serialized_grant_id,
+      stream_handshake_id: "b0#{binary_to_hex("test-handshake-id")}"
+    ]
+  end
+
   # Sets when the registry entry's bindings were last replaced, so a test can place a command's
   # start before or after it without depending on the clock.
   defp mark_replaced_at(instance_id, replaced_at) do
@@ -683,7 +862,7 @@ defmodule Hologram.ControllerTest do
 
   # The extra entries are the tab's data model digest and protocol version, which a tab with no data
   # layer doesn't send, the prefetch flag, which only a prefetch sends, and the number of the
-  # subscription switch, given as the serialized term.
+  # subscription switch and the last grant, given as serialized terms.
   defp page_request_body(instance_id, client_claimed_sub_keys, extra_entries \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
@@ -695,7 +874,7 @@ defmodule Hologram.ControllerTest do
         {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
         {:prefetch?, prefetch?} -> ["b0#{binary_to_hex("prefetch?")}", "a#{prefetch?}"]
         {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
-        {:switch_number, serialized_number} -> switch_number_entry(serialized_number)
+        {_key, _serialized_term} = entry -> string_key_entry(entry)
       end)
 
     [
@@ -856,11 +1035,15 @@ defmodule Hologram.ControllerTest do
   defp serialize_params(params) do
     serialized_params =
       Enum.map(params, fn {key, value} ->
-        ["a#{key}", "i#{value}"]
+        ["a#{key}", serialize_param_value(value)]
       end)
 
     %{"t" => "m", "d" => serialized_params}
   end
+
+  defp serialize_param_value(value) when is_atom(value), do: "a#{value}"
+
+  defp serialize_param_value(value), do: "i#{value}"
 
   # Serialize payload in the format expected by Deserializer.deserialize/1
   # Version 2 format: [version, serialized_data]
@@ -882,6 +1065,67 @@ defmodule Hologram.ControllerTest do
     ]
 
     Jason.encode!([2, %{"t" => "m", "d" => serialized_map_data}])
+  end
+
+  # Whether the given function, given the parsed JSON body of a request, answers it with a 400 and
+  # logs why the body can't be decoded.
+  defp assert_undecodable_body_refused(valid_entries, fun) do
+    capture = "cString\x7Flength\x7F1"
+    unknown_atom = "amy_unknown_atom_of_controller_test_#{System.unique_integer([:positive])}"
+
+    build_body = fn value ->
+      [4, %{"t" => "m", "d" => [["aextra", value] | valid_entries]}]
+    end
+
+    bodies = [
+      {build_body.(capture), "a function can't be sent to the server"},
+      {build_body.(unknown_atom), "not an already existing atom"},
+      {nil, "no function clause matching"}
+    ]
+
+    Enum.each(bodies, fn {body, expected_reason} ->
+      {conn, log} = with_log(fn -> fun.(body) end)
+
+      assert conn.halted == true
+      assert conn.status == 400
+      assert conn.resp_body == "Bad Request"
+
+      assert log =~ "[error]"
+      assert log =~ "request body can't be decoded"
+      assert log =~ expected_reason
+    end)
+  end
+
+  # Entries of a payload whose list under the given key isn't a proper list of valid items, or whose
+  # instance ID isn't a string.
+  defp malformed_payload_entries(list_key, valid_item) do
+    range = %{
+      "t" => "m",
+      "d" => [
+        ["a__struct__", "aElixir.Range"],
+        ["afirst", "i1"],
+        ["alast", "i3"],
+        ["astep", "i1"]
+      ]
+    }
+
+    malformed_lists = [
+      "anil",
+      range,
+      %{"t" => "m", "d" => []},
+      %{"t" => "il", "d" => [valid_item, valid_item]},
+      %{"t" => "l", "d" => ["i1"]}
+    ]
+
+    valid_instance_id = "b0#{binary_to_hex("test-instance-id")}"
+    valid_list = %{"t" => "l", "d" => [valid_item]}
+
+    Enum.map(malformed_lists, &[["ainstance_id", valid_instance_id], ["a#{list_key}", &1]]) ++
+      [
+        [["ainstance_id", "i1"], ["a#{list_key}", valid_list]],
+        [["a#{list_key}", valid_list]],
+        [["ainstance_id", valid_instance_id]]
+      ]
   end
 
   # A term the way it reads in a decoded response: serialized, then read back as plain JSON.
@@ -959,9 +1203,19 @@ defmodule Hologram.ControllerTest do
     :ok
   end
 
+  # A payload entry under a string key, with its value given as the serialized term.
+  defp string_key_entry({key, serialized_term}) do
+    key_hex =
+      key
+      |> to_string()
+      |> binary_to_hex()
+
+    ["b0#{key_hex}", serialized_term]
+  end
+
   # The payload entry of the subscription switch's number, given as the serialized term.
   defp switch_number_entry(serialized_number) do
-    ["b0#{binary_to_hex("switch_number")}", serialized_number]
+    string_key_entry({:switch_number, serialized_number})
   end
 
   setup do
@@ -1201,6 +1455,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{key: "value"},
+          sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
@@ -1252,6 +1507,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncApplied,
                :syncCountTypes,
                :syncCounts,
                :syncLazyKeys,
@@ -1270,6 +1526,12 @@ defmodule Hologram.ControllerTest do
 
       assert boot_data.actorEntityId == nil
       assert boot_data.actorKey == "i7"
+    end
+
+    test "sends no applied batches as null", %{fields: fields} do
+      boot_data = build_boot_data(put_in(fields.mount_data.sync_applied, nil))
+
+      assert Map.fetch!(boot_data, :syncApplied) == nil
     end
 
     test "sends no digest of the sync tokens as null", %{fields: fields} do
@@ -1339,6 +1601,12 @@ defmodule Hologram.ControllerTest do
       assert decoded["pageParams"] == serialized_term(%{key: "value"})
       assert decoded["replicaId"] == "my_replica_id"
       assert decoded["replicaToken"] == "my_replica_token"
+
+      assert decoded["syncApplied"] == %{
+               "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
+               "seq" => 3
+             }
+
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
@@ -1360,6 +1628,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{},
+          sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
@@ -1433,6 +1702,11 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
+      assert decoded["syncApplied"] == %{
+               "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
+               "seq" => 3
+             }
+
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
@@ -1505,6 +1779,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncApplied,
                :syncCountTypes,
                :syncCounts,
                :syncLazyKeys,
@@ -2450,8 +2725,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2474,8 +2748,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2498,8 +2771,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2533,8 +2805,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2565,8 +2836,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2611,7 +2881,7 @@ defmodule Hologram.ControllerTest do
     test "keeps the self echo for an add refused because the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
-      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2642,7 +2912,7 @@ defmodule Hologram.ControllerTest do
     test "embeds no receipt entry for an add the page already held when the tab's page moved on" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
-      :ok = SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
 
@@ -2667,8 +2937,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
+      SubscriptionRegistry.replace_bindings("my-instance-id", [{:room_a, "my_target_1"}], nil)
 
       mark_replaced_at("my-instance-id", System.system_time(:millisecond) - 60_000)
 
@@ -2938,6 +3207,213 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
     end
 
+    test "describes the page that middleware redirected the command to in an ordinary reply" do
+      stub_page_module_resolver([Module1])
+
+      conn = execute_ended_command_request(:redirect_to_page)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "location") == []
+
+      assert Jason.decode!(conn.resp_body) == %{
+               "action" => serialized_term(nil),
+               "chunks" => [],
+               "redirect" => %{
+                 "pageModule" => serialized_term(Module1),
+                 "pageParams" => serialized_term(%{aaa: 111, bbb: 222}),
+                 "to" => "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222",
+                 "type" => "redirect"
+               },
+               "selfEchoChannels" => serialized_term([]),
+               "selfEchoes" => serialized_term([]),
+               "status" => 1,
+               "subReceiptAdds" => serialized_term([]),
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
+             }
+    end
+
+    test "names no page for a command's redirect to a path no page owns" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_unowned_path)
+
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body)["redirect"] == %{
+               "to" => "/no-such-page",
+               "type" => "redirect"
+             }
+    end
+
+    test "names no page for a command's redirect to another site, whose path a page here owns" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_other_site)
+
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body)["redirect"] == %{
+               "to" => "https://example.com" <> Module4.__route__(),
+               "type" => "redirect"
+             }
+    end
+
+    test "sends a command's redirect with the status 200 whatever redirect status middleware set" do
+      conn = execute_ended_command_request(:redirect_with_status)
+
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+    end
+
+    test "keeps what middleware set along with a command's redirect, except the headers of its body" do
+      conn = execute_ended_command_request(:redirect_with_decorations)
+
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Map.has_key?(conn.resp_cookies, "my_cookie_name")
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+
+      assert Plug.Conn.get_resp_header(conn, "content-encoding") == []
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+    end
+
+    test "answers a command that middleware ended with a 204 with an ordinary reply" do
+      conn = execute_ended_command_request(:no_content)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body) == %{
+               "action" => serialized_term(nil),
+               "chunks" => [],
+               "selfEchoChannels" => serialized_term([]),
+               "selfEchoes" => serialized_term([]),
+               "status" => 1,
+               "subReceiptAdds" => serialized_term([]),
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
+             }
+    end
+
+    test "answers a command that middleware ended with a 200 and a body with an ordinary reply" do
+      conn = execute_ended_command_request(:ok_with_body)
+
+      assert conn.status == 200
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] == serialized_term(nil)
+      refute Map.has_key?(response, "redirect")
+    end
+
+    test "sends a 3xx with no location that middleware ended the command with as it stands" do
+      conn = execute_ended_command_request(:not_modified)
+
+      assert conn.halted == true
+      assert conn.status == 304
+      assert conn.resp_body == ""
+    end
+
+    test "sends an error status and the body that middleware ended the command with as they stand" do
+      conn = execute_ended_command_request(:forbidden_with_body)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "answered by middleware"
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/plain"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+    end
+
+    test "applies the subscription changes of middleware that redirects the command" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:redirect_with_subscription_changes)
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 204" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :no_content_with_subscription_changes
+        )
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with an error status" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:forbidden_with_subscription_changes)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 3xx and no location" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:moved_with_subscription_changes)
+
+      assert conn.status == 301
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+
+      response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "redirect")
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "drops the subscription changes of middleware that ends the command with a 304" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :not_modified_with_subscription_changes
+        )
+
+      assert conn.status == 304
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
+    test "changes no subscription when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request_changing_subscriptions(:redirect_with_uncastable_param)
+      end
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
     test "command handler works correctly when no session changes are made" do
       payload = %{
         module: Module6,
@@ -3054,6 +3530,78 @@ defmodule Hologram.ControllerTest do
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
                       %{text: "hi"}, []}
+    end
+
+    test "fires broadcasts queued by middleware that redirects the command, with no self-echoes" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      # The tab holds the broadcast's channel, so an ordinary command would echo it.
+      receipt = Receipt.issue({:instance, instance_id}, "my_target_1", instance_id, nil)
+
+      conn = execute_ended_command_request(:redirect_with_broadcast, instance_id, [receipt])
+
+      assert Jason.decode!(conn.resp_body)["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
+    end
+
+    test "fires a broadcast on a channel subscribed by the middleware that redirects the command, with no self-echoes" do
+      conn = execute_ended_command_request_broadcasting(:redirect_with_subscription_and_broadcast)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["selfEchoChannels"] == serialized_term([])
+      assert response["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"}, []}
+    end
+
+    test "echoes a broadcast of middleware that ends the command with a 204, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:no_content_with_subscription_and_broadcast)
+
+      assert conn.status == 200
+      assert_broadcast_echoed(conn)
+    end
+
+    test "echoes a broadcast of middleware that ends the command with an error status, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:forbidden_with_subscription_and_broadcast)
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert_broadcast_echoed(conn)
+    end
+
+    test "publishes nothing when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      session_topic = Realtime.session_announce_topic(@hologram_session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, session_topic)
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request(:redirect_with_uncastable_param, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
+    end
+
+    test "publishes nothing when the target of a command's redirect isn't valid UTF-8" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      session_topic = Realtime.session_announce_topic(@hologram_session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, session_topic)
+
+      assert_raise Jason.EncodeError, fn ->
+        execute_ended_command_request(:redirect_to_invalid_text, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "names the chunks the struct types in the next action need" do
@@ -3900,7 +4448,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a redirect" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   "Hologram.Test.Fixtures.Controller.Module58 redirected in command/3, but a command can't redirect. To open another page, put an action that calls put_page. To open a URL, put an action that sends the browser there. For a check that covers all of the module's commands, redirect in middleware.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,
@@ -3940,6 +4488,412 @@ defmodule Hologram.ControllerTest do
                    end
 
       refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+    end
+
+    test "returns 400 when the payload is malformed" do
+      "sub_receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        command_entries = [
+          ["amodule", "a#{Module6}"],
+          ["aname", "amy_command_a"],
+          ["aparams", %{"t" => "m", "d" => []}],
+          ["atarget", "b0#{binary_to_hex("my_target_1")}"]
+        ]
+
+        conn =
+          :post
+          |> conn_with_parsed_json("/hologram/command", [
+            4,
+            %{"t" => "m", "d" => entries ++ command_entries}
+          ])
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 when a command field is missing or has a wrong type" do
+      range = %{
+        "t" => "m",
+        "d" => [
+          ["a__struct__", "aElixir.Range"],
+          ["afirst", "i1"],
+          ["alast", "i3"],
+          ["astep", "i1"]
+        ]
+      }
+
+      valid_fields = %{
+        "amodule" => "a#{Module6}",
+        "aname" => "amy_command_a",
+        "aparams" => %{"t" => "m", "d" => []},
+        "atarget" => "b0#{binary_to_hex("my_target_1")}"
+      }
+
+      wrong_values = [
+        {"amodule", "i1"},
+        {"amodule", "amy_command_a"},
+        {"amodule", "aElixir.String"},
+        {"aname", "i1"},
+        {"aname", "b0#{binary_to_hex("my_command_a")}"},
+        {"aparams", "i1"},
+        {"aparams", %{"t" => "l", "d" => []}},
+        {"aparams", range},
+        {"atarget", "i1"},
+        {"atarget", "anil"}
+      ]
+
+      missing =
+        valid_fields
+        |> Map.keys()
+        |> Enum.map(&Map.delete(valid_fields, &1))
+
+      wrong = Enum.map(wrong_values, fn {key, value} -> Map.put(valid_fields, key, value) end)
+
+      common_entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["asub_receipts", %{"t" => "l", "d" => []}]
+      ]
+
+      Enum.each(missing ++ wrong, fn fields ->
+        entries = common_entries ++ Enum.map(fields, &Tuple.to_list/1)
+
+        conn =
+          :post
+          |> conn_with_parsed_json("/hologram/command", [4, %{"t" => "m", "d" => entries}])
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["amodule", "a#{Module6}"],
+        ["aname", "amy_command_a"],
+        ["aparams", %{"t" => "m", "d" => []}],
+        ["asub_receipts", %{"t" => "l", "d" => []}],
+        ["atarget", "b0#{binary_to_hex("my_target_1")}"]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/command", body)
+        |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+        |> handle_command_request()
+      end)
+    end
+  end
+
+  describe "handle_command_request/1 body" do
+    @memory_limit_message "decoding the command takes more than the limit of 128 MB of memory"
+    @too_large_message "the command takes more than the limit of 8000000 bytes"
+    @too_many_regex_bytes_message "the command holds more than the limit of 1000000 bytes of regexes"
+    @too_many_regexes_message "the command holds more than the limit of 500 regexes"
+
+    setup do
+      wait_for_process_cleanup(Tombstone)
+      start_supervised!(Tombstone)
+
+      :ok
+    end
+
+    test "runs a command whose body is unread" do
+      body = command_json(~s({"t":"m","d":[["aa","i1"],["ab","i2"]]}))
+      conn = handle_command_request(command_conn(body))
+
+      assert conn.halted == true
+      assert conn.status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    test "gives the command the params its body holds" do
+      body =
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+          ~s(["aname","amy_command_b"],["aparams",{"t":"m","d":[["aa","i1"],["ab","i2"]]}],) <>
+          ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
+
+      response =
+        body
+        |> command_conn()
+        |> handle_command_request()
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+
+      assert Deserializer.deserialize(response["action"]) == %Component.Action{
+               name: :my_action_b,
+               params: %{c: 3},
+               target: "my_target_1"
+             }
+    end
+
+    test "runs a big command behind a Plug.Parsers with a smaller limit" do
+      conn =
+        7_900_000
+        |> command_json_of_size()
+        |> command_conn()
+        |> parse_body(10)
+        |> handle_command_request()
+
+      assert conn.status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    # A tab opened before a deploy that brought the unread bodies sends a content type.
+    test "runs a command whose body Plug.Parsers parsed" do
+      conn =
+        ~s("sabc")
+        |> command_json()
+        |> command_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(1_000_000)
+
+      assert %{"_json" => [4, _data]} = conn.body_params
+
+      assert handle_command_request(conn).status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    test "runs a command of exactly the size limit" do
+      body = command_json_of_size(@max_command_size)
+      assert byte_size(body) == @max_command_size
+
+      assert handle_command_request(command_conn(body)).status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    test "refuses a command one byte over the size limit" do
+      (@max_command_size + 1)
+      |> command_json_of_size()
+      |> command_conn()
+      |> assert_command_too_large(@too_large_message)
+    end
+
+    test "refuses a command that takes too much memory to decode" do
+      items = String.duplicate(~s("i1",), 1_400_000)
+
+      ~s({"t":"l","d":[#{items}"i1"]})
+      |> command_json()
+      |> command_conn()
+      |> assert_command_too_large(@memory_limit_message)
+    end
+
+    test "refuses a command Plug.Parsers parsed that takes too much memory to deserialize" do
+      [version, %{"d" => pairs} = data] =
+        ~s("s")
+        |> command_json()
+        |> Jason.decode!()
+
+      items = %{"t" => "l", "d" => List.duplicate("i1", 4_000_000)}
+      params = %{"t" => "m", "d" => [["avalue", items]]}
+
+      new_pairs =
+        Enum.map(pairs, fn [key, value] ->
+          [key, if(key == "aparams", do: params, else: value)]
+        end)
+
+      :post
+      |> conn_with_parsed_json("/hologram/command", [version, %{data | "d" => new_pairs}])
+      |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+      |> assert_command_too_large(@memory_limit_message)
+    end
+
+    test "refuses a command with too many regexes, small or big" do
+      regex =
+        ~s({"t":"m","d":[["a__struct__","aElixir.Regex"],["asource","sab"],["aopts",{"t":"l","d":[]}]]})
+
+      regexes = String.duplicate(regex <> ",", 500) <> regex
+
+      small_body = command_json(~s({"t":"l","d":[#{regexes}]}))
+      big_body = command_json(~s({"t":"l","d":["s#{String.duplicate("a", 100_000)}",#{regexes}]}))
+
+      assert byte_size(small_body) < 100_000
+
+      assert_command_too_large(command_conn(small_body), @too_many_regexes_message)
+      assert_command_too_large(command_conn(big_body), @too_many_regexes_message)
+    end
+
+    test "refuses a command with too many bytes of regexes" do
+      source = String.duplicate("a", 20_000)
+
+      regex =
+        ~s({"t":"m","d":[["a__struct__","aElixir.Regex"],["asource","s#{source}"],["aopts",{"t":"l","d":[]}]]})
+
+      regexes = String.duplicate(regex <> ",", 50) <> regex
+
+      ~s({"t":"l","d":[#{regexes}]})
+      |> command_json()
+      |> command_conn()
+      |> assert_command_too_large(@too_many_regex_bytes_message)
+    end
+
+    test "decodes a big command in a process with a memory cap, and a small one in place" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      mfa = {CappedProcess, :run, 2}
+
+      assert count_calls(mfa, fn ->
+               99_999
+               |> command_json_of_size()
+               |> command_conn()
+               |> handle_command_request()
+             end) == 0
+
+      assert count_calls(mfa, fn ->
+               100_000
+               |> command_json_of_size()
+               |> command_conn()
+               |> handle_command_request()
+             end) == 1
+    end
+
+    test "answers a body that is no JSON as a bad request" do
+      for body <- ["", ~s([4,), String.duplicate("a", 100_000)] do
+        conn = handle_command_request(command_conn(body))
+
+        assert conn.halted == true
+        assert conn.state == :sent
+        assert conn.status == 400
+        assert conn.resp_body == "body must be JSON"
+        assert Plug.Conn.get_resp_header(conn, "hologram-command-too-large") == []
+      end
+    end
+
+    test "answers 400 and logs the reason for an unread body that holds a value the client can't send" do
+      capture = ~s("cString\\u007Flength\\u007F1")
+      padding = ~s("s) <> String.duplicate("a", 200_000) <> ~s(")
+
+      # The second body is big enough to be decoded in a process of its own.
+      param_jsons = [capture, ~s({"t":"l","d":[#{padding},#{capture}]})]
+
+      Enum.each(param_jsons, fn param_json ->
+        {conn, log} =
+          with_log(fn ->
+            param_json
+            |> command_json()
+            |> command_conn()
+            |> handle_command_request()
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+        assert Plug.Conn.get_resp_header(conn, "hologram-command-too-large") == []
+
+        assert log =~ "request body can't be decoded"
+        assert log =~ "a function can't be sent to the server"
+      end)
+    end
+
+    test "answers 400 to an unread body that spells no command" do
+      Enum.each(["null", "[4,\"anil\"]"], fn body ->
+        {conn, _log} =
+          with_log(fn ->
+            body
+            |> command_conn()
+            |> handle_command_request()
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "answers a body that stopped arriving as a timeout" do
+      conn = handle_command_request(stalled_command_conn())
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 408
+      assert conn.resp_body == "Request Timeout"
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-too-large") == []
+    end
+
+    test "refuses a body over the limit with no valid CSRF token as forbidden" do
+      conn =
+        (@max_command_size + 1)
+        |> command_json_of_size()
+        |> command_conn("")
+        |> handle_command_request()
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(Deserializer)
+
+      body = command_json(~s("sabc"))
+      mfa = {Deserializer, :deserialize, 1}
+
+      assert count_calls(mfa, fn -> handle_command_request(command_conn(body)) end) == 1
+
+      assert count_calls(mfa, fn ->
+               assert handle_command_request(command_conn(body, "")).status == 403
+             end) == 0
+    end
+
+    # The upload can take minutes, and the session may change meanwhile.
+    test "reads the body before it fetches the session" do
+      handle_command_request(stalled_command_conn())
+
+      assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    # A save can hold the model during the upload, and the session may change during the wait.
+    test "waits on the data model in dev after it reads the body and before it fetches the session" do
+      put_hologram_env("dev")
+
+      start_supervised!(%{
+        id: LiveReloadStub,
+        start: {GenServer, :start_link, [LiveReloadStub, self(), [name: LiveReload]]}
+      })
+
+      conn = handle_command_request(stalled_command_conn())
+
+      assert {:messages, [:body_read, {:model_awaited, awaited_at}, :session_fetched | _rest]} =
+               Process.info(self(), :messages)
+
+      # The command counts as started once the wait is over.
+      assert conn.private.hologram_command_started_at >= awaited_at
+    end
+
+    test "refuses a command in dev while the database is behind, whatever its token and its body" do
+      put_hologram_env("dev")
+
+      start_supervised!(%{
+        id: LiveReloadStub,
+        start: {GenServer, :start_link, [LiveReloadStub, self(), [name: LiveReload]]}
+      })
+
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      for conn <- [
+            command_conn(command_json(~s("sabc"))),
+            command_conn("", ""),
+            stalled_command_conn()
+          ] do
+        refused_conn = handle_command_request(conn)
+
+        assert refused_conn.halted == true
+        assert refused_conn.status == 503
+        assert %{"error" => _error} = Jason.decode!(refused_conn.resp_body)
+      end
+
+      refute_received :my_command_reporting_run_ran
     end
   end
 
@@ -6644,7 +7598,7 @@ defmodule Hologram.ControllerTest do
 
       # Page 2 (Module20) reuses that same layout, so the layout's binding is declared
       # again rather than dropped. Asking for it on both sides is what lets the holder
-      # skip the zero-crossing - see replace_bindings/4 for that half.
+      # skip the zero-crossing - see replace_bindings/5 for that half.
       render_page_with_instance(Module20, "test-instance-id")
 
       assert_receive {:replace_subscriptions, second_keys, nil}
@@ -7666,6 +8620,40 @@ defmodule Hologram.ControllerTest do
       assert [4, %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_a", "spage", _token]}]}] =
                refreshed_receipts
     end
+
+    test "returns 400 when the payload is malformed" do
+      "receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/sse/handshake",
+            [4, %{"t" => "m", "d" => entries}],
+            %{hologram_session_id: "test-session-id"}
+          )
+          |> handle_sse_handshake_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["areceipts", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/sse/handshake", body, %{
+          hologram_session_id: "test-session-id"
+        })
+        |> handle_sse_handshake_request()
+      end)
+    end
   end
 
   describe "handle_subsequent_page_request/2" do
@@ -8127,6 +9115,68 @@ defmodule Hologram.ControllerTest do
                      |> subsequent_page_request_conn()
                      |> handle_subsequent_page_request(Module42)
                    end
+    end
+
+    test "returns 400 when the payload is malformed" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      "client_claimed_sub_keys"
+      |> malformed_payload_entries(%{"t" => "t", "d" => ["aroom", "b0#{binary_to_hex("page")}"]})
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            [4, %{"t" => "m", "d" => entries}],
+            %{}
+          )
+          |> handle_subsequent_page_request(Module4)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          body,
+          %{}
+        )
+        |> handle_subsequent_page_request(Module4)
+      end)
+    end
+
+    test "takes a claimed subscription key whose cid isn't a string" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      sub_keys = %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom", "i1"]}]}
+
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["aclient_claimed_sub_keys", sub_keys]
+      ]
+
+      conn =
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+          [4, %{"t" => "m", "d" => entries}],
+          %{}
+        )
+        |> handle_subsequent_page_request(Module4)
+
+      assert conn.status == 200
     end
   end
 
@@ -8799,7 +9849,7 @@ defmodule Hologram.ControllerTest do
       end
 
       assert subscription_replacements() == [
-               {:replace_subscriptions, [], nil, 20},
+               {:replace_subscriptions, [], nil, 20, nil},
                {:replace_subscriptions, MapSet.new(), nil}
              ]
     end
@@ -9197,7 +10247,7 @@ defmodule Hologram.ControllerTest do
       request_module_20(switch_number: "i20")
 
       assert [
-               {:replace_subscriptions, sub_keys, nil, 20},
+               {:replace_subscriptions, sub_keys, nil, 20, nil},
                {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil}
              ] = subscription_replacements()
 
@@ -9208,7 +10258,42 @@ defmodule Hologram.ControllerTest do
     test "asks for a numbered replacement for an error page when the request has a number" do
       request_module_67(switch_number: "i20")
 
-      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20}
+      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20, nil}
+    end
+
+    test "passes on the last grant the client had heard of" do
+      request_module_20([switch_number: "i20"] ++ last_grant_entries("i15"))
+
+      assert [
+               {:replace_subscriptions, _sub_keys, nil, 20, {"test-handshake-id", 15}},
+               {:replace_subscriptions, %MapSet{}, nil}
+             ] = subscription_replacements()
+    end
+
+    test "takes a last grant with a missing or malformed part for none" do
+      handshake_id = "b0#{binary_to_hex("test-handshake-id")}"
+
+      Enum.each(
+        [
+          [last_grant_id: "i15"],
+          [stream_handshake_id: handshake_id],
+          [last_grant_id: "f15.5", stream_handshake_id: handshake_id],
+          [last_grant_id: "b0#{binary_to_hex("15")}", stream_handshake_id: handshake_id],
+          [last_grant_id: "i15", stream_handshake_id: "i1"]
+        ],
+        fn entries ->
+          request_module_20([switch_number: "i20"] ++ entries)
+
+          assert_received {:replace_subscriptions, _sub_keys, nil, 20, nil}
+        end
+      )
+    end
+
+    # The first stream of the tab hasn't opened yet.
+    test "hands on a last grant that names no stream" do
+      request_module_20(switch_number: "i20", last_grant_id: "i0", stream_handshake_id: "b")
+
+      assert_received {:replace_subscriptions, _sub_keys, nil, 20, {"", 0}}
     end
 
     test "asks for a replacement with no number when the request has none" do
@@ -9217,7 +10302,7 @@ defmodule Hologram.ControllerTest do
       assert_received {:replace_subscriptions, sub_keys, nil}
       assert is_list(sub_keys)
 
-      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -9228,7 +10313,7 @@ defmodule Hologram.ControllerTest do
         assert_received {:replace_subscriptions, sub_keys, nil}
         assert is_list(sub_keys)
 
-        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -9236,7 +10321,7 @@ defmodule Hologram.ControllerTest do
     test "asks for no replacement for a prefetched page with a number" do
       request_module_14([], prefetch?: true, switch_number: "i20")
 
-      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -9258,7 +10343,7 @@ defmodule Hologram.ControllerTest do
     test "keeps applying the changes of a command that started before the prefetch" do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
 
-      :ok = SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
+      SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
       mark_replaced_at("test-instance-id", System.system_time(:millisecond) - 60_000)
 
       started_at = System.system_time(:millisecond) - 1_000
@@ -9295,8 +10380,7 @@ defmodule Hologram.ControllerTest do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
       :ok = SubscriptionRegistry.update_identity("test-instance-id", session_id, user_id)
 
-      :ok =
-        SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_left, "page"}], user_id)
+      SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_left, "page"}], user_id)
     end
 
     test "asks the connection to replace its bindings with the ones the receipts name", %{
@@ -9337,9 +10421,18 @@ defmodule Hologram.ControllerTest do
       post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
 
       assert subscription_replacements() == [
-               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20},
+               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20, nil},
                {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
              ]
+    end
+
+    test "passes on the last grant the client had heard of", %{session: session} do
+      extra_entries =
+        Enum.map([switch_number: "i20"] ++ last_grant_entries("i15"), &string_key_entry/1)
+
+      post_subscriptions("test-instance-id", session, [], extra_entries)
+
+      assert_received {:replace_subscriptions, [], "test-user-id", 20, {"test-handshake-id", 15}}
     end
 
     test "takes a number that isn't an integer for none", %{session: session} do
@@ -9351,7 +10444,7 @@ defmodule Hologram.ControllerTest do
         ])
 
         assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
-        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -9452,6 +10545,40 @@ defmodule Hologram.ControllerTest do
 
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
     end
+
+    test "returns 400 when the payload is malformed" do
+      "receipts"
+      |> malformed_payload_entries("b0#{binary_to_hex("receipt")}")
+      |> Enum.each(fn entries ->
+        conn =
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/subscriptions",
+            [4, %{"t" => "m", "d" => entries}],
+            %{hologram_session_id: "test-session-id"}
+          )
+          |> handle_subscriptions_request()
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "returns 400 and logs the reason when the body can't be decoded" do
+      entries = [
+        ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        ["areceipts", %{"t" => "l", "d" => []}]
+      ]
+
+      assert_undecodable_body_refused(entries, fn body ->
+        :post
+        |> conn_with_parsed_json("/hologram/subscriptions", body, %{
+          hologram_session_id: "test-session-id"
+        })
+        |> handle_subscriptions_request()
+      end)
+    end
   end
 
   describe "handle_sync_request/1" do
@@ -9465,6 +10592,14 @@ defmodule Hologram.ControllerTest do
     end
 
     defp post_sync(body, opts \\ []) do
+      body
+      |> Jason.encode!()
+      |> sync_conn(opts)
+      |> handle_sync_request()
+    end
+
+    # A sync request as the browser sends it: its body unread, with no content type.
+    defp sync_conn(json, opts \\ []) do
       session = Keyword.get(opts, :session, @session)
       csrf_token = Keyword.get(opts, :csrf_token, @masked_csrf_token)
       seal = Keyword.get(opts, :seal)
@@ -9472,12 +10607,17 @@ defmodule Hologram.ControllerTest do
       seal_headers = if seal, do: [{"x-hologram-user-seal", seal}], else: []
 
       :post
-      |> Plug.Test.conn("/hologram/sync", "")
+      |> Plug.Test.conn("/hologram/sync", json)
       |> Plug.Test.init_test_session(session)
-      |> Map.put(:body_params, body)
       |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
       |> Map.update!(:req_headers, &(seal_headers ++ &1))
-      |> handle_sync_request()
+    end
+
+    # The JSON of a sync request, padded with spaces to take the given number of bytes.
+    defp sync_json_of_size(size) do
+      sync_body()
+      |> Jason.encode!()
+      |> String.pad_trailing(size)
     end
 
     # A sync request whose token is for another session than the one it comes with.
@@ -9675,8 +10815,177 @@ defmodule Hologram.ControllerTest do
       refute_received {:sync_request, _token, _request}
     end
 
+    # Newlines take twice the bytes in JSON that they take in the external format.
+    test "passes on ops of over a megabyte of JSON behind a Plug.Parsers with a smaller limit" do
+      ops = [["release", String.duplicate("\n", 600_000)]]
+
+      json =
+        %{"ops" => ops}
+        |> sync_body()
+        |> Jason.encode!()
+
+      assert byte_size(json) > 1_200_000
+
+      conn =
+        json
+        |> sync_conn()
+        |> parse_body(10)
+        |> handle_sync_request()
+
+      assert conn.status == 204
+
+      {:ok, request} = SyncRequest.encode(3, [1, 2], ops)
+      assert_received {:sync_request, "my_token", ^request}
+    end
+
+    # A tab opened before a deploy that brought the unread bodies sends a content type.
+    test "passes on the ops of a body Plug.Parsers parsed" do
+      conn =
+        sync_body()
+        |> Jason.encode!()
+        |> sync_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(1_000_000)
+
+      assert conn.body_params == sync_body()
+
+      assert handle_sync_request(conn).status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "passes on the ops of a body of exactly the size limit" do
+      conn =
+        SyncRequest.max_body_size()
+        |> sync_json_of_size()
+        |> sync_conn()
+        |> handle_sync_request()
+
+      assert conn.status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "returns 413 when the body is one byte over the size limit" do
+      conn =
+        (SyncRequest.max_body_size() + 1)
+        |> sync_json_of_size()
+        |> sync_conn()
+        |> handle_sync_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when decoding the body takes too much memory" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(SyncRequest)
+
+      json = ~s({"ops":[) <> String.duplicate("{},", 2_600_000) <> "{}]}"
+      assert byte_size(json) < SyncRequest.max_body_size()
+
+      # Refused by the memory cap, before the size of the decoded body is checked.
+      assert count_calls({SyncRequest, :too_big?, 1}, fn ->
+               conn = handle_sync_request(sync_conn(json))
+
+               assert conn.halted == true
+               assert conn.status == 413
+               assert conn.resp_body == "Content Too Large"
+             end) == 0
+    end
+
+    test "decodes a big body in a process with a memory cap, and a small one in place" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      mfa = {CappedProcess, :run, 2}
+
+      assert count_calls(mfa, fn ->
+               handle_sync_request(sync_conn(sync_json_of_size(99_999)))
+             end) == 0
+
+      assert count_calls(mfa, fn ->
+               handle_sync_request(sync_conn(sync_json_of_size(100_000)))
+             end) == 1
+    end
+
+    test "returns 408 when the body stopped arriving" do
+      conn =
+        ""
+        |> sync_conn()
+        |> stall_body()
+        |> handle_sync_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 408
+      assert conn.resp_body == "Request Timeout"
+    end
+
+    # The upload can take minutes, and the session may change meanwhile.
+    test "reads the body before it fetches the session" do
+      ""
+      |> sync_conn()
+      |> stall_body()
+      |> handle_sync_request()
+
+      assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    test "returns 403 when a body over the size limit comes with no valid CSRF token" do
+      conn =
+        (SyncRequest.max_body_size() + 1)
+        |> sync_json_of_size()
+        |> sync_conn(csrf_token: "")
+        |> handle_sync_request()
+
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      json = sync_json_of_size(100_000)
+
+      assert count_calls({CappedProcess, :run, 2}, fn ->
+               assert handle_sync_request(sync_conn(json, csrf_token: "")).status == 403
+             end) == 0
+    end
+
+    test "returns 400 when the body isn't a JSON object" do
+      for json <- ["", ~s({"ops":), "[]", "1", String.duplicate("a", 100_000)] do
+        conn = handle_sync_request(sync_conn(json))
+
+        assert conn.halted == true
+        assert conn.state == :sent
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end
+
+      refute_received {:sync_request, _token, _request}
+    end
+
     test "returns 413 when the body is over the cap" do
       conn = post_sync(sync_body(%{"ops" => [["release", String.duplicate("a", 1_000_001)]]}))
+
+      assert conn.halted == true
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when a body Plug.Parsers parsed is over the cap" do
+      conn =
+        %{"ops" => [["release", String.duplicate("a", 1_000_001)]]}
+        |> sync_body()
+        |> Jason.encode!()
+        |> sync_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(8_000_000)
+        |> handle_sync_request()
 
       assert conn.halted == true
       assert conn.status == 413

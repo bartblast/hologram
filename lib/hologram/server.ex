@@ -159,6 +159,9 @@ defmodule Hologram.Server do
   operation is recorded in the metadata. If the cookie does not exist, this function 
   is a no-op and returns the server struct unchanged.
 
+  A cookie the browser sent that was left out of the server struct, since it can't be decoded or
+  holds a refused value, is marked for deletion too.
+
   ## Parameters
 
     * `server` - The server struct
@@ -180,18 +183,18 @@ defmodule Hologram.Server do
       %Hologram.Server{cookies: %{}}
   """
   @spec delete_cookie(t, String.t()) :: t
-  def delete_cookie(server, key)
+  def delete_cookie(server, key) do
+    if is_map_key(server.cookies, key) or key in server.__meta__.unreadable_cookies do
+      new_cookies = Map.delete(server.cookies, key)
 
-  def delete_cookie(server, key) when is_map_key(server.cookies, key) do
-    new_cookies = Map.delete(server.cookies, key)
+      new_cookie_ops = Map.put(server.__meta__.cookie_ops, key, :delete)
+      new_meta = %{server.__meta__ | cookie_ops: new_cookie_ops}
 
-    new_cookie_ops = Map.put(server.__meta__.cookie_ops, key, :delete)
-    new_meta = %{server.__meta__ | cookie_ops: new_cookie_ops}
-
-    %{server | cookies: new_cookies, __meta__: new_meta}
+      %{server | cookies: new_cookies, __meta__: new_meta}
+    else
+      server
+    end
   end
-
-  def delete_cookie(server, _key), do: server
 
   @doc """
   Removes a response header from the server struct so it will not be sent.
@@ -305,16 +308,19 @@ defmodule Hologram.Server do
   header is dropped from `request_headers` since cookies are exposed via the cookie
   functions, and a request header sent multiple times is comma-joined.
 
-  Excludes "hologram_session" cookie, and leaves out a cookie that can't be decoded or holds a
-  refused value, with a warning logged. Populates `session_id` and `user_id`
+  Excludes the "hologram_replica" and "hologram_session" cookies, and leaves out a cookie that can't
+  be decoded or holds a refused value, with a warning logged. The name of such a cookie is kept in
+  the metadata, so that delete_cookie/2 can delete it. Populates `session_id` and `user_id`
   from the Phoenix session (each `nil` when the underlying entry is absent),
   and strips those Hologram-managed keys from the `session` map so it
   contains only application-level entries.
   """
   @spec from(Plug.Conn.t()) :: t
   def from(%Plug.Conn{} = conn) do
+    cookies = PlugConnUtils.extract_cookies(conn)
+
     %__MODULE__{
-      cookies: PlugConnUtils.extract_cookies(conn),
+      cookies: cookies,
       host: conn.host,
       ip: build_request_ip(conn.remote_ip),
       method: build_request_method(conn.method),
@@ -326,7 +332,8 @@ defmodule Hologram.Server do
       scheme: conn.scheme,
       session: Session.get_session(conn),
       session_id: Session.get_session_id(conn),
-      user_id: Session.get_user_id(conn)
+      user_id: Session.get_user_id(conn),
+      __meta__: %Metadata{unreadable_cookies: unreadable_cookies(conn, cookies)}
     }
   end
 
@@ -525,8 +532,8 @@ defmodule Hologram.Server do
     * `:secure` - Whether the cookie should only be sent over HTTPS (default: `true`)
 
   The browser can change a cookie before sending it back, so a value holding a function, a
-  `%Hologram.Query{}`, a `%Hologram.File{}` or a `%Hologram.Template.TrustedHTML{}`, at any
-  depth, raises `Hologram.MisuseError`.
+  `%Hologram.Query{}`, a `%Hologram.File{}`, a `%Hologram.Template.TrustedHTML{}` or a stream over
+  something the server holds, like a `%File.Stream{}`, at any depth, raises `Hologram.MisuseError`.
 
   ## Examples
 
@@ -575,6 +582,12 @@ defmodule Hologram.Server do
   For a page with params, use `put_redirect/3`. For a different status code, follow with
   `put_status/2`.
 
+  When middleware ends a command with a redirect, the client opens the target: a page of the app
+  without reloading the document, any other URL through the browser.
+
+  Don't pass a URL from request params unchecked. The client refuses to open a `javascript:` URL,
+  but other schemes and other sites go through.
+
   ## Parameters
 
     * `server` - The server struct
@@ -604,6 +617,9 @@ defmodule Hologram.Server do
 
   For a different status code, follow with `put_status/2`.
 
+  When middleware ends a command with a redirect, the client opens the page without reloading the
+  document.
+
   ## Parameters
 
     * `server` - The server struct
@@ -628,6 +644,9 @@ defmodule Hologram.Server do
   custom response (the status is what marks the response as terminal). Both middleware
   and a page's `init/3` can end the request this way. With an error status, the body, an
   empty one included, is sent instead of the app's error page.
+
+  When middleware ends a command, the body isn't sent with a redirect or a 2xx status, nor when
+  middleware also changed subscriptions: Hologram's own reply takes its place.
 
   ## Parameters
 
@@ -657,6 +676,9 @@ defmodule Hologram.Server do
   response that middleware or a page's `init/3` ends with `put_status/2`. When an error page
   is shown in place of that response, both are dropped, with the other headers the Error Pages
   docs list as describing the body it meant to send. The rest, like `content-language`, go out.
+
+  When middleware ends a command with a redirect or a 2xx status, or after changing subscriptions,
+  Hologram writes the body itself, and drops those two headers and the ones that describe the body.
 
   ## Parameters
 
@@ -757,6 +779,10 @@ defmodule Hologram.Server do
   When a page request ends with an error status (`400..599`) and no response body, the app's
   error page for that status is shown, if there is one (see `Hologram.ErrorPage`). The response
   keeps the status.
+
+  When middleware ends a command with a 2xx status, the page stays as it is, and the response goes
+  out as a 200 with Hologram's own reply. With an error status the page stays too, and the client
+  reports an uncaught error like `command failed: 403`.
 
   A component's or layout's `init/3` and a command can't end the request: a status set there
   raises.
@@ -914,6 +940,13 @@ defmodule Hologram.Server do
     true
   rescue
     ArgumentError -> false
+  end
+
+  # The names of the cookies that extracting left out, other than Hologram's own cookies.
+  defp unreadable_cookies(conn, extracted_cookies) do
+    conn.cookies
+    |> Map.drop(["hologram_replica", "hologram_session" | Map.keys(extracted_cookies)])
+    |> Map.keys()
   end
 
   defp url_port(:http, 80), do: ""

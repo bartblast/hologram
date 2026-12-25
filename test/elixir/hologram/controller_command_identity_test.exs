@@ -20,6 +20,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
   alias Hologram.Test.Fixtures.Controller.Module109
+  alias Hologram.Test.Fixtures.Controller.Module114
   alias Hologram.Test.Fixtures.Entity.Module14
 
   use_module_stub :query_cache
@@ -60,10 +61,10 @@ defmodule Hologram.ControllerCommandIdentityTest do
     |> DB.create!()
   end
 
-  defp execute_command(name, params, session, client_identity) do
+  defp execute_command(module \\ Module109, name, params, session, client_identity) do
     parsed_json =
-      name
-      |> serialize_payload(params, client_identity)
+      module
+      |> serialize_payload(name, params, client_identity)
       |> Jason.decode!()
 
     :post
@@ -88,13 +89,13 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
   defp serialize_binary(binary), do: "b0#{Base.encode16(binary, case: :lower)}"
 
-  defp serialize_payload(name, params, client_identity) do
+  defp serialize_payload(module, name, params, client_identity) do
     serialized_params = serialize_pairs(params)
     serialized_client_identity = serialize_pairs(client_identity)
 
     serialized_map_data = [
       ["ainstance_id", serialize_binary("test-instance-id")],
-      ["amodule", "a#{Module109}"],
+      ["amodule", "a#{module}"],
       ["aname", "a#{name}"],
       ["aparams", %{"t" => "m", "d" => serialized_params}],
       ["asub_receipts", %{"t" => "l", "d" => []}],
@@ -206,6 +207,29 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     refute Map.has_key?(row, "password_hash")
     refute conn.resp_body =~ "hash_3kVn"
+  end
+
+  test "names the user that middleware logs in when it redirects the command" do
+    user = create_user("command_identity_18@example.com")
+
+    conn =
+      execute_command(Module114, :my_command, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
+        identity_tag: tag_of(@anonymous_session)
+      })
+
+    assert %{
+             "identity" => %{
+               "actorEntityId" => actor_entity_id,
+               "identityTag" => identity_tag,
+               "userRow" => _user_row
+             },
+             "redirect" => %{"to" => "https://example.com/x"}
+           } = reply(conn)
+
+    assert actor_entity_id == user.id
+    assert identity_tag == identity_tag_header(conn)
   end
 
   test "names nobody after a logout, with no row" do

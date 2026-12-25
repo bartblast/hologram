@@ -172,6 +172,33 @@ defmodule Hologram.ExJsConsistency.WithTest do
       assert result == {:error, :nomatch}
     end
 
+    test "routes the value to the else clauses when a guard raises" do
+      a = wrap_term([])
+
+      result =
+        with x when hd(x) === 1 <- a do
+          :body
+        else
+          [] -> :recovered
+        end
+
+      assert result == :recovered
+    end
+
+    test "moves on to the next else clause when a guard raises" do
+      a = wrap_term([])
+
+      result =
+        with :error <- a do
+          :body
+        else
+          x when hd(x) === 1 -> :first
+          _x -> :second
+        end
+
+      assert result == :second
+    end
+
     test "raises WithClauseError when no else clause matches" do
       a = wrap_term(:ok)
 
