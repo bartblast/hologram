@@ -192,6 +192,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                "case 2:\nS.push(p); return $.waitForMessage(4);\ncase 4:\n{label = 3; continue body;}\n"
     end
 
+    test "wait writes the location first when it is set" do
+      js = compile_pausable([{:allocate, 0, 0}, {:wait, {:f, 3}}], {~c"m.erl", 4})
+
+      assert js =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 4, 1);\n/ <>
+                 "S.push(p); return $.waitForMessage(4);\n"
+    end
+
     test "wait in a function with a try saves the handler too" do
       js =
         compile_pausable([
@@ -696,7 +704,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       js =
         Bytecode.compile(beam_file, @families,
-          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}])
+          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}]),
+          stacktraces?: false
         )
 
       assert js ==
