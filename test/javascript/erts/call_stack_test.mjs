@@ -318,6 +318,30 @@ describe("CallStack", () => {
         );
       });
     }
+
+    it("keeps frames in a row that differ only in their site", () => {
+      const entry = CallStack.boxFrame(myModuleFrame);
+
+      const result = CallStack.boxFrames([
+        {...myModuleFrame, site: 1},
+        {...myModuleFrame, site: 2},
+        {...myModuleFrame, site: 2},
+      ]);
+
+      assert.deepStrictEqual(result, Type.list([entry, entry]));
+    });
+
+    it("takes a frame without a site as one whose site is 0", () => {
+      const result = CallStack.boxFrames([
+        myModuleFrame,
+        {...myModuleFrame, site: 0},
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.list([CallStack.boxFrame(myModuleFrame)]),
+      );
+    });
   });
 
   describe("frames()", () => {
@@ -443,6 +467,26 @@ describe("CallStack", () => {
       CallStack.revealApplyCaller();
 
       assert.isFalse(callerFrame.hidden);
+    });
+
+    it("leaves the caller's site alone when apply calls a function that raises", () => {
+      const callerFrame = {...buildFrame("my_module", "my_fun"), site: 3};
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "apply"));
+      CallStack.revealApplyCaller();
+
+      assert.equal(callerFrame.site, 3);
+    });
+
+    it("gives the caller a site no waiting frame has when apply itself fails", () => {
+      const callerFrame = {...buildFrame("my_module", "my_fun"), site: 3};
+
+      CallStack.push(callerFrame);
+      CallStack.push(buildFrame("erlang", "apply"));
+      CallStack.revealApplyCaller(true);
+
+      assert.equal(callerFrame.site, -1);
     });
 
     it("leaves the frames below the caller alone", () => {

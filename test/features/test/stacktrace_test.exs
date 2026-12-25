@@ -11,7 +11,7 @@ defmodule HologramFeatureTests.StacktraceTest do
   # app/stacktrace_fixture.ex.
   @anonymous_call_line 67
   @anonymous_raise_line 62
-  @fixture_raise_line 24
+  @fixture_raise_line 22
   @local_call_line 82
   @no_matching_clause_call_line 95
   @only_tuple_clause_line 118

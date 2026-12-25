@@ -411,7 +411,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
        do: Context.location_js(context)
 
   defp tail_call_js(context, module, name, arity) do
-    if :erlang.is_builtin(module, name, arity) and {module, name} != {:erlang, :apply} do
+    if Context.c_function?(module, name, arity) do
       Context.location_js(context)
     else
       Context.tail_call_js(context)

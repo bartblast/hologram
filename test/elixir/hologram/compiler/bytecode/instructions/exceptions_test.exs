@@ -30,20 +30,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
     }
   end
 
+  # Without a location the function is compiled with client stacktraces off, which leaves only the
+  # instructions' own JS.
   defp compile(body, arity \\ 1, location \\ nil) do
     :m
     |> beam_file([function(body, arity, location)])
-    |> Bytecode.compile(@families)
+    |> Bytecode.compile(@families, stacktraces?: location != nil)
   end
 
   # f/1 with the given body, compiled in pausable mode, and g/1, a pausable function it can call.
+  # Client stacktraces are off, like in compile/3.
   defp compile_pausable(body) do
     f = %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
     g = %{name: :g, arity: 1, entry: 5, fail: 4, location: nil, body: [:return]}
 
     :m
     |> beam_file([f, g])
-    |> Bytecode.compile(@families, pausable_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}]))
+    |> Bytecode.compile(@families,
+      pausable_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}]),
+      stacktraces?: false
+    )
   end
 
   defp assert_keys(binary, keys) do

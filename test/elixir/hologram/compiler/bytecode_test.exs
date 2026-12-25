@@ -258,6 +258,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   describe "a return after x0 is set" do
     @f_mfas MapSet.new([{:m, :f, 1}])
 
+    # Client stacktraces are off by default, as the location a call writes keeps x0.
     defp compile_f(body, opts \\ []) do
       f = %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
       g = %{name: :g, arity: 1, entry: 11, fail: 10, location: nil, body: [:return]}
@@ -265,7 +266,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       compile(
         %BeamFile{module: :m, exports: MapSet.new(f: 1), functions: [f, g]},
         families(),
-        opts
+        Keyword.put_new(opts, :stacktraces?, false)
       )
     end
 
@@ -317,10 +318,10 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "keeps x0 when the instruction has another statement before it" do
       body = [{:line, [{:location, ~c"m.erl", 5}]}, {:call, 1, {:m, :g, 1}}, :return]
 
-      assert compile_f(body) =~
+      assert compile_f(body, stacktraces?: true) =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 5);\nx0 = f1(x0);\nreturn x0;\n/
 
-      assert compile_f(body, stacktraces?: false) =~ "(x0) => {\nreturn f1(x0);\n});\n"
+      assert compile_f(body) =~ "(x0) => {\nreturn f1(x0);\n});\n"
     end
 
     test "keeps x0 when the instruction sets it under a condition" do
@@ -734,7 +735,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                body: for (;;) {
                switch (label) {
                case 2:
-               Interpreter.setFrameLocation("pausable_test.erl", 3);
+               Interpreter.setFrameLocation("pausable_test.erl", 3, 1);
                X[0] = x0; S.push(p, 3); return f2.entry;
                case 3:
                x0 = Type.tuple([c0, x0]);
@@ -1269,6 +1270,77 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert location_marks(js) == @location_marks
       assert js =~ ~s/"local", [x0], "\/home\/me\/app\/location_test.erl", /
+    end
+
+    # The numbers in the locations a function's code writes, 0 for a location without one.
+    defp sites(js, name) do
+      [code] = Regex.run(~r/"#{name}", 1, .*?\n}(?:, false)?\);\n/s, js)
+
+      ~r/Interpreter\.(?:setFrameLocation|markTailCall)\("m\.erl", (\d+)(?:, (\d+))?\);/
+      |> Regex.scan(code, capture: :all_but_first)
+      |> Enum.map(fn
+        [line] -> {String.to_integer(line), 0}
+        [line, site] -> {String.to_integer(line), String.to_integer(site)}
+      end)
+    end
+
+    test "on numbers the instructions of a function on the same line" do
+      function = fn name, entry, body ->
+        %{
+          name: name,
+          arity: 1,
+          entry: entry,
+          fail: entry - 1,
+          location: {~c"m.erl", 1},
+          body: body
+        }
+      end
+
+      line = &{:line, [{:location, ~c"m.erl", &1}]}
+      call = {:call, 1, {:m, :h, 1}}
+
+      # The second call is after a tail call, which writes a location only when h/1 isn't pausable.
+      f_body = [
+        line.(2),
+        {:test, :is_atom, {:f, 3}, [{:x, 0}]},
+        call,
+        {:call_only, 1, {:m, :h, 1}},
+        {:label, 3},
+        {:move, {:x, 0}, {:x, 1}},
+        call,
+        line.(3),
+        call,
+        line.(2),
+        call,
+        :return
+      ]
+
+      beam_file = %BeamFile{
+        module: :m,
+        exports: MapSet.new(f: 1, g: 1),
+        functions: [
+          function.(:f, 2, [{:allocate, 0, 1} | f_body]),
+          function.(:g, 11, [line.(2), call, :return]),
+          function.(:h, 21, [:return])
+        ]
+      }
+
+      plain = compile(beam_file, families(), [])
+
+      pausable =
+        compile(beam_file, families(),
+          pausable_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}, {:m, :h, 1}])
+        )
+
+      waiting = compile(beam_file, families(), async_mfas: MapSet.new([{:m, :f, 1}, {:m, :h, 1}]))
+
+      assert sites(plain, "f") == [{2, 1}, {2, 2}, {2, 4}, {3, 0}, {2, 5}]
+      assert sites(waiting, "f") == [{2, 1}, {2, 2}, {2, 4}, {3, 0}, {2, 5}]
+      assert waiting =~ "await "
+      assert sites(pausable, "f") == [{2, 1}, {2, 4}, {3, 0}, {2, 5}]
+
+      assert sites(plain, "g") == [{2, 0}]
+      assert sites(pausable, "g") == [{2, 0}]
     end
 
     test "is on by default" do

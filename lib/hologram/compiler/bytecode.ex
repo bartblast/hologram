@@ -120,8 +120,9 @@ defmodule Hologram.Compiler.Bytecode do
        `Context.location_js/1` before a call or a raise, since frames are registered without a
        file or line, or with `Context.tail_call_js/1` before a tail call the BEAM drops the
        caller's frame on (a runtime function that checks the call first, like
-       `Interpreter.callFunLast`, hides the frame itself). Both write nothing when client
-       stacktraces are off,
+       `Interpreter.callFunLast`, hides the frame itself). Both write the instruction's number
+       among those on its line too (see `Context.put_site/2`), clear the file and line when the
+       instruction has none, and write nothing when client stacktraces are off,
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
@@ -838,7 +839,8 @@ defmodule Hologram.Compiler.Bytecode do
        do: {[], context}
 
   defp compile_instruction(instruction, context, table) do
-    {js, context} = family!(instruction, context, table).encode(instruction, context)
+    family = family!(instruction, context, table)
+    {js, context} = family.encode(instruction, Context.put_site(context, instruction))
 
     # An instruction with no JS, like allocate, leaves no blank line.
     if IO.iodata_length(js) == 0, do: {[], context}, else: {[js, "\n"], context}
