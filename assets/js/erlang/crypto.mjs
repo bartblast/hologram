@@ -12,11 +12,16 @@ const Erlang_Crypto = {
   // Returns the digest of the data the hash state has taken in, as a binary. The state stays as it is.
   // Start _hash_final/1
   "_hash_final/1": (state) => {
-    const {buffer, byteCount, hashType} = state;
-    const digestSize = hashType === "sha224" ? 28 : 32;
+    const {blockSize, buffer, byteCount, digestSize} = state;
 
-    // The pending bytes, a 0x80 byte, zeros, and the bit count in the last 8 bytes.
-    const padded = new Uint8Array(64 * Math.ceil((buffer.length + 9) / 64));
+    // The pending bytes, a 0x80 byte, zeros, and the bit count, which takes an eighth of a block. Only
+    // its last 8 bytes can be other than zero.
+    const paddedSize = buffer.length + 1 + blockSize / 8;
+
+    const padded = new Uint8Array(
+      blockSize * Math.ceil(paddedSize / blockSize),
+    );
+
     padded.set(buffer);
     padded[buffer.length] = 0x80;
 
@@ -26,7 +31,12 @@ const Erlang_Crypto = {
     paddedView.setUint32(padded.length - 4, byteCount * 8);
 
     const words = state.words.slice();
-    Erlang_Crypto["_sha256_hash_blocks/2"](words, padded);
+
+    if (blockSize === 64) {
+      Erlang_Crypto["_sha256_hash_blocks/2"](words, padded);
+    } else {
+      Erlang_Crypto["_sha512_hash_blocks/2"](words, padded);
+    }
 
     const digest = new Uint8Array(digestSize);
     const digestView = new DataView(digest.buffer);
@@ -38,7 +48,7 @@ const Erlang_Crypto = {
     return Bitstring.fromBytes(digest);
   },
   // End _hash_final/1
-  // Deps: [:crypto._sha256_hash_blocks/2]
+  // Deps: [:crypto._sha256_hash_blocks/2, :crypto._sha512_hash_blocks/2]
 
   // Returns the state of a hash that has taken in no data yet. The call is the NIF call to raise
   // the errors for, as {functionName, args, line}, with the line of hash.c that checks the type.
@@ -47,10 +57,11 @@ const Erlang_Crypto = {
     const {args, functionName, line} = call;
     const hashType = Type.isAtom(type) ? Type.atomToString(type) : null;
 
-    let words;
+    let digestSize, words;
 
     switch (hashType) {
       case "sha224":
+        digestSize = 28;
         words = [
           0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31,
           0x68581511, 0x64f98fa7, 0xbefa4fa4,
@@ -58,9 +69,31 @@ const Erlang_Crypto = {
         break;
 
       case "sha256":
+        digestSize = 32;
         words = [
           0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f,
           0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        ];
+        break;
+
+      // The words of SHA-384 and SHA-512 are pairs, the high word first.
+      case "sha384":
+        digestSize = 48;
+        words = [
+          0xcbbb9d5d, 0xc1059ed8, 0x629a292a, 0x367cd507, 0x9159015a,
+          0x3070dd17, 0x152fecd8, 0xf70e5939, 0x67332667, 0xffc00b31,
+          0x8eb44a87, 0x68581511, 0xdb0c2e0d, 0x64f98fa7, 0x47b5481d,
+          0xbefa4fa4,
+        ];
+        break;
+
+      case "sha512":
+        digestSize = 64;
+        words = [
+          0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372,
+          0xfe94f82b, 0xa54ff53a, 0x5f1d36f1, 0x510e527f, 0xade682d1,
+          0x9b05688c, 0x2b3e6c1f, 0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19,
+          0x137e2179,
         ];
         break;
 
@@ -71,12 +104,10 @@ const Erlang_Crypto = {
       case "md5":
       case "ripemd160":
       case "sha":
-      case "sha384":
       case "sha3_224":
       case "sha3_256":
       case "sha3_384":
       case "sha3_512":
-      case "sha512":
       case "sha512_224":
       case "sha512_256":
       case "shake128":
@@ -102,7 +133,8 @@ const Erlang_Crypto = {
 
     return {
       [Symbol.for("hologram.crypto_state")]: "hash",
-      hashType,
+      blockSize: 8 * words.length,
+      digestSize,
       words: Int32Array.from(words),
       buffer: new Uint8Array(0),
       byteCount: 0,
@@ -116,19 +148,22 @@ const Erlang_Crypto = {
   // don't fill a block yet.
   // Start _hash_update/2
   "_hash_update/2": (state, bytes) => {
-    const {buffer} = state;
+    const {blockSize, buffer} = state;
 
     const pending = new Uint8Array(buffer.length + bytes.length);
     pending.set(buffer);
     pending.set(bytes, buffer.length);
 
-    const hashedCount = pending.length - (pending.length % 64);
+    const hashedCount = pending.length - (pending.length % blockSize);
+    const blocks = pending.subarray(0, hashedCount);
 
     const words = state.words.slice();
-    Erlang_Crypto["_sha256_hash_blocks/2"](
-      words,
-      pending.subarray(0, hashedCount),
-    );
+
+    if (blockSize === 64) {
+      Erlang_Crypto["_sha256_hash_blocks/2"](words, blocks);
+    } else {
+      Erlang_Crypto["_sha512_hash_blocks/2"](words, blocks);
+    }
 
     return {
       ...state,
@@ -138,7 +173,7 @@ const Erlang_Crypto = {
     };
   },
   // End _hash_update/2
-  // Deps: [:crypto._sha256_hash_blocks/2]
+  // Deps: [:crypto._sha256_hash_blocks/2, :crypto._sha512_hash_blocks/2]
 
   // Raises the error of a :crypto NIF, which the compiled code of :crypto turns into the final one.
   // The error is {id, file, line, arg, message}: the position in OTP's C code, the 0-based number of
@@ -275,6 +310,177 @@ const Erlang_Crypto = {
     }
   },
   // End _sha256_hash_blocks/2
+  // Deps: [:crypto._sha2_constants/0]
+
+  // Runs the block transform of SHA-512 over the blocks, a Uint8Array whose length is a multiple of
+  // 128, and updates the hash words, an Int32Array of 16, in place. A 64-bit word is a pair of 32-bit
+  // ones, the high word first, since BigInt is much slower. The tables are built on each call, so pass
+  // all blocks at once.
+  // Start _sha512_hash_blocks/2
+  "_sha512_hash_blocks/2": (words, blocks) => {
+    const constants = Erlang_Crypto["_sha2_constants/0"]();
+    const schedule = new Int32Array(160);
+
+    const blocksView = new DataView(
+      blocks.buffer,
+      blocks.byteOffset,
+      blocks.byteLength,
+    );
+
+    // Shifts the word right and fills it from the left with the lowest bits of the other word. With
+    // (high, low) it gives the high word of a rotation by the bits, and with (low, high) the low word.
+    // The other way round it's a rotation by 32 bits more.
+    const shift = (word, otherWord, bits) =>
+      (word >>> bits) | (otherWord << (32 - bits));
+
+    // What a sum of unsigned low words carries over to the high word.
+    const carry = (lowSum) => Math.floor(lowSum / 2 ** 32);
+
+    for (let offset = 0; offset < blocks.length; offset += 128) {
+      for (let i = 0; i < 32; i++) {
+        schedule[i] = blocksView.getInt32(offset + 4 * i);
+      }
+
+      for (let i = 32; i < 160; i += 2) {
+        const high15 = schedule[i - 30];
+        const low15 = schedule[i - 29];
+        const high2 = schedule[i - 4];
+        const low2 = schedule[i - 3];
+
+        const sigma0High =
+          shift(high15, low15, 1) ^ shift(high15, low15, 8) ^ (high15 >>> 7);
+
+        const sigma0Low =
+          shift(low15, high15, 1) ^
+          shift(low15, high15, 8) ^
+          shift(low15, high15, 7);
+
+        const sigma1High =
+          shift(high2, low2, 19) ^ shift(low2, high2, 29) ^ (high2 >>> 6);
+
+        const sigma1Low =
+          shift(low2, high2, 19) ^
+          shift(high2, low2, 29) ^
+          shift(low2, high2, 6);
+
+        const lowSum =
+          (schedule[i - 31] >>> 0) +
+          (sigma0Low >>> 0) +
+          (schedule[i - 13] >>> 0) +
+          (sigma1Low >>> 0);
+
+        schedule[i] =
+          schedule[i - 32] +
+          sigma0High +
+          schedule[i - 14] +
+          sigma1High +
+          carry(lowSum);
+
+        schedule[i + 1] = lowSum;
+      }
+
+      let [
+        aHigh,
+        aLow,
+        bHigh,
+        bLow,
+        cHigh,
+        cLow,
+        dHigh,
+        dLow,
+        eHigh,
+        eLow,
+        fHigh,
+        fLow,
+        gHigh,
+        gLow,
+        hHigh,
+        hLow,
+      ] = words;
+
+      for (let i = 0; i < 160; i += 2) {
+        const sum1High =
+          shift(eHigh, eLow, 14) ^
+          shift(eHigh, eLow, 18) ^
+          shift(eLow, eHigh, 9);
+
+        const sum1Low =
+          shift(eLow, eHigh, 14) ^
+          shift(eLow, eHigh, 18) ^
+          shift(eHigh, eLow, 9);
+
+        const choiceHigh = gHigh ^ (eHigh & (fHigh ^ gHigh));
+        const choiceLow = gLow ^ (eLow & (fLow ^ gLow));
+
+        const temp1LowSum =
+          (hLow >>> 0) +
+          (sum1Low >>> 0) +
+          (choiceLow >>> 0) +
+          constants[i + 1] +
+          (schedule[i + 1] >>> 0);
+
+        const temp1Low = temp1LowSum | 0;
+
+        const temp1High =
+          (hHigh +
+            sum1High +
+            choiceHigh +
+            constants[i] +
+            schedule[i] +
+            carry(temp1LowSum)) |
+          0;
+
+        const sum0High =
+          shift(aHigh, aLow, 28) ^
+          shift(aLow, aHigh, 2) ^
+          shift(aLow, aHigh, 7);
+
+        const sum0Low =
+          shift(aLow, aHigh, 28) ^
+          shift(aHigh, aLow, 2) ^
+          shift(aHigh, aLow, 7);
+
+        const majorityHigh = (aHigh & bHigh) | (cHigh & (aHigh | bHigh));
+        const majorityLow = (aLow & bLow) | (cLow & (aLow | bLow));
+
+        const eLowSum = (dLow >>> 0) + (temp1Low >>> 0);
+
+        const aLowSum =
+          (temp1Low >>> 0) + (sum0Low >>> 0) + (majorityLow >>> 0);
+
+        hHigh = gHigh;
+        hLow = gLow;
+        gHigh = fHigh;
+        gLow = fLow;
+        fHigh = eHigh;
+        fLow = eLow;
+        eHigh = (dHigh + temp1High + carry(eLowSum)) | 0;
+        eLow = eLowSum | 0;
+        dHigh = cHigh;
+        dLow = cLow;
+        cHigh = bHigh;
+        cLow = bLow;
+        bHigh = aHigh;
+        bLow = aLow;
+        aHigh = (temp1High + sum0High + majorityHigh + carry(aLowSum)) | 0;
+        aLow = aLowSum | 0;
+      }
+
+      // prettier-ignore
+      const results = [
+        aHigh, aLow, bHigh, bLow, cHigh, cLow, dHigh, dLow,
+        eHigh, eLow, fHigh, fLow, gHigh, gLow, hHigh, hLow,
+      ];
+
+      for (let i = 0; i < 16; i += 2) {
+        const lowSum = (words[i + 1] >>> 0) + (results[i + 1] >>> 0);
+
+        words[i] += results[i] + carry(lowSum);
+        words[i + 1] = lowSum;
+      }
+    }
+  },
+  // End _sha512_hash_blocks/2
   // Deps: [:crypto._sha2_constants/0]
 
   // The NIF behind :crypto.hash/2, which is compiled and always gives it a binary.
