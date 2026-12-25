@@ -851,6 +851,35 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
+  # The client writes the settings out by hand, so this fails when a version of Elixir adds one. Mix
+  # changes some of the server's values, so only the ports are compared, and a new default of
+  # another setting in elixir:start/2 isn't caught here.
+  test "the client has the settings of :elixir_config", %{tmp_dir: tmp_dir} do
+    settings = :ets.tab2list(:elixir_config)
+
+    ports = for {{:uri, _scheme}, _port} = setting <- settings, do: setting
+
+    # Some versions of Elixir 1.19 have initial_dbg_callback, which only Mix's compiler reads.
+    names = for {name, _value} <- settings, is_atom(name), name != :initial_dbg_callback, do: name
+
+    refute ports == []
+    refute names == []
+
+    calls = for key <- Enum.map(ports, &elem(&1, 0)) ++ names, do: {:get, [key]}
+    {:elixir_config, binary, _path} = :code.get_object_code(:elixir_config)
+    results = BytecodeRunner.run_js(binary, calls, tmp_dir)
+    {port_results, name_results} = Enum.split(results, length(ports))
+
+    assert port_results == for({_key, port} <- ports, do: {:ok, port})
+
+    missing =
+      for {name, result} <- Enum.zip(names, name_results),
+          not match?({:ok, _value}, result),
+          do: name
+
+    assert missing == []
+  end
+
   # Elixir 1.20 dropped jaro_similarity/2.
   if Version.match?(System.version(), "< 1.20.0") do
     test ":elixir_utils", %{tmp_dir: tmp_dir} do
