@@ -15,8 +15,14 @@ import SyncStream from "./sync_stream.mjs";
 // row it leaves out, and nothing here tells such a row from one no query of the page asked about. The
 // ids do: until the tab holds what the render read, a query the page answered is answered by them.
 //
-// Kept by query rather than by page, since a page Back or Forward returns to reads no mount data.
+// Kept by query rather than by page, since a page Back or Forward returns to reads no mount data. Only
+// the last pages filed keep theirs (see MAX_PAGES).
 export default class PageAnswers {
+  // How many pages can have ids or numbers kept at once. Each notes seqs for every held row (see
+  // keepLogSeqs), so a tab that stays behind would otherwise grow with every page it opens. The queries
+  // of a page past that read the held rows again.
+  static MAX_PAGES = 10;
+
   // By key (the field and the query it ran, see DataLayer.#carriedCount): the number the render counted
   // (count), what the page says of this client's own batches its render read (syncApplied), the page
   // (see #page) and the entity types the count reads (types). None reads a lazy type. Apart from the
@@ -28,6 +34,9 @@ export default class PageAnswers {
   // (isLazy), and the query's normalized term (term) with the entity types it reads (types), both null
   // until the query is first asked for, since a page gives neither.
   static #entries = new Map();
+
+  // How many pages were filed, which numbers the next one (see #page).
+  static #filedCount = 0;
 
   // The pages with an answer kept, each once, or null when an entry was added or dropped since they
   // were last worked out (see #pages). Every row that arrives asks for them.
@@ -198,6 +207,8 @@ export default class PageAnswers {
         types: mountData.syncCountTypes?.[key],
       });
     }
+
+    $.#dropOldestPages();
   }
 
   // Whether any page's number still stands, to ask before spelling the key of a count. The ones the tab
@@ -326,6 +337,23 @@ export default class PageAnswers {
     }
   }
 
+  // Drops what the pages filed the longest ago still have, past the number of pages kept. An answer a
+  // later page gave again is that page's, so it stays. What the tab has caught up with goes first, so
+  // it doesn't push out an answer that stands.
+  static #dropOldestPages() {
+    if ($.#filedPages().length <= $.MAX_PAGES) {
+      return;
+    }
+
+    $.settle();
+
+    const dropped = new Set($.#filedPages().slice(0, -$.MAX_PAGES));
+
+    if (dropped.size > 0) {
+      $.#dropWhere(({page}) => dropped.has(page));
+    }
+  }
+
   // The ids and the numbers alike.
   static #dropWhere(isDropped) {
     $.#dropCountsWhere(isDropped);
@@ -370,6 +398,18 @@ export default class PageAnswers {
     if (!entry.isLazy) {
       LocalDatabase.carryQueries({[key]: entry.rootIds}, appliedSeq);
     }
+  }
+
+  // The pages with ids or numbers kept, each once, in the order they were filed. Goes through every
+  // answer, so it's for when a page is filed, not for every row that arrives (see #pages).
+  static #filedPages() {
+    const pages = new Set(
+      [...$.#entries.values(), ...$.#counts.values()].map(({page}) => page),
+    );
+
+    return [...pages].sort(
+      (page1, page2) => page1.filedIndex - page2.filedIndex,
+    );
   }
 
   // Whether the two given records (see LocalDatabase.records) hold the same row with the same sets. The
@@ -499,7 +539,8 @@ export default class PageAnswers {
   // a refill took from the held rows (keptLogSeqs, see keepLogSeqs), the rows an answer changed that
   // can be newer than the page (answeredKeys, see noteAnswered), and the rows it brought that the server
   // sent again as they were (unchangedKeys, see noteTold). The rows whose copy changed since its seq was
-  // kept are noted beside them (movedKeys, see forgetUnchanged).
+  // kept are noted beside them (movedKeys, see forgetUnchanged). Its place among the pages filed
+  // (filedIndex) tells which go first (see #dropOldestPages).
   static #page(mountData) {
     const point = BigInt(mountData.syncPoint);
 
@@ -580,6 +621,7 @@ export default class PageAnswers {
         });
       },
 
+      filedIndex: $.#filedCount++,
       keptLogSeqs,
       logSeq,
       point,
@@ -618,7 +660,8 @@ export default class PageAnswers {
     };
   }
 
-  // The pages with an answer kept, each once.
+  // The pages with ids kept, each once. A page with only numbers isn't among them, since a count has
+  // no rows to note anything of.
   static #pages() {
     $.#keptPages ??= new Set([...$.#entries.values()].map(({page}) => page));
 

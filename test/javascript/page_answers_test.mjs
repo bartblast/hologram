@@ -644,6 +644,131 @@ describe("PageAnswers", () => {
     });
   });
 
+  describe("how many pages are kept", () => {
+    const query = (index) => term({skip: index});
+    const queryKey = (index) => QuerySpelling.spell(query(index));
+    const countKey = (index) => `MyApp.Tasks/total/${index}`;
+
+    // The numbers of the given counts, as mount data has them.
+    const counts = (...indexes) => ({
+      syncCountTypes: Object.fromEntries(
+        indexes.map((index) => [countKey(index), [TASK]]),
+      ),
+      syncCounts: Object.fromEntries(
+        indexes.map((index) => [countKey(index), index]),
+      ),
+    });
+
+    const answers = (...indexes) => ({
+      syncAnswers: Object.fromEntries(
+        indexes.map((index) => [queryKey(index), [`t${index}`]]),
+      ),
+    });
+
+    // Files a page for each number from the first to the last given, each with a query and a count of
+    // its own.
+    const fileRange = (first, last) => {
+      for (let index = first; index <= last; index++) {
+        PageAnswers.file(page({...answers(index), ...counts(index)}));
+      }
+    };
+
+    it("keeps the last 10", () => {
+      assert.equal(PageAnswers.MAX_PAGES, 10);
+    });
+
+    it("drops the ids and the numbers of the first page once one more is filed", () => {
+      fileRange(1, 10);
+
+      assert.deepStrictEqual(rootIds(query(1)), ["t1"]);
+      assert.equal(PageAnswers.count(countKey(1)), 1);
+
+      fileRange(11, 11);
+
+      assert.isNull(rootIds(query(1)));
+      assert.isNull(LocalDatabase.queryState(queryKey(1)));
+      assert.isNull(PageAnswers.count(countKey(1)));
+
+      for (let index = 2; index <= 11; index++) {
+        assert.deepStrictEqual(rootIds(query(index)), [`t${index}`]);
+        assert.equal(PageAnswers.count(countKey(index)), index);
+      }
+    });
+
+    it("keeps an answer a later page gave again", () => {
+      PageAnswers.file(page({...answers(1, 100), ...counts(1, 100)}));
+      fileRange(2, 10);
+      PageAnswers.file(page({...answers(1), ...counts(1)}));
+
+      assert.deepStrictEqual(rootIds(query(1)), ["t1"]);
+      assert.equal(PageAnswers.count(countKey(1)), 1);
+      assert.isNull(rootIds(query(100)));
+      assert.isNull(PageAnswers.count(countKey(100)));
+
+      // The page that gave it again is the last one filed, though the query was first kept before.
+      fileRange(12, 12);
+
+      assert.deepStrictEqual(rootIds(query(1)), ["t1"]);
+      assert.equal(PageAnswers.count(countKey(1)), 1);
+      assert.isNull(rootIds(query(2)));
+      assert.isNull(PageAnswers.count(countKey(2)));
+    });
+
+    it("counts no page whose answers were all given again", () => {
+      fileRange(1, 1);
+
+      for (let index = 0; index < 20; index++) {
+        fileRange(2, 2);
+      }
+
+      assert.deepStrictEqual(rootIds(query(1)), ["t1"]);
+      assert.equal(PageAnswers.count(countKey(1)), 1);
+    });
+
+    it("counts no page the tab has caught up with", () => {
+      SyncStream.syncCursor = place(40);
+      PageAnswers.file(page({...answers(1), ...counts(1)}));
+
+      for (let index = 2; index <= 10; index++) {
+        PageAnswers.file(
+          page({...answers(index), ...counts(index), syncPoint: "45"}),
+        );
+      }
+
+      SyncStream.syncCursor = place(45);
+      fileRange(11, 11);
+
+      assert.deepStrictEqual(rootIds(query(1)), ["t1"]);
+      assert.equal(PageAnswers.count(countKey(1)), 1);
+    });
+
+    it("counts and drops a page with only numbers", () => {
+      PageAnswers.file(page({syncAnswers: {}, ...counts(1)}));
+      fileRange(2, 10);
+
+      assert.equal(PageAnswers.count(countKey(1)), 1);
+
+      PageAnswers.file(page({syncAnswers: {}, ...counts(11)}));
+
+      assert.isNull(PageAnswers.count(countKey(1)));
+      assert.deepStrictEqual(rootIds(query(2)), ["t2"]);
+      assert.equal(PageAnswers.count(countKey(11)), 11);
+    });
+
+    it("drops the ids of a lazy query and leaves the answer noted for it alone", () => {
+      LocalDatabase.readyQuery(queryKey(1), ["t3"], null);
+
+      PageAnswers.file(
+        page({syncAnswers: {}, syncLazyKeys: {[queryKey(1)]: ["t1"]}}),
+      );
+
+      fileRange(2, 11);
+
+      assert.isNull(rootIds(query(1)));
+      assert.deepStrictEqual(LocalDatabase.queryRootIds(queryKey(1)), ["t3"]);
+    });
+  });
+
   describe("what drops the answers", () => {
     beforeEach(() => {
       PageAnswers.file(page());
