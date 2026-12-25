@@ -1830,6 +1830,50 @@ describe("LazyQueries", () => {
         assert.deepStrictEqual(tasks(), ["t1"]);
       });
 
+      // A tab that follows can hear the record before it learns what is complete.
+      it("keeps a set a page filed that the record leaves out until the marker", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Tag"];
+
+        LocalDatabase.markCarried("MyApp.Tag", "g1");
+
+        LazyQueries.takeHeldRecords([
+          {
+            facts: {},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(tasks(), ["t9"]);
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+        LocalDatabase.markAllSynced();
+
+        assert.deepStrictEqual(tasks(), ["t1"]);
+      });
+
+      it("takes a member no pair names out of a set the record leaves out once the source type is synced", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Tag"];
+
+        LocalDatabase.markAllSynced();
+        LocalDatabase.markCarried("MyApp.Tag", "g1");
+
+        LazyQueries.takeHeldRecords([
+          {
+            facts: {},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(tasks(), []);
+      });
+
       it("works out the set of another tab's row that names it another way", () => {
         globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
 

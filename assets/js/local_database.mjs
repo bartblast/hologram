@@ -2251,6 +2251,28 @@ export default class LocalDatabase {
     LocalDatabase.#workOutInverses(unstated);
   }
 
+  // Works out the sets the records of confirmed rows don't state, once all of them are filed (see
+  // workOutRecordInverses). A tab that follows can hear them before it learns what is complete, so a set
+  // of an eager source type a page filed waits for that type, like one of a confirmed row. The
+  // records can be of rows no confirmation names, so the wait is noted here.
+  static workOutHeldRecordInverses(records) {
+    const awaitsSource = (type, {isLazy, name}, id) =>
+      !isLazy && LocalDatabase.hasFacts(type, name, id);
+
+    const unstated = LocalDatabase.#unstatedOf(
+      records,
+      (type, inverse, id) => !awaitsSource(type, inverse, id),
+    );
+
+    const filed = LocalDatabase.#unstatedOf(records, awaitsSource);
+
+    for (const {ids, name, type} of filed.values()) {
+      LocalDatabase.#noteUntilSynced(unstated, type, name, ids);
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
+  }
+
   // Works out the sets the given records don't state, once all of them are filed: a tab of another
   // build that wrote them can name an inverse another way, and one of this build leaves out a set
   // waiting for a marker (see records).

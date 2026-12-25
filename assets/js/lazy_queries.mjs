@@ -305,7 +305,7 @@ export default class LazyQueries {
       }
     }
 
-    LocalDatabase.workOutRecordInverses(filed);
+    LocalDatabase.workOutHeldRecordInverses(filed);
   }
 
   // Another tab of the group this tab leads closed, or left the group.
