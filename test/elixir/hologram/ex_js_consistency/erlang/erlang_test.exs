@@ -3639,6 +3639,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_float, [<<"1", 0, ".5">>]}
     end
 
+    test "with comma as the decimal point" do
+      assert :erlang.binary_to_float("1,5") == 1.5
+    end
+
+    test "with comma as the decimal point and an exponent" do
+      assert :erlang.binary_to_float("1,5e3") == 1500.0
+    end
+
+    test "with comma as the decimal point in a negative float" do
+      assert :erlang.binary_to_float("-1,5") == -1.5
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a dot after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1,5.2"]}
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a comma after a dot" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1.5,2"]}
+    end
+
+    # Boundary check, passes without the comma fix: the decimal part can't be empty.
+    test "with no digits after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1,"]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -12354,6 +12387,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a textual representation of a float"),
                    {:erlang, :list_to_float, [[65_585, 46, 53]]}
+    end
+
+    test "with comma as the decimal point" do
+      assert :erlang.list_to_float(~c"1,5") == 1.5
+    end
+
+    test "with comma as the decimal point and an exponent" do
+      assert :erlang.list_to_float(~c"1,5e3") == 1500.0
+    end
+
+    test "with comma as the decimal point in a negative float" do
+      assert :erlang.list_to_float(~c"-1,5") == -1.5
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a dot after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1,5.2"]}
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a comma after a dot" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1.5,2"]}
+    end
+
+    # Boundary check, passes without the comma fix: the decimal part can't be empty.
+    test "with no digits after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1,"]}
     end
 
     test "error frame carries args and error_info" do

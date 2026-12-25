@@ -7396,6 +7396,60 @@ describe("Erlang", () => {
       );
     });
 
+    it("with comma as the decimal point", () => {
+      const input = Type.bitstring("1,5");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with comma as the decimal point and an exponent", () => {
+      const input = Type.bitstring("1,5e3");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with comma as the decimal point in a negative float", () => {
+      const input = Type.bitstring("-1,5");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a dot after a comma", () => {
+      const input = Type.bitstring("1,5.2");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a comma after a dot", () => {
+      const input = Type.bitstring("1.5,2");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: the decimal part can't be empty.
+    it("with no digits after a comma", () => {
+      const input = Type.bitstring("1,");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -22181,6 +22235,60 @@ describe("Erlang", () => {
         Type.integer(46),
         Type.integer(53),
       ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with comma as the decimal point", () => {
+      const input = Type.charlist("1,5");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with comma as the decimal point and an exponent", () => {
+      const input = Type.charlist("1,5e3");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with comma as the decimal point in a negative float", () => {
+      const input = Type.charlist("-1,5");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a dot after a comma", () => {
+      const input = Type.charlist("1,5.2");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a comma after a dot", () => {
+      const input = Type.charlist("1.5,2");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: the decimal part can't be empty.
+    it("with no digits after a comma", () => {
+      const input = Type.charlist("1,");
 
       assertBoxedError(
         () => list_to_float(input),

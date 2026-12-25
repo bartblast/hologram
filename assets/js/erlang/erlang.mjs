@@ -3513,13 +3513,14 @@ const Erlang = {
         : Bitstring.fromBytes(bytes.subarray(0, nulIndex)),
     );
 
-    const floatRegex = /^[+-]?\d+\.\d+([eE][+-]?\d+)?$/;
+    // The BEAM takes a comma as the decimal point too.
+    const floatRegex = /^[+-]?\d+[.,]\d+([eE][+-]?\d+)?$/;
 
     if (!floatRegex.test(text)) {
       raiseBadarg();
     }
 
-    const value = Number(text);
+    const value = Number(text.replace(",", "."));
 
     if (!Number.isFinite(value)) {
       raiseBadarg();
@@ -6532,13 +6533,14 @@ const Erlang = {
       ...(nulIndex === -1 ? codes : codes.slice(0, nulIndex)),
     );
 
-    const floatRegex = /^[+-]?\d+\.\d+([eE][+-]?\d+)?$/;
+    // The BEAM takes a comma as the decimal point too.
+    const floatRegex = /^[+-]?\d+[.,]\d+([eE][+-]?\d+)?$/;
 
     if (!floatRegex.test(text)) {
       raiseBadarg();
     }
 
-    const value = Number(text);
+    const value = Number(text.replace(",", "."));
 
     if (!Number.isFinite(value)) {
       raiseBadarg();
