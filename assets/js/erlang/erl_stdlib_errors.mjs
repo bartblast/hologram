@@ -1048,7 +1048,7 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     if (
-      funName === "select" &&
+      ["select", "select_count", "select_reverse"].includes(funName) &&
       args?.length === 2 &&
       Type.isProperList(argsOrArity)
     ) {
