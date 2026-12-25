@@ -1056,10 +1056,14 @@ defmodule HologramFeatureTests.Helpers do
   """
   @spec bundle_defines?(String.t(), mfa) :: boolean
   def bundle_defines?(bundle, {module, function, arity}) do
-    String.contains?(
-      bundle,
-      ~s/defineElixirFunction("#{inspect(module)}","#{function}",#{arity},/
-    )
+    definition =
+      if Reflection.elixir_module?(module) do
+        ~s/defineElixirFunction("#{inspect(module)}","#{function}",#{arity},/
+      else
+        ~s/defineErlangFunction("#{module}","#{function}",#{arity},/
+      end
+
+    String.contains?(bundle, definition)
   end
 
   @doc """
