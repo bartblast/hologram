@@ -1009,6 +1009,39 @@ describe("PageAnswers", () => {
         });
       });
 
+      // The page left t1 out of the tasks with no comments, because of c1.
+      it("takes a row sent again as it was for a changed one once a related row of it is dropped", () => {
+        const {changedIds, isAnswered} = mounted({syncAnswers: {[KEY]: []}});
+
+        const put = (comments, logSeq) =>
+          Deltas.apply(
+            {put_entity: {[TASK]: [{comments, id: "t1", title: "t1"}]}},
+            {logSeq},
+          );
+
+        put(["c1"], 40);
+        put(["c1"], 61);
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+
+        Deltas.apply({unsync_entity: {[COMMENT]: ["c1"]}}, {logSeq: 62});
+        put([], 62);
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+        assert.deepStrictEqual(changedIds(TASK, []), ["t1"]);
+      });
+
+      it("notes what is told of a row for a page that came after another row did", () => {
+        mounted();
+        hold("t1", 61);
+
+        const {isAnswered} = mounted({syncLogSeq: 65, syncPoint: "55"});
+
+        hold("t1", 70);
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+      });
+
       it("gives no copy of a row no page brought", () => {
         mounted();
         hold("t2", 10);

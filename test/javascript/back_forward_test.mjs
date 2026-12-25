@@ -5334,6 +5334,7 @@ describe("BackForward", () => {
       block.textContent = JSON.stringify({
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
         actorKey: "02x9QDX4pOzriCIlt0xKjn",
+        syncAnswers: {'{"entity":"App.User"}': ["user-1"]},
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
@@ -5401,6 +5402,7 @@ describe("BackForward", () => {
         actorEntityId: "02x9QDX4pOzriCIlt0xKjn",
         actorKey: "02x9QDX4pOzriCIlt0xKjn",
         identityPeriod: IdentityTracker.documentPeriod,
+        syncAnswers: {'{"entity":"App.User"}': ["user-1"]},
         syncApplied: undefined,
         syncCountTypes: {"App.Page/total/": ["App.Task"]},
         syncCounts: {"App.Page/total/": 3},

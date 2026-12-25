@@ -29,6 +29,10 @@ export default class PageAnswers {
   // until the query is first asked for, since a page gives neither.
   static #entries = new Map();
 
+  // The pages with an answer kept, each once, or null when an entry was added or dropped since they
+  // were last worked out (see #pages). Every row that arrives asks for them.
+  static #keptPages = null;
+
   // What the last page that answered the given normalized query term says of it, as {key, page,
   // rootIds}, or null when none did or the tab has caught up with it. The page is what
   // QueryKernel.runIds takes as its page rows.
@@ -293,6 +297,7 @@ export default class PageAnswers {
   static reset() {
     $.#counts = new Map();
     $.#entries = new Map();
+    $.#keptPages = null;
   }
 
   // Drops the answers the tab has caught up with. Called while the tab still holds the place that says
@@ -305,6 +310,7 @@ export default class PageAnswers {
     const {isLazy} = $.#entries.get(key);
 
     $.#entries.delete(key);
+    $.#keptPages = null;
 
     // A lazy query's own answer is dropped by the ones keeping it open (see LazyQueries).
     if (!isLazy) {
@@ -357,6 +363,7 @@ export default class PageAnswers {
     }
 
     $.#entries.set(key, entry);
+    $.#keptPages = null;
 
     // An eager query's answer is noted beside the lazy ones, which is where the rows this client's own
     // writes changed past an answer are kept. The keys never meet: a query is one or the other.
@@ -613,7 +620,9 @@ export default class PageAnswers {
 
   // The pages with an answer kept, each once.
   static #pages() {
-    return new Set([...$.#entries.values()].map(({page}) => page));
+    $.#keptPages ??= new Set([...$.#entries.values()].map(({page}) => page));
+
+    return $.#keptPages;
   }
 
   static #record(type, id) {
