@@ -147,6 +147,7 @@ function buildCallerFrame() {
     file: "lib/my_module.ex",
     line: 11,
     errorInfo: null,
+    site: 0,
   };
 }
 
@@ -160,6 +161,7 @@ function buildRaiserFrame() {
     file: null,
     line: null,
     errorInfo: null,
+    site: 0,
   };
 }
 
@@ -13733,6 +13735,22 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
+    // Client-only test with no Elixir consistency twin - a stacktrace doesn't
+    // show the site.
+    it("keeps the caller's site on the raising frame", () => {
+      CallStack.push({...buildCallerFrame(), site: 3});
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace[0].site, 3);
+    });
+
     // Client-only test with no Elixir consistency twin - the raiser is an extra
     // argument that only compiled code passes.
     it("names the raising frame after the raiser when the call stack is empty", () => {
@@ -14087,6 +14105,7 @@ describe("Erlang", () => {
           file: null,
           line: null,
           errorInfo: null,
+          site: 0,
         },
       ]);
     });

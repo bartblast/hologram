@@ -3169,7 +3169,7 @@ const Erlang = {
     }
 
     if (!Type.isProperList(args)) {
-      ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.revealApplyCaller(true);
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
@@ -3197,7 +3197,7 @@ const Erlang = {
     }
 
     if (!Type.isProperList(args)) {
-      ERTS.callStack.revealApplyCaller();
+      ERTS.callStack.revealApplyCaller(true);
       Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
@@ -5070,6 +5070,7 @@ const Erlang = {
       file: callerFrame?.file ?? null,
       line: callerFrame?.line ?? null,
       errorInfo,
+      site: callerFrame?.site ?? 0,
     };
 
     error.stacktrace = [raisingFrame, ...frames.slice(callerIndex + 1)];
