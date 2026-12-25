@@ -2,6 +2,8 @@
 
 import RegexAnalyzer from "./regex_analyzer.mjs";
 import RegexAstFormat from "./regex_ast_format.mjs";
+import {caseVariants} from "./regex_case_folding.mjs";
+import {POSIX_SETS, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
@@ -13,9 +15,10 @@ import {
 } from "./regex_newlines.mjs";
 
 import RegexOffsetMap from "./regex_offset_map.mjs";
-import {startOptionSettings} from "./regex_options.mjs";
+import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
 import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
+import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
 
 // Compile option atoms passed to the engine under the same name.
 const ENGINE_OPT_ATOMS = new Set([
@@ -51,6 +54,15 @@ export default class RegexEngine {
   // The compiler's parser reads the newline rules here, for the same reason.
   static newlineLengthAt = newlineLengthAt;
   static newlineVerbs = NEWLINE_VERBS;
+
+  // The compiler's auto-possessifier reads the character sets, the property names,
+  // the option letters and the version conditions here, for the same reason.
+  static applyOptionSetting = applyOptionSetting;
+  static caseVariants = caseVariants;
+  static POSIX_SETS = POSIX_SETS;
+  static SHORTHAND_SETS = SHORTHAND_SETS;
+  static unicodePropertyAtoms = unicodePropertyAtoms;
+  static versionHolds = RegexInterpreter.versionHolds;
 
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
   // binary holds the same text itself. Each text lives as long as its binary.

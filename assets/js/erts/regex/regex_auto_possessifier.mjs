@@ -1,0 +1,944 @@
+/* eslint-disable hologram/no-term-field-access -- regex AST nodes, not terms */
+
+"use strict";
+
+import {ERTS} from "./regex_deps.mjs";
+
+// Items that take a character whatever follows them.
+const CONSUMING_ITEM_TYPES = new Set([
+  "class",
+  "dot",
+  "graphemeCluster",
+  "literal",
+  "newlineSequence",
+  "notNewline",
+  "shorthand",
+  "singleByte",
+  "unicodeProperty",
+]);
+
+// Groups a check of what follows a repeat can go into, by kind. Every other kind
+// ends the check, since it can match without taking the next character.
+const ENTERED_GROUP_KINDS = new Set(["atomic", "capture", "plain"]);
+
+// Max number of comparisons in one pattern, matching PCRE2 behavior.
+const MAX_COMPARISONS = 1000;
+
+// PCRE2 rejects a pattern that compiles to more code units than this, and each
+// step takes one at least, apart from the two steps of (?!). It keeps repeated groups, which are written out once for
+// each repetition, from growing without end in a pattern the server rejects.
+const MAX_STEPS = 65536;
+
+const MAX_CODE_POINT = 0x10ffff;
+
+// The property names with a set of their own in PCRE2, which has rules for them.
+const SPECIAL_PROPERTIES = {
+  LC: "cased",
+  Xan: "alphanumeric",
+  Xps: "space",
+  Xsp: "space",
+  Xuc: "universal",
+  Xwd: "word",
+};
+
+// The categories checked against each special property: two general ones that
+// hold its characters, then a general and a particular one that share some with it.
+// The last is Po for the word characters, as in PCRE2, though the underscore is Pc.
+const SPECIAL_PROPERTY_CATEGORIES = {
+  alphanumeric: ["L", "N", "N", "Nl"],
+  space: ["Z", "Z", "C", "Cc"],
+  word: ["L", "N", "P", "Po"],
+};
+
+// A step that ends the check: nothing is known about what it matches.
+const STOP = {};
+
+// The types that share no character with each type, from the autoposstab table in
+// pcre2_auto_possess.c. The types are named after their escapes, except:
+// "." the dot without dotall, "a" any character, "$" the end of a line without
+// multiline and "m" with it.
+const TYPE_EXCLUSIONS = {
+  ".": "Rz",
+  D: "dz",
+  H: "hz",
+  R: "dsw.hz",
+  S: "sRhvZz$m",
+  V: "Rvz",
+  W: "dwz",
+  X: "z",
+  a: "z",
+  d: "DsWRhvZz$m",
+  h: "dSwRHvz",
+  s: "dSwz",
+  v: "dSwhVz",
+  w: "sWRhvZz$m",
+};
+
+// Contents of the JS u-mode classes that match the POSIX classes with ucp, where
+// PCRE2 reads them as Unicode properties. The blank class is \h instead, and the
+// ascii one stays as it is.
+const UCP_POSIX_CONTENTS = {
+  alnum: "\\p{L}\\p{N}",
+  alpha: "\\p{L}",
+  cntrl: "\\p{Cc}",
+  digit: "\\p{Nd}",
+  graph: "^\\p{Z}\\p{Cc}\\p{Cn}\\p{Co}\\p{Cs}\\u061c\\u180e\\u2066-\\u2069",
+  lower: "\\p{Ll}",
+  print: "^\\p{Zl}\\p{Zp}\\p{Cc}\\p{Cn}\\p{Co}\\p{Cs}\\u061c\\u2066-\\u2069",
+  punct: "\\p{P}$+<=>^`|~",
+  space: "\\p{White_Space}\\u180e",
+  upper: "\\p{Lu}",
+  word: "\\p{L}\\p{N}\\p{Mn}\\p{Pc}",
+  xdigit: "0-9A-Fa-f\\uff10-\\uff19\\uff21-\\uff26\\uff41-\\uff46",
+};
+
+// The POSIX classes with the same characters as the shorthands that ucp changes.
+const UCP_SHORTHAND_CLASSES = {d: "digit", s: "space", w: "word"};
+
+// What the ASCII option letters keep from ucp, as their second letters: the
+// shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
+const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
+
+// The first character of each script looked up so far, by name, since finding a high
+// one takes milliseconds.
+const firstsOfScripts = new Map();
+
+// Makes each repeat possessive that PCRE2 makes possessive on its own, because
+// what follows it can't match what it repeats, or nothing follows it. Changes the
+// given tree. A port of pcre2_auto_possess.c for a pattern in UTF mode.
+//
+// Only a pattern with a \C is changed: without one, giving characters back to such
+// a repeat never finds another match. After a \C a repeat can start inside a
+// character, and a shorter one can end where the next item matches.
+export function autoPossessify(ast, opts) {
+  const steps = [];
+
+  // The step of each node outside a group, which is the same in every copy of a
+  // repeated group. Describing a class takes long.
+  const itemSteps = new Map();
+
+  let hasSingleByte = false;
+  let hasSubroutine = false;
+
+  // Item options in effect, which an option setting changes up to the end of its
+  // group, the branches after it included.
+  let flags = {...opts, ascii: []};
+
+  // Writes the tree out as steps in pattern order, as PCRE2's compiled code is
+  function write(node) {
+    if (steps.length > MAX_STEPS) return;
+
+    switch (node.type) {
+      case "alternation":
+        return writeGroup("plain", node);
+
+      case "concatenation":
+        return node.items.forEach(write);
+
+      case "optionSetting":
+        flags = applyOptionSetting(flags, node);
+        return;
+
+      case "quantifier":
+        return writeQuantifier(node);
+
+      case "startOption":
+        return;
+
+      case "singleByte":
+        hasSingleByte = true;
+        break;
+
+      case "subroutine":
+        hasSubroutine = true;
+        break;
+    }
+
+    if (writeGroupNode(node)) return;
+
+    if (!itemSteps.has(node)) {
+      itemSteps.set(node, describeItem(node, flags) ?? STOP);
+    }
+
+    steps.push(itemSteps.get(node));
+  }
+
+  function writeGroup(kind, content, repeat) {
+    const group = {kind, starts: [], ...repeat};
+    const outerFlags = flags;
+
+    const branches =
+      content.type === "alternation" ? content.branches : [content];
+
+    steps.push({group, position: "open"});
+
+    if (group.setting !== undefined) {
+      flags = applyOptionSetting(flags, group.setting);
+    }
+
+    if (group.condition?.kind === "assertion") write(group.condition.assertion);
+
+    branches.forEach((branch, index) => {
+      if (index > 0) steps.push({group, position: "alternative"});
+
+      group.starts.push(steps.length);
+      write(branch);
+    });
+
+    closeGroup(group);
+
+    flags = outerFlags;
+  }
+
+  // Returns false when the node isn't a group
+  function writeGroupNode(node, repeat = {}) {
+    switch (node.type) {
+      case "atomicGroup":
+        // The loop is atomic already when it's possessive
+        writeGroup(
+          repeat.isPossessive ? "plain" : "atomic",
+          node.content,
+          repeat,
+        );
+        return true;
+
+      case "conditional":
+        writeGroup(
+          "conditional",
+          {
+            type: "alternation",
+            branches: node.no === null ? [node.yes] : [node.yes, node.no],
+          },
+          {...repeat, condition: node.condition},
+        );
+        return true;
+
+      case "group":
+        writeGroup("capture", node.content, repeat);
+        return true;
+
+      case "branchResetGroup":
+      case "nonCapturingGroup":
+        writeGroup("plain", node.content, repeat);
+        return true;
+
+      case "lookaround":
+        writeGroup(
+          node.direction === "ahead" && node.atomic
+            ? "lookahead"
+            : "lookaround",
+          node.content,
+        );
+        return true;
+
+      case "optionGroup":
+        writeGroup("plain", node.content, {...repeat, setting: node});
+        return true;
+
+      case "scriptRun":
+        writeGroup("scriptRun", node.content, repeat);
+        return true;
+
+      default:
+        return false;
+    }
+  }
+
+  function writeQuantifier(node) {
+    const {item, max, min, mode} = node;
+
+    if (item.content !== undefined || item.type === "conditional") {
+      return writeRepeatedGroup(node);
+    }
+
+    // PCRE2 puts a repeated call in a group
+    if (item.type === "subroutine") {
+      return writeRepeatedGroup({
+        ...node,
+        item: {type: "nonCapturingGroup", content: item},
+      });
+    }
+
+    // PCRE2 leaves out an item repeated zero times
+    if (max === 0) return;
+
+    write(item);
+
+    const step = steps.at(-1);
+    if (step === STOP) return;
+
+    const isClass = step.isNarrow !== undefined;
+
+    step.isGreedy = (mode === "greedy") !== flags.ungreedy;
+    step.isOptional = min === 0;
+
+    if (mode !== "possessive") {
+      // PCRE2 checks a class with a fixed count too
+      if (min !== max || (isClass && max > 1)) step.node = node;
+    } else if (
+      min === 1 &&
+      max > 1 &&
+      !isClass &&
+      step.chars?.length !== 1 &&
+      step.chars?.length !== 2
+    ) {
+      // PCRE2 takes a character with more than two case forms, like a caseless k,
+      // for a property
+      step.isCheckedAlone = true;
+    }
+  }
+
+  // PCRE2 writes a group out once for each repetition it counts, and each copy adds
+  // to the number of comparisons
+  function writeRepeatedGroup({item, max, min, mode}) {
+    const isPossessive = mode === "possessive";
+
+    if (isNeverEntered(item)) {
+      writeGroupNode(item);
+    } else if (max === 0) {
+      steps.push(STOP);
+      writeGroupNode(item);
+    } else if (max === null && item.type === "lookaround") {
+      writeRepeatedGroup({item, max: min + 1, min, mode});
+    } else if (isPossessive && (max !== null || min > 1)) {
+      const group = openWrapper({kind: "atomic"});
+
+      if (max === null) {
+        writeCopies(item, min - 1);
+        writeRepeatedGroup({item, max, min: 1, mode});
+      } else {
+        writeRepeatedGroup({item, max, min});
+      }
+
+      closeGroup(group);
+    } else if (isPossessive) {
+      writeGroupNode(item, {isClosed: true, isPossessive: true});
+    } else if (max === null) {
+      writeCopies(item, min - 1);
+
+      // PCRE2 doesn't look into a loop that can go round without taking a character,
+      // unless it repeats an atomic group
+      writeGroupNode(item, {
+        isClosed: item.type !== "atomicGroup" && !mustConsume(item),
+        isLoop: true,
+        isOptional: min === 0,
+      });
+    } else {
+      writeCopies(item, min);
+      writeOptionalCopies(item, max - min);
+    }
+  }
+
+  function writeCopies(item, count) {
+    for (let index = 0; index < count && steps.length <= MAX_STEPS; index++) {
+      writeGroupNode(item);
+    }
+  }
+
+  // Each optional copy but the last is in a group of its own with the copies after
+  // it, like (?:a(?:a(?:a)?)?)? for (?:a){0,3}
+  function writeOptionalCopies(item, count) {
+    const wrappers = [];
+
+    for (; count > 1 && steps.length <= MAX_STEPS; count--) {
+      wrappers.push(openWrapper({kind: "plain", isOptional: true}));
+      writeGroupNode(item);
+    }
+
+    if (count > 0) writeGroupNode(item, {isOptional: true});
+
+    wrappers.reverse().forEach(closeGroup);
+  }
+
+  function openWrapper(group) {
+    steps.push({group, position: "open"});
+    group.starts = [steps.length];
+
+    return group;
+  }
+
+  function closeGroup(group) {
+    group.end = steps.length;
+    steps.push({group, position: "close"});
+  }
+
+  let comparisonCount = 0;
+
+  // Returns true when no way to go on from the given step can match a character of
+  // the repeated item
+  function isFollowedByOthers(base, index) {
+    if (++comparisonCount >= MAX_COMPARISONS) return false;
+
+    let hasEnteredGroup = false;
+
+    while (index < steps.length) {
+      const step = steps[index];
+      const {group, position} = step;
+
+      if (step === STOP) return false;
+
+      if (position === "alternative") {
+        index = group.end;
+      } else if (position === "close") {
+        if (!base.isGreedy || group.isLoop) return false;
+
+        switch (group.kind) {
+          case "atomic":
+          case "lookahead":
+            return !hasEnteredGroup;
+
+          // A subroutine call can go on elsewhere from the end of the group
+          case "capture":
+            if (hasSubroutine) return false;
+            break;
+
+          case "lookaround":
+          case "scriptRun":
+            return false;
+        }
+
+        index++;
+      } else if (position === "open") {
+        if (!ENTERED_GROUP_KINDS.has(group.kind) || group.isClosed) {
+          return false;
+        }
+
+        if (group.isOptional && !isFollowedByOthers(base, group.end + 1)) {
+          return false;
+        }
+
+        for (const start of group.starts.slice(0, -1)) {
+          if (!isFollowedByOthers(base, start)) return false;
+        }
+
+        hasEnteredGroup = true;
+        index = group.starts.at(-1);
+      } else {
+        if (!areDisjoint(base, step)) return false;
+        if (!step.isOptional) return true;
+
+        index++;
+      }
+    }
+
+    return base.isGreedy;
+  }
+
+  write(ast);
+
+  if (!hasSingleByte || steps.length > MAX_STEPS) return;
+
+  // A repeat in a repeated group is there more than once, and the tree has one
+  // node for all of them, so it has to hold for each
+  const verdicts = new Map();
+
+  steps.forEach((step, index) => {
+    if (step.node !== undefined) {
+      verdicts.set(
+        step.node,
+        isFollowedByOthers(step, index + 1) &&
+          (verdicts.get(step.node) ?? true),
+      );
+    } else if (step.isCheckedAlone) {
+      // PCRE2 writes \d{1,3}+ or a caseless k{1,3}+ as (?>\d\d{0,2}), where the
+      // check of the second repeat ends at once
+      comparisonCount++;
+    }
+  });
+
+  for (const [node, isPossessive] of verdicts) {
+    if (isPossessive) node.mode = "possessive";
+  }
+}
+
+// Tracks the ASCII option letters too, which elsewhere only affect parsing
+function applyOptionSetting(flags, node) {
+  const [set, unset] = [node.set, node.unset].map((letters) =>
+    (letters.match(/a[DPSTW]?/g) ?? []).flatMap((option) => [
+      ...(ASCII_OPTION_KINDS[option] ?? option[1]),
+    ]),
+  );
+
+  return {
+    ...ERTS.regex.applyOptionSetting(flags, node),
+    ascii: [...flags.ascii, ...set].filter((kind) => !unset.includes(kind)),
+  };
+}
+
+// Returns true when PCRE2 finds that no character matches both items. False
+// doesn't mean that there is one, only that PCRE2 has no rule for the pair.
+function areDisjoint(base, next) {
+  for (const [item, other] of [
+    [base, next],
+    [next, base],
+  ]) {
+    if (item.chars !== undefined && !item.negated) {
+      return item.chars.every((codePoint) => !itemMatches(other, codePoint));
+    }
+  }
+
+  if (base.isNarrow || next.isNarrow) {
+    const other = base.isNarrow ? next : base;
+
+    // PCRE2 keeps no low characters for a class that lists only higher ones, so
+    // it doesn't see that a negated one matches them all
+    if (other.listsOnlyHigh) return next.isOptional || !other.negated;
+
+    const isLowComparable =
+      other.low !== undefined || "DSWdsw".includes(other.type ?? "none");
+
+    return (
+      isLowComparable &&
+      !lowCodePoints().some(
+        (codePoint) =>
+          itemMatches(base, codePoint) && itemMatches(next, codePoint),
+      )
+    );
+  }
+
+  if (base.property !== undefined) {
+    return (
+      next.type === "z" ||
+      (next.property !== undefined && arePropertiesDisjoint(base, next))
+    );
+  }
+
+  return (
+    next.type !== undefined &&
+    (TYPE_EXCLUSIONS[base.type] ?? "").includes(next.type)
+  );
+}
+
+// Follows the propposstab table in pcre2_auto_possess.c
+function arePropertiesDisjoint(left, right) {
+  const haveSameSign = left.negated === right.negated;
+  const kinds = [left.property, right.property];
+  const areBoth = (kind) => kinds.every((other) => other === kind);
+
+  if (areBoth("other")) return false;
+
+  if (areBoth("script")) return (left.value === right.value) !== haveSameSign;
+
+  if (areBoth("category")) {
+    if (left.value.length === right.value.length) {
+      return (left.value === right.value) !== haveSameSign;
+    }
+
+    const [general, particular] =
+      left.value.length === 1 ? [left, right] : [right, left];
+
+    return (
+      !particular.negated &&
+      (particular.value[0] !== general.value) === haveSameSign
+    );
+  }
+
+  if (
+    kinds[0] === kinds[1] ||
+    (kinds.includes("cased") && kinds.includes("alphanumeric"))
+  ) {
+    return !haveSameSign;
+  }
+
+  if (kinds.includes("category")) {
+    const [special, {negated, value}] =
+      kinds[1] === "category" ? [left, right] : [right, left];
+
+    const categories = SPECIAL_PROPERTY_CATEGORIES[special.property];
+
+    if (categories === undefined || negated) return false;
+
+    const [first, second, general, particular] = categories;
+    const shared = value.length === 1 ? general : particular;
+
+    return (
+      (value[0] !== first &&
+        value[0] !== second &&
+        (value !== shared || special.negated)) === !special.negated
+    );
+  }
+
+  return (
+    kinds.includes("space") &&
+    kinds.some((kind) => ["alphanumeric", "cased", "word"].includes(kind)) &&
+    !left.negated &&
+    !right.negated
+  );
+}
+
+function complement(ranges) {
+  return [...ranges, [MAX_CODE_POINT + 1]].map(([from], index) => [
+    index === 0 ? 0 : ranges[index - 1][1] + 1,
+    from - 1,
+  ]);
+}
+
+// Returns a function that tells whether a JS u-mode class with the given content
+// matches a code point
+function contentMatcher(content) {
+  const regex = new RegExp(`[${content}]`, "u");
+
+  return (codePoint) => regex.test(String.fromCodePoint(codePoint));
+}
+
+// Describes a class the way PCRE2 compiles it. Returns null when it has a property
+// that JS doesn't know.
+function describeClass({items, negated}, flags) {
+  const {caseless} = flags;
+
+  const literals = items.map((item) =>
+    item.type === "range" && item.from === item.to ? item.from : item.codePoint,
+  );
+
+  const variants = ERTS.regex.caseVariants(literals[0] ?? 0);
+
+  if (items.length === 1 && literals[0] !== undefined) {
+    return describeLiteral(literals[0], negated, caseless);
+  }
+
+  // Two characters that are each other's only case variant are a caseless literal
+  if (
+    items.length === 2 &&
+    !negated &&
+    variants.length === 1 &&
+    variants[0] === literals[1]
+  ) {
+    return {chars: literals, negated: false};
+  }
+
+  const members = items.map((item) => describeClassMember(item, flags));
+
+  if (members.includes(null)) return null;
+
+  const isListed = (codePoint) =>
+    members.some(
+      ({isFoldable, matches}) =>
+        matches(codePoint) ||
+        (caseless &&
+          isFoldable &&
+          ERTS.regex.caseVariants(codePoint).some(matches)),
+    );
+
+  const ranges = members.flatMap((member) => member.ranges ?? []);
+
+  // The lowest code point from which on everything is listed without properties
+  let wideStart = MAX_CODE_POINT + 1;
+
+  while (wideStart > 256) {
+    const last = wideStart - 1;
+    const range = ranges.find(([from, to]) => from <= last && last <= to);
+
+    if (range !== undefined) {
+      wideStart = range[0];
+    } else if (
+      caseless &&
+      ERTS.regex
+        .caseVariants(last)
+        .some((variant) =>
+          members.some(
+            ({isFoldable, matches}) => isFoldable && matches(variant),
+          ),
+        )
+    ) {
+      wideStart = last;
+    } else {
+      break;
+    }
+  }
+
+  const coversWide = wideStart <= 256;
+
+  const listsWide =
+    ranges.some(([, to]) => to > 255) ||
+    (caseless &&
+      lowCodePoints().some(
+        (codePoint) =>
+          members.some(
+            ({isFoldable, matches}) => isFoldable && matches(codePoint),
+          ) &&
+          ERTS.regex.caseVariants(codePoint).some((variant) => variant > 255),
+      ));
+
+  // Properties don't matter when everything past the low characters is listed
+  const hasProperty =
+    !coversWide && members.some((member) => member.ranges === undefined);
+
+  const isExtended = hasProperty || (listsWide && !coversWide);
+  const matches = (codePoint) => isListed(codePoint) !== negated;
+  const low = lowCodePoints().map(matches);
+
+  if (!isExtended && negated !== coversWide && low.every(Boolean)) {
+    return {type: "a"};
+  }
+
+  return {
+    isNarrow: !isExtended && negated === coversWide,
+    listsOnlyHigh:
+      isExtended && !hasProperty && low.every((matched) => matched === negated),
+    low: hasProperty ? undefined : low,
+    matches,
+    negated,
+  };
+}
+
+// The ranges are the ones PCRE2 keeps for a member past the low characters, left
+// out for a property
+function describeClassMember(item, flags) {
+  const {POSIX_SETS, SHORTHAND_SETS} = ERTS.regex;
+  const {negated} = item;
+
+  if (item.type === "literal" || item.type === "range") {
+    const {from = item.codePoint, to = item.codePoint} = item;
+
+    return {
+      isFoldable: true,
+      matches: (codePoint) => from <= codePoint && codePoint <= to,
+      ranges: [[from, to]],
+    };
+  }
+
+  if (item.type === "unicodeProperty") {
+    if (item.name === "Any") {
+      return {
+        matches: () => !negated,
+        ranges: negated ? [] : [[0, MAX_CODE_POINT]],
+      };
+    }
+
+    const atoms = propertyAtoms(item.name, flags.caseless);
+    if (atoms === null) return null;
+
+    const matches = contentMatcher(atoms.join(""));
+
+    return {matches: (codePoint) => matches(codePoint) !== negated};
+  }
+
+  let {letter, name} = item;
+
+  if (isReadWithUcp(item, flags)) {
+    const content = UCP_POSIX_CONTENTS[name ?? UCP_SHORTHAND_CLASSES[letter]];
+
+    if (content !== undefined) {
+      const matches = contentMatcher(content);
+
+      return {matches: (codePoint) => matches(codePoint) !== negated};
+    }
+
+    if (name === "blank") letter = "h";
+  } else if (flags.caseless && (name === "lower" || name === "upper")) {
+    name = "alpha";
+  }
+
+  const set = letter === undefined ? POSIX_SETS[name] : SHORTHAND_SETS[letter];
+  const ranges = negated ? complement(set) : set;
+
+  return {matches: (codePoint) => isInRanges(ranges, codePoint), ranges};
+}
+
+// Describes what an item outside a class matches. Returns null for one that PCRE2
+// has no rules for.
+function describeItem(node, flags) {
+  switch (node.type) {
+    case "anchor":
+      switch (node.kind) {
+        case "lineEnd":
+          return {type: flags.multiline ? "m" : "$"};
+
+        case "subjectEnd":
+          return {type: "z"};
+
+        case "subjectEndBeforeFinalNewline":
+          return {type: "Z"};
+
+        default:
+          return null;
+      }
+
+    case "class":
+      return describeClass(node, flags);
+
+    case "dot":
+      return {type: flags.dotall ? "a" : "."};
+
+    case "graphemeCluster":
+      return {type: "X"};
+
+    case "literal":
+      return describeLiteral(node.codePoint, false, flags.caseless);
+
+    case "newlineSequence":
+      return {type: "R"};
+
+    case "notNewline":
+      return {type: "."};
+
+    case "shorthand": {
+      const {letter, negated} = node;
+
+      if (
+        UCP_SHORTHAND_CLASSES[letter] !== undefined &&
+        isReadWithUcp(node, flags)
+      ) {
+        return describeProperty(
+          {d: "Nd", s: "Xsp", w: "Xwd"}[letter],
+          negated,
+          false,
+        );
+      }
+
+      return {type: negated ? letter.toUpperCase() : letter};
+    }
+
+    case "unicodeProperty":
+      return describeProperty(node.name, node.negated, flags.caseless);
+
+    default:
+      return null;
+  }
+}
+
+function describeLiteral(codePoint, negated, caseless) {
+  return {
+    chars: [codePoint, ...(caseless ? ERTS.regex.caseVariants(codePoint) : [])],
+    negated,
+  };
+}
+
+function describeProperty(name, negated, caseless) {
+  // PCRE2 compiles \p{Any} like (?s). and \P{Any} like an empty class
+  if (name === "Any") {
+    return negated
+      ? {isNarrow: true, low: [], matches: () => false}
+      : {type: "a"};
+  }
+
+  const atoms = propertyAtoms(name, caseless);
+  if (atoms === null) return null;
+
+  const script = /^\\p{(?:sc|Script).*=(.*)}/.exec(atoms[0])?.[1];
+
+  const property =
+    (atoms[0] === "\\p{LC}" ? "cased" : SPECIAL_PROPERTIES[name]) ??
+    (script !== undefined
+      ? "script"
+      : /^[CLMNPSZ][a-z]?$/.test(name)
+        ? "category"
+        : "other");
+
+  // PCRE2's check has no rules for the characters of other properties, and only
+  // knows the underscore among the word characters that aren't alphanumeric
+  const matches = ["other", "universal"].includes(property)
+    ? () => !negated
+    : contentMatcher(property === "word" ? "\\p{L}\\p{N}_" : atoms.join(""));
+
+  return {
+    matches: (codePoint) => matches(codePoint) !== negated,
+    negated,
+    property,
+    value: script === undefined ? name : firstOfScript(script),
+  };
+}
+
+// A script has two names in PCRE2 and JS alike, like Greek and Grek. No character
+// is of two scripts, so the first one of a script tells it from the others.
+function firstOfScript(name) {
+  if (!firstsOfScripts.has(name)) {
+    const matches = contentMatcher(`\\p{Script=${name}}`);
+
+    let codePoint = 0;
+    while (codePoint < MAX_CODE_POINT && !matches(codePoint)) codePoint++;
+
+    firstsOfScripts.set(name, codePoint);
+  }
+
+  return firstsOfScripts.get(name);
+}
+
+function isInRanges(ranges, codePoint) {
+  return ranges.some(([from, to]) => from <= codePoint && codePoint <= to);
+}
+
+function isReadWithUcp({letter, name}, {ascii, ucp}) {
+  let kinds = letter?.toUpperCase() ?? "P";
+  if (name === "digit" || name === "xdigit") kinds = "PT";
+
+  return ucp && !ascii.some((kind) => kinds.includes(kind));
+}
+
+// True also when PCRE2 can't tell
+function itemMatches(item, codePoint) {
+  const {chars, matches, negated, type} = item;
+
+  if (chars !== undefined) return chars.includes(codePoint) !== negated;
+  if (matches !== undefined) return matches(codePoint);
+
+  if (type === "z") return false;
+
+  const {SHORTHAND_SETS} = ERTS.regex;
+
+  // The end of a line comes before any newline here, whatever the newline option
+  if ("$RZ".includes(type)) return isInRanges(SHORTHAND_SETS.v, codePoint);
+
+  const set = SHORTHAND_SETS[type.toLowerCase()];
+
+  return (
+    set === undefined ||
+    isInRanges(set, codePoint) === (type === type.toLowerCase())
+  );
+}
+
+function lowCodePoints() {
+  return Array.from({length: 256}, (_item, codePoint) => codePoint);
+}
+
+// Returns true when PCRE2 finds that the node can't match the empty string. False
+// doesn't mean that it can, since PCRE2 doesn't look into calls and references.
+function mustConsume(node) {
+  switch (node.type) {
+    case "alternation":
+      return node.branches.every(mustConsume);
+
+    case "concatenation": {
+      const end = node.items.findIndex(
+        ({type, verb}) => type === "verb" && verb === "accept",
+      );
+
+      return node.items
+        .slice(0, end === -1 ? undefined : end)
+        .some(mustConsume);
+    }
+
+    case "conditional":
+      return node.no !== null && [node.yes, node.no].every(mustConsume);
+
+    case "lookaround":
+      return false;
+
+    case "quantifier":
+      return node.min > 0 && mustConsume(node.item);
+
+    default:
+      return node.content === undefined
+        ? CONSUMING_ITEM_TYPES.has(node.type)
+        : mustConsume(node.content);
+  }
+}
+
+// Returns true for a group whose repeat PCRE2 ignores, since its condition is always
+// false and it has no other branch.
+function isNeverEntered({condition, no, type}) {
+  return (
+    type === "conditional" &&
+    no === null &&
+    (condition.kind === "define" ||
+      (condition.kind === "version" && !ERTS.regex.versionHolds(condition)))
+  );
+}
+
+function propertyAtoms(name, caseless) {
+  try {
+    return ERTS.regex.unicodePropertyAtoms(name, caseless);
+  } catch {
+    return null;
+  }
+}

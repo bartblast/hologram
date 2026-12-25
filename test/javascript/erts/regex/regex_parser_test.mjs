@@ -302,6 +302,67 @@ describe("RegexParser", () => {
       });
     });
 
+    describe("auto-possessification", () => {
+      const singleByte = {type: "singleByte"};
+
+      const startOption = (name) => ({
+        type: "startOption",
+        name: name,
+        value: null,
+      });
+
+      it("makes a repeat after \\C possessive when it can't match the next item", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\Ca*b", {unicode: true}),
+          concat(singleByte, quant(0, null, "possessive", lit("a")), lit("b")),
+        );
+      });
+
+      it("keeps a repeat greedy without \\C", () => {
+        assert.deepEqual(
+          RegexParser.parse("a*b", {unicode: true}),
+          concat(quant(0, null, "greedy", lit("a")), lit("b")),
+        );
+      });
+
+      it("keeps a repeat greedy outside Unicode mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\Ca*b"),
+          concat(singleByte, quant(0, null, "greedy", lit("a")), lit("b")),
+        );
+      });
+
+      it("keeps a repeat greedy with (*NO_AUTO_POSSESS)", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*UTF)(*NO_AUTO_POSSESS)\\Ca*b"),
+          concat(
+            startOption("UTF"),
+            startOption("NO_AUTO_POSSESS"),
+            singleByte,
+            quant(0, null, "greedy", lit("a")),
+            lit("b"),
+          ),
+        );
+      });
+
+      it("reads the options and the start option verbs", () => {
+        const mode = (source, opts) =>
+          RegexParser.parse(source, opts).items.find(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            ({type}) => type === "quantifier",
+          ).mode;
+
+        assert.equal(mode("(*UTF)\\Ca*A"), "possessive");
+        assert.equal(mode("(*UTF)\\Ca*A", {caseless: true}), "greedy");
+        assert.equal(mode("(*UTF)\\C\\R*.", {dotall: true}), "greedy");
+        assert.equal(mode("(*UTF)\\C\\h*$", {multiline: true}), "greedy");
+        assert.equal(mode("(*UTF)\\Ca*", {ungreedy: true}), "greedy");
+        assert.equal(mode("(*UTF)\\C\\W*é"), "greedy");
+        assert.equal(mode("(*UTF)\\C\\W*é", {ucp: true}), "possessive");
+        assert.equal(mode("(*UTF)(*UCP)\\C\\W*é"), "possessive");
+      });
+    });
+
     describe("backreferences", () => {
       it("parses single-digit backreference", () => {
         assert.deepEqual(

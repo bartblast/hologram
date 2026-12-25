@@ -262,6 +262,23 @@ export default class RegexInterpreter {
     return null;
   }
 
+  // Returns true when the server's PCRE2 version meets a VERSION condition
+  static versionHolds(condition) {
+    // The server's version, like "10.48 2026-08-31".
+    const [major, minor] = ERTS.pcre2Version
+      .split(".", 2)
+      .map((part) => parseInt(part, 10));
+
+    if (condition.gte) {
+      return (
+        major > condition.major ||
+        (major === condition.major && minor >= condition.minor)
+      );
+    }
+
+    return major === condition.major && minor === condition.minor;
+  }
+
   // Returns true when a newline sequence ends right before the position,
   // never matching between the CR and LF of a CRLF pair.
   static #afterNewline(state, position) {
@@ -472,21 +489,8 @@ export default class RegexInterpreter {
         );
       }
 
-      case "version": {
-        // The server's version, like "10.48 2026-08-31".
-        const [major, minor] = ERTS.pcre2Version
-          .split(".", 2)
-          .map((part) => parseInt(part, 10));
-
-        if (condition.gte) {
-          return (
-            major > condition.major ||
-            (major === condition.major && minor >= condition.minor)
-          );
-        }
-
-        return major === condition.major && minor === condition.minor;
-      }
+      case "version":
+        return $.versionHolds(condition);
 
       default:
         throw new Error(

@@ -143,6 +143,53 @@ defmodule Hologram.Regex.ParserTest do
     assert parse("a\\Eb", []) == {:ok, concat([lit(?a), lit(?b)])}
   end
 
+  describe "auto-possessification" do
+    test "a repeat after \\C that can't match the next item" do
+      assert parse("\\Ca*b", [:unicode]) ==
+               {:ok, concat([{:single_byte}, quantifier(0, nil, "possessive", lit(?a)), lit(?b)])}
+    end
+
+    test "without \\C" do
+      assert parse("a*b", [:unicode]) ==
+               {:ok, concat([quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
+    end
+
+    test "outside Unicode mode" do
+      assert parse("\\Ca*b", []) ==
+               {:ok, concat([{:single_byte}, quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
+    end
+
+    test "with (*NO_AUTO_POSSESS)" do
+      assert parse("(*UTF)(*NO_AUTO_POSSESS)\\Ca*b", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "UTF", nil},
+                  {:start_option, "NO_AUTO_POSSESS", nil},
+                  {:single_byte},
+                  quantifier(0, nil, "greedy", lit(?a)),
+                  lit(?b)
+                ])}
+    end
+
+    test "the options and the start option verbs" do
+      mode = fn source, opts ->
+        {:ok, {:concatenation, items}} = parse(source, opts)
+        {:quantifier, _min, _max, mode, _item} = List.keyfind(items, :quantifier, 0)
+
+        mode
+      end
+
+      assert mode.("(*UTF)\\Ca*A", []) == "possessive"
+      assert mode.("(*UTF)\\Ca*A", [:caseless]) == "greedy"
+      assert mode.("(*UTF)\\C\\R*.", [:dotall]) == "greedy"
+      assert mode.("(*UTF)\\C\\h*$", [:multiline]) == "greedy"
+      assert mode.("(*UTF)\\Ca*", [:ungreedy]) == "greedy"
+      assert mode.("(*UTF)\\C\\W*é", []) == "greedy"
+      assert mode.("(*UTF)\\C\\W*é", [:ucp]) == "possessive"
+      assert mode.("(*UTF)(*UCP)\\C\\W*é", []) == "possessive"
+    end
+  end
+
   describe "extended" do
     test "whitespace and a # comment" do
       assert parse("a b # c\nd", [:extended]) == {:ok, concat([lit(?a), lit(?b), lit(?d)])}

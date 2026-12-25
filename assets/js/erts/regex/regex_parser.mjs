@@ -2,6 +2,7 @@
 
 "use strict";
 
+import {autoPossessify} from "./regex_auto_possessifier.mjs";
 import {ERTS} from "./regex_deps.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 
@@ -304,6 +305,10 @@ export default class RegexParser {
     const ast = parser.#parsePattern();
     parser.#reportDeferredErrors(ast);
 
+    if (parser.#unicode && source.includes("\\C")) {
+      parser.#autoPossessify(ast, opts);
+    }
+
     return ast;
   }
 
@@ -343,6 +348,27 @@ export default class RegexParser {
     if (unset.includes("x")) {
       this.#extended = false;
       this.#extendedMore = false;
+    }
+  }
+
+  // Makes the repeats possessive that PCRE2 makes possessive on its own, unless a
+  // start option verb turns that off.
+  #autoPossessify(ast, opts) {
+    const isOff =
+      ast.type === "concatenation" &&
+      ast.items.some(
+        (item) =>
+          item.type === "startOption" && item.name === "NO_AUTO_POSSESS",
+      );
+
+    if (!isOff) {
+      autoPossessify(ast, {
+        caseless: opts.caseless === true,
+        dotall: opts.dotall === true,
+        multiline: opts.multiline === true,
+        ucp: this.#ucp,
+        ungreedy: opts.ungreedy === true,
+      });
     }
   }
 

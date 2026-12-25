@@ -12,6 +12,8 @@ defmodule Hologram.Regex.Parser do
   methods so the two read side by side.
   """
 
+  alias Hologram.Regex.AutoPossessifier
+
   defmodule State do
     @moduledoc false
 
@@ -153,7 +155,8 @@ defmodule Hologram.Regex.Parser do
   Parses the given pattern with the given `:re.compile/2` options.
 
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture` and
-  `{:newline, type}` options and ignores the others. Returns `:error` when the pattern uses a
+  `{:newline, type}` options, and in a pattern with a `\\C` also `:caseless`, `:dotall`, `:multiline`
+  and `:ungreedy`. Ignores the others. Returns `:error` when the pattern uses a
   construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
@@ -172,7 +175,11 @@ defmodule Hologram.Regex.Parser do
 
       {ast, _state} = parse_pattern(chars, state)
 
-      {:ok, ast}
+      if unicode? and "NO_AUTO_POSSESS" not in start_option_names and source =~ "\\C" do
+        {:ok, AutoPossessifier.run(ast, opts, state.ucp)}
+      else
+        {:ok, ast}
+      end
     end
   catch
     :unsupported -> :error
