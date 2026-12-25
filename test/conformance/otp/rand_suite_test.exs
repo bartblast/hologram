@@ -14,12 +14,14 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
             {"expects a draw without a seed to store one, which the client's port of rand:uniform/0 " <>
                "doesn't do by design", [:seed]},
             {"overflows the browser's stack until compiled code can pause (#2304)",
-             [:exsp_jump_api, :exsp_next_api, :mwc59_api, :splitmix64_next_api]},
-            {"overflows the browser's stack until compiled code can pause (#2304), and past that " <>
-               "needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",
-             [:interval_float, :shuffle_reference]},
-            {"needs the hashes and ciphers of :crypto, which the client doesn't have yet (#2863)",
-             [:bytes_count, :initial_jump, :interval_int]}
+             [
+               :exsp_jump_api,
+               :exsp_next_api,
+               :interval_float,
+               :mwc59_api,
+               :shuffle_reference,
+               :splitmix64_next_api
+             ]}
           ]),
       not_run:
         [

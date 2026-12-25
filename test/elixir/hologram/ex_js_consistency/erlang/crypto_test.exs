@@ -13,6 +13,13 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
   @abcd_digest "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589"
   @empty_digest "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
+  @key_128 "2b7e151628aed2a6abf7158809cf4f3c"
+
+  @ctr_iv "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+
+  @plain "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51" <>
+           "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+
   # The bytes 0 to 250, over and over.
   defp build_data(size) do
     0..250
@@ -25,6 +32,13 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
     type
     |> :crypto.hash(data)
     |> Base.encode16(case: :lower)
+  end
+
+  defp from_hex(hex), do: Base.decode16!(hex, case: :lower)
+
+  # The state of an AES-128 cipher that encrypts.
+  defp init_cipher(cipher) do
+    :crypto.crypto_init(cipher, from_hex(@key_128), from_hex(@ctr_iv), true)
   end
 
   defp build_non_states, do: [:abc, "abc", make_ref()]
@@ -417,16 +431,102 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
         assert {:badarg, {~c"hash.c", _line}, ~c"Bad state"} = error
       end
     end
+
+    test "raises if the first argument is the state of a cipher" do
+      state = init_cipher(:aes_128_ctr)
+      error = catch_error(:crypto.hash_update(state, "abc"))
+
+      assert {:badarg, {~c"hash.c", _line}, ~c"Bad state"} = error
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.crypto_init/4. The checks are those of
+  # ng_crypto_one_time_nif/5, whose tests cover them in full.
+  describe "ng_crypto_init_nif/4" do
+    defp assert_init_raises(changes, message, id \\ :badarg) do
+      defaults = [
+        cipher: :aes_128_ctr,
+        key: from_hex(@key_128),
+        iv: from_hex(@ctr_iv),
+        options: true
+      ]
+
+      args = Enum.map(defaults, fn {name, default} -> Keyword.get(changes, name, default) end)
+      error = catch_error(apply(:crypto, :crypto_init, args))
+
+      assert {^id, {~c"api_ng.c", _line}, ^message} = error
+    end
+
+    test "returns a different reference on each call" do
+      state1 = init_cipher(:aes_128_ctr)
+      state2 = init_cipher(:aes_128_ctr)
+
+      assert is_reference(state1)
+      assert is_reference(state2)
+      assert state1 != state2
+    end
+
+    test "raises if the cipher is not an atom" do
+      for cipher <- ["aes_128_ctr", make_ref(), :crypto.hash_init(:sha256)] do
+        assert_init_raises([cipher: cipher], ~c"Expected cipher name atom")
+
+        assert_init_raises(
+          [cipher: cipher, key: :abc, iv: :abc, options: :abc],
+          ~c"Expected cipher name atom"
+        )
+      end
+    end
+
+    test "raises if the options are wrong" do
+      for {options, message} <- [
+            {nil, ~c"Options are not a boolean or a proper list"},
+            {[:encrypt], ~c"Options must be a property list!"},
+            {[encrypt: true, encrypt: true], ~c"'encrypt' option is present more than once!"},
+            {[encrypt: :abc], ~c"The 'encrypt' option must be a boolean!"},
+            {[padding: :none, padding: :none],
+             ~c"The 'padding' option is present more than once!"},
+            {[padding: :abc], ~c"Bad 'padding' option value"},
+            {[abc: true], ~c"Bad tag in option: abc"}
+          ] do
+        assert_init_raises([options: options], message)
+      end
+    end
+
+    test "raises if the key is not iodata" do
+      assert_init_raises([key: :abc], ~c"Bad key")
+    end
+
+    # :crypto.crypto_init/4 leaves an alias as it is when the key has a wrong size.
+    test "raises if the cipher is unknown" do
+      for cipher <- [:abc, :aes_ctr] do
+        assert_init_raises([cipher: cipher, key: "abc"], ~c"Unknown cipher")
+      end
+    end
+
+    test "raises if the key has a wrong size" do
+      assert_init_raises([key: build_data(24)], ~c"Bad key size")
+    end
+
+    test "raises if the IV is :undefined" do
+      assert_init_raises(
+        [iv: :undefined],
+        ~c"Dynamic IV is not supported since OTP 27.0",
+        :notsup
+      )
+    end
+
+    test "raises if the IV of a CTR cipher is not iodata" do
+      assert_init_raises([iv: :abc], ~c"Bad iv type")
+    end
+
+    test "raises if the IV of a CTR cipher has a wrong size" do
+      assert_init_raises([iv: build_data(15)], ~c"Bad iv size")
+    end
   end
 
   # The NIF isn't exported, so it's called through :crypto.crypto_one_time/4 and
   # :crypto.crypto_one_time/5.
   describe "ng_crypto_one_time_nif/5" do
-    @key_128 "2b7e151628aed2a6abf7158809cf4f3c"
-
-    @plain "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51" <>
-             "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
-
     @encrypted_128 "3ad77bb40d7a3660a89ecaf32466ef97f5d3d58503b9699de785895a96fdbaaf" <>
                      "43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4"
 
@@ -441,8 +541,6 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
          "b6ed21b99ca6f4f9f153e7b1beafed1d23304b7a39f9f3ff067d8d8f9e24ecc7"}
     ]
 
-    @ctr_iv "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
-
     # The same from appendix F.5, with the first counter block above.
     @ctr_vectors [
       {:aes_128_ctr, @key_128,
@@ -455,8 +553,6 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
        "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5" <>
          "2b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6"}
     ]
-
-    defp from_hex(hex), do: Base.decode16!(hex, case: :lower)
 
     # The hex digits of the first bytes.
     defp take_bytes(hex, size), do: binary_part(hex, 0, 2 * size)
@@ -780,6 +876,169 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
         ~c"Dynamic IV is not supported since OTP 27.0",
         :notsup
       )
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.crypto_update/2.
+  describe "ng_crypto_update_nif/2" do
+    # Updates the state with parts of the data of the given sizes, and returns the outputs in hex.
+    defp update_parts(state, data, part_sizes) do
+      {outputs, ""} =
+        Enum.map_reduce(part_sizes, data, fn size, rest ->
+          <<part::binary-size(^size), new_rest::binary>> = rest
+
+          output =
+            state
+            |> :crypto.crypto_update(part)
+            |> Base.encode16(case: :lower)
+
+          {output, new_rest}
+        end)
+
+      outputs
+    end
+
+    defp update_with_part(state, data, offset, size) do
+      :crypto.crypto_update(state, binary_part(data, offset, size))
+    end
+
+    defp assert_update_raises(state, data, message) do
+      error = catch_error(:crypto.crypto_update(state, data))
+
+      assert {:badarg, {~c"api_ng.c", _line}, ^message} = error
+    end
+
+    test "parts of uneven size" do
+      data = build_data(1_000)
+      iv = from_hex(@ctr_iv)
+
+      for {cipher, key_size} <- [
+            aes_128_ctr: 16,
+            aes_192_ctr: 24,
+            aes_256_ctr: 32,
+            aes_128_ecb: 16,
+            aes_192_ecb: 24,
+            aes_256_ecb: 32
+          ],
+          encrypts <- [true, false] do
+        key = build_data(key_size)
+
+        outputs =
+          cipher
+          |> :crypto.crypto_init(key, iv, encrypts)
+          |> update_parts(data, [0, 1, 14, 1, 16, 17, 0, 31, 32, 33, 64, 100, 300, 391])
+
+        expected =
+          cipher
+          |> :crypto.crypto_one_time(key, iv, data, encrypts)
+          |> Base.encode16(case: :lower)
+
+        assert Enum.join(outputs) == expected
+      end
+    end
+
+    test "ECB mode gives the output of a block once it's full" do
+      outputs =
+        :aes_128_ecb
+        |> init_cipher()
+        |> update_parts(from_hex(@plain), [10, 5, 1, 20, 28])
+
+      assert outputs == [
+               "",
+               "",
+               "3ad77bb40d7a3660a89ecaf32466ef97",
+               "f5d3d58503b9699de785895a96fdbaaf",
+               "43b1cd7f598ece23881b00e3ed0306887b0c785e27e8ad3f8223207104725dd4"
+             ]
+    end
+
+    test "CTR mode gives the output of each byte" do
+      outputs =
+        :aes_128_ctr
+        |> init_cipher()
+        |> update_parts(from_hex(@plain), [10, 5, 1, 20, 28])
+
+      assert outputs == [
+               "874d6191b620e3261bef",
+               "6864990db6",
+               "ce",
+               "9806f66b7970fdff8617187bb9fffdff5ae4df3e",
+               "dbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee"
+             ]
+    end
+
+    test "no data" do
+      for cipher <- [:aes_128_ctr, :aes_128_ecb] do
+        state = init_cipher(cipher)
+
+        assert :crypto.crypto_update(state, "") == ""
+        assert :crypto.crypto_update(state, []) == ""
+      end
+    end
+
+    test "two states at once" do
+      for cipher <- [:aes_128_ctr, :aes_128_ecb] do
+        data1 = build_data(60)
+
+        data2 =
+          @plain
+          |> from_hex()
+          |> binary_part(0, 60)
+
+        state1 = init_cipher(cipher)
+        state2 = init_cipher(cipher)
+
+        {outputs1, outputs2} =
+          [0, 20, 40]
+          |> Enum.map(fn offset ->
+            {
+              update_with_part(state1, data1, offset, 20),
+              update_with_part(state2, data2, offset, 20)
+            }
+          end)
+          |> Enum.unzip()
+
+        assert Enum.join(outputs1) == update_with_part(init_cipher(cipher), data1, 0, 60)
+        assert Enum.join(outputs2) == update_with_part(init_cipher(cipher), data2, 0, 60)
+      end
+    end
+
+    test "iolist" do
+      <<byte, part::binary-size(4), rest::binary-size(11), _rest::binary>> = from_hex(@plain)
+      state = init_cipher(:aes_128_ecb)
+      output = :crypto.crypto_update(state, [byte, [part | rest]])
+
+      assert output == from_hex("3ad77bb40d7a3660a89ecaf32466ef97")
+    end
+
+    test "leaves the data as it is" do
+      for cipher <- [:aes_128_ctr, :aes_128_ecb] do
+        state = init_cipher(cipher)
+        data = from_hex(@plain)
+        :crypto.crypto_update(state, data)
+
+        assert data == from_hex(@plain)
+      end
+    end
+
+    test "raises if the data is not iodata" do
+      for data <- [:abc, <<1::1, 0::1, 1::1>>, [256]] do
+        assert_update_raises(init_cipher(:aes_128_ctr), data, ~c"expected binary")
+      end
+    end
+
+    test "raises if the first argument is not a state" do
+      for term <- build_non_states() do
+        assert_update_raises(term, "abc", ~c"Bad State")
+      end
+    end
+
+    test "raises if the first argument is the state of a hash" do
+      assert_update_raises(:crypto.hash_init(:sha256), "abc", ~c"Bad State")
+    end
+
+    test "raises the error about the data if both arguments are wrong" do
+      assert_update_raises(:abc, :abc, ~c"expected binary")
     end
   end
 

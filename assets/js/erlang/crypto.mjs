@@ -1370,6 +1370,42 @@ const Erlang_Crypto = {
   // End hash_update_nif/2
   // Deps: [:crypto._get_state/2, :crypto._hash_update/2, :crypto._raise_error/3]
 
+  // The NIF behind :crypto.crypto_init/3 and :crypto.crypto_init/4, which are compiled. On the BEAM the
+  // cipher can also be a state, to change its direction, but no documented function passes one.
+  // Start ng_crypto_init_nif/4
+  "ng_crypto_init_nif/4": (cipher, key, iv, options) => {
+    const functionName = "ng_crypto_init_nif";
+    const args = [cipher, key, iv, options];
+
+    if (!Type.isAtom(cipher)) {
+      if (Erlang_Crypto["_get_state/2"](cipher, "cipher") !== null) {
+        Interpreter.raiseNotYetPortedError(
+          "crypto",
+          functionName,
+          args.length,
+          "a state as the first argument",
+        );
+      }
+
+      Erlang_Crypto["_raise_error/3"](functionName, args, {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 707,
+        arg: 0,
+        message: "Expected cipher name atom",
+      });
+    }
+
+    const state = Erlang_Crypto["_cipher_init/6"](cipher, key, iv, options, 3, {
+      functionName,
+      args,
+    });
+
+    return ERTS.registerNativeObject(state);
+  },
+  // End ng_crypto_init_nif/4
+  // Deps: [:crypto._cipher_init/6, :crypto._get_state/2, :crypto._raise_error/3]
+
   // The NIF behind :crypto.crypto_one_time/4 and :crypto.crypto_one_time/5, which are compiled.
   // Start ng_crypto_one_time_nif/5
   "ng_crypto_one_time_nif/5": (cipher, key, iv, data, options) => {
@@ -1407,6 +1443,38 @@ const Erlang_Crypto = {
   },
   // End ng_crypto_one_time_nif/5
   // Deps: [:crypto._cipher_final/2, :crypto._cipher_init/6, :crypto._cipher_update/2, :crypto._iodata_to_bytes/1, :crypto._raise_error/3]
+
+  // The NIF behind :crypto.crypto_update/2, which is compiled. Changes the state in place, as the BEAM
+  // does.
+  // Start ng_crypto_update_nif/2
+  "ng_crypto_update_nif/2": (ref, data) => {
+    const raise = (line, arg, message) =>
+      Erlang_Crypto["_raise_error/3"]("ng_crypto_update_nif", [ref, data], {
+        id: "badarg",
+        file: "api_ng.c",
+        line,
+        arg,
+        message,
+      });
+
+    const dataBytes = Erlang_Crypto["_iodata_to_bytes/1"](data);
+
+    if (dataBytes === null) {
+      raise(745, 1, "expected binary");
+    }
+
+    const state = Erlang_Crypto["_get_state/2"](ref, "cipher");
+
+    if (state === null) {
+      raise(729, 0, "Bad State");
+    }
+
+    return Bitstring.fromBytes(
+      Erlang_Crypto["_cipher_update/2"](state, dataBytes),
+    );
+  },
+  // End ng_crypto_update_nif/2
+  // Deps: [:crypto._cipher_update/2, :crypto._get_state/2, :crypto._iodata_to_bytes/1, :crypto._raise_error/3]
 
   // The NIF behind :crypto.strong_rand_bytes/1, which is compiled. The BEAM raises with no error_info.
   // Start strong_rand_bytes_nif/1
