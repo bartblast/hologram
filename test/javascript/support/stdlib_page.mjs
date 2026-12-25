@@ -3,7 +3,7 @@
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
-// The page runs the code that ships, except for application:start/1 (see defineApplicationStart()).
+// The page runs the code that ships, except for a few functions (see defineStandIns()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -50,6 +50,10 @@ function clearProcessState() {
   ERTS.etsTables.reset();
 }
 
+function isAtomNamed(term, names) {
+  return Type.isAtom(term) && names.includes(Type.atomToString(term));
+}
+
 // Whether the init callback returned a config, which is a proper list of tuples, and of pairs for
 // init_per_suite. typeOf comes first, since it takes a value that isn't a term too, like one a broken
 // port returns.
@@ -66,11 +70,19 @@ function isConfig(value, callbackName) {
   );
 }
 
-// Replaces application:start/1 with one that answers as the BEAM does for an app it can't find. The
-// compiled one calls the application controller, which the client doesn't have, so a suite that starts
-// sasl or os_mon in init_per_suite would exit there and run none of its cases. With this answer it
-// goes on without them. To be removed once the client has an application controller.
-function defineApplicationStart() {
+// Replaces functions that need a part of the BEAM the client doesn't have. A suite that calls them
+// around its cases, or to set up a case, would fail there, not at what it tests.
+//
+// application:start/1 and application:stop/1 answer as the BEAM does for an app it can't find and for
+// one that isn't started. The compiled ones call the application controller, so a suite that starts
+// sasl or os_mon in init_per_suite would run none of its cases. To be removed once the client has an
+// application controller.
+//
+// The BEAM has erts_debug:get_internal_state/1 and erts_debug:set_internal_state/2 only for its own
+// tests. binary_SUITE sets how many reductions are left with them, so that the BEAM pauses in the
+// middle of a function. The client never pauses there, so the numbers change nothing. Any other
+// item throws an error that names it.
+function defineStandIns() {
   Interpreter.defineErlangFunction("application", "start", 1, (app) =>
     Type.tuple([
       Type.atom("error"),
@@ -79,6 +91,43 @@ function defineApplicationStart() {
         Type.charlist(`${Type.atomToString(app)}.app`),
       ]),
     ]),
+  );
+
+  Interpreter.defineErlangFunction("application", "stop", 1, (app) =>
+    Type.tuple([
+      Type.atom("error"),
+      Type.tuple([Type.atom("not_started"), app]),
+    ]),
+  );
+
+  Interpreter.defineErlangFunction(
+    "erts_debug",
+    "get_internal_state",
+    1,
+    (item) => {
+      if (isAtomNamed(item, ["reds_left"])) {
+        return Type.integer(4000);
+      }
+
+      throw new HologramInterpreterError(
+        `the test page has no ${Interpreter.inspect(item)} internal state item to get`,
+      );
+    },
+  );
+
+  Interpreter.defineErlangFunction(
+    "erts_debug",
+    "set_internal_state",
+    2,
+    (item, _value) => {
+      if (isAtomNamed(item, ["available_internal_state", "reds_left"])) {
+        return Type.boolean(true);
+      }
+
+      throw new HologramInterpreterError(
+        `the test page has no ${Interpreter.inspect(item)} internal state item to set`,
+      );
+    },
   );
 }
 
@@ -224,6 +273,6 @@ export function start({appVersions, config, pcre2Version}) {
   // Common Test's logger process, which the client doesn't have. So the message is dropped.
   moduleProxy("ct_logs")["cast/1"] = () => Type.atom("ok");
 
-  // Comes last, so that it replaces the compiled function.
-  defineApplicationStart();
+  // Comes last, so that they replace the compiled functions.
+  defineStandIns();
 }
