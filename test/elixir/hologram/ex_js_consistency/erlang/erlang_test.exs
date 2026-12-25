@@ -2723,6 +2723,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    fn -> :erlang.apply(fun, args) end
     end
 
+    test "raises ArgumentError if both arguments are invalid" do
+      fun = prevent_term_typing_violation(:not_a_function)
+
+      for args <- [:bad, [1 | 2]] do
+        args = prevent_term_typing_violation(args)
+
+        assert_error ArgumentError,
+                     "argument error",
+                     fn -> :erlang.apply(fun, args) end
+      end
+    end
+
     test "raises BadArityError if arity doesn't match", %{fun_multiple_args: fun} do
       expected_msg = build_bad_arity_error_msg(fun, [1])
 

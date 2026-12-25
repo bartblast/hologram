@@ -3162,15 +3162,15 @@ const Erlang = {
     // The BEAM shows no frame of apply's own once it has called the fun, but
     // keeps the caller's when apply fails, even after a tail call, and with it
     // the frame the caller returns to, like a failed tail fun call.
+    if (!Type.isProperList(args)) {
+      ERTS.callStack.revealApplyCaller(true);
+      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+    }
+
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
       Interpreter.raiseFunCallError(fun, []);
-    }
-
-    if (!Type.isProperList(args)) {
-      ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
     const argsArray = Type.listToArray(args);
@@ -3190,15 +3190,15 @@ const Erlang = {
 
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
+    if (!Type.isProperList(args)) {
+      ERTS.callStack.revealApplyCaller(true);
+      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+    }
+
     if (!Type.isAnonymousFunction(fun)) {
       ERTS.callStack.revealApplyCaller();
       ERTS.callStack.hideErlangFrame("apply");
       Interpreter.raiseFunCallError(fun, []);
-    }
-
-    if (!Type.isProperList(args)) {
-      ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
     }
 
     const argsArray = Type.listToArray(args);

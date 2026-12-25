@@ -5179,6 +5179,19 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError if both arguments are invalid", () => {
+      for (const args of [
+        Type.atom("bad"),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ]) {
+        assertBoxedError(
+          () => apply(Type.atom("not_a_function"), args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
     it("raises BadArityError if arity doesn't match", () => {
       const args = Type.list([Type.integer(1)]);
 
@@ -5430,6 +5443,19 @@ describe("Erlang", () => {
         "ArgumentError",
         "argument error",
       );
+    });
+
+    it("raises ArgumentError if both arguments are invalid", async () => {
+      for (const args of [
+        Type.atom("bad"),
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+      ]) {
+        await assertBoxedErrorAsync(
+          () => apply(Type.atom("not_a_function"), args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
 
     it("raises BadArityError if arity doesn't match", async () => {
