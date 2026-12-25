@@ -12,6 +12,9 @@ defmodule Hologram.Compiler.OtpChildren do
   # atom, which can mean anything, so it's taken for a module only where a server is started with it.
   # It isn't found when the function that starts the server is itself named as data, like in
   # Task.start_link(:gen_server, :enter_loop, [:my_server, [], state]).
+  #
+  # The start functions of the child specs are read as calls too, also when they aren't written out,
+  # since a child spec passes args to its start function like a call does (see list_start_calls/1).
 
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
@@ -64,8 +67,33 @@ defmodule Hologram.Compiler.OtpChildren do
   def list(ir) do
     ir
     |> collect([])
+    |> Enum.flat_map(fn
+      {:start, start} -> start_vertices(start)
+      vertex -> [vertex]
+    end)
     |> Enum.uniq()
     |> Enum.sort()
+  end
+
+  @doc """
+  Lists the calls that the child specs in the given IR make, in the order found, repeats kept: for
+  each `{module, function, args}` start tuple, the call of the start function, and when that one is
+  written out and runs the function its args name, like `:proc_lib.start_link/3`, the calls its args
+  name (see `Hologram.Compiler.MFARunners`). A start tuple is taken from the same places as in
+  `list/1`.
+
+  A call holds the IR of its module, its function and its args list, none of which has to be written
+  out, and the number of args the start function puts in front of the list.
+  """
+  @spec list_start_calls(IR.t()) :: [MFARunners.named_call(IR.t())]
+  def list_start_calls(ir) do
+    ir
+    |> collect([])
+    |> Enum.reverse()
+    |> Enum.flat_map(fn
+      {:start, start} -> start_calls(start)
+      _vertex -> []
+    end)
   end
 
   defp add_child(vertices, mfa, args) do
@@ -81,29 +109,12 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp add_module(vertices, _ir), do: vertices
 
-  defp add_named_call(
-         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-          front_args},
-         vertices
-       ),
-       do: [{module, function, front_args + length(args)} | vertices]
-
-  defp add_named_call(_not_written_out, vertices), do: vertices
-
-  # The functions that a start function of a child spec runs, when its args name them.
-  defp add_named_functions(vertices, {module, function, _arity}, args) do
-    case MFARunners.split_ir(module, function, args) do
-      nil -> vertices
-      {named_calls, _other_args} -> Enum.reduce(named_calls, vertices, &add_named_call/2)
-    end
-  end
-
   # The key and the value come from a map or a keyword list.
   defp add_option(vertices, %IR.AtomType{value: :child_spec}, value),
     do: add_module(vertices, value)
 
   defp add_option(vertices, %IR.AtomType{value: :start}, value),
-    do: add_start_function(vertices, value)
+    do: add_start(vertices, value)
 
   defp add_option(vertices, _key, _value), do: vertices
 
@@ -126,22 +137,13 @@ defmodule Hologram.Compiler.OtpChildren do
     end
   end
 
-  defp add_start_function(vertices, %IR.TupleType{
-         data: [
-           %IR.AtomType{value: module},
-           %IR.AtomType{value: function},
-           %IR.ListType{data: args}
-         ]
-       }) do
-    mfa = {module, function, length(args)}
+  defp add_start(vertices, %IR.TupleType{data: [module, function, args]}),
+    do: [{:start, {module, function, args}} | vertices]
 
-    [mfa | vertices]
-    |> add_named_functions(mfa, args)
-    |> add_servers(mfa, args)
-  end
+  defp add_start(vertices, _ir), do: vertices
 
-  defp add_start_function(vertices, _ir), do: vertices
-
+  # Collects the vertices of the children and of the servers, and a {:start, {module, function, args}}
+  # entry for each start tuple, the last found first.
   defp collect(%IR.Clause{body: body}, vertices), do: collect(body, vertices)
 
   defp collect(%IR.ComprehensionBitstringGenerator{body: body}, vertices),
@@ -198,7 +200,7 @@ defmodule Hologram.Compiler.OtpChildren do
          vertices
        )
        when restart in @restarts do
-    collect(data, add_start_function(vertices, start))
+    collect(data, add_start(vertices, start))
   end
 
   defp collect(%IR.WithMatchClause{expression: expression}, vertices),
@@ -241,4 +243,38 @@ defmodule Hologram.Compiler.OtpChildren do
   end
 
   defp collect_options(pairs, vertices), do: Enum.reduce(pairs, vertices, &collect_option/2)
+
+  # The functions that a start function runs, when it's written out and its args name them.
+  defp named_calls(
+         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args}}
+       ) do
+    case MFARunners.split_ir(module, function, args) do
+      nil -> []
+      {named_calls, _other_args} -> named_calls
+    end
+  end
+
+  defp named_calls(_not_written_out), do: []
+
+  defp start_calls({module, function, args} = start) do
+    [{module, function, args, 0} | named_calls(start)]
+  end
+
+  # The server that a start function starts, when it's written out.
+  defp start_servers(
+         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args}}
+       ),
+       do: add_servers([], {module, function, length(args)}, args)
+
+  defp start_servers(_not_written_out), do: []
+
+  defp start_vertices(start) do
+    mfas =
+      for {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+           front_args} <- start_calls(start) do
+        {module, function, front_args + length(args)}
+      end
+
+    mfas ++ start_servers(start)
+  end
 end

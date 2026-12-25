@@ -14,6 +14,23 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     |> list()
   end
 
+  # The calls that the child specs in the given code make, and the given calls, whose module, function
+  # and args list are code.
+  defp start_calls(code) do
+    code
+    |> IR.for_code(%Context{})
+    |> list_start_calls()
+  end
+
+  defp calls(calls) do
+    for {module, function, args, front_args} <- calls do
+      [module_ir, function_ir, args_ir] =
+        Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+      {module_ir, function_ir, args_ir, front_args}
+    end
+  end
+
   describe "list/1, modules" do
     test "element of a list" do
       assert children("[MyServer, x]") == [otp_vertex(MyServer)]
@@ -301,6 +318,112 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "sorts the vertices and lists each once" do
       assert children("[B, A, {B, x}]") == [otp_vertex(A), otp_vertex(B)]
+    end
+  end
+
+  describe "list_start_calls/1" do
+    test "each place a start tuple can be in" do
+      for code <- [
+            "%{id: 1, start: {MyServer, :start_link, [x]}}",
+            "%{spec | start: {MyServer, :start_link, [x]}}",
+            "Supervisor.child_spec(MyServer, id: 1, start: {MyServer, :start_link, [x]})",
+            "{1, {MyServer, :start_link, [x]}, :permanent, 5_000, :worker, []}",
+            "fn -> [%{id: 1, start: {MyServer, :start_link, [x]}}] end"
+          ] do
+        assert {code, start_calls(code)} ==
+                 {code, calls([{"MyServer", ":start_link", "[x]", 0}])}
+      end
+    end
+
+    test "not written out" do
+      for {module, function, args} <- [
+            {"module", ":start_link", "[x]"},
+            {"MyServer", "fun", "[x]"},
+            {"MyServer", ":start_link", "args"},
+            {"MyServer", ":start_link", "[x | args]"},
+            {"module", "fun", "args"}
+          ] do
+        code = "%{id: 1, start: {#{module}, #{function}, #{args}}}"
+        assert {code, start_calls(code)} == {code, calls([{module, function, args, 0}])}
+      end
+    end
+
+    test "start function that runs the function its args name" do
+      for {module, function, args} <- [
+            {":my_server", ":init", "[x]"},
+            {"module", ":init", "[x]"},
+            {":my_server", "fun", "[x]"},
+            {":my_server", ":init", "args"}
+          ] do
+        runner_args = "[#{module}, #{function}, #{args}]"
+        code = "%{id: 1, start: {:proc_lib, :start_link, #{runner_args}}}"
+
+        assert {code, start_calls(code)} ==
+                 {code,
+                  calls([
+                    {":proc_lib", ":start_link", runner_args, 0},
+                    {module, function, args, 0}
+                  ])}
+      end
+    end
+
+    test "start function that puts an arg in front of the args list of the function it runs" do
+      assert start_calls("%{id: 1, start: {Agent, :update, [x, module, :change, [y]]}}") ==
+               calls([
+                 {"Agent", ":update", "[x, module, :change, [y]]", 0},
+                 {"module", ":change", "[y]", 1}
+               ])
+    end
+
+    test "start function that isn't written out and may run the function its args name" do
+      assert start_calls("%{id: 1, start: {:proc_lib, :start_link, args}}") ==
+               calls([{":proc_lib", ":start_link", "args", 0}])
+
+      assert start_calls("%{id: 1, start: {module, :start_link, [:my_server, :init, [x]]}}") ==
+               calls([{"module", ":start_link", "[:my_server, :init, [x]]", 0}])
+    end
+
+    test "not a tuple of three elements" do
+      assert start_calls("%{id: 1, start: start}") == []
+      assert start_calls("%{id: 1, start: {MyServer, :start_link}}") == []
+      assert start_calls("%{id: 1, start: {MyServer, :start_link, [x], y}}") == []
+      assert start_calls("{1, start, :permanent, 5_000, :worker, []}") == []
+    end
+
+    test "tuple that isn't a start tuple" do
+      assert start_calls("%{id: 1, stop: {MyServer, :stop, [x]}}") == []
+      assert start_calls("{1, {MyServer, :start_link, [x]}, :other, 5_000, :worker, []}") == []
+      assert start_calls("[MyServer, {MyServer, x}]") == []
+      assert start_calls("MyServer.start_link(x)") == []
+    end
+
+    test "patterns and guards" do
+      code = """
+      case x do
+        %{start: {MyServer, :start_link, [_y]}} -> 1
+        y when y == %{start: {MyServer, :start_link, [1]}} -> 2
+        z -> fn %{start: {MyServer, :start_link, _y}} -> z end
+      end
+      """
+
+      assert start_calls(code) == []
+    end
+
+    test "keeps the order and the repeats" do
+      code = """
+      [
+        %{id: 1, start: {B, :start_link, [x]}},
+        %{id: 2, start: {A, :start_link, [x]}},
+        %{id: 3, start: {B, :start_link, [x]}}
+      ]
+      """
+
+      assert start_calls(code) ==
+               calls([
+                 {"B", ":start_link", "[x]", 0},
+                 {"A", ":start_link", "[x]", 0},
+                 {"B", ":start_link", "[x]", 0}
+               ])
     end
   end
 end

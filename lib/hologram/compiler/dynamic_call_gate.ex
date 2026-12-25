@@ -20,10 +20,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). When the callers the graph has keep a
-  # call closed, the reached indirect calls that can land on the function are followed too: those
-  # with its name and arity, or with an argument list the code does not write out, on its module or
-  # on one the code does not name. Such a call may never run the function, so following it can open
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). With pausable execution on, so is the
+  # start function of a child spec that isn't written out, such as `{mod, :start_link, [x]}` (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). When the callers the graph has
+  # keep a call closed, the reached indirect calls that can land on the function are followed too:
+  # those with its name and arity, or with an argument list the code does not write out, on its module
+  # or on one the code does not name. Such a call may never run the function, so following it can open
   # more than the page needs. Some callers stay unseen: a call whose function name is known only at
   # runtime, and a call an Erlang module makes on a module it does not name (`Mod:build(X)`). A
   # function only they call opens, as one no reached function calls, but when it has another caller

@@ -15,7 +15,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   #
   # It also finds the indirect calls: calls that name their function but give the call graph no edge
   # to it, such as `mod.build(x)` (see list_indirect_calls/1). Such a call can pass a value to a
-  # function whose callers the graph knows only in part.
+  # function whose callers the graph knows only in part. The start function of a child spec, such as
+  # `%{id: 1, start: {mod, :start_link, [x]}}`, is one too when the module or the args list isn't
+  # written out (see list_indirect_child_starts/1).
   #
   # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
   # like a spawn, with everything written out, which the call graph of a module built from its BEAM
@@ -25,6 +27,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.MFARunners
+  alias Hologram.Compiler.OtpChildren
 
   @reflection_functions [
     {:__changeset__, 0},
@@ -117,6 +120,24 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   @doc """
+  Lists the indirect calls that the child specs in the given function clause make, each once, sorted:
+  the start functions that name their function but not their module, or that have no args list written
+  out, and the functions named that way by a start function that runs them, like
+  `:proc_lib.start_link/3` (see `Hologram.Compiler.OtpChildren.list_start_calls/1`). The rules are
+  those of `list_indirect_calls/1`: a start with no args or only `:literal` ones isn't listed. A child
+  spec passes the args only once a supervisor starts the child, which counts only with pausable
+  execution on, so these are apart from the calls the clause itself makes.
+  """
+  @spec list_indirect_child_starts(IR.FunctionClause.t()) :: [indirect_call]
+  def list_indirect_child_starts(%IR.FunctionClause{params: params} = clause) do
+    clause
+    |> OtpChildren.list_start_calls()
+    |> Enum.reduce([], &add_named_indirect_call(&2, &1, params))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
   Lists the functions named by the calls in the given function clause that run the function their
   args name (see `Hologram.Compiler.MFARunners`), for the calls with the module, the function and the
   argument list written out, each once, sorted. The arity counts the arguments put in front of the
@@ -132,7 +153,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   # The call graph has an edge to the function an apply or a call of a function in
   # Hologram.Compiler.MFARunners with everything written out names. In a module built from its BEAM
-  # file, the latter's comes from list_named_targets/1.
+  # file, the latter's comes from list_named_targets/1. A child spec's start function written out gets
+  # its edge from Hologram.Compiler.OtpChildren.list/1.
   defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
 
   defp add_indirect_apply(calls, module, function, args, params) do
@@ -152,6 +174,17 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp add_indirect_call(calls, module, function, _args, _params) do
     [{{named_module(module), function, nil}, nil} | calls]
   end
+
+  # The given call is one that Hologram.Compiler.MFARunners or a child spec names.
+  defp add_named_indirect_call(
+         calls,
+         {module, %IR.AtomType{value: function}, args, front_args},
+         params
+       ) do
+    add_indirect_apply(calls, module, function, put_front_args(args, front_args), params)
+  end
+
+  defp add_named_indirect_call(calls, _unnamed_call, _params), do: calls
 
   defp add_site(sites, function, arity, module, params) do
     if {function, arity} in @reflection_functions do
@@ -375,15 +408,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
     {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
 
-    new_calls =
-      Enum.reduce(named_calls, calls, fn
-        {module, %IR.AtomType{value: function}, args, front_args}, acc ->
-          all_args = put_front_args(args, front_args)
-          add_indirect_apply(acc, module, function, all_args, params)
-
-        _unnamed_call, acc ->
-          acc
-      end)
+    new_calls = Enum.reduce(named_calls, calls, &add_named_indirect_call(&2, &1, params))
 
     collect_indirect_calls(caller_args, params, new_calls)
   end

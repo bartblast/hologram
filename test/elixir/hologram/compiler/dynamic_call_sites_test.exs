@@ -35,6 +35,12 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     |> list_indirect_calls()
   end
 
+  defp indirect_child_starts(function) do
+    function
+    |> clause(Module4)
+    |> list_indirect_child_starts()
+  end
+
   defp named_targets(function) do
     function
     |> clause(Module5)
@@ -352,6 +358,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert indirect_calls(:call_with_no_args) == []
     end
 
+    test "child spec that doesn't write out its start function" do
+      assert indirect_calls(:child_start_on_variable) == []
+    end
+
     test "call with a rebound param" do
       assert indirect_calls(:call_with_rebound_param) == [{{nil, :build, 1}, [:other]}]
     end
@@ -541,6 +551,74 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "functions that take a tuple, with a variable in its place" do
       assert indirect_calls(:tuple_functions_with_variable_tuple) == []
+    end
+  end
+
+  describe "list_indirect_child_starts/1" do
+    test "child spec in an anonymous function" do
+      assert indirect_child_starts(:child_start_in_anonymous_function) == [
+               {{nil, :build, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "start function written out" do
+      assert indirect_child_starts(:child_start_on_literal_module) == []
+    end
+
+    test "start function on a literal module with a variable argument list" do
+      assert indirect_child_starts(:child_start_on_literal_module_with_variable_args) == [
+               {{Module2, :build, nil}, nil}
+             ]
+    end
+
+    test "start function on a variable with a param" do
+      assert indirect_child_starts(:child_start_on_variable) == [
+               {{nil, :build, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "start function on a variable with a variable argument list" do
+      assert indirect_child_starts(:child_start_on_variable_with_variable_args) == [
+               {{nil, :build, nil}, nil}
+             ]
+    end
+
+    test "start function on a variable with a literal" do
+      assert indirect_child_starts(:child_start_with_literal) == []
+    end
+
+    test "start function on a variable with no arguments" do
+      assert indirect_child_starts(:child_start_with_no_args) == []
+    end
+
+    test "start function on a variable with a state value" do
+      assert indirect_child_starts(:child_start_with_state_value) == [
+               {{nil, :build, 1}, [:other]}
+             ]
+    end
+
+    test "start function with a variable function name" do
+      assert indirect_child_starts(:child_start_with_variable_function_name) == []
+    end
+
+    test "start functions that run the function their args name" do
+      assert indirect_child_starts(:child_starts_naming_function) == [
+               {{Module2, :init_args, nil}, nil},
+               {{nil, :init, 1}, [{:param, 1}]},
+               {{nil, :update, 2}, [:other, {:param, 1}]}
+             ]
+    end
+
+    test "start functions repeated, sorted" do
+      assert indirect_child_starts(:child_starts_repeated) == [
+               {{nil, :build, 1}, [{:param, 1}]},
+               {{nil, :run, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "calls that aren't in a child spec" do
+      assert indirect_child_starts(:apply_on_variable) == []
+      assert indirect_child_starts(:spawn_on_variable) == []
     end
   end
 
