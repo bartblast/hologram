@@ -770,7 +770,7 @@ describe("Erlang_Crypto", () => {
       "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710";
 
     // The cipher, the key, and the plain text encrypted, from NIST SP 800-38A, appendix F.1.
-    const vectors = [
+    const ecbVectors = [
       [
         "aes_128_ecb",
         key128,
@@ -791,7 +791,33 @@ describe("Erlang_Crypto", () => {
       ],
     ];
 
-    const encrypted128 = vectors[0][2];
+    const encrypted128 = ecbVectors[0][2];
+
+    const ctrIv = "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
+
+    // The same from appendix F.5, with the first counter block above.
+    const ctrVectors = [
+      [
+        "aes_128_ctr",
+        key128,
+        "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff" +
+          "5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee",
+      ],
+      [
+        "aes_192_ctr",
+        "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
+        "1abc932417521ca24f2b0459fe7e6e0b090339ec0aa6faefd5ccc2c6f4ce8e94" +
+          "1e36b26bd1ebc670d1bd1d665620abf74f78a7f6d29809585a97daec58c6b050",
+      ],
+      [
+        "aes_256_ctr",
+        "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4",
+        "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5" +
+          "2b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6",
+      ],
+    ];
+
+    const ctrEncrypted128 = ctrVectors[0][2];
 
     const run = (cipher, key, data, options) =>
       toHex(
@@ -807,6 +833,21 @@ describe("Erlang_Crypto", () => {
     // Runs the first bytes of the data through AES-128 in ECB mode.
     const run128 = (data, size, options) =>
       run("aes_128_ecb", key128, data.slice(0, 2 * size), options);
+
+    const runCtr = (cipher, key, iv, data, options) =>
+      toHex(
+        ng_crypto_one_time_nif(
+          Type.atom(cipher),
+          fromHex(key),
+          fromHex(iv),
+          fromHex(data),
+          options,
+        ),
+      );
+
+    // Runs the first bytes of the data through AES-128 in CTR mode.
+    const runCtr128 = (data, size, options) =>
+      runCtr("aes_128_ctr", key128, ctrIv, data.slice(0, 2 * size), options);
 
     // Valid arguments with the given ones in place of some of them.
     const buildArgs = (changes) => {
@@ -851,7 +892,7 @@ describe("Erlang_Crypto", () => {
     };
 
     it("ECB mode with the NIST test vectors", () => {
-      for (const [cipher, key, encrypted] of vectors) {
+      for (const [cipher, key, encrypted] of ecbVectors) {
         assert.equal(run(cipher, key, plain, Type.boolean(true)), encrypted);
         assert.equal(run(cipher, key, encrypted, Type.boolean(false)), plain);
       }
@@ -882,6 +923,122 @@ describe("Erlang_Crypto", () => {
       }
     });
 
+    it("CTR mode with the NIST test vectors", () => {
+      for (const [cipher, key, encrypted] of ctrVectors) {
+        assert.equal(
+          runCtr(cipher, key, ctrIv, plain, Type.boolean(true)),
+          encrypted,
+        );
+
+        assert.equal(
+          runCtr(cipher, key, ctrIv, encrypted, Type.boolean(false)),
+          plain,
+        );
+      }
+    });
+
+    it("CTR mode with data of any size", () => {
+      for (let size = 0; size <= 33; size++) {
+        assert.equal(
+          runCtr128(plain, size, Type.boolean(true)),
+          ctrEncrypted128.slice(0, 2 * size),
+        );
+      }
+    });
+
+    it("CTR mode with a lot of data", () => {
+      const encrypted = ng_crypto_one_time_nif(
+        ...buildArgs({
+          cipher: Type.atom("aes_128_ctr"),
+          iv: fromHex(ctrIv),
+          input: buildData(100_000),
+        }),
+      );
+
+      const digest = Erlang_Crypto["hash_nif/2"](
+        Type.atom("sha256"),
+        encrypted,
+      );
+
+      assert.equal(
+        toHex(digest),
+        "5fe40deb99a7d73c0d003fb3d61958ea60469acaf4256643bc11d4d53e098b3b",
+      );
+    });
+
+    it("CTR mode carries the counter over and wraps it around", () => {
+      for (const [iv, next] of [
+        [
+          "000000000000000000000000ffffffff",
+          "00000000000000000000000100000000",
+        ],
+        [
+          "0000000000000000ffffffffffffffff",
+          "00000000000000010000000000000000",
+        ],
+        [
+          "00000000ffffffffffffffffffffffff",
+          "00000001000000000000000000000000",
+        ],
+        [
+          "ffffffffffffffffffffffffffffffff",
+          "00000000000000000000000000000000",
+        ],
+      ]) {
+        const zeros = "00".repeat(32);
+
+        // Zeros give the encrypted counter blocks.
+        assert.equal(
+          runCtr("aes_128_ctr", key128, iv, zeros, Type.boolean(true)),
+          run128(iv + next, 32, Type.boolean(true)),
+        );
+      }
+    });
+
+    it("CTR mode gives the same output with every padding", () => {
+      for (const padding of [
+        "none",
+        "pkcs_padding",
+        "random",
+        "undefined",
+        "zero",
+      ]) {
+        for (const size of [0, 16, 20]) {
+          assert.equal(
+            runCtr128(plain, size, buildOptions({padding})),
+            ctrEncrypted128.slice(0, 2 * size),
+          );
+
+          assert.equal(
+            runCtr128(
+              ctrEncrypted128,
+              size,
+              buildOptions({encrypt: "false", padding}),
+            ),
+            plain.slice(0, 2 * size),
+          );
+        }
+      }
+    });
+
+    it("CTR mode with an IV cut from a larger binary", () => {
+      const bytes = Uint8Array.from(Buffer.from(`ab${ctrIv}cd`, "hex"));
+
+      const args = buildArgs({
+        cipher: Type.atom("aes_128_ctr"),
+        iv: Bitstring.fromBytes(bytes.subarray(1, 17)),
+      });
+
+      assert.equal(toHex(ng_crypto_one_time_nif(...args)), ctrEncrypted128);
+    });
+
+    it("CTR mode with encrypt :undefined", () => {
+      assert.equal(
+        runCtr128(plain, 64, Type.atom("undefined")),
+        ctrEncrypted128,
+      );
+    });
+
     it("iolists", () => {
       const toIolist = (hex) =>
         Type.list([
@@ -895,13 +1052,23 @@ describe("Erlang_Crypto", () => {
       const args = buildArgs({key: toIolist(key128), input: toIolist(plain)});
 
       assert.equal(toHex(ng_crypto_one_time_nif(...args)), encrypted128);
+
+      const ctrArgs = buildArgs({
+        cipher: Type.atom("aes_128_ctr"),
+        iv: toIolist(ctrIv),
+      });
+
+      assert.equal(toHex(ng_crypto_one_time_nif(...ctrArgs)), ctrEncrypted128);
     });
 
-    it("leaves the key and the data as they are", () => {
-      const args = buildArgs({});
-      ng_crypto_one_time_nif(...args);
+    it("leaves the key, the IV and the data as they are", () => {
+      for (const name of ["aes_128_ecb", "aes_128_ctr"]) {
+        const changes = () => ({cipher: Type.atom(name), iv: fromHex(ctrIv)});
+        const args = buildArgs(changes());
+        ng_crypto_one_time_nif(...args);
 
-      assert.deepStrictEqual(args, buildArgs({}));
+        assert.deepStrictEqual(args, buildArgs(changes()));
+      }
     });
 
     it("options as a list", () => {
@@ -1106,6 +1273,32 @@ describe("Erlang_Crypto", () => {
       );
     });
 
+    it("raises if the IV of a CTR cipher is not iodata", () => {
+      for (const iv of [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([Type.integer(256)]),
+      ]) {
+        assertRaises(
+          {cipher: Type.atom("aes_128_ctr"), iv},
+          303,
+          2,
+          "Bad iv type",
+        );
+      }
+    });
+
+    it("raises if the IV of a CTR cipher has a wrong size", () => {
+      for (const size of [0, 15, 17]) {
+        assertRaises(
+          {cipher: Type.atom("aes_128_ctr"), iv: buildData(size)},
+          309,
+          2,
+          "Bad iv size",
+        );
+      }
+    });
+
     it("raises the first error if two arguments are wrong", () => {
       const wrong = Type.atom("abc");
       const undefinedAtom = Type.atom("undefined");
@@ -1140,7 +1333,26 @@ describe("Erlang_Crypto", () => {
       );
 
       assertRaises(
+        {
+          cipher: Type.atom("aes_128_ctr"),
+          key: Type.bitstring("abc"),
+          iv: wrong,
+        },
+        246,
+        1,
+        "Bad key size",
+      );
+
+      assertRaises(
         {iv: undefinedAtom, options: buildOptions({padding: "zero"})},
+        295,
+        -1,
+        "Dynamic IV is not supported since OTP 27.0",
+        "notsup",
+      );
+
+      assertRaises(
+        {cipher: Type.atom("aes_128_ctr"), iv: undefinedAtom},
         295,
         -1,
         "Dynamic IV is not supported since OTP 27.0",
@@ -1168,7 +1380,7 @@ describe("Erlang_Crypto", () => {
 
     // Client-only: the BEAM has the ciphers.
     it("raises a not yet ported error for a cipher the client doesn't have", () => {
-      for (const name of ["aes_128_cbc", "aes_128_ctr", "aes_128_gcm"]) {
+      for (const name of ["aes_128_cbc", "aes_128_gcm"]) {
         assertNotYetPorted({cipher: Type.atom(name)}, `:${name}`);
       }
     });

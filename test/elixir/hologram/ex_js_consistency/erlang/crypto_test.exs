@@ -441,6 +441,21 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
          "b6ed21b99ca6f4f9f153e7b1beafed1d23304b7a39f9f3ff067d8d8f9e24ecc7"}
     ]
 
+    @ctr_iv "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+
+    # The same from appendix F.5, with the first counter block above.
+    @ctr_vectors [
+      {:aes_128_ctr, @key_128,
+       "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff" <>
+         "5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee"},
+      {:aes_192_ctr, "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
+       "1abc932417521ca24f2b0459fe7e6e0b090339ec0aa6faefd5ccc2c6f4ce8e94" <>
+         "1e36b26bd1ebc670d1bd1d665620abf74f78a7f6d29809585a97daec58c6b050"},
+      {:aes_256_ctr, "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4",
+       "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5" <>
+         "2b0930daa23de94ce87017ba2d84988ddfc9c58db67aada613c2dd08457941a6"}
+    ]
+
     defp from_hex(hex), do: Base.decode16!(hex, case: :lower)
 
     # The hex digits of the first bytes.
@@ -449,6 +464,12 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
     # Runs the first bytes of the data through AES-128 in ECB mode.
     defp run_128(data, size, options) do
       run_aes(:aes_128_ecb, @key_128, take_bytes(data, size), options)
+    end
+
+    defp run_ctr(cipher, key, iv, data, options) do
+      cipher
+      |> :crypto.crypto_one_time(from_hex(key), from_hex(iv), from_hex(data), options)
+      |> Base.encode16(case: :lower)
     end
 
     # Valid arguments with the given ones in place of some of them.
@@ -494,6 +515,75 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
       end
     end
 
+    test "CTR mode with the NIST test vectors" do
+      for {cipher, key, encrypted} <- @ctr_vectors do
+        assert run_ctr(cipher, key, @ctr_iv, @plain, true) == encrypted
+        assert run_ctr(cipher, key, @ctr_iv, encrypted, false) == @plain
+      end
+    end
+
+    test "CTR mode with data of any size" do
+      {_cipher, _key, encrypted} = hd(@ctr_vectors)
+
+      for size <- 0..33 do
+        assert run_ctr(:aes_128_ctr, @key_128, @ctr_iv, take_bytes(@plain, size), true) ==
+                 take_bytes(encrypted, size)
+      end
+    end
+
+    test "CTR mode with a lot of data" do
+      encrypted =
+        run_with(cipher: :aes_128_ctr, iv: from_hex(@ctr_iv), data: build_data(100_000))
+
+      assert hash(:sha256, encrypted) ==
+               "5fe40deb99a7d73c0d003fb3d61958ea60469acaf4256643bc11d4d53e098b3b"
+    end
+
+    test "CTR mode carries the counter over and wraps it around" do
+      for {iv, next} <- [
+            {"000000000000000000000000ffffffff", "00000000000000000000000100000000"},
+            {"0000000000000000ffffffffffffffff", "00000000000000010000000000000000"},
+            {"00000000ffffffffffffffffffffffff", "00000001000000000000000000000000"},
+            {"ffffffffffffffffffffffffffffffff", "00000000000000000000000000000000"}
+          ] do
+        zeros = String.duplicate("00", 32)
+
+        # Zeros give the encrypted counter blocks.
+        assert run_ctr(:aes_128_ctr, @key_128, iv, zeros, true) ==
+                 run_128(iv <> next, 32, true)
+      end
+    end
+
+    test "CTR mode gives the same output with every padding" do
+      {_cipher, _key, encrypted} = hd(@ctr_vectors)
+
+      for padding <- [:none, :pkcs_padding, :random, :undefined, :zero], size <- [0, 16, 20] do
+        plain_part = take_bytes(@plain, size)
+        encrypted_part = take_bytes(encrypted, size)
+
+        assert run_ctr(:aes_128_ctr, @key_128, @ctr_iv, plain_part, padding: padding) ==
+                 encrypted_part
+
+        assert run_ctr(:aes_128_ctr, @key_128, @ctr_iv, encrypted_part,
+                 encrypt: false,
+                 padding: padding
+               ) == plain_part
+      end
+    end
+
+    test "CTR mode with an IV cut from a larger binary" do
+      {_cipher, _key, encrypted} = hd(@ctr_vectors)
+      <<_first, iv::binary-size(16), _last>> = from_hex("ab" <> @ctr_iv <> "cd")
+
+      assert run_with(cipher: :aes_128_ctr, iv: iv) == from_hex(encrypted)
+    end
+
+    test "CTR mode with encrypt :undefined" do
+      {_cipher, _key, encrypted} = hd(@ctr_vectors)
+
+      assert run_ctr(:aes_128_ctr, @key_128, @ctr_iv, @plain, :undefined) == encrypted
+    end
+
     test "iolists" do
       to_iolist = fn hex ->
         <<byte, part::binary-size(4), rest::binary>> = from_hex(hex)
@@ -502,15 +592,24 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
 
       assert run_with(key: to_iolist.(@key_128), data: to_iolist.(@plain)) ==
                from_hex(@encrypted_128)
+
+      {_cipher, _key, encrypted} = hd(@ctr_vectors)
+
+      assert run_with(cipher: :aes_128_ctr, iv: to_iolist.(@ctr_iv)) == from_hex(encrypted)
     end
 
-    test "leaves the key and the data as they are" do
+    test "leaves the key, the IV and the data as they are" do
       key = from_hex(@key_128)
+      iv = from_hex(@ctr_iv)
       data = from_hex(@plain)
-      :crypto.crypto_one_time(:aes_128_ecb, key, data, true)
 
-      assert key == from_hex(@key_128)
-      assert data == from_hex(@plain)
+      for cipher <- [:aes_128_ecb, :aes_128_ctr] do
+        :crypto.crypto_one_time(cipher, key, iv, data, true)
+
+        assert key == from_hex(@key_128)
+        assert iv == from_hex(@ctr_iv)
+        assert data == from_hex(@plain)
+      end
     end
 
     # Server-only: the NIF doesn't know the aliases.
@@ -518,6 +617,10 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
       for {cipher, key, encrypted} <- @ecb_vectors do
         assert run_aes(:aes_ecb, key, @plain, true) == encrypted
         assert run_aes(:aes_ecb, key, @plain, true) == run_aes(cipher, key, @plain, true)
+      end
+
+      for {_cipher, key, encrypted} <- @ctr_vectors do
+        assert run_ctr(:aes_ctr, key, @ctr_iv, @plain, true) == encrypted
       end
     end
 
@@ -646,15 +749,34 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
       assert_raises([iv: :undefined], ~c"Dynamic IV is not supported since OTP 27.0", :notsup)
     end
 
+    test "raises if the IV of a CTR cipher is not iodata" do
+      for iv <- [:abc, <<1::1, 0::1, 1::1>>, [256]] do
+        assert_raises([cipher: :aes_128_ctr, iv: iv], ~c"Bad iv type")
+      end
+    end
+
+    test "raises if the IV of a CTR cipher has a wrong size" do
+      for size <- [0, 15, 17] do
+        assert_raises([cipher: :aes_128_ctr, iv: build_data(size)], ~c"Bad iv size")
+      end
+    end
+
     test "raises the first error if two arguments are wrong" do
       assert_raises([data: :abc, options: :abc], ~c"expected binary as data")
       assert_raises([options: :abc, key: :abc], ~c"Options are not a boolean or a proper list")
       assert_raises([key: :abc, cipher: 1], ~c"Bad key")
       assert_raises([cipher: :abc, iv: :undefined], ~c"Unknown cipher")
       assert_raises([key: "abc", iv: :undefined], ~c"Bad key size")
+      assert_raises([cipher: :aes_128_ctr, key: "abc", iv: :abc], ~c"Bad key size")
 
       assert_raises(
         [iv: :undefined, options: [padding: :zero]],
+        ~c"Dynamic IV is not supported since OTP 27.0",
+        :notsup
+      )
+
+      assert_raises(
+        [cipher: :aes_128_ctr, iv: :undefined],
         ~c"Dynamic IV is not supported since OTP 27.0",
         :notsup
       )

@@ -407,15 +407,20 @@ const Erlang_Crypto = {
   // Deps: []
 
   // Finishes the data the cipher state has taken in, and returns the binary that comes after the output
-  // of _cipher_update/2. It's always empty, since the paddings that add or remove bytes aren't ported.
-  // It sets the state's paddingSize when encrypting, even if it then raises. The call is the NIF call to
-  // raise the errors for, as {functionName, args}.
+  // of _cipher_update/2. It's always empty: the paddings that add or remove bytes in ECB mode aren't
+  // ported, and in CTR mode there's nothing to pad. It sets the state's paddingSize when encrypting, even
+  // if it then raises. The call is the NIF call to raise the errors for, as {functionName, args}.
   // Start _cipher_final/2
   "_cipher_final/2": (state, call) => {
-    const {buffer, padding, takesEncryptPath} = state;
+    const {buffer, mode, padding, takesEncryptPath} = state;
 
     if (takesEncryptPath) {
-      state.paddingSize = (16 - buffer.length) % 16;
+      // A CTR cipher has blocks of 1 byte, and pkcs_padding stands for a whole block when none is missing.
+      // The buffer is empty in CTR mode.
+      state.paddingSize =
+        mode === "ctr" && padding === "pkcs_padding"
+          ? 1
+          : (16 - buffer.length) % 16;
     }
 
     if (padding === "none" && buffer.length > 0) {
@@ -490,8 +495,9 @@ const Erlang_Crypto = {
   // api_ng.c, in the same order. The options' argument number differs between the NIFs. The call is the
   // NIF call to raise the errors for, as {functionName, args}.
   //
-  // The buffer of a state holds the bytes that don't fill a block yet. The paddingSize is -1 until
-  // _cipher_final/2 sets it.
+  // The buffer of a state holds the bytes that don't fill a block yet, in ECB mode only. In CTR mode the
+  // counter is a DataView of the next counter block, and the keystream holds two encrypted counter blocks,
+  // used up to the keystreamOffset. The paddingSize is -1 until _cipher_final/2 sets it.
   // Start _cipher_init/6
   "_cipher_init/6": (cipher, key, iv, options, optionsArg, call) => {
     const {args, functionName} = call;
@@ -609,16 +615,22 @@ const Erlang_Crypto = {
       raise(295, -1, "Dynamic IV is not supported since OTP 27.0", "notsup");
     }
 
-    if (info.mode === "ctr") {
-      Interpreter.raiseNotYetPortedError(
-        "crypto",
-        functionName,
-        args.length,
-        `:${Type.atomToString(cipher)}`,
-      );
-    }
+    let counter = null;
 
-    if (padding !== "undefined" && padding !== "none") {
+    if (info.mode === "ctr") {
+      const ivBytes = Erlang_Crypto["_iodata_to_bytes/1"](iv);
+
+      if (ivBytes === null) {
+        raise(303, 2, "Bad iv type");
+      }
+
+      if (ivBytes.length !== info.ivLength) {
+        raise(309, 2, "Bad iv size");
+      }
+
+      // A copy, since the counter changes and the bytes can be the term's own storage.
+      counter = new DataView(ivBytes.slice().buffer);
+    } else if (padding !== "undefined" && padding !== "none") {
       Interpreter.raiseNotYetPortedError(
         "crypto",
         functionName,
@@ -630,6 +642,7 @@ const Erlang_Crypto = {
     return {
       [Symbol.for("hologram.crypto_state")]: "cipher",
       aes: Erlang_Crypto["_aes_cipher/1"](keyBytes),
+      mode: info.mode,
       // For :undefined OpenSSL decrypts, but the BEAM ends the data as if it encrypted.
       encrypts: encrypt === "true",
       takesEncryptPath: encrypt !== "false",
@@ -637,16 +650,64 @@ const Erlang_Crypto = {
       paddingSize: -1,
       size: 0,
       buffer: new Uint8Array(0),
+      counter,
+      keystream: new Uint8Array(32),
+      keystreamOffset: 32,
     };
   },
   // End _cipher_init/6
   // Deps: [:crypto._aes_cipher/1, :crypto._cipher_info/3, :crypto._iodata_to_bytes/1, :crypto._raise_error/3]
 
-  // Encrypts or decrypts the bytes, a Uint8Array, and returns the output for the blocks they fill, as a
-  // Uint8Array. Changes the state, as the BEAM's crypto_update/2 does.
+  // Encrypts or decrypts the bytes, a Uint8Array, and returns the output as a Uint8Array: in CTR mode for
+  // each byte, in ECB mode for the blocks they fill. Changes the state, as the BEAM's crypto_update/2
+  // does.
   // Start _cipher_update/2
   "_cipher_update/2": (state, bytes) => {
-    const {aes, buffer, encrypts} = state;
+    const {aes, buffer, counter, encrypts, keystream, mode} = state;
+
+    // Two blocks side by side, as _aes_cipher/1 takes them.
+    const words = new Int32Array(8);
+
+    state.size += bytes.length;
+
+    // The data is XORed with the encrypted counter blocks, so encrypting and decrypting are the same.
+    if (mode === "ctr") {
+      const output = new Uint8Array(bytes.length);
+      const keystreamView = new DataView(keystream.buffer);
+
+      for (let i = 0; i < bytes.length; i++) {
+        if (state.keystreamOffset === 32) {
+          for (const block of [0, 1]) {
+            for (let j = 0; j < 4; j++) {
+              words[2 * j + block] = counter.getInt32(4 * j, true);
+            }
+
+            // Counts up as one big-endian number of 128 bits, which wraps around.
+            for (let offset = 12; offset >= 0; offset -= 4) {
+              const word = (counter.getUint32(offset) + 1) >>> 0;
+              counter.setUint32(offset, word);
+
+              if (word !== 0) {
+                break;
+              }
+            }
+          }
+
+          aes.encryptBlocks(words);
+
+          for (let j = 0; j < 8; j++) {
+            keystreamView.setInt32(4 * j, words[2 * (j % 4) + (j >> 2)], true);
+          }
+
+          state.keystreamOffset = 0;
+        }
+
+        output[i] = bytes[i] ^ keystream[state.keystreamOffset];
+        state.keystreamOffset++;
+      }
+
+      return output;
+    }
 
     const pending = new Uint8Array(buffer.length + bytes.length);
     pending.set(buffer);
@@ -658,10 +719,8 @@ const Erlang_Crypto = {
     const pendingView = new DataView(pending.buffer);
     const outputView = new DataView(output.buffer);
 
-    // Two blocks side by side, as _aes_cipher/1 takes them. A last block without a pair goes with what
-    // the words hold from before, and only its own output is read.
-    const words = new Int32Array(8);
-
+    // A last block without a pair goes with what the words hold from before, and only its own output is
+    // read.
     for (let offset = 0; offset < outputSize; offset += 32) {
       const wordCount = Math.min(8, (outputSize - offset) / 4);
 
@@ -688,7 +747,6 @@ const Erlang_Crypto = {
     }
 
     state.buffer = pending.slice(outputSize);
-    state.size += bytes.length;
 
     return output;
   },
