@@ -3035,6 +3035,31 @@ const Erlang_Ets = {
   // End select/2
   // Deps: [:ets._select/2]
 
+  // Start select_count/2
+  "select_count/2": (tableId, spec) => {
+    const {results} = Erlang_Ets["_select/2"]("select_count", [tableId, spec]);
+
+    return Type.integer(results.filter((result) => Type.isTrue(result)).length);
+  },
+  // End select_count/2
+  // Deps: [:ets._select/2]
+
+  // Start select_reverse/2
+  "select_reverse/2": (tableId, spec) => {
+    const {table, results} = Erlang_Ets["_select/2"]("select_reverse", [
+      tableId,
+      spec,
+    ]);
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const isOrdered = table.type === "ordered_set";
+
+    // Only an ordered set has an order to reverse. The other types give what select/2 does.
+    return Type.list(isOrdered ? results.reverse() : results);
+  },
+  // End select_reverse/2
+  // Deps: [:ets._select/2]
+
   // Start setopts/2
   "setopts/2": (tableId, optionOrOptions) => {
     const raiseBadarg = (cause) =>
