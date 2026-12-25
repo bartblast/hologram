@@ -18,6 +18,7 @@ import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageAnswers from "../../assets/js/page_answers.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -2098,6 +2099,32 @@ describe("SyncStream", () => {
         assert.isNull(cursor);
       });
 
+      it("leaves a page's answer standing for them when they are as the page brought them", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
+        LocalDatabase.noteLogSeq(TASK, "t1", 50);
+
+        PageAnswers.file({
+          syncAnswers: {a_query: ["t1"]},
+          syncLogSeq: 50,
+          syncPoint: "50",
+          syncRebuildSeq: 0,
+          syncRows: {put_entity: {[TASK]: [{id: "t1"}]}},
+          syncTokensDigest: "digest-1",
+        });
+
+        const [page] = PageAnswers.copyRead(TASK, "t1").pages;
+
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {},
+          log_seq: 60,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 60);
+        assert.isTrue(page.isAnswered(TASK, "t1"));
+      });
+
       it("drops the pairs naming them, here and in the store", () => {
         query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
 
@@ -3168,6 +3195,29 @@ describe("SyncStream", () => {
 
       assert.isNull(SyncStream.syncCursor);
       assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // The place is what says the tab has caught up with a page.
+    it("drops the answers of a page the place has reached, and keeps a later one's", () => {
+      const file = (key, syncPoint) =>
+        PageAnswers.file({
+          syncAnswers: {[key]: []},
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncTokensDigest: "digest-1",
+        });
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      SyncStream.syncCursor = null;
+      file("reached", "50");
+      file("later", "51");
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+
+      SyncStream.giveUpPlace();
+
+      assert.isNull(LocalDatabase.queryState("reached"));
+      assert.equal(LocalDatabase.queryState("later"), "carried");
     });
 
     it("notes nothing when no place is held", () => {

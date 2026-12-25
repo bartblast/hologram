@@ -6,6 +6,7 @@ import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
+import PageAnswers from "./page_answers.mjs";
 
 // What a frame does to the database. Deltas arrive grouped by op and then by entity type, and
 // each of them is a statement about one moment - so they may be applied in any order. A row and
@@ -94,11 +95,18 @@ export default class Deltas {
               ? heldLogSeqs.get(`${type} ${item.id}`)
               : LocalDatabase.logSeq(type, item.id);
 
+          // A page's rows leave a held one as it is, and a dropped one is gone.
+          const copy =
+            opts.insertOnly || op === "unsync_entity"
+              ? null
+              : PageAnswers.copyRead(type, item.id);
+
           const id = Deltas.#applyOne(op, type, item, opts);
 
           if (id !== null) {
             if (op !== "unsync_entity") {
               Deltas.#noteLogSeq(op, type, item, heldLogSeq, opts.logSeq);
+              PageAnswers.noteTold(type, item.id, copy);
             }
 
             written.add(`${type} ${id}`);

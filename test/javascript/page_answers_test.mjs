@@ -372,6 +372,38 @@ describe("PageAnswers", () => {
     });
   });
 
+  describe("eagerTerms()", () => {
+    it("gives none before the query is asked for", () => {
+      PageAnswers.file(page());
+
+      assert.deepStrictEqual(PageAnswers.eagerTerms(), []);
+    });
+
+    it("gives a query asked for", () => {
+      PageAnswers.file(page());
+      PageAnswers.answer(tasks);
+
+      assert.deepStrictEqual(PageAnswers.eagerTerms(), [[KEY, tasks]]);
+    });
+
+    it("gives no lazy query", () => {
+      PageAnswers.file(
+        page({syncAnswers: {}, syncLazyKeys: {[KEY]: ["t2", "t1"]}}),
+      );
+
+      assert.isNotNull(PageAnswers.answer(tasks));
+      assert.deepStrictEqual(PageAnswers.eagerTerms(), []);
+    });
+
+    it("gives no query whose answer has ended", () => {
+      PageAnswers.file(page());
+      PageAnswers.answer(tasks);
+      SyncStream.syncCursor = place(50);
+
+      assert.deepStrictEqual(PageAnswers.eagerTerms(), []);
+    });
+  });
+
   describe("what drops the answers", () => {
     beforeEach(() => {
       PageAnswers.file(page());
@@ -436,10 +468,72 @@ describe("PageAnswers", () => {
     };
 
     // Files a row the page didn't bring, as the stream does.
-    const hold = (id, logSeq) =>
-      Deltas.apply(rows(id), {
-        logSeq,
+    const hold = (id, logSeq) => Deltas.apply(rows(id), {logSeq});
+
+    // Files a row the page brought as the stream sends it once it changed.
+    const change = (id, logSeq) =>
+      Deltas.apply({put_entity: {[TASK]: [{id, title: "changed"}]}}, {logSeq});
+
+    describe("changedIds()", () => {
+      it("gives a row it answered with only once changed after its rows were read", () => {
+        const {changedIds} = mounted();
+
+        hold("t1", 60);
+
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), []);
+
+        change("t1", 61);
+
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), ["t1"]);
       });
+
+      it("gives any other row once changed after the point", () => {
+        const {changedIds} = mounted();
+
+        hold("t2", 50);
+        hold("t3", 51);
+
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), ["t3"]);
+      });
+
+      it("gives a row it brought for another query only once changed after its rows were read", () => {
+        const {changedIds} = mounted();
+
+        assert.deepStrictEqual(changedIds(TASK, []), []);
+
+        change("t1", 61);
+
+        assert.deepStrictEqual(changedIds(TASK, []), ["t1"]);
+      });
+
+      it("gives no row with no known seq", () => {
+        const {changedIds} = mounted();
+
+        hold("t2", null);
+
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), []);
+      });
+
+      it("gives a row changed after the point on a page with no rows", () => {
+        const {changedIds} = mounted({syncLogSeq: null, syncRows: {}});
+
+        hold("t2", 50);
+        hold("t3", 51);
+
+        assert.deepStrictEqual(changedIds(TASK, []), ["t3"]);
+      });
+
+      it("goes by the seqs known before through a refill that forgets them", () => {
+        const {changedIds} = mounted();
+
+        hold("t2", 10);
+        hold("t3", 51);
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), ["t3"]);
+      });
+    });
 
     describe("isAnswered()", () => {
       it("holds for a row the page brought", () => {
@@ -457,7 +551,7 @@ describe("PageAnswers", () => {
       it("doesn't hold for a row changed since", () => {
         const {isAnswered} = mounted();
 
-        hold("t1", 61);
+        change("t1", 61);
 
         assert.isFalse(isAnswered(TASK, "t1"));
       });
@@ -514,12 +608,47 @@ describe("PageAnswers", () => {
         assert.isFalse(isAnswered(TASK, "t1"));
       });
 
-      it("doesn't hold for a row such a refill sent again with no seq", () => {
+      it("holds for a row the server sent again as it was", () => {
+        const {changedIds, isAnswered} = mounted();
+
+        hold("t1", 61);
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), []);
+      });
+
+      it("holds for a row such a refill sent again as it was", () => {
+        const {changedIds, isAnswered} = mounted();
+
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+        hold("t1", 61);
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+        assert.deepStrictEqual(changedIds(TASK, ["t1"]), []);
+
+        // The stream was cut, and the next one refills again.
+        LocalDatabase.beginRefill();
+        LocalDatabase.forgetFinal();
+
+        assert.isTrue(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row an answer changed after it was sent again as it was", () => {
+        const {isAnswered} = mounted();
+
+        hold("t1", 61);
+        LocalDatabase.markAnswered(TASK, "t1");
+
+        assert.isFalse(isAnswered(TASK, "t1"));
+      });
+
+      it("doesn't hold for a row such a refill sent changed with no seq", () => {
         const {isAnswered} = mounted();
 
         LocalDatabase.beginRefill();
         LocalDatabase.forgetFinal();
-        hold("t1", null);
+        change("t1", null);
 
         assert.isFalse(isAnswered(TASK, "t1"));
 
@@ -536,6 +665,123 @@ describe("PageAnswers", () => {
         LocalDatabase.noteLogSeq(COMMENT, "t1", 10);
 
         assert.isFalse(isAnswered(COMMENT, "t1"));
+      });
+    });
+
+    describe("copyRead() and noteTold()", () => {
+      // Whether the page's answer still stands for its row t1, held as `before` with the comments
+      // `had`, once the server sent `after` of it.
+      const stands = (before, had, after) => {
+        const {isAnswered} = mounted();
+
+        const put = (values, logSeq) =>
+          Deltas.apply(
+            {put_entity: {[TASK]: [{id: "t1", title: "t1", ...values}]}},
+            {logSeq},
+          );
+
+        put(had === null ? before : {...before, comments: had}, 40);
+        put(after, 61);
+
+        return isAnswered(TASK, "t1");
+      };
+
+      for (const [what, before, had, after] of [
+        [
+          "the same set in another order",
+          {},
+          ["a", "b"],
+          {comments: ["b", "a"]},
+        ],
+        ["a set the server left out", {}, ["a"], {}],
+        [
+          "other verdicts",
+          {$verdicts: {x: true}},
+          null,
+          {$verdicts: {x: false}},
+        ],
+        ["the same map", {meta: {a: [1]}}, null, {meta: {a: [1]}}],
+        [
+          "the same revisions",
+          {$revisions: {title: 1}},
+          null,
+          {$revisions: {title: 1}},
+        ],
+      ]) {
+        it(`takes a row with ${what} for the same`, () => {
+          assert.isTrue(stands(before, had, after));
+        });
+      }
+
+      for (const [what, before, had, after] of [
+        ["an added target", {}, ["a"], {comments: ["a", "b"]}],
+        ["a removed target", {}, ["a", "b"], {comments: ["a"]}],
+        ["another target", {}, ["a"], {comments: ["b"]}],
+        ["a set not known before", {}, null, {comments: []}],
+        ["another map", {meta: {a: [1]}}, null, {meta: {a: [2]}}],
+        ["a field gone", {meta: 1}, null, {}],
+        [
+          "another revision of the same value",
+          {$revisions: {title: 1}},
+          null,
+          {$revisions: {title: 2}},
+        ],
+      ]) {
+        it(`takes a row with ${what} for a changed one`, () => {
+          assert.isFalse(stands(before, had, after));
+        });
+      }
+
+      describe("of a row a refill took a related row of", () => {
+        const put = (comments, logSeq) =>
+          Deltas.apply(
+            {put_entity: {[TASK]: [{comments, id: "t1", title: "t1"}]}},
+            {logSeq},
+          );
+
+        const refill = () => {
+          LocalDatabase.beginRefill();
+          LocalDatabase.forgetFinal();
+        };
+
+        it("takes the row sent with what is left for a changed one", () => {
+          const {isAnswered} = mounted();
+
+          put(["a"], 40);
+          refill();
+          LocalDatabase.deleteFact(TASK, "comments", "t1", "a");
+          put([], 61);
+
+          assert.isFalse(isAnswered(TASK, "t1"));
+        });
+
+        it("takes it for the same again in a later refill, once sent as of before the render", () => {
+          const {isAnswered} = mounted();
+
+          put(["a"], 40);
+          refill();
+          LocalDatabase.deleteFact(TASK, "comments", "t1", "a");
+          put([], 55);
+          refill();
+          put([], 61);
+
+          assert.isTrue(isAnswered(TASK, "t1"));
+        });
+      });
+
+      it("gives no copy of a row no page brought", () => {
+        mounted();
+        hold("t2", 10);
+
+        assert.isNull(PageAnswers.copyRead(TASK, "t2"));
+      });
+
+      it("gives no copy once no answer of the page is kept", () => {
+        mounted();
+        SyncStream.syncCursor = place(50);
+        PageAnswers.settle();
+
+        assert.isNull(PageAnswers.copyRead(TASK, "t1"));
       });
     });
 

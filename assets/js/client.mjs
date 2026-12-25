@@ -201,8 +201,8 @@ export default class Client {
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
   // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
   //
-  // The replica is named while writes of it are queued, so that the page says which of them its rows
-  // include (see DataLayer.queuedReplicaId).
+  // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
+  // page says which of them its rows include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),

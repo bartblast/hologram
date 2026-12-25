@@ -11,6 +11,7 @@ import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Model from "./model.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageAnswers from "./page_answers.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
@@ -416,8 +417,11 @@ export default class SyncStream {
   }
 
   // Drops the place, noting that the client held a whole pot when the place was one (see
-  // placeIsWhole and LocalDatabase.noteHeldPlace).
+  // placeIsWhole and LocalDatabase.noteHeldPlace). The place is what says which pages the tab has
+  // caught up with, so their answers go first (see PageAnswers.settle).
   static giveUpPlace() {
+    PageAnswers.settle();
+
     if ($.syncCursor !== null && $.placeIsWhole) {
       LocalDatabase.noteHeldPlace();
     }
@@ -943,11 +947,14 @@ export default class SyncStream {
     // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
     LocalDatabase.takeStoredFactRemovals();
 
-    // Read before the links are filed, since filing one makes its row forget its seq.
+    // Read before the links are filed, since filing one makes its row forget its seq, and can change
+    // the copy.
+    const copies = new Map();
     const heldLogSeqs = new Map();
 
     for (const [type, ids] of Object.entries(idsByType)) {
       for (const id of ids) {
+        copies.set(`${type} ${id}`, PageAnswers.copyRead(type, id));
         heldLogSeqs.set(`${type} ${id}`, LocalDatabase.logSeq(type, id));
       }
     }
@@ -977,6 +984,7 @@ export default class SyncStream {
             logSeq,
             heldLogSeqs.get(`${type} ${id}`),
           );
+          PageAnswers.noteTold(type, id, copies.get(`${type} ${id}`));
           written.push(`${type} ${id}`);
         }
       }

@@ -7,6 +7,7 @@ import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import OldDatabases from "./old_databases.mjs";
+import PageAnswers from "./page_answers.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
@@ -1025,6 +1026,7 @@ export default class Tabs {
         }
 
         if (startsOver === "lazyTypes") {
+          PageAnswers.settle();
           SyncStream.syncCursor = null;
         }
 
@@ -1136,7 +1138,8 @@ export default class Tabs {
     }
 
     // A place would name rows this tab never took up, and leading from it would ask the server only
-    // for what changed since.
+    // for what changed since. Nor does it say the tab has caught up with a page, so the pages' answers
+    // aren't settled by it (see PageAnswers.settle).
     if (Tabs.#readForeign) {
       SyncStream.syncCursor = null;
     }
@@ -1626,6 +1629,7 @@ export default class Tabs {
   // has no place left to give up (see dissolve).
   static async #partOverTypes() {
     Tabs.#ready = false;
+    PageAnswers.settle();
     SyncStream.syncCursor = null;
 
     const token = Tabs.#token;

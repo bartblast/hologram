@@ -116,12 +116,16 @@ export default class QueryKernel {
   // rows only. A filter still reads every held row, a derived field's condition too, and so does a
   // derived field's query while a pending write names a type its filter reaches through other rows
   // (see #readsEveryRow).
+  //
+  // The given page ids are the ones the page answered with, when the ids can hold others: only those
+  // came with the rows the term relates to them.
   static runIds(
     term,
     ids,
     ownIds = new Set(),
     ownBatches = [],
     pageRows = null,
+    pageIds = ids,
   ) {
     const context =
       pageRows === null
@@ -144,7 +148,7 @@ export default class QueryKernel {
             QueryKernel.#ownContext(term, ids, ownBatches),
           );
 
-    const answered = new Set(ids);
+    const answered = new Set(pageIds);
 
     const node = (row) =>
       QueryKernel.#node(
@@ -1106,7 +1110,7 @@ export default class QueryKernel {
       );
     }
 
-    if (LocalDatabase.wasTypeSynced(type)) {
+    if (LocalDatabase.isTypeWhole(type)) {
       return false;
     }
 
@@ -1331,7 +1335,8 @@ export default class QueryKernel {
   }
 
   // Whether the row of the given type and id can be one that isn't held. One this client deleted is
-  // known to be gone.
+  // known to be gone. A whole place (see LocalDatabase.isTypeWhole) doesn't tell: a page's row can name
+  // one made after that place, which the page didn't bring.
   static #isUnheld(type, id, context) {
     return (
       !LocalDatabase.wasTypeSynced(type) &&

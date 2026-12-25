@@ -16,6 +16,7 @@ import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
 import Config from "../../../../assets/js/config.mjs";
+import DataLayer from "../../../../assets/js/data_layer.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
 import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
 import Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
@@ -23,6 +24,8 @@ import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/q
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
+import PageAnswers from "../../../../assets/js/page_answers.mjs";
+import QuerySpelling from "../../../../assets/js/query_spelling.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
 
@@ -4503,6 +4506,32 @@ describe("Elixir_Hologram_DB", () => {
 
     it("answers an empty list when the type holds nothing", () => {
       assert.deepStrictEqual(read(task), Type.list([]));
+    });
+
+    // A stored row a page's render left out was deleted or changed since.
+    it("answers the rows of the page until the tab has caught up with its render", () => {
+      const spell = (query) =>
+        QuerySpelling.spell(DataLayer.normalizeQuery(query));
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      LocalDatabase.putRow(TASK, row(ID_1));
+      LocalDatabase.putRow(TASK, row(ID_2));
+
+      PageAnswers.file({
+        syncAnswers: {[spell(task)]: [ID_2]},
+        syncLogSeq: 50,
+        syncPoint: "50",
+        syncRebuildSeq: 0,
+        syncTokensDigest: "digest-1",
+      });
+
+      const ids = (result) => result.data.map((entity) => field(entity, "id"));
+
+      assert.deepStrictEqual(ids(read(task)), [Type.bitstring(ID_2)]);
+
+      LocalDatabase.raiseTypeFinal([TASK], 50);
+
+      assert.equal(read(task).data.length, 2);
     });
 
     // The rows of a type sync never sends are never kept current, so reading them is refused.

@@ -4,6 +4,7 @@ import LocalDatabase from "./local_database.mjs";
 import Overlay from "./overlay.mjs";
 import QueryCheck from "./query_check.mjs";
 import QuerySpelling from "./query_spelling.mjs";
+import Replica from "./replica.mjs";
 import SyncStream from "./sync_stream.mjs";
 
 // The rows each query of a page's render answered with, kept until this tab has caught up with that
@@ -18,8 +19,8 @@ import SyncStream from "./sync_stream.mjs";
 export default class PageAnswers {
   // By key (the spelling of the query, see QuerySpelling.spell): the ids of the rows the render
   // answered with, in order (rootIds), the page (see #page), whether the query reads a lazy type
-  // (isLazy), and the entity types it reads (types), null until the query is first asked for, since a
-  // page names none.
+  // (isLazy), and the query's normalized term (term) with the entity types it reads (types), both null
+  // until the query is first asked for, since a page gives neither.
   static #entries = new Map();
 
   // What the last page that answered the given normalized query term says of it, as {key, page,
@@ -38,7 +39,10 @@ export default class PageAnswers {
       return null;
     }
 
-    entry.types ??= QueryCheck.readTypes(term);
+    if (entry.term === null) {
+      entry.term = term;
+      entry.types = QueryCheck.readTypes(term);
+    }
 
     if (!$.#lasts(entry)) {
       $.#drop(key);
@@ -47,6 +51,34 @@ export default class PageAnswers {
     }
 
     return {key, page: entry.page, rootIds: entry.rootIds};
+  }
+
+  // The copy held of the given row, for noteTold to compare with what the server is about to say of the
+  // row, or null when no page kept here counts it as the one its render read.
+  //
+  // Taken from the held rows rather than from the page's: a page's row names only the sets its queries
+  // read, and the stream's names them all.
+  static copyRead(type, id) {
+    if ($.#entries.size === 0) {
+      return null;
+    }
+
+    const pages = [...$.#pages()].filter((page) => page.isCopyRead(type, id));
+
+    return pages.length === 0 ? null : {pages, record: $.#record(type, id)};
+  }
+
+  // The queries reading no lazy type that were asked for and whose answers still stand, as [key, term].
+  static eagerTerms() {
+    if ($.#entries.size === 0) {
+      return [];
+    }
+
+    $.settle();
+
+    return [...$.#entries]
+      .filter(([_key, {isLazy, term}]) => !isLazy && term !== null)
+      .map(([key, {term}]) => [key, term]);
   }
 
   // Keeps what the render of the page with the given mount data answered, each in place of what an
@@ -86,14 +118,32 @@ export default class PageAnswers {
 
     const page = $.#page(mountData);
 
+    // Another replica's number counts other batches.
+    const {syncApplied} = mountData;
+
+    const appliedSeq =
+      syncApplied && syncApplied.replicaId === Replica.id
+        ? syncApplied.seq
+        : null;
+
     for (const [key, rootIds] of Object.entries(syncAnswers)) {
-      $.#fileEntry(key, {isLazy: false, page, rootIds, types: null});
+      $.#fileEntry(
+        key,
+        {isLazy: false, page, rootIds, term: null, types: null},
+        appliedSeq,
+      );
     }
 
     // A count has no ids.
     for (const [key, rootIds] of Object.entries(lazyAnswers)) {
       if (rootIds !== null) {
-        $.#fileEntry(key, {isLazy: true, page, rootIds, types: null});
+        $.#fileEntry(key, {
+          isLazy: true,
+          page,
+          rootIds,
+          term: null,
+          types: null,
+        });
       }
     }
   }
@@ -102,6 +152,19 @@ export default class PageAnswers {
   // another says nothing under it, so its answers go.
   static keepUnder(syncTokensDigest) {
     $.#dropWhere(({page}) => page.syncTokensDigest !== syncTokensDigest);
+  }
+
+  // Forgets that the given row was found unchanged (see noteTold): its copy is about to change, or to
+  // go. A seq kept of it isn't the seq of the copy left here either.
+  static forgetUnchanged(type, id) {
+    if ($.#entries.size === 0) {
+      return;
+    }
+
+    for (const page of $.#pages()) {
+      page.movedKeys.add(`${type} ${id}`);
+      page.unchangedKeys.delete(`${type} ${id}`);
+    }
   }
 
   // Forgets the seq kept of the given row (see keepLogSeqs), whose copy the server vouched for or
@@ -121,6 +184,7 @@ export default class PageAnswers {
       for (const [type, seqs] of Object.entries(logSeqs)) {
         for (const [id, logSeq] of Object.entries(seqs)) {
           page.keptLogSeqs.set(`${type} ${id}`, logSeq);
+          page.movedKeys.delete(`${type} ${id}`);
         }
       }
     }
@@ -133,6 +197,27 @@ export default class PageAnswers {
     for (const page of $.#pages()) {
       page.answeredKeys.add(`${type} ${id}`);
       page.keptLogSeqs.delete(`${type} ${id}`);
+      page.unchangedKeys.delete(`${type} ${id}`);
+    }
+  }
+
+  // Notes whether what the server just said of the given row left it as the given copy has it, the one
+  // copyRead gave before. If so it is still what the pages' renders read, though its seq of the log can
+  // now be past theirs: the server names the end of the log as it sends a row, not the row's last
+  // change. A row that can't be told to be the same counts as changed.
+  static noteTold(type, id, copy) {
+    if (copy === null) {
+      return;
+    }
+
+    const isUnchanged = $.#isSameRecord(copy.record, $.#record(type, id));
+
+    for (const page of copy.pages) {
+      if (isUnchanged) {
+        page.unchangedKeys.add(`${type} ${id}`);
+      } else {
+        page.unchangedKeys.delete(`${type} ${id}`);
+      }
     }
   }
 
@@ -166,7 +251,7 @@ export default class PageAnswers {
     }
   }
 
-  static #fileEntry(key, entry) {
+  static #fileEntry(key, entry, appliedSeq) {
     if (!$.#lasts(entry)) {
       if ($.#entries.has(key)) {
         $.#drop(key);
@@ -180,8 +265,80 @@ export default class PageAnswers {
     // An eager query's answer is noted beside the lazy ones, which is where the rows this client's own
     // writes changed past an answer are kept. The keys never meet: a query is one or the other.
     if (!entry.isLazy) {
-      LocalDatabase.carryQueries({[key]: entry.rootIds});
+      LocalDatabase.carryQueries({[key]: entry.rootIds}, appliedSeq);
     }
+  }
+
+  // Whether the two given records (see LocalDatabase.records) hold the same row with the same sets. The
+  // revisions are compared with the values, so a value changed and changed back isn't the same. The
+  // verdicts aren't, since no query reads them, and a sequence number only when both records have it: it
+  // is missing while it isn't final here. A set only one of them names could have changed.
+  static #isSameRecord(before, after) {
+    if (before.row === null || after.row === null) {
+      return false;
+    }
+
+    const fields = new Set([
+      ...Object.keys(before.row),
+      ...Object.keys(after.row),
+    ]);
+
+    const names = new Set([
+      ...Object.keys(before.facts),
+      ...Object.keys(after.facts),
+    ]);
+
+    return (
+      [...fields].every((field) => {
+        const [old, current] = [before.row[field], after.row[field]];
+
+        if (LocalDatabase.isSequenceField(field)) {
+          return (
+            (old ?? null) === null ||
+            (current ?? null) === null ||
+            BigInt(old) === BigInt(current)
+          );
+        }
+
+        return field === "$verdicts" || $.#isSameValue(old, current);
+      }) &&
+      [...names].every((name) => {
+        const [old, current] = [before.facts[name], after.facts[name]];
+
+        if (old === undefined || current === undefined) {
+          return false;
+        }
+
+        const currentIds = new Set(current);
+
+        return (
+          old.length === currentIds.size &&
+          old.every((id) => currentIds.has(id))
+        );
+      })
+    );
+  }
+
+  static #isSameValue(value1, value2) {
+    if (
+      typeof value1 !== "object" ||
+      typeof value2 !== "object" ||
+      value1 === null ||
+      value2 === null
+    ) {
+      return value1 === value2;
+    }
+
+    const keys = Object.keys(value1);
+
+    return (
+      keys.length === Object.keys(value2).length &&
+      keys.every(
+        (key) =>
+          Object.hasOwn(value2, key) &&
+          $.#isSameValue(value1[key], value2[key]),
+      )
+    );
   }
 
   // Whether the tab hasn't caught up with the page yet, so its answer stands.
@@ -221,10 +378,12 @@ export default class PageAnswers {
 
   // What the page with the given mount data says of the held rows, shared by all its answers: the
   // point its render read at (point), a save numbered at or below which had ended by then, how far the
-  // log went when its rows were read (logSeq), or null when it brought none, and the two questions
-  // QueryKernel.runIds asks. With them go the seqs a refill took from the held rows (keptLogSeqs, see
-  // keepLogSeqs) and the rows an answer changed that can be newer than the page (answeredKeys, see
-  // noteAnswered).
+  // log went when its rows were read (logSeq), or null when it brought none, the two questions
+  // QueryKernel.runIds asks, and the rows changed after the render (changedIds). With them go the seqs
+  // a refill took from the held rows (keptLogSeqs, see keepLogSeqs), the rows an answer changed that
+  // can be newer than the page (answeredKeys, see noteAnswered), and the rows it brought that the server
+  // sent again as they were (unchangedKeys, see noteTold). The rows whose copy changed since its seq was
+  // kept are noted beside them (movedKeys, see forgetUnchanged).
   static #page(mountData) {
     const point = BigInt(mountData.syncPoint);
 
@@ -261,28 +420,66 @@ export default class PageAnswers {
       return known === null ? null : BigInt(known);
     };
 
+    const movedKeys = new Set();
+    const unchangedKeys = new Set();
+
+    // Whether the page brought the row and its held copy has no change from after the render read it.
+    // The copy can be older than the page's, since a page leaves a held row as it is.
+    const isAsRead = (type, id) => {
+      const key = `${type} ${id}`;
+
+      if (!rowKeys.has(key)) {
+        return false;
+      }
+
+      const held = heldLogSeq(type, id);
+
+      return (
+        unchangedKeys.has(key) ||
+        (held !== null && logSeq !== null && held <= logSeq)
+      );
+    };
+
     return {
       answeredKeys,
+
+      // The ids of the held rows of the given type that changed after the render, for a query it
+      // answered with the given ids. A row it answered with, or brought for another query, was read no
+      // later than the page's logSeq, which is also the seq such a row is filed under, unless the server
+      // sent it again as it was. Of any other row the render only surely saw the saves up to the point.
+      // Only a row whose seq of the log is known tells.
+      changedIds: (type, rootIds) => {
+        const answered = new Set(rootIds);
+
+        return Object.keys(LocalDatabase.baseTable(type)).filter((id) => {
+          if (unchangedKeys.has(`${type} ${id}`)) {
+            return false;
+          }
+
+          const held = heldLogSeq(type, id);
+          const wasRead = answered.has(id) || rowKeys.has(`${type} ${id}`);
+          const readAt = wasRead ? logSeq : point;
+
+          return held !== null && readAt !== null && held > readAt;
+        });
+      },
+
       keptLogSeqs,
       logSeq,
       point,
       rebuildSeq: mountData.syncRebuildSeq ?? 0,
       syncTokensDigest: mountData.syncTokensDigest,
 
-      // A row the page brought whose held copy has no change from after the render read it, so the
-      // page brought the rows related to it too. The copy can be older than the page's, since a page
-      // leaves a held row as it is.
-      isAnswered: (type, id) => {
-        const held = heldLogSeq(type, id);
+      // A row the page brought that is as the render read it, so the page brought the rows related to
+      // it too.
+      isAnswered: (type, id) => isAsRead(type, id) && !Overlay.names(type, id),
 
-        return (
-          rowKeys.has(`${type} ${id}`) &&
-          held !== null &&
-          logSeq !== null &&
-          held <= logSeq &&
-          !Overlay.names(type, id)
-        );
-      },
+      // The same, and the copy held is the one that tells it: not one whose sets changed after the seq
+      // kept of it was read, as when a refill takes a related row away before it sends the row.
+      isCopyRead: (type, id) =>
+        isAsRead(type, id) &&
+        (LocalDatabase.logSeq(type, id) !== null ||
+          !movedKeys.has(`${type} ${id}`)),
 
       // A row the page didn't bring that the render would have read as it is held here. With its seq
       // of the log not known, it is one when it is held only on an earlier word of the server's, and no
@@ -299,12 +496,19 @@ export default class PageAnswers {
               !answeredKeys.has(`${type} ${id}`)
           : held <= point;
       },
+
+      movedKeys,
+      unchangedKeys,
     };
   }
 
   // The pages with an answer kept, each once.
   static #pages() {
     return new Set([...$.#entries.values()].map(({page}) => page));
+  }
+
+  static #record(type, id) {
+    return LocalDatabase.records([`${type} ${id}`])[0];
   }
 }
 

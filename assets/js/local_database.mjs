@@ -13,6 +13,7 @@
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
 import PageAnswers from "./page_answers.mjs";
+import SyncStream from "./sync_stream.mjs";
 
 // What joins a type and an id into one carried-mark key. A NUL cannot occur in either half, so
 // the two can never be told apart wrongly - and it is spelled as an escape rather than written
@@ -285,7 +286,13 @@ export default class LocalDatabase {
   static addFact(type, relationship, sourceId, targetId) {
     LocalDatabase.#filings += 1;
     LocalDatabase.#forgetLogSeq(type, sourceId);
-    LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
+
+    const targetIds = LocalDatabase.#targetIds(type, relationship, sourceId);
+
+    if (!targetIds.has(targetId)) {
+      PageAnswers.forgetUnchanged(type, sourceId);
+      targetIds.add(targetId);
+    }
   }
 
   // The three below answer what the SERVER last said, with no pending write folded in. Ingest
@@ -357,15 +364,22 @@ export default class LocalDatabase {
 
   // Marks the given lazy queries carried, the ones a page's render answered in full, given as
   // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
-  // count from before goes, since the render's is the newer.
-  static carryQueries(queries) {
+  // count from before goes, since the render's is the newer. The number is that of the last of this
+  // client's own batches the render is known to have read, or null for none: what those changed is in
+  // the answer already.
+  static carryQueries(queries, appliedSeq = null) {
     for (const [key, rootIds] of Object.entries(queries)) {
       LocalDatabase.#liveCounts.delete(key);
 
+      const query = LocalDatabase.#queries.get(key);
+
       LocalDatabase.#queries.set(key, {
-        appliedSeq: null,
-        own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
-        ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+        appliedSeq,
+        own: LocalDatabase.#uncoveredOwn(query?.own ?? new Map(), appliedSeq),
+        ownBatches: LocalDatabase.#uncovered(
+          query?.ownBatches ?? [],
+          appliedSeq,
+        ),
         rootIds: rootIds ?? null,
         state: "carried",
       });
@@ -568,6 +582,7 @@ export default class LocalDatabase {
       LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId)
     ) {
       LocalDatabase.#forgetLogSeq(type, sourceId);
+      PageAnswers.forgetUnchanged(type, sourceId);
     }
   }
 
@@ -875,12 +890,14 @@ export default class LocalDatabase {
   }
 
   // The copy of the row a page brought goes, for another copy or for none, and with it what the page
-  // said of the batches it includes. A patch leaves the copy standing, so it doesn't come here: it
-  // takes back only what was said of the counters it names (see Deltas.apply).
+  // said of the batches it includes, and that the server sent it again as it was (see
+  // PageAnswers.noteTold). A patch leaves the copy standing, so it doesn't come here: it takes back
+  // only what was said of the counters it names (see Deltas.apply).
   static forgetPageCopy(type, id) {
     LocalDatabase.#carriedApplied.delete(`${type} ${id}`);
 
     Overlay.forgetIncluded(type, id);
+    PageAnswers.forgetUnchanged(type, id);
   }
 
   // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
@@ -1226,6 +1243,18 @@ export default class LocalDatabase {
   // over it would take part of the type for all of it.
   static isLazyType(type) {
     return LocalDatabase.#lazyTypes().has(type);
+  }
+
+  // Whether the client holds every row of the given entity type it may read, as of the place it's at:
+  // the type has been marked complete, or the place held is a whole pot, which a tab that resumed from
+  // the store can hold before it hears any marker (see noteHeldPlace).
+  static isTypeWhole(type) {
+    return (
+      LocalDatabase.wasTypeSynced(type) ||
+      (!LocalDatabase.isLazyType(type) &&
+        SyncStream.syncCursor !== null &&
+        SyncStream.placeIsWhole)
+    );
   }
 
   static isTypeSynced(type) {
@@ -1659,13 +1688,18 @@ export default class LocalDatabase {
   // by the point taken under their own digest, and those of rows a page naming another digest
   // brought go (see adoptSyncTokensDigest).
   //
-  // A row only the store holds is filed as stored. A row held already is one a page carried, and
-  // which of the two copies stays depends on what the tab is told after this. A copy is safe to
-  // keep when every change it lacks reaches the tab again. The stored record always is: it
-  // holds every frame up to the stored place, and what follows comes from the server to a leader,
-  // and as frames to a follower. A follower joins before it reads the store, and a frame is posted
-  // only once it is stored, so each is in what it read or held for it (see DataLayer.boot). The
-  // page's copy can lack changes the store holds, and is safe only when those come again:
+  // A row only the store holds is filed as stored, also one a page's render left out because it was
+  // deleted or changed since. The queries the page answered don't show such a row, since they are
+  // answered with the page's own rows until this tab has caught up with the render (see PageAnswers).
+  // A query no page answered does, until the stream brings the change.
+  //
+  // A row held already is one a page carried, and which of the two copies stays depends on what the
+  // tab is told after this. A copy is safe to keep when every change it lacks reaches the tab again.
+  // The stored record always is: it holds every frame up to the stored place, and what follows comes
+  // from the server to a leader, and as frames to a follower. A follower joins before it reads the
+  // store, and a frame is posted only once it is stored, so each is in what it read or held for it
+  // (see DataLayer.boot). The page's copy can lack changes the store holds, and is safe only when
+  // those come again:
   //
   // - a tab that leads from the stored place greets the server from it, and the server reads again
   //   every row that moved after it. Every save numbered at or below the point the page's render

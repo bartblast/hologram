@@ -35,6 +35,7 @@ import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/holog
 import Model from "../../assets/js/model.mjs";
 import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import QueryAnswers from "../../assets/js/query_answers.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
@@ -268,6 +269,37 @@ describe("DataLayer", () => {
       ).value;
 
       assert.deepStrictEqual(boxedTasks(result), allTasks());
+    });
+
+    it("answers rows with the ones the page answered with, until the tab has caught up", () => {
+      sinon.stub(SyncStream, "syncCursor").value(null);
+
+      const titles = () =>
+        boxedTasks(
+          DataLayer.answerDerivedQuery(
+            null,
+            "MyApp.Listing",
+            Type.atom("tasks"),
+            [],
+            sortedByTitle(),
+          ).value,
+        ).map(([_type, title]) => title);
+
+      DataLayer.ingestMountData({
+        actorKey: LocalDatabase.actorKey,
+        syncAnswers: {[QuerySpelling.spell(sortedByTitle())]: ["t2"]},
+        syncLogSeq: 50,
+        syncPoint: "50",
+        syncRebuildSeq: 0,
+        syncRows: {},
+        syncTokensDigest: "digest-1",
+      });
+
+      assert.deepStrictEqual(titles(), ["Call Ann"]);
+
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+
+      assert.deepStrictEqual(titles(), ["Buy milk", "Call Ann"]);
     });
 
     it("counts locally once the whole pot is complete", () => {
@@ -2285,6 +2317,13 @@ describe("DataLayer", () => {
 
     it("is the replica in use while a write is queued", () => {
       sinon.stub(Batches, "pendingCount").returns(1);
+
+      assert.equal(DataLayer.queuedReplicaId(), "replica-1");
+    });
+
+    it("is the replica in use while an own write is kept on top of a page's answer", () => {
+      sinon.stub(Batches, "pendingCount").returns(0);
+      sinon.stub(QueryAnswers, "hasOwnChanges").returns(true);
 
       assert.equal(DataLayer.queuedReplicaId(), "replica-1");
     });

@@ -1321,6 +1321,25 @@ describe("QueryKernel", () => {
       assert.equal(messageCount, 2);
     });
 
+    it("reads every held row under a row the page didn't answer with, when its ids are given", () => {
+      const nodes = QueryKernel.runIds(
+        term(CHANNEL, {include: {messages: term(MESSAGE)}}),
+        ["c1", "c2"],
+        new Set(),
+        [],
+        pageRows({leftOut: [`${MESSAGE} a2`, `${MESSAGE} b1`]}),
+        ["c1"],
+      );
+
+      assert.deepEqual(
+        nodes.map((node) => ids(node.includes.messages)),
+        [
+          ["a1", "a3"],
+          ["b1", "b2"],
+        ],
+      );
+    });
+
     it("reads every held row under a row that isn't answered", () => {
       const queried = term(CHANNEL, {
         include: {
