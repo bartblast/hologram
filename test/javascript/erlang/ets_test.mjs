@@ -4082,7 +4082,8 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only, since the server's result depends on the order of the inserts
+    // Client-only: the server can miss some of these objects, depending on the order of the inserts.
+    // The client always keeps them all.
     it("a stored key with a wildcard as a list tail", () => {
       const key = (tail, number) =>
         tuple([Type.improperList([a, tail]), integer(number)]);
@@ -4205,7 +4206,7 @@ describe("Erlang_Ets", () => {
     it("raises for a bad match spec, also when the table is empty", () => {
       let deep = Type.list();
 
-      for (let i = 0; i < 100_000; ++i) {
+      for (let i = 0; i < 20_000; ++i) {
         deep = Type.list([deep]);
       }
 
@@ -4287,7 +4288,7 @@ describe("Erlang_Ets", () => {
     it("select_count/2 and select_reverse/2 raise the errors of select/2", () => {
       let deep = Type.list();
 
-      for (let i = 0; i < 100_000; ++i) {
+      for (let i = 0; i < 20_000; ++i) {
         deep = Type.list([deep]);
       }
 

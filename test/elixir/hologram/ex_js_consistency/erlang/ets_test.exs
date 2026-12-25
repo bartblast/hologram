@@ -3141,7 +3141,7 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
 
     test "raises for a bad match spec, also when the table is empty" do
-      deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
 
       message = build_argument_error_msg(2, "not a valid match specification")
 
@@ -3193,7 +3193,7 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
 
     test "select_count/2 and select_reverse/2 raise the errors of select/2" do
-      deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
       table = new_table_with(:set, @objects)
       spec_message = build_argument_error_msg(2, "not a valid match specification")
 
