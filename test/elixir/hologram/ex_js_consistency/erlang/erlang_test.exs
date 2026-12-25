@@ -3241,6 +3241,84 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "converts a binary with 255 ASCII characters" do
+      binary = String.duplicate("a", 255)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.binary_to_atom(binary, :utf8)
+
+      assert Atom.to_string(result) == binary
+    end
+
+    test "converts a binary with 255 emoji" do
+      binary = String.duplicate("😀", 255)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.binary_to_atom(binary, :utf8)
+
+      assert Atom.to_string(result) == binary
+    end
+
+    test "raises SystemLimitError if the binary has 256 ASCII characters" do
+      binary = String.duplicate("a", 256)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :binary_to_atom, [binary, :utf8]}
+    end
+
+    test "raises SystemLimitError if the binary has 256 emoji" do
+      binary = String.duplicate("😀", 256)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :binary_to_atom, [binary, :utf8]}
+    end
+
+    test "raises ArgumentError if an invalid byte follows 254 characters" do
+      binary = String.duplicate("a", 254) <> <<0xFF>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_atom, [binary, :utf8]}
+    end
+
+    test "raises SystemLimitError if an invalid byte follows 255 characters" do
+      binary = String.duplicate("a", 255) <> <<0xFF>>
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :binary_to_atom, [binary, :utf8]}
+    end
+
+    test "counts emoji before an invalid byte as single characters" do
+      emoji = String.duplicate("😀", 253)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_atom, [emoji <> <<"a", 0xFF>>, :utf8]}
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :binary_to_atom, [emoji <> <<"aa", 0xFF>>, :utf8]}
+    end
+
+    test "raises ArgumentError if the binary has 1020 invalid bytes" do
+      binary = :binary.copy(<<0xFF>>, 1_020)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_atom, [binary, :utf8]}
+    end
+
+    test "raises SystemLimitError if the binary has 1021 invalid bytes" do
+      binary = :binary.copy(<<0xFF>>, 1_021)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :binary_to_atom, [binary, :utf8]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(1)
 
@@ -3267,6 +3345,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      build_argument_error_msg(1, "invalid UTF8 encoding"),
                      {:erlang, :binary_to_existing_atom, [binary, :utf8]}
       end
+    end
+
+    test "raises ArgumentError if the first argument has 256 characters" do
+      binary = String.duplicate("a", 256)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an already existing atom"),
+                   {:erlang, :binary_to_existing_atom, [binary, :utf8]}
     end
 
     test "error frame carries args and error_info" do
@@ -11396,6 +11482,80 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_atom, [[97, "bc"]]}
     end
 
+    test "255 ASCII characters" do
+      list = List.duplicate(?a, 255)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.list_to_atom(list)
+
+      assert Atom.to_charlist(result) == list
+    end
+
+    test "255 emoji" do
+      list = List.duplicate(?😀, 255)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.list_to_atom(list)
+
+      assert Atom.to_charlist(result) == list
+    end
+
+    test "raises SystemLimitError if the list has 256 ASCII characters" do
+      list = List.duplicate(?a, 256)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :list_to_atom, [list]}
+    end
+
+    test "raises SystemLimitError if the list has 256 emoji" do
+      list = List.duplicate(?😀, 256)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :list_to_atom, [list]}
+    end
+
+    test "raises SystemLimitError if the list has 200,000 characters" do
+      list = List.duplicate(?a, 200_000)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :list_to_atom, [list]}
+    end
+
+    test "raises ArgumentError if the 255th item is not a character" do
+      list = List.duplicate(?a, 254) ++ [:x, ?a]
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of characters"),
+                   {:erlang, :list_to_atom, [list]}
+    end
+
+    test "raises SystemLimitError if the 256th item is not a character" do
+      list = List.duplicate(?a, 255) ++ [:x, ?a]
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :list_to_atom, [list]}
+    end
+
+    test "raises ArgumentError if an improper list has 255 characters before the tail" do
+      list = List.duplicate(?a, 255) ++ ?a
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a proper list"),
+                   {:erlang, :list_to_atom, [list]}
+    end
+
+    test "raises SystemLimitError if an improper list has 256 characters before the tail" do
+      list = List.duplicate(?a, 256) ++ ?a
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :list_to_atom, [list]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -11638,6 +11798,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a list of characters"),
                    {:erlang, :list_to_existing_atom, [[0xD800]]}
+    end
+
+    test "raises ArgumentError if the list has 256 characters" do
+      list = List.duplicate(?a, 256)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an already existing atom"),
+                   {:erlang, :list_to_existing_atom, [list]}
     end
   end
 

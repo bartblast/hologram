@@ -6683,6 +6683,98 @@ describe("Erlang", () => {
       }
     });
 
+    it("converts a binary with 255 ASCII characters", () => {
+      const text = "a".repeat(255);
+      const result = binary_to_atom(Type.bitstring(text), encoding);
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("converts a binary with 255 emoji", () => {
+      const text = "😀".repeat(255);
+      const result = binary_to_atom(Type.bitstring(text), encoding);
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("raises SystemLimitError if the binary has 256 ASCII characters", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.bitstring("a".repeat(256)), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the binary has 256 emoji", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.bitstring("😀".repeat(256)), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an invalid byte follows 254 characters", () => {
+      const bytes = [...new Array(254).fill(97), 0xff];
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises SystemLimitError if an invalid byte follows 255 characters", () => {
+      const bytes = [...new Array(255).fill(97), 0xff];
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("counts emoji before an invalid byte as single characters", () => {
+      const emojiBytes = [0xf0, 0x9f, 0x98, 0x80];
+      const bytes = new Array(253).fill(emojiBytes).flat();
+
+      assertBoxedError(
+        () =>
+          binary_to_atom(Bitstring.fromBytes([...bytes, 97, 0xff]), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+
+      assertBoxedError(
+        () =>
+          binary_to_atom(
+            Bitstring.fromBytes([...bytes, 97, 97, 0xff]),
+            encoding,
+          ),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the binary has 1020 invalid bytes", () => {
+      const bytes = new Array(1_020).fill(0xff);
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises SystemLimitError if the binary has 1021 invalid bytes", () => {
+      const bytes = new Array(1_021).fill(0xff);
+
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes(bytes), encoding),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -6730,6 +6822,15 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
         );
       }
+    });
+
+    it("raises ArgumentError if the first argument has 256 characters", () => {
+      assertBoxedError(
+        () =>
+          binary_to_existing_atom(Type.bitstring("a".repeat(256)), encoding),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -20291,6 +20392,88 @@ describe("Erlang", () => {
       );
     });
 
+    it("255 ASCII characters", () => {
+      const text = "a".repeat(255);
+      const result = list_to_atom(Type.charlist(text));
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("255 emoji", () => {
+      const text = "😀".repeat(255);
+      const result = list_to_atom(Type.charlist(text));
+
+      assert.deepStrictEqual(result, Type.atom(text));
+    });
+
+    it("raises SystemLimitError if the list has 256 ASCII characters", () => {
+      assertBoxedError(
+        () => list_to_atom(Type.charlist("a".repeat(256))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the list has 256 emoji", () => {
+      assertBoxedError(
+        () => list_to_atom(Type.charlist("😀".repeat(256))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the list has 200,000 characters", () => {
+      const items = new Array(200_000).fill(Type.integer(97));
+
+      assertBoxedError(
+        () => list_to_atom(Type.list(items)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the 255th item is not a character", () => {
+      const items = new Array(254).fill(Type.integer(97));
+
+      assertBoxedError(
+        () =>
+          list_to_atom(Type.list([...items, Type.atom("x"), Type.integer(97)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list of characters"),
+      );
+    });
+
+    it("raises SystemLimitError if the 256th item is not a character", () => {
+      const items = new Array(255).fill(Type.integer(97));
+
+      assertBoxedError(
+        () =>
+          list_to_atom(Type.list([...items, Type.atom("x"), Type.integer(97)])),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 255 characters before the tail", () => {
+      const items = new Array(256).fill(Type.integer(97));
+
+      assertBoxedError(
+        () => list_to_atom(Type.improperList(items)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a proper list"),
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 256 characters before the tail", () => {
+      const items = new Array(257).fill(Type.integer(97));
+
+      assertBoxedError(
+        () => list_to_atom(Type.improperList(items)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -20761,6 +20944,14 @@ describe("Erlang", () => {
         () => testedFun(Type.list([Type.integer(0xd800)])),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a list of characters"),
+      );
+    });
+
+    it("raises ArgumentError if the list has 256 characters", () => {
+      assertBoxedError(
+        () => testedFun(Type.charlist("a".repeat(256))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
       );
     });
   });
