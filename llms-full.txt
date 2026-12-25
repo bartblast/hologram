@@ -2890,7 +2890,7 @@ The action a command puts with `put_action` runs on the page the command was sen
 
 A full page load before the reply arrives, like a reload or a link to another site, loses the reply and its action.
 
-The command's server-side effects, such as session and cookie changes, database writes and broadcasts to other tabs, still apply in every case.
+Leaving the page doesn't stop the command on the server, so its database writes and broadcasts to other tabs still apply. Its session and cookie changes come to the browser with the reply, so a full page load before the reply arrives can lose them too.
 
 ### Navigation
 
