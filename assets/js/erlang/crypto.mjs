@@ -1370,6 +1370,54 @@ const Erlang_Crypto = {
   // End hash_update_nif/2
   // Deps: [:crypto._get_state/2, :crypto._hash_update/2, :crypto._raise_error/3]
 
+  // The NIF behind :crypto.crypto_final/1, which is compiled. The state can still be used after it, as on
+  // the BEAM.
+  // Start ng_crypto_final_nif/1
+  "ng_crypto_final_nif/1": (ref) => {
+    const functionName = "ng_crypto_final_nif";
+    const args = [ref];
+    const state = Erlang_Crypto["_get_state/2"](ref, "cipher");
+
+    if (state === null) {
+      Erlang_Crypto["_raise_error/3"](functionName, args, {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 771,
+        arg: 0,
+        message: "Bad State",
+      });
+    }
+
+    return Erlang_Crypto["_cipher_final/2"](state, {functionName, args});
+  },
+  // End ng_crypto_final_nif/1
+  // Deps: [:crypto._cipher_final/2, :crypto._get_state/2, :crypto._raise_error/3]
+
+  // The NIF behind :crypto.crypto_get_data/1, which is compiled.
+  // Start ng_crypto_get_data_nif/1
+  "ng_crypto_get_data_nif/1": (ref) => {
+    const state = Erlang_Crypto["_get_state/2"](ref, "cipher");
+
+    if (state === null) {
+      Erlang_Crypto["_raise_error/3"]("ng_crypto_get_data_nif", [ref], {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 882,
+        arg: 0,
+        message: "Bad State",
+      });
+    }
+
+    return Type.map([
+      [Type.atom("size"), Type.integer(state.size)],
+      [Type.atom("padding_size"), Type.integer(state.paddingSize)],
+      [Type.atom("padding_type"), Type.atom(state.padding)],
+      [Type.atom("encrypt"), Type.boolean(state.takesEncryptPath)],
+    ]);
+  },
+  // End ng_crypto_get_data_nif/1
+  // Deps: [:crypto._get_state/2, :crypto._raise_error/3]
+
   // The NIF behind :crypto.crypto_init/3 and :crypto.crypto_init/4, which are compiled. On the BEAM the
   // cipher can also be a state, to change its direction, but no documented function passes one.
   // Start ng_crypto_init_nif/4

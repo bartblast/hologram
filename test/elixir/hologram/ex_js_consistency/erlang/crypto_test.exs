@@ -440,6 +440,203 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
     end
   end
 
+  # The NIF isn't exported, so it's called through :crypto.crypto_final/1.
+  describe "ng_crypto_final_nif/1" do
+    # Takes in the plain text in two parts, the first one of the given size, with two finals after the
+    # first part and one after the second. Asserts the results of the finals, and that the outputs of the
+    # updates are those of a cipher that was never finished.
+    defp assert_finals(cipher, options, part_size, output_sizes, expected_finals) do
+      key = from_hex(@key_128)
+      iv = from_hex(@ctr_iv)
+      data = from_hex(@plain)
+      <<part1::binary-size(^part_size), part2::binary>> = data
+      state = :crypto.crypto_init(cipher, key, iv, options)
+
+      output1 = :crypto.crypto_update(state, part1)
+      final1 = try_final(state)
+      final2 = try_final(state)
+      output2 = :crypto.crypto_update(state, part2)
+      final3 = try_final(state)
+
+      assert [final1, final2, final3] == expected_finals
+      assert [byte_size(output1), byte_size(output2)] == output_sizes
+
+      # Without the padding, since all the data is in whole blocks.
+      one_time_options = Keyword.delete(options, :padding)
+
+      assert output1 <> output2 ==
+               :crypto.crypto_one_time(cipher, key, iv, data, one_time_options)
+    end
+
+    defp assert_final_raises(term) do
+      error = catch_error(:crypto.crypto_final(term))
+
+      assert {:badarg, {~c"api_ng.c", _line}, ~c"Bad State"} = error
+    end
+
+    # Returns the final output, or the id and the message of the error.
+    defp try_final(state) do
+      :crypto.crypto_final(state)
+    rescue
+      error in ErlangError ->
+        {id, {~c"api_ng.c", _line}, message} = error.original
+        {id, message}
+    end
+
+    test "ECB mode keeps a partial block" do
+      for encrypt <- [true, false, :undefined] do
+        assert_finals(:aes_128_ecb, [encrypt: encrypt], 20, [16, 48], ["", "", ""])
+      end
+    end
+
+    test "ECB mode with padding :none and whole blocks" do
+      for encrypt <- [true, false, :undefined] do
+        assert_finals(
+          :aes_128_ecb,
+          [encrypt: encrypt, padding: :none],
+          16,
+          [16, 48],
+          ["", "", ""]
+        )
+      end
+    end
+
+    test "ECB mode with padding :none raises for a partial block and keeps it" do
+      for {encrypt, message} <- [
+            {true, ~c"Padding 'none' but unfilled last block"},
+            {false, ~c"Can't finalize"},
+            {:undefined, ~c"Padding 'none' but unfilled last block"}
+          ] do
+        error = {:error, message}
+
+        assert_finals(
+          :aes_128_ecb,
+          [encrypt: encrypt, padding: :none],
+          20,
+          [16, 48],
+          [error, error, ""]
+        )
+      end
+    end
+
+    test "CTR mode goes on where it was, with every padding" do
+      for encrypt <- [true, false, :undefined],
+          padding <- [:none, :pkcs_padding, :random, :undefined, :zero] do
+        assert_finals(
+          :aes_128_ctr,
+          [encrypt: encrypt, padding: padding],
+          20,
+          [20, 44],
+          ["", "", ""]
+        )
+      end
+    end
+
+    test "state that has taken in no data" do
+      for cipher <- [:aes_128_ctr, :aes_128_ecb] do
+        state = init_cipher(cipher)
+
+        assert :crypto.crypto_final(state) == ""
+      end
+    end
+
+    test "raises if the argument is not a state" do
+      for term <- build_non_states() do
+        assert_final_raises(term)
+      end
+    end
+
+    test "raises if the argument is the state of a hash" do
+      assert_final_raises(:crypto.hash_init(:sha256))
+    end
+  end
+
+  # The NIF isn't exported, so it's called through :crypto.crypto_get_data/1.
+  describe "ng_crypto_get_data_nif/1" do
+    # Asserts the data of the state after each step: init, an update with 20 bytes, two finals, an update
+    # with 12 bytes and a final. The finals raise for a partial block with padding :none.
+    defp assert_data(cipher, encrypt, padding, expected_padding_sizes) do
+      state =
+        :crypto.crypto_init(cipher, from_hex(@key_128), from_hex(@ctr_iv),
+          encrypt: encrypt,
+          padding: padding
+        )
+
+      steps = [
+        fn -> :ok end,
+        fn -> :crypto.crypto_update(state, build_data(20)) end,
+        fn -> try_final(state) end,
+        fn -> try_final(state) end,
+        fn -> :crypto.crypto_update(state, build_data(12)) end,
+        fn -> try_final(state) end
+      ]
+
+      data =
+        Enum.map(steps, fn step ->
+          step.()
+          :crypto.crypto_get_data(state)
+        end)
+
+      expected =
+        [0, 20, 20, 20, 32, 32]
+        |> Enum.zip(expected_padding_sizes)
+        |> Enum.map(fn {size, padding_size} ->
+          %{
+            size: size,
+            padding_size: padding_size,
+            padding_type: padding,
+            encrypt: encrypt != false
+          }
+        end)
+
+      assert data == expected
+    end
+
+    defp assert_get_data_raises(term) do
+      error = catch_error(:crypto.crypto_get_data(term))
+
+      assert {:badarg, {~c"api_ng.c", _line}, ~c"Bad State"} = error
+    end
+
+    test "ECB mode when encrypting" do
+      for encrypt <- [true, :undefined], padding <- [:none, :undefined] do
+        assert_data(:aes_128_ecb, encrypt, padding, [-1, -1, 12, 12, 12, 0])
+      end
+    end
+
+    test "ECB mode when decrypting" do
+      for padding <- [:none, :undefined] do
+        assert_data(:aes_128_ecb, false, padding, [-1, -1, -1, -1, -1, -1])
+      end
+    end
+
+    test "CTR mode when encrypting" do
+      for encrypt <- [true, :undefined] do
+        for padding <- [:none, :random, :undefined, :zero] do
+          assert_data(:aes_128_ctr, encrypt, padding, [-1, -1, 0, 0, 0, 0])
+        end
+
+        assert_data(:aes_128_ctr, encrypt, :pkcs_padding, [-1, -1, 1, 1, 1, 1])
+      end
+    end
+
+    test "CTR mode when decrypting" do
+      for padding <- [:none, :pkcs_padding, :random, :undefined, :zero] do
+        assert_data(:aes_128_ctr, false, padding, [-1, -1, -1, -1, -1, -1])
+      end
+    end
+
+    test "raises if the argument is not a state" do
+      for term <- build_non_states() do
+        assert_get_data_raises(term)
+      end
+    end
+
+    test "raises if the argument is the state of a hash" do
+      assert_get_data_raises(:crypto.hash_init(:sha256))
+    end
+  end
+
   # The NIF isn't exported, so it's called through :crypto.crypto_init/4. The checks are those of
   # ng_crypto_one_time_nif/5, whose tests cover them in full.
   describe "ng_crypto_init_nif/4" do

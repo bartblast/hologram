@@ -78,6 +78,8 @@ describe("Erlang_Crypto", () => {
   const hash_final_nif = Erlang_Crypto["hash_final_nif/1"];
   const hash_init_nif = Erlang_Crypto["hash_init_nif/1"];
   const hash_update_nif = Erlang_Crypto["hash_update_nif/2"];
+  const ng_crypto_final_nif = Erlang_Crypto["ng_crypto_final_nif/1"];
+  const ng_crypto_get_data_nif = Erlang_Crypto["ng_crypto_get_data_nif/1"];
   const ng_crypto_init_nif = Erlang_Crypto["ng_crypto_init_nif/4"];
   const ng_crypto_one_time_nif = Erlang_Crypto["ng_crypto_one_time_nif/5"];
   const ng_crypto_update_nif = Erlang_Crypto["ng_crypto_update_nif/2"];
@@ -788,6 +790,273 @@ describe("Erlang_Crypto", () => {
         227,
         "Bad state",
       );
+    });
+  });
+
+  describe("ng_crypto_final_nif/1", () => {
+    const unfilledBlockError = {
+      id: "error",
+      file: "api_ng.c",
+      line: 608,
+      arg: -1,
+      message: "Padding 'none' but unfilled last block",
+    };
+
+    const cantFinalizeError = {
+      id: "error",
+      file: "api_ng.c",
+      line: 636,
+      arg: -1,
+      message: "Can't finalize",
+    };
+
+    // Asserts what a final gives: an empty binary, or the error, given as in _raise_error/3.
+    const assertFinal = (state, error) => {
+      if (error === null) {
+        assert.deepStrictEqual(ng_crypto_final_nif(state), emptyBinary);
+      } else {
+        assertNifRaises("ng_crypto_final_nif", [state], error);
+      }
+    };
+
+    // Takes in the plain text in two parts, the first one of the given size, with two finals after the
+    // first part and one after the second. Asserts the results of the finals, given as the errors or
+    // null, and that the outputs of the updates are those of a cipher that was never finished.
+    const assertFinals = (
+      name,
+      options,
+      partSize,
+      outputSizes,
+      expectedFinals,
+    ) => {
+      const cipher = Type.atom(name);
+      const key = fromHex(key128);
+      const iv = fromHex(ctrIv);
+      const [error1, error2, error3] = expectedFinals;
+
+      const state = ng_crypto_init_nif(cipher, key, iv, buildOptions(options));
+
+      const output1 = toHex(
+        ng_crypto_update_nif(state, fromHex(plain.slice(0, 2 * partSize))),
+      );
+
+      assertFinal(state, error1);
+      assertFinal(state, error2);
+
+      const output2 = toHex(
+        ng_crypto_update_nif(state, fromHex(plain.slice(2 * partSize))),
+      );
+
+      assertFinal(state, error3);
+
+      assert.deepStrictEqual(
+        [output1.length / 2, output2.length / 2],
+        outputSizes,
+      );
+
+      // Without the padding, since all the data is in whole blocks.
+      const expected = ng_crypto_one_time_nif(
+        cipher,
+        key,
+        iv,
+        fromHex(plain),
+        buildOptions({encrypt: options.encrypt}),
+      );
+
+      assert.equal(output1 + output2, toHex(expected));
+    };
+
+    const assertRaises = (term) =>
+      assertNifRaises("ng_crypto_final_nif", [term], {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 771,
+        arg: 0,
+        message: "Bad State",
+      });
+
+    it("ECB mode keeps a partial block", () => {
+      for (const encrypt of ["true", "false", "undefined"]) {
+        assertFinals(
+          "aes_128_ecb",
+          {encrypt},
+          20,
+          [16, 48],
+          [null, null, null],
+        );
+      }
+    });
+
+    it("ECB mode with padding :none and whole blocks", () => {
+      for (const encrypt of ["true", "false", "undefined"]) {
+        assertFinals(
+          "aes_128_ecb",
+          {encrypt, padding: "none"},
+          16,
+          [16, 48],
+          [null, null, null],
+        );
+      }
+    });
+
+    it("ECB mode with padding :none raises for a partial block and keeps it", () => {
+      for (const [encrypt, error] of [
+        ["true", unfilledBlockError],
+        ["false", cantFinalizeError],
+        ["undefined", unfilledBlockError],
+      ]) {
+        assertFinals(
+          "aes_128_ecb",
+          {encrypt, padding: "none"},
+          20,
+          [16, 48],
+          [error, error, null],
+        );
+      }
+    });
+
+    it("CTR mode goes on where it was, with every padding", () => {
+      for (const encrypt of ["true", "false", "undefined"]) {
+        for (const padding of [
+          "none",
+          "pkcs_padding",
+          "random",
+          "undefined",
+          "zero",
+        ]) {
+          assertFinals(
+            "aes_128_ctr",
+            {encrypt, padding},
+            20,
+            [20, 44],
+            [null, null, null],
+          );
+        }
+      }
+    });
+
+    it("state that has taken in no data", () => {
+      for (const name of ["aes_128_ctr", "aes_128_ecb"]) {
+        assertFinal(initCipher(name), null);
+      }
+    });
+
+    it("raises if the argument is not a state", () => {
+      for (const term of buildNonStates()) {
+        assertRaises(term);
+      }
+    });
+
+    it("raises if the argument is the state of a hash", () => {
+      assertRaises(hash_init_nif(Type.atom("sha256")));
+    });
+  });
+
+  describe("ng_crypto_get_data_nif/1", () => {
+    // Asserts the data of the state after each step: init, an update with 20 bytes, two finals, an update
+    // with 12 bytes and a final. The finals raise for a partial block with padding :none.
+    const assertData = (name, encrypt, padding, expectedPaddingSizes) => {
+      const state = ng_crypto_init_nif(
+        Type.atom(name),
+        fromHex(key128),
+        fromHex(ctrIv),
+        buildOptions({encrypt, padding}),
+      );
+
+      const update = (size) => ng_crypto_update_nif(state, buildData(size));
+
+      const tryFinal = () => {
+        try {
+          ng_crypto_final_nif(state);
+        } catch (error) {
+          assert.equal(padding, "none", error);
+        }
+      };
+
+      const steps = [
+        () => {},
+        () => update(20),
+        tryFinal,
+        tryFinal,
+        () => update(12),
+        tryFinal,
+      ];
+
+      const data = steps.map((step) => {
+        step();
+        return ng_crypto_get_data_nif(state);
+      });
+
+      const expected = [0, 20, 20, 20, 32, 32].map((size, i) =>
+        Type.map([
+          [Type.atom("size"), Type.integer(size)],
+          [Type.atom("padding_size"), Type.integer(expectedPaddingSizes[i])],
+          [Type.atom("padding_type"), Type.atom(padding)],
+          [Type.atom("encrypt"), Type.boolean(encrypt !== "false")],
+        ]),
+      );
+
+      assert.deepStrictEqual(data, expected);
+    };
+
+    const assertRaises = (term) =>
+      assertNifRaises("ng_crypto_get_data_nif", [term], {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 882,
+        arg: 0,
+        message: "Bad State",
+      });
+
+    it("ECB mode when encrypting", () => {
+      for (const encrypt of ["true", "undefined"]) {
+        for (const padding of ["none", "undefined"]) {
+          assertData("aes_128_ecb", encrypt, padding, [-1, -1, 12, 12, 12, 0]);
+        }
+      }
+    });
+
+    it("ECB mode when decrypting", () => {
+      for (const padding of ["none", "undefined"]) {
+        assertData("aes_128_ecb", "false", padding, [-1, -1, -1, -1, -1, -1]);
+      }
+    });
+
+    it("CTR mode when encrypting", () => {
+      for (const encrypt of ["true", "undefined"]) {
+        for (const padding of ["none", "random", "undefined", "zero"]) {
+          assertData("aes_128_ctr", encrypt, padding, [-1, -1, 0, 0, 0, 0]);
+        }
+
+        assertData(
+          "aes_128_ctr",
+          encrypt,
+          "pkcs_padding",
+          [-1, -1, 1, 1, 1, 1],
+        );
+      }
+    });
+
+    it("CTR mode when decrypting", () => {
+      for (const padding of [
+        "none",
+        "pkcs_padding",
+        "random",
+        "undefined",
+        "zero",
+      ]) {
+        assertData("aes_128_ctr", "false", padding, [-1, -1, -1, -1, -1, -1]);
+      }
+    });
+
+    it("raises if the argument is not a state", () => {
+      for (const term of buildNonStates()) {
+        assertRaises(term);
+      }
+    });
+
+    it("raises if the argument is the state of a hash", () => {
+      assertRaises(hash_init_nif(Type.atom("sha256")));
     });
   });
 
