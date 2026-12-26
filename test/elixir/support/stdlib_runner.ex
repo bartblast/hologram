@@ -77,6 +77,9 @@ defmodule Hologram.Test.StdlibRunner do
   When the init callback of the suite or of a group skips, all the cases in it are skipped. When it
   fails, they get no result, and neither do the tests of an ExUnit module whose setup_all fails.
 
+  The suite's skipped cases are skipped without a call to the browser, so the setup_all callbacks of
+  an ExUnit module with no other tests aren't called.
+
   A new browser doesn't call the end callbacks of the suite and the groups that were open in the old
   one. The ones that aren't opened and closed again for a later case get a `:not_called` result for
   their end callback, after all the other results.
@@ -132,7 +135,8 @@ defmodule Hologram.Test.StdlibRunner do
         log_dir: log_dir,
         lost: [],
         open: [],
-        results: []
+        results: [],
+        skipped: suite.skipped
       }
 
       final_state =
@@ -333,7 +337,17 @@ defmodule Hologram.Test.StdlibRunner do
         do: callback_result(scope, name, :not_called, 0)
   end
 
-  defp run_case(suite_case, state) do
+  defp run_case(%{module: module, name: name} = suite_case, state) do
+    case state.skipped do
+      %{{^module, ^name} => reason} ->
+        add_result(state, case_result(suite_case, {:skipped, reason}, 0))
+
+      %{} ->
+        run_case_in_scopes(suite_case, state)
+    end
+  end
+
+  defp run_case_in_scopes(suite_case, state) do
     path = scope_path(suite_case, state.kind)
 
     outcome =

@@ -7,6 +7,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
   alias Hologram.Test.Fixtures.Stdlib.ContextCases
   alias Hologram.Test.Fixtures.Stdlib.RaisingContextCases
   alias Hologram.Test.Fixtures.Stdlib.SecondContextCases
+  alias Hologram.Test.Fixtures.Stdlib.SkippedCases
+  alias Hologram.Test.Fixtures.Stdlib.SkippedModule
   alias Hologram.Test.StdlibPage
   alias Hologram.Test.StdlibSuite
   alias Wallaby.HTTPClient
@@ -523,6 +525,46 @@ defmodule Hologram.Test.StdlibRunnerTest do
                  {MyModule2, :b, false, :passed}
                ]
       end
+    end
+
+    test "skips the tests that ExUnit's tags and the test helper leave out", %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/skipped_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+
+      # The module's setup_all, which raises, would have a result.
+      assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [
+               {SkippedCases, :"test not tagged", :passed},
+               {SkippedCases, :"test skipped", {:skipped, "due to skip tag"}},
+               {SkippedCases, :"test skipped with a reason", {:skipped, "my reason"}},
+               {SkippedCases, :"test left out", {:skipped, "due to left_out filter"}},
+               {SkippedCases, :"test brought back", :passed},
+               {SkippedCases, :"test brought back, but skipped", {:skipped, "due to skip tag"}},
+               {SkippedModule, :"test in a skipped module", {:skipped, "due to skip tag"}}
+             ]
+    end
+
+    test "gives a skipped case no result when it's among the ones not to run", %{
+      tmp_dir: tmp_dir
+    } do
+      tmp_dir
+      |> Path.join("page.html")
+      |> write_page([])
+
+      suite = %{
+        ex_unit_suite(tmp_dir)
+        | skipped: %{{MyModule1, :a} => "my reason", {MyModule2, :a} => "my reason"}
+      }
+
+      results = run(suite, "page.html", tmp_dir, not_run: [{MyModule1, :a}])
+
+      assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [
+               {MyModule1, :b, :passed},
+               {MyModule2, :a, {:skipped, "my reason"}},
+               {MyModule2, :b, :passed}
+             ]
     end
 
     test "leaves out a case by its name in every module, or in the module it's given with",
