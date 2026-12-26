@@ -18,13 +18,16 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # shows no call that names the function (a capture, a protocol dispatch, a call the graph was given
   # by hand). With pausable execution on, a child spec that names the function as its start function,
   # such as `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the
-  # spec (see Hologram.Compiler.DynamicCallSites.child_start_args/2). With it off, the graph has no
-  # edge for a child spec, so none is read: it would explain an edge that comes from something else.
+  # spec (see Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function
+  # written anywhere else, like in a variable or in the args of a helper that builds the child spec
+  # (see Hologram.Compiler.OtpChildren). With it off, the graph has no edge for them, so none is read:
+  # it would explain an edge that comes from something else.
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
   # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). With pausable execution on, so is the
-  # start function of a child spec that isn't written out, such as `{mod, :start_link, [x]}` (see
+  # start function of a child spec that isn't written out, such as `{mod, :start_link, [x]}`, and one
+  # written anywhere else without its args list, such as `child(Worker, :start_link, args)` (see
   # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). When the callers the graph has
   # keep a call closed, the reached indirect calls that can land on the function are followed too:
   # those with its name and arity, or with an argument list the code does not write out, on its module
@@ -44,14 +47,15 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # (`Mod:build(X)`). A function only they call opens, as one no reached function calls, but when it
   # has another caller too, that one alone decides.
   #
-  # Some calls through a function value stay unseen too: one of a function made from a module and a name
-  # by a call that is itself indirect, and what a function that runs another one runs when it's called
-  # as a value, unless the caller captures it with `&`. So do some child specs: one whose `:start` key
-  # is set by a function call, such as Map.put/3, or is held in a variable, one in the old 6-tuple form
-  # whose restart type is held in a variable, one built in a function that gets the start tuple, or its
-  # module, function and args, and isn't a caller of the start function otherwise. A caller with no
-  # other call that names the function opens, but next to one, such as a child spec that is written out,
-  # that one alone decides.
+  # Some calls through a function value stay unseen too: one of a function made from a module and a
+  # name by a call that is itself indirect, and what a function that runs another one runs when it's
+  # called as a value, unless the caller captures it with `&`. So do some starts: a start tuple whose
+  # module or function is held in a variable, when it's outside the place of one in a child spec, like
+  # in `Map.put(spec, :start, {mod, :start_link, [x]})`, and a module, a function and args given to a
+  # helper when the module or the function is held in a variable, or when the helper isn't a local
+  # function and the args aren't a written list or are a keyword list. A caller with no other call that
+  # names the function opens, but next to one, such as a child spec that is written out, that one alone
+  # decides.
   #
   # The reach a page is judged by includes the protocol implementations for the struct types it can
   # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
@@ -83,7 +87,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # modules the graph holds from their BEAM files. The held types are the struct types with a protocol
   # implementation that any page can hold whatever its own code names. The page's reach is walked with
   # them (see Hologram.Compiler.CallGraph.list_page_mfas/5). pausable_execution? is the setting the
-  # graph was built with, which decides whether child specs count.
+  # graph was built with, which decides whether start functions count.
   @type t :: %{
           beam_elixir_modules: CallGraph.beam_elixir_modules(),
           held_types: MapSet.t(module),
@@ -425,8 +429,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
     end
   end
 
-  # The calls in the given clause that name the function, those of its child specs included when they
-  # count.
+  # The calls in the given clause that name the function, those of its start functions included when
+  # they count.
   defp list_named_calls(clause, module, function, context) do
     child_starts =
       if context.pausable_execution?,

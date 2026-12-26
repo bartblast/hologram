@@ -29,7 +29,7 @@ defmodule Hologram.Compiler.CallGraph do
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
   # built with, since only then code that names a server started on demand, the dynamic calls of
   # OTP's servers, the modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor
-  # its children (see Hologram.Compiler.OtpChildren) get edges, and child specs give indirect calls
+  # its children (see Hologram.Compiler.OtpChildren) get edges, and start functions give indirect calls
   # (see Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1).
   defstruct pid: nil,
             module_info_plt: nil,
@@ -77,7 +77,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # A call that names its function but gives the graph no edge to it, found in a function's
   # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1), or with pausable
-  # execution on, in a child spec of one (see
+  # execution on, as a start function in one (see
   # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1): the function it was found in,
   # the function it names and the kinds of its arguments. A vertex the function has an edge to, like a
   # dynamic call.
@@ -1543,8 +1543,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
-  function, and with pausable execution on, the children each gives a supervisor (see
-  `Hologram.Compiler.OtpChildren`) and the indirect calls its child specs make (see
+  function, and with pausable execution on, the children and the start functions each can give a
+  supervisor (see `Hologram.Compiler.OtpChildren`) and the indirect calls those starts make (see
   `Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1`). They go on the function of the same name and
   arity, when the BEAM file has it, and on each function erlc inlined it into. A protocol gets no
   indirect calls, as in the IR build. Only the compiled ones among them get the children, and an edge to each function that a
@@ -5674,7 +5674,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
-  # calls and its indirect calls, those its child specs make only with pausable execution on. A
+  # calls and its indirect calls, those its start functions make only with pausable execution on. A
   # protocol's function gets no indirect calls: it dispatches with a remote call on the implementation
   # module, and has edges to the implementations already.
   defp tracked_call_vertices(call_graph, mfa, clause, protocol?) do

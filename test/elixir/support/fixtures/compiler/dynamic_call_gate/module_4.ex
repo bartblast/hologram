@@ -1,7 +1,7 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 # Lists children by child specs. The functions named apply_child*, direct_call*, nested_run_child*,
-# run_child*, through_inlined_child* and unknown_* also call start_link/1 of the worker with a written
-# module, which alone would keep its site closed.
+# run_child*, start_*, through_inlined_child* and unknown_* also call start_link/1 of the worker with a
+# written module, which alone would keep its site closed.
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module2
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
@@ -23,6 +23,10 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
       [%{id: 1, start: {:erlang, :apply, [Module5, :start_link, [component.state.module]]}}]
     }
   end
+
+  def child_from_parts(module, function, args), do: %{id: 1, start: {module, function, args}}
+
+  def child_from_start(start), do: %{id: 1, start: start}
 
   def child_spec_call, do: Module6.child_spec(Module2)
 
@@ -113,6 +117,10 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
     }
   end
 
+  def only_start_in_map_put_with_literal(spec) do
+    [Map.put(spec, :start, {Module5, :start_link, [Module2]})]
+  end
+
   def only_unknown_module_with_literal(worker) do
     [%{id: 1, start: {worker, :start_link, [Module2]}}]
   end
@@ -134,6 +142,60 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
         }
       ]
     }
+  end
+
+  def start_in_6_tuple_with_literal(restart) do
+    {Module5.start_link(Module2),
+     [{1, {Module5, :start_link, [Module2]}, restart, 5_000, :worker, []}]}
+  end
+
+  def start_in_6_tuple_with_state_value(restart, component) do
+    {Module5.start_link(Module2),
+     [{1, {Module5, :start_link, [component.state.module]}, restart, 5_000, :worker, []}]}
+  end
+
+  def start_in_map_put_with_literal(spec) do
+    {Module5.start_link(Module2), [Map.put(spec, :start, {Module5, :start_link, [Module2]})]}
+  end
+
+  def start_in_map_put_with_state_value(spec, component) do
+    {Module5.start_link(Module2),
+     [Map.put(spec, :start, {Module5, :start_link, [component.state.module]})]}
+  end
+
+  def start_parts_to_helper_with_literal(_arg) do
+    {Module5.start_link(Module2), [child_from_parts(Module5, :start_link, [Module2])]}
+  end
+
+  def start_parts_to_helper_with_state_value(_arg, component) do
+    {Module5.start_link(Module2),
+     [child_from_parts(Module5, :start_link, [component.state.module])]}
+  end
+
+  def start_parts_to_unknown_helper_with_literal(helper) do
+    {Module5.start_link(Module2), [helper.child(Module5, :start_link, [Module2])]}
+  end
+
+  def start_parts_to_unknown_helper_with_state_value(helper, component) do
+    {Module5.start_link(Module2), [helper.child(Module5, :start_link, [component.state.module])]}
+  end
+
+  def start_to_helper_with_literal(_arg) do
+    {Module5.start_link(Module2), [child_from_start({Module5, :start_link, [Module2]})]}
+  end
+
+  def start_to_helper_with_state_value(_arg, component) do
+    {Module5.start_link(Module2),
+     [child_from_start({Module5, :start_link, [component.state.module]})]}
+  end
+
+  def start_under_unknown_key_with_literal(key) do
+    {Module5.start_link(Module2), [%{:id => 1, key => {Module5, :start_link, [Module2]}}]}
+  end
+
+  def start_under_unknown_key_with_state_value(key, component) do
+    {Module5.start_link(Module2),
+     [%{:id => 1, key => {Module5, :start_link, [component.state.module]}}]}
   end
 
   def through_inlined_child_with_literal do

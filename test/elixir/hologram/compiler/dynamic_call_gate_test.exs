@@ -748,6 +748,38 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert open_from_ir_and_beam(Module4, :direct_call_and_unknown_start, 1) == [opened, opened]
     end
 
+    test "a start function written outside the place of one in a child spec is followed to its args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      for {with_state_value, with_literal} <- [
+            {:start_in_6_tuple_with_state_value, :start_in_6_tuple_with_literal},
+            {:start_in_map_put_with_state_value, :start_in_map_put_with_literal},
+            {:start_parts_to_helper_with_state_value, :start_parts_to_helper_with_literal},
+            {:start_parts_to_unknown_helper_with_state_value,
+             :start_parts_to_unknown_helper_with_literal},
+            {:start_to_helper_with_state_value, :start_to_helper_with_literal},
+            {:start_under_unknown_key_with_state_value, :start_under_unknown_key_with_literal}
+          ] do
+        assert {with_state_value, open_from_ir_and_beam(Module4, with_state_value, 2)} ==
+                 {with_state_value, [opened, opened]}
+
+        assert {with_literal, open_from_ir_and_beam(Module4, with_literal, 1)} ==
+                 {with_literal, [MapSet.new(), MapSet.new()]}
+      end
+    end
+
+    test "a start function written outside the place of one in a child spec explains its edge" do
+      [{ir_graph, _no_beam_modules}, {beam_graph, _beam_modules}] = module_4_graphs()
+      caller = {Module4, :only_start_in_map_put_with_literal, 1}
+
+      for graph <- [ir_graph, beam_graph] do
+        assert Digraph.has_edge?(graph, caller, {Module5, :start_link, 1})
+      end
+
+      assert open_from_ir_and_beam(Module4, :only_start_in_map_put_with_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
     test "a child spec whose start function only might run the one its args name opens" do
       opened = MapSet.new([{:__changeset__, 0}])
 

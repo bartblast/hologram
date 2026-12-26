@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.OtpChildrenTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Compiler.CallGraph, only: [otp_vertex: 1]
+  import Hologram.Compiler.CallGraph, only: [otp_vertex: 1, otp_vertex?: 1]
   import Hologram.Compiler.OtpChildren
 
   alias Hologram.Compiler.Context
@@ -33,6 +33,69 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
         {module_ir, function_ir, args_ir, front_args}
     end)
+  end
+
+  # Code with a module, a function and args next to each other that aren't taken for a start function.
+  defp lookalikes do
+    [
+      # Calls that run the function, or that take an init arg after the module.
+      "Task.start_link(MyServer, :start_link, [x])",
+      "Agent.update(x, MyServer, :start_link, [y])",
+      "GenServer.start_link(MyServer, :start_link, [x])",
+      "DynamicSupervisor.start_link(MyServer, :start_link, [x])",
+      ":erlang.apply(MyServer, :start_link, [x])",
+      ":rpc.parallel_eval([{MyServer, :start_link, [x]}])",
+      "Registry.dispatch(x, y, {MyServer, :start_link, [z]})",
+      # Args that can be the options of a call.
+      "MyModule.child(MyServer, :start_link, trust: true)",
+      "module.child(MyServer, :start_link, trust: true)",
+      "fun.(MyServer, :start_link, trust: true)",
+      "MyModule.child(MyServer, :start_link, args)",
+      "MyModule.child(MyServer, :start_link, [x | args])",
+      "fun.(MyServer, :start_link, args)",
+      # Args that aren't a list.
+      "{MyServer, :start_link, 1}",
+      "{MyServer, :start_link, %{x: y}}",
+      "child(MyServer, :start_link, :my_arg)",
+      # A function that is an alias.
+      "{A, B, x}",
+      "{A, B, [x]}",
+      "child(A, B, [x])",
+      # An atom that isn't an Erlang module, and one that is, without such a function.
+      "{:error, :foo, [x]}",
+      "child(:error, :foo, [x])",
+      "{:lists, :no_such_function, [x]}",
+      "{:lists, :map, [x, y, z]}",
+      "{:lists, :map, [x, y, z | args]}",
+      # A module or a function that isn't written out.
+      "{module, :start_link, [x]}",
+      "{MyServer, fun, [x]}",
+      "child(module, :start_link, [x])",
+      # Elements of a list.
+      "[1, :start_link, [x]]"
+    ]
+  end
+
+  # Code with a start function outside the place of one in a child spec that is written out.
+  defp start_places do
+    [
+      "start = {MyServer, :start_link, [x]}",
+      "{:ok, {MyServer, :start_link, [x]}}",
+      "%{key => {MyServer, :start_link, [x]}}",
+      "%{spec | key => {MyServer, :start_link, [x]}}",
+      "[{key, {MyServer, :start_link, [x]}}]",
+      "%{id: 1, begin: {MyServer, :start_link, [x]}}",
+      "{1, {MyServer, :start_link, [x]}, restart, 5_000, :worker, []}",
+      "{1, {MyServer, :start_link, [x]}, :other, 5_000, :worker, []}",
+      "Map.put(spec, :start, {MyServer, :start_link, [x]})",
+      "child({MyServer, :start_link, [x]})",
+      "MyModule.child({MyServer, :start_link, [x]})",
+      "child(MyServer, :start_link, [x])",
+      "child(1, MyServer, :start_link, [x], y)",
+      "MyModule.child(1, MyServer, :start_link, [x], y)",
+      "module.child(1, MyServer, :start_link, [x], y)",
+      "fun.(1, MyServer, :start_link, [x], y)"
+    ]
   end
 
   describe "list/1, modules" do
@@ -171,10 +234,6 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       end
     end
 
-    test "6-tuple that isn't a child spec" do
-      assert children("{1, {MyServer, :start_link, [x]}, :other, 5000, :worker, :dynamic}") == []
-    end
-
     test "not written out" do
       assert children("%{id: 1, start: {MyServer, :start_link, args}}") == []
       assert children("%{id: 1, start: {MyServer, :start_link, [x | args]}}") == []
@@ -248,8 +307,51 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       assert children("Task.start_link(:my_task, :run, [x])") == []
     end
 
-    test "under another key" do
-      assert children("%{id: 1, stop: {MyServer, :stop, [x]}}") == []
+    test "outside the place of one in a child spec" do
+      for code <- start_places() do
+        assert {code, children(code)} == {code, [{MyServer, :start_link, 1}]}
+      end
+    end
+
+    test "Erlang module outside the place of one in a child spec" do
+      assert children("{:lists, :map, [x, y]}") == [{:lists, :map, 2}]
+      assert children("child(:lists, :map, [x, y])") == [{:lists, :map, 2}]
+      assert children("MyModule.child(:lists, :map, [x, y])") == [{:lists, :map, 2}]
+    end
+
+    test "keyword list and empty list as the args of a call" do
+      assert children("child(MyServer, :start_link, trust: true)") == [
+               {MyServer, :start_link, 1}
+             ]
+
+      assert children("MyModule.child(MyServer, :start_link, [])") == [{MyServer, :start_link, 0}]
+      assert children("fun.(MyServer, :start_link, [])") == [{MyServer, :start_link, 0}]
+    end
+
+    test "that runs the function its args name, outside the place of one in a child spec" do
+      expected = [{Task, :start_link, 3}, {:my_task, :run, 1}]
+
+      assert children("start = {Task, :start_link, [:my_task, :run, [x]]}") == expected
+
+      assert children("child(Task, :start_link, [:my_task, :run, [x]])") == expected
+    end
+
+    test "tuple written in the args of a call that runs it" do
+      assert children("Registry.dispatch(x, y, {MyModule, :run, [[MyServer]]})") ==
+               [otp_vertex(MyServer)]
+
+      assert children(":rpc.pmap({MyServer, :run}, [x], y)") == []
+    end
+
+    test "that only looks like one" do
+      for code <- lookalikes() do
+        mfas =
+          code
+          |> children()
+          |> Enum.reject(&otp_vertex?/1)
+
+        assert {code, mfas} == {code, []}
+      end
     end
   end
 
@@ -313,6 +415,14 @@ defmodule Hologram.Compiler.OtpChildrenTest do
                [{GenServer, :start_link, 2}]
     end
 
+    test "start function outside the place of one in a child spec" do
+      assert children("start = {:gen_server, :start_link, [:my_server, x, []]}") ==
+               [{:gen_server, :start_link, 3}, otp_vertex(:my_server)]
+
+      assert children("child(GenServer, :start_link, [:my_server, x])") ==
+               [{GenServer, :start_link, 2}, otp_vertex(:my_server)]
+    end
+
     test "child in the argument of a start function" do
       assert children("GenServer.start_link(:my_server, [MyChild])") ==
                [otp_vertex(MyChild), otp_vertex(:my_server)]
@@ -346,6 +456,9 @@ defmodule Hologram.Compiler.OtpChildrenTest do
         z -> for y <- z, reduce: z do {MyServer, _y} -> y end
         z -> with {MyServer, y} <- z, do: y
         z -> try do z catch :exit, {MyServer, _y} -> z end
+        {MyServer, :start_link, [_y]} -> 1
+        y when y == {MyServer, :start_link, [1]} -> 2
+        z -> {MyServer, :start_link, [_y]} = z
       end
       """
 
@@ -531,9 +644,38 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       end
     end
 
-    test "tuple that isn't a start tuple" do
-      assert start_calls("%{id: 1, stop: {MyServer, :stop, [x]}}") == []
-      assert start_calls("{1, {MyServer, :start_link, [x]}, :other, 5_000, :worker, []}") == []
+    test "outside the place of a start tuple in a child spec" do
+      for code <- start_places() do
+        assert {code, start_calls(code)} ==
+                 {code, calls([{"MyServer", ":start_link", "[x]", 0}])}
+      end
+    end
+
+    test "outside the place of a start tuple in a child spec, with args that aren't written out" do
+      for {module, function} <- [{"MyServer", ":start_link"}, {":lists", ":map"}],
+          args <- ["args", "args(x)", "[x | args]"],
+          code <- ["{#{module}, #{function}, #{args}}", "child(#{module}, #{function}, #{args})"] do
+        assert {code, start_calls(code)} == {code, calls([{module, function, args, 0}])}
+      end
+    end
+
+    test "Erlang module that exports the function with more args" do
+      for code <- ["{:lists, :map, [x]}", "child(:lists, :map, [x])"] do
+        assert {code, start_calls(code)} == {code, calls([{":lists", ":map", "[x]", 0}])}
+      end
+    end
+
+    test "start function that is an alias, in the place of a start tuple" do
+      assert start_calls("%{id: 1, start: {A, B, [x]}}") == calls([{"A", "B", "[x]", 0}])
+    end
+
+    test "code that only looks like a start function" do
+      for code <- lookalikes() do
+        assert {code, start_calls(code)} == {code, []}
+      end
+    end
+
+    test "code that isn't a start function" do
       assert start_calls("[MyServer, {MyServer, x}]") == []
       assert start_calls("MyServer.start_link(x)") == []
     end
@@ -544,6 +686,9 @@ defmodule Hologram.Compiler.OtpChildrenTest do
         %{start: {MyServer, :start_link, [_y]}} -> 1
         y when y == %{start: {MyServer, :start_link, [1]}} -> 2
         z -> fn %{start: {MyServer, :start_link, _y}} -> z end
+        {MyServer, :start_link, _y} -> 3
+        y when y == {MyServer, :start_link, [1]} -> 4
+        z -> {MyServer, :start_link, _y} = z
       end
       """
 

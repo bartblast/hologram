@@ -17,7 +17,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # to it, such as `mod.build(x)` (see list_indirect_calls/1). Such a call can pass a value to a
   # function whose callers the graph knows only in part. The start function of a child spec, such as
   # `%{id: 1, start: {mod, :start_link, [x]}}`, is one too when the module or the args list isn't
-  # written out (see list_indirect_child_starts/1).
+  # written out, and so is one written outside a child spec that names its module and function but not
+  # its args list (see list_indirect_child_starts/1 and Hologram.Compiler.OtpChildren).
   #
   # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
   # like a spawn, with everything written out, which the call graph of a module built from its BEAM
@@ -80,7 +81,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   def call_args(clause, module, callee), do: call_args(clause, module, callee, :named)
 
   @doc """
-  Lists the calls of the given function that the child specs in the given clause make, in the form of
+  Lists the calls of the given function that the start functions in the given clause, those of its
+  child specs and the ones written anywhere else a supervisor can get them from, make, in the form of
   `call_args/3`: the start functions that write out its module and name, and the calls named that way
   by a start function that runs them, like `:proc_lib.start_link/3` (see
   `Hologram.Compiler.OtpChildren.list_start_calls/1`). When the args list isn't written out, the call
@@ -116,7 +118,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
   def possible_call_args(clause, module, callee), do: call_args(clause, module, callee, :possible)
 
   @doc """
-  Lists the calls that the child specs in the given clause make and that only might run the given
+  Lists the calls that the start functions in the given clause make and that only might run the given
   function, in the form of `call_args/3`: those of `child_start_args/2` whose module or function isn't
   written out, when they can run the callee, and each start that isn't written out at all, which can run
   any function. Like those of `possible_call_args/3`, they don't explain why the call graph has an edge
@@ -167,9 +169,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   @doc """
-  Lists the indirect calls that the child specs in the given function clause make, each once, sorted:
-  the start functions that name their function but not their module, or that have no args list written
-  out, and the functions named that way by a start function that runs them, like
+  Lists the indirect calls that the start functions in the given function clause make, each once,
+  sorted: the start functions that name their function but not their module, or that have no args list
+  written out, and the functions named that way by a start function that runs them, like
   `:proc_lib.start_link/3` (see `Hologram.Compiler.OtpChildren.list_start_calls/1`). The rules are
   those of `list_indirect_calls/1`: a start with no args or only `:literal` ones isn't listed. A child
   spec passes the args only once a supervisor starts the child, which counts only with pausable
@@ -218,8 +220,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   # The call graph has an edge to the function an apply or a call of a function in
   # Hologram.Compiler.MFARunners with everything written out names. In a module built from its BEAM
-  # file, the latter's comes from list_named_targets/1. A child spec's start function written out gets
-  # its edge from Hologram.Compiler.OtpChildren.list/1.
+  # file, the latter's comes from list_named_targets/1. A start function written out gets its edge
+  # from Hologram.Compiler.OtpChildren.list/1.
   defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
 
   defp add_indirect_apply(calls, module, function, args, params) do
@@ -251,7 +253,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
     add_call(calls, module, function, arity, all_args, callee)
   end
 
-  # The given call is one that Hologram.Compiler.MFARunners or a child spec names.
+  # The given call is one that Hologram.Compiler.MFARunners or a start tuple names.
   defp add_named_indirect_call(
          calls,
          {module, %IR.AtomType{value: function}, args, front_args},
@@ -352,7 +354,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
       arity in [nil, callee_arity]
   end
 
-  # The arguments of the child spec calls that can run the callee and have the given certainty.
+  # The arguments of the start functions' calls that can run the callee and have the given certainty.
   defp child_start_args(%IR.FunctionClause{params: params} = clause, callee, certainty) do
     for call <- OtpChildren.list_start_calls(clause),
         {^certainty, args} <- shown_call(call, callee) do
@@ -783,11 +785,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
-  # The certainty and the arguments of a call that a child spec makes, or that a function in
+  # The certainty and the arguments of a call that a start function makes, or that a function in
   # Hologram.Compiler.MFARunners makes when it's called indirectly, in a list, which is empty when the
   # call can't run the callee. Unlike add_call/6, it keeps the calls that name the function but not the
-  # rest: a child spec gives the call graph an edge for some of them, and list_indirect_calls/1 doesn't
-  # list the others.
+  # rest: a start function gives the call graph an edge for some of them, and list_indirect_calls/1
+  # doesn't list the others.
   defp shown_call(:unknown, {_module, _name, arity}) do
     [{:possible, arg_placeholders(arity)}]
   end
