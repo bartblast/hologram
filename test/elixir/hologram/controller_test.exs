@@ -56,6 +56,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module112
   alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module115
+  alias Hologram.Test.Fixtures.Controller.Module116
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -679,6 +680,34 @@ defmodule Hologram.ControllerTest do
 
     assert response["subReceiptDrops"] == serialized_term([{:room_a, "my_target_1"}])
     assert response["subReceiptDropsRefused"] == false
+  end
+
+  # A command that runs the given function on the server struct, as a user the test's removals name.
+  defp execute_subscribing_command_request(command, sub_receipts \\ []) do
+    Process.put(Module116, command)
+
+    parsed_json =
+      %{
+        instance_id: "my-instance-id",
+        module: Module116,
+        name: :my_command,
+        params: %{},
+        sub_receipts: sub_receipts,
+        target: "my_target_1"
+      }
+      |> serialize_payload()
+      |> Jason.decode!()
+
+    :post
+    |> conn_with_parsed_json(
+      "/hologram/command",
+      parsed_json,
+      Map.put(@session, :hologram_user_id, 7)
+    )
+    |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+    |> handle_command_request()
+    |> Map.fetch!(:resp_body)
+    |> Jason.decode!()
   end
 
   defp execute_successful_command_request do
@@ -4541,6 +4570,283 @@ defmodule Hologram.ControllerTest do
         |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
         |> handle_command_request()
       end)
+    end
+  end
+
+  describe "handle_command_request/1 removed subscriptions" do
+    setup do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, 7)
+
+      :ok =
+        Phoenix.PubSub.subscribe(
+          Hologram.PubSub,
+          Realtime.instance_announce_topic("my-instance-id")
+        )
+
+      identities = [instance: "my-instance-id", session: @hologram_session_id, user: 7]
+
+      [
+        removals:
+          for identity <- identities,
+              removal <- [
+                fn -> Realtime.unsubscribe(identity, :room_a, "my_target_1") end,
+                fn -> Realtime.unsubscribe_all(identity, :room_a) end
+              ] do
+            removal
+          end
+      ]
+    end
+
+    # Forgets what a removal in a loop left, the binding and the messages included.
+    defp reset_removals do
+      :ets.delete_all_objects(Tombstone.ets_table_name())
+      SubscriptionRegistry.replace_bindings("my-instance-id", [], 7)
+      flush_drops()
+    end
+
+    defp flush_drops do
+      receive do
+        {:drop_sub_receipts, _sub_keys} -> flush_drops()
+      after
+        0 -> :ok
+      end
+    end
+
+    defp run_in_another_process(fun) do
+      fun
+      |> Task.async()
+      |> Task.await()
+    end
+
+    test "lets go of a subscription another process removes after the command started", %{
+      removals: removals
+    } do
+      for removal <- removals do
+        response =
+          execute_subscribing_command_request(fn server ->
+            run_in_another_process(removal)
+            # The removal's own drop, which the connection handles before the command ends.
+            flush_drops()
+
+            put_subscription(server, :room_a)
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
+
+        reset_removals()
+      end
+    end
+
+    test "lets go of a subscription the command removes after subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          execute_subscribing_command_request(fn server ->
+            new_server = put_subscription(server, :room_a)
+            removal.()
+            flush_drops()
+
+            new_server
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
+
+        reset_removals()
+      end
+    end
+
+    test "keeps a subscription the command removes before subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          execute_subscribing_command_request(fn server ->
+            removal.()
+            flush_drops()
+
+            put_subscription(server, :room_a)
+          end)
+
+        assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+        assert {[_binding], [_receipt]} =
+                 verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7)
+
+        refute_received {:drop_sub_receipts, _sub_keys}
+
+        reset_removals()
+      end
+    end
+
+    test "keeps a subscription removed before the command started" do
+      removed_at = System.system_time(:millisecond) - 1
+      Tombstone.insert({{:user, 7}, :room_a, "my_target_1"}, removed_at)
+
+      response = execute_subscribing_command_request(&put_subscription(&1, :room_a))
+
+      assert [{:room_a, "my_target_1", _token}] = sub_receipt_adds(response)
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    # A command's delete_subscription leaves only the plain tombstone.
+    test "keeps a subscription another command deleted while the command ran" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          Tombstone.insert(
+            {{:instance, "my-instance-id"}, :room_a, "my_target_1"},
+            System.system_time(:millisecond)
+          )
+
+          # Lets the clock move on, so that the changes are applied later than the delete.
+          Process.sleep(2)
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7)
+
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    test "signs a receipt that a delete made after the command's changes were applied refuses" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          # Stands in for a delete that lands between the changes and the check.
+          Tombstone.insert(
+            {{:instance, "my-instance-id"}, :room_a, "my_target_1"},
+            System.system_time(:millisecond) + 60_000
+          )
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+      assert verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7) ==
+               {[], []}
+    end
+
+    test "signs the receipt as of the start of the command" do
+      test_pid = self()
+      time_before = System.system_time(:millisecond)
+
+      response =
+        execute_subscribing_command_request(fn server ->
+          send(test_pid, {:command_run_at, System.system_time(:millisecond)})
+          Process.sleep(5)
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert_received {:command_run_at, command_run_at}
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{created_at: created_at}} = Receipt.verify(token)
+      assert created_at in time_before..command_run_at
+    end
+
+    test "keeps the other subscriptions" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          Realtime.unsubscribe({:user, 8}, :room_b, "my_target_1")
+
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_subscription(:room_b)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+
+          new_server
+        end)
+
+      assert [{:room_b, "my_target_1", _token}] = sub_receipt_adds(response)
+      assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
+    end
+
+    # It may have been bound after the removal, by a command that started later.
+    test "leaves a removed subscription that was bound already to the connection, and echoes to it" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          run_in_another_process(fn ->
+            Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+          end)
+
+          SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], 7)
+
+          server
+          |> put_subscription(:room_a)
+          |> put_broadcast(:room_a, :test_action)
+        end)
+
+      assert sub_receipt_adds(response) == []
+
+      assert response["selfEchoes"] ==
+               serialized_term([
+                 %Component.Action{name: :test_action, params: %{}, target: "my_target_1"}
+               ])
+
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    test "doesn't echo a broadcast to a removed subscription" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_broadcast(:room_a, :test_action)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+
+          new_server
+        end)
+
+      assert response["selfEchoes"] == serialized_term([])
+    end
+
+    test "doesn't echo a broadcast to a removed subscription the page held when it sent the command" do
+      receipt = Receipt.issue(:room_a, "my_target_1", "my-instance-id", 7)
+
+      response =
+        execute_subscribing_command_request(
+          fn server ->
+            run_in_another_process(fn ->
+              Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+            end)
+
+            server
+            |> put_subscription(:room_a)
+            |> put_broadcast(:room_a, :test_action)
+          end,
+          [receipt]
+        )
+
+      assert response["selfEchoes"] == serialized_term([])
+    end
+
+    test "gives no receipt for a removed subscription when the tab's page moved on" do
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {response, _log} =
+        with_log(fn ->
+          execute_subscribing_command_request(fn server ->
+            new_server =
+              server
+              |> put_subscription(:room_a)
+              |> put_subscription(:room_b)
+
+            Realtime.unsubscribe({:session, @hologram_session_id}, :room_a, "my_target_1")
+
+            new_server
+          end)
+        end)
+
+      assert [{:room_b, "my_target_1", _token}] = sub_receipt_adds(response)
+      refute_received {:drop_sub_receipts, _sub_keys}
     end
   end
 

@@ -1353,6 +1353,10 @@ defmodule Hologram.Controller do
 
   # `bindings` are the ones the command's receipts name: the subscriptions of the page it was sent
   # from.
+  #
+  # A subscription removed since the command started is let go, as for a page (see
+  # `diff_subscriptions/4`). The check goes after the changes are applied, so that a removal it's too
+  # early for finds the binding and drops it.
   defp apply_subscription_deltas(
          %Server{__meta__: %{subscription_ops: ops} = meta} = server,
          bindings
@@ -1360,13 +1364,18 @@ defmodule Hologram.Controller do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
 
-    case SubscriptionRegistry.apply_deltas(
-           server.instance_id,
-           adds,
-           drops,
-           server.user_id,
-           meta.command_started_at
-         ) do
+    result =
+      SubscriptionRegistry.apply_deltas(
+        server.instance_id,
+        adds,
+        drops,
+        server.user_id,
+        meta.command_started_at
+      )
+
+    applied_at = System.system_time(:millisecond)
+
+    case result do
       # The tab's page moved on after the command started, so the registry kept its changes off
       # the next page's bindings. Nothing is tombstoned, since a drop tombstoned now would refuse
       # the next page's own receipt for the key. The reply still carries receipts for the adds and
@@ -1378,18 +1387,30 @@ defmodule Hologram.Controller do
       :stale ->
         new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-        {build_receipts(new_adds, server), drops, true,
-         Map.filter(ops, fn {_key, op} -> op == :put end)}
+        {receipts, _removed_adds} = build_command_receipts(new_adds, server, applied_at)
+
+        {receipts, drops, true, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
       {actually_added, actually_dropped} ->
-        now = System.system_time(:millisecond)
-
         Enum.each(actually_dropped, fn {channel, cid} ->
           key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
-          Tombstone.insert(key, now)
+          Tombstone.insert(key, applied_at)
         end)
 
-        {build_receipts(actually_added, server), actually_dropped, false, ops}
+        # Only the bindings this command made are let go. An add that was bound already may have been
+        # bound after the removal, and when it wasn't, the removal's own drop takes it. The connection
+        # is told over its topic, since another node may hold it.
+        {receipts, removed_adds} = build_command_receipts(actually_added, server, applied_at)
+
+        if removed_adds != [],
+          do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
+
+        # Turned into deletes rather than left out, since the page may have held the subscription when
+        # it sent the command, and the self echoes go to those too. An add that was bound already keeps
+        # its echo, which is the tab's only copy, since the broadcast skips this instance.
+        applied_ops = Map.merge(ops, Map.new(removed_adds, &{&1, :delete}))
+
+        {receipts, actually_dropped, false, applied_ops}
     end
   end
 
@@ -1495,6 +1516,26 @@ defmodule Hologram.Controller do
     end
 
     built_conn
+  end
+
+  # The receipts for the given keys a command subscribed, and the keys among them that were removed
+  # since the command started, which get none.
+  #
+  # No receipt is signed later than `applied_at`, read once the command's changes were applied. A
+  # tombstone made after it can be of another command that deleted the subscription this one just made,
+  # and it has to refuse the receipt.
+  defp build_command_receipts(keys, server, applied_at) do
+    checked_subscriptions = check_subscriptions(server, keys, server.__meta__.command_started_at)
+
+    receipts =
+      Enum.map(checked_subscriptions, fn {key, valid_from, newest_tombstone_at} ->
+        outlived_tombstone_at = newest_tombstone_at && min(newest_tombstone_at, applied_at - 1)
+        build_receipt({key, valid_from, outlived_tombstone_at}, server)
+      end)
+
+    kept_keys = Enum.map(checked_subscriptions, fn {key, _valid_from, _newest_at} -> key end)
+
+    {receipts, keys -- kept_keys}
   end
 
   defp build_cookie_opts(cookie_struct) do
@@ -1609,10 +1650,16 @@ defmodule Hologram.Controller do
     put_response(conn, server_struct)
   end
 
-  defp build_receipts(add_keys, server) do
-    Enum.map(add_keys, fn {channel, cid} ->
-      {channel, cid, Receipt.issue(channel, cid, server.instance_id, server.user_id)}
-    end)
+  # The receipt for a subscription that `check_subscriptions/3` let through. It's signed past the
+  # tombstones that don't count, or it would be refused from the start. It isn't signed as of now, which
+  # could outlive a removal made after the check.
+  defp build_receipt({{channel, cid}, valid_from, newest_tombstone_at}, server) do
+    created_at =
+      if newest_tombstone_at,
+        do: max(valid_from, newest_tombstone_at + 1),
+        else: valid_from
+
+    {channel, cid, Receipt.issue(channel, cid, server.instance_id, server.user_id, created_at)}
   end
 
   # The response to a navigation: the page described as data, or what the terminal response comes to
@@ -1648,12 +1695,12 @@ defmodule Hologram.Controller do
     if Validator.attribute_value_valid?(value, :uuid), do: value
   end
 
-  # The server struct's subscriptions, without the removed ones. Each comes with the time it's valid
-  # from and the time of its newest tombstone, nil when it has none.
-  defp check_subscriptions(server, started_at) do
+  # The given subscriptions the run made, without the ones removed since it started. Each comes with the
+  # time it's valid from and the time of its newest tombstone, nil when it has none.
+  defp check_subscriptions(server, keys, started_at) do
     identities = Server.identities(server)
 
-    Enum.flat_map(server.subscriptions, fn key ->
+    Enum.flat_map(keys, fn key ->
       own_removals =
         server.__meta__.own_subscription_removals
         |> Map.get(key, %{})
@@ -1827,9 +1874,6 @@ defmodule Hologram.Controller do
   # nor does a command's `delete_subscription` (see `Tombstone.revoked?/4`). A key left out is a drop when
   # the client claims it.
   #
-  # The receipts are signed past the tombstones that don't count, or they would be refused from the
-  # start. They aren't signed as of now, which could outlive a removal made after the check.
-  #
   # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/2`,
   # the explicit-removal path). This is the high-frequency cleanup path (every
   # navigation), and a drop means only "the new page didn't re-declare this
@@ -1847,7 +1891,7 @@ defmodule Hologram.Controller do
        do: {Enum.map(server.subscriptions, &{&1, started_at}), [], []}
 
   defp diff_subscriptions(pre_server, server, client_claimed_sub_keys, started_at) do
-    checked_subscriptions = check_subscriptions(server, started_at)
+    checked_subscriptions = check_subscriptions(server, server.subscriptions, started_at)
 
     subscriptions =
       Enum.map(checked_subscriptions, fn {key, valid_from, _newest_tombstone_at} ->
@@ -1863,15 +1907,9 @@ defmodule Hologram.Controller do
     user_changed? = server.user_id != pre_server.user_id
 
     receipts =
-      for {{channel, cid} = key, valid_from, newest_tombstone_at} <- checked_subscriptions,
+      for {key, _valid_from, newest_tombstone_at} = checked_subscription <- checked_subscriptions,
           user_changed? or newest_tombstone_at != nil or key in add_keys_set do
-        created_at =
-          if newest_tombstone_at,
-            do: max(valid_from, newest_tombstone_at + 1),
-            else: valid_from
-
-        {channel, cid,
-         Receipt.issue(channel, cid, server.instance_id, server.user_id, created_at)}
+        build_receipt(checked_subscription, server)
       end
 
     {subscriptions, receipts, drop_keys}
