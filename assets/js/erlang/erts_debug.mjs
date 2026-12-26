@@ -18,6 +18,9 @@ const Erlang_Erts_Debug = {
   "_term_words/2": (term, seen) => {
     // Remembers the term, or a part of one that the BEAM shares, and returns whether it was already
     // counted.
+    // The BEAM also keeps a literal, like the [1, 2] of def l, do: [1, 2], as one term. So does code
+    // compiled from bytecode, but Elixir code compiled from its IR builds the literal again on each
+    // use, so each counts: {l(), l()} takes 11 words then, while the BEAM gives 7.
     const isSeen = (item) => {
       if (seen === null) {
         return false;
@@ -311,7 +314,8 @@ const Erlang_Erts_Debug = {
     // tell two equal bigints apart. So are &my_fun/1 and &MyModule.my_fun/1 inside MyModule, since
     // compiled Elixir code builds the same capture for both. Two funs with no free variables made
     // by the same code are the same on the BEAM but not here, since the client makes a new one each
-    // time.
+    // time. The same goes for two uses of one literal in Elixir code compiled from its IR, which
+    // builds the literal again on each use.
     return Type.boolean(
       left === right ||
         (hasSingleCopyOnBeam(left) && Interpreter.isStrictlyEqual(left, right)),
