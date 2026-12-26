@@ -12,7 +12,6 @@ import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
 import NodeTable from "./erts/node_table.mjs";
-import PerformanceTimer from "./performance_timer.mjs";
 import ProcessExit from "./errors/process_exit.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
 import StringOrder from "./string_order.mjs";
@@ -106,9 +105,8 @@ export default class Interpreter {
   // of index to entry (see defineCompiledLambda() and #lambdaVersion()).
   static #compiledLambdas = new Map();
 
-  // Clause heads keyed by "Module.function/arity": those of manually ported functions, registered
-  // when they are defined, and those of transpiled functions, registered when one raises
-  // function_clause (see raiseFunctionClauseError()).
+  // The clause heads of manually ported functions, keyed by "Module.function/arity" (see
+  // defineFunctionClauseHeads()).
   static #functionClauseHeads = {};
 
   // The proxies a call to a module the client doesn't have reads its functions from, by the
@@ -207,7 +205,6 @@ export default class Interpreter {
     true,
     "apply",
     3,
-    null,
     (module, fun, args) => {
       Interpreter.prepareApply(module, fun, args);
 
@@ -1111,7 +1108,6 @@ export default class Interpreter {
         true,
         functionName,
         arity,
-        null,
         jsFunction,
       );
   }
@@ -1164,68 +1160,6 @@ export default class Interpreter {
     return entry;
   }
 
-  static defineElixirFunction(
-    moduleExName,
-    functionName,
-    arity,
-    visibility,
-    clauses,
-  ) {
-    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
-
-    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
-
-    const moduleProxy = globalThis[moduleJsName];
-
-    const fun = Interpreter.#buildElixirFunction(
-      moduleExName,
-      functionName,
-      arity,
-      visibility,
-      clauses,
-      ERTS.moduleMetadata[moduleExName]?.file ?? null,
-    );
-
-    moduleProxy[`${functionName}/${arity}`] = fun;
-
-    // Waiting code calls every Elixir function but the manually ported ones through
-    // "<fun>@async/<arity>", so the function is registered there too. A function in the copy set
-    // has its waiting copy defined right after it, which replaces this alias.
-    Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
-
-    if (visibility === "public") {
-      moduleProxy.__exports__.add(`${functionName}/${arity}`);
-    }
-  }
-
-  // Registers the waiting copy of an Elixir function, the one waiting code calls, whose calls
-  // wait for what they call (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2). It's keyed
-  // "<fun>@async/<arity>" next to the function, frames and errors name the function itself, and
-  // it isn't exported, so apply/3 and function_exported?/3 see only the function, as on the
-  // server.
-  static defineElixirFunctionCopy(
-    moduleExName,
-    functionName,
-    arity,
-    visibility,
-    clauses,
-  ) {
-    const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
-
-    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
-
-    const copy = Interpreter.#buildElixirFunction(
-      moduleExName,
-      functionName,
-      arity,
-      visibility,
-      clauses,
-      ERTS.moduleMetadata[moduleExName]?.file ?? null,
-    );
-
-    Interpreter.#putCopy(globalThis[moduleJsName], functionName, arity, copy);
-  }
-
   // Lets plain definitions replace again the waiting copies the script with the given digest
   // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
   // copies can be stale, as the function may have changed or left the copy set, and a page that
@@ -1255,7 +1189,6 @@ export default class Interpreter {
       true,
       functionName,
       arity,
-      null,
       jsFunction,
     );
 
@@ -1300,7 +1233,6 @@ export default class Interpreter {
       true,
       functionName,
       arity,
-      null,
       jsFunction,
     );
 
@@ -1353,14 +1285,13 @@ export default class Interpreter {
       false,
       functionName,
       arity,
-      null,
       fun,
     );
 
     globalThis[moduleJsName][functionArityStr] = wrapper;
 
     // Waiting code calls a manually ported function by its plain key, but a function defined here
-    // that the compiler also encodes, like an entity type's __struct__/1, is called by its waiting
+    // that also has a compiled version, like an entity type's __struct__/1, is called by its waiting
     // one.
     Interpreter.#setWaitingVersion(
       globalThis[moduleJsName],
@@ -1414,8 +1345,9 @@ export default class Interpreter {
 
     moduleProxy[`${functionName}/${arity}`] = fun;
 
-    // Waiting code made from Elixir source calls "<fun>@async/<arity>" directly. The stub is on the
-    // module proxy whether the function is exported or not, so it's always registered there too.
+    // Waiting code calls an Elixir module's function as "<fun>@async/<arity>" directly. The stub is
+    // on the module proxy whether the function is exported or not, so it's always registered there
+    // too.
     if (Interpreter.#isElixirModuleName(moduleExName)) {
       Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
     }
@@ -2239,7 +2171,7 @@ export default class Interpreter {
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame);
   }
 
-  // Raises function_clause from a ported or transpiled function, as the BEAM
+  // Raises function_clause from a ported or compiled function, as the BEAM
   // does: the raw reason is the atom, which catch clauses match and which
   // normalizes to a FunctionClauseError with nil args for rescue. The raising
   // frame carries the given identity with the args (the BEAM puts the failed
@@ -2250,22 +2182,15 @@ export default class Interpreter {
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
-  // and the clause heads registered under its identity. Heads given here are
-  // registered under it first, so a later raise of the caught reason with its
-  // stacktrace finds them too. The caller is the one of #raiseInPlaceOfOwnFrame().
+  // and the clause heads registered under its identity. The caller is the one
+  // of #raiseInPlaceOfOwnFrame().
   static raiseFunctionClauseError(
     module,
     functionName,
     arity,
     args = null,
-    clauseHeads = null,
     caller = null,
   ) {
-    if (clauseHeads !== null && args !== null) {
-      const key = `${module}.${functionName}/${arity}`;
-      Interpreter.#functionClauseHeads[key] = clauseHeads;
-    }
-
     const error = HologramBoxedError.underived(Type.atom("function_clause"));
     const ownFrame = error.stacktrace[0];
 
@@ -3581,88 +3506,6 @@ export default class Interpreter {
     };
   }
 
-  static #buildElixirFunction(
-    moduleExName,
-    functionName,
-    arity,
-    visibility,
-    clauses,
-    file,
-  ) {
-    return Interpreter.#buildFrameTrackingWrapper(
-      moduleExName,
-      false,
-      functionName,
-      arity,
-      file,
-      function () {
-        let startTime;
-
-        if (globalThis.Hologram.isProfilingEnabled) {
-          startTime = performance.now();
-        }
-
-        const mfa = `${moduleExName}.${functionName}/${arity}`;
-
-        // TODO: remove on release
-        // Interpreter.#logFunctionCall(mfa, arguments);
-
-        const args = Type.list([...arguments]);
-
-        for (const clause of clauses) {
-          const context = Interpreter.buildContext({module: moduleExName});
-          const pattern = Type.list(clause.params(context));
-
-          if (Interpreter.isMatched(pattern, args, context)) {
-            Interpreter.updateVarsToMatchedValues(context);
-
-            if (Interpreter.#evaluateGuards(clause.guards, context)) {
-              // The frame is pushed before clause dispatch, so which line it
-              // points at is known only now, once a clause has matched.
-              if (globalThis.Hologram.config.stacktraces) {
-                CallStack.peek().line = clause.line ?? null;
-              }
-
-              const result = clause.body(context);
-
-              // TODO: remove on release
-              // Interpreter.#logFunctionResult(mfa, result);
-
-              if (globalThis.Hologram.isProfilingEnabled) {
-                const duration = PerformanceTimer.diff(startTime);
-
-                // A page can replace console.log with JS that reaches Elixir code, and an error
-                // raised there can go straight to the browser, so it must have its report.
-                HologramBoxedError.withoutDeferring(() =>
-                  console.log(
-                    `Hologram: function ${mfa} executed in`,
-                    duration,
-                  ),
-                );
-              }
-
-              return result;
-            }
-          }
-        }
-
-        // No clause matched, so the loop above never recorded a line. The BEAM
-        // reports the first clause, which is where the function starts.
-        if (globalThis.Hologram.config.stacktraces) {
-          CallStack.peek().line = clauses[0]?.line ?? null;
-        }
-
-        Interpreter.raiseFunctionClauseError(
-          moduleExName,
-          functionName,
-          arity,
-          [...arguments],
-          {visibility, clauses},
-        );
-      },
-    );
-  }
-
   // Wraps a function so each invocation pushes its frame onto the shadow call
   // stack and pops it when the invocation exits, on every exit path - return,
   // raise, or async settlement. moduleIsAtom is true when module is the full
@@ -3673,7 +3516,6 @@ export default class Interpreter {
     moduleIsAtom,
     functionName,
     arityOrArgs,
-    file,
     fn,
   ) {
     return function () {
@@ -3689,7 +3531,7 @@ export default class Interpreter {
           moduleIsAtom,
           function: functionName,
           arityOrArgs,
-          file,
+          file: null,
           line: null,
           errorInfo: null,
           hidden: false,
@@ -4914,26 +4756,6 @@ export default class Interpreter {
     );
   }
 
-  // TODO: reenable when debug mode is implemented
-  // static #logFunctionCall(mfa, args) {
-  //   Console.startGroup(mfa);
-
-  //   if (args.length > 0) {
-  //     Console.printHeader("args");
-
-  //     for (let i = 0; i < args.length; ++i) {
-  //       Console.printDataItem(i + 1, args[i]);
-  //     }
-  //   }
-  // }
-
-  // TODO: reenable when debug mode is implemented
-  // static #logFunctionResult(mfa, result) {
-  //   Console.printHeader("result");
-  //   Console.printData(result);
-  //   Console.endGroup(mfa);
-  // }
-
   // The key a module version's lambdas are registered under: the newUniq's, or the oldUniq's when
   // newUniq is null (lambdas of funs built by hand). The two kinds can't clash, as a bitstring's
   // map key never starts with "o".
@@ -5622,10 +5444,10 @@ export default class Interpreter {
     return null;
   }
 
-  // Updates what waiting code calls for a compiled function that was just defined. Waiting code made
-  // from Elixir source calls "<fun>@async/<arity>" directly, so an exported function of an Elixir
-  // module is registered there too. Other waiting code falls back to the function itself (see
-  // waitingFunction()), so for the rest only a stale copy is dropped.
+  // Updates what waiting code calls for a compiled function that was just defined. Waiting code
+  // calls an Elixir module's function as "<fun>@async/<arity>" directly, so an exported function of
+  // an Elixir module is registered there too. Other waiting code falls back to the function itself
+  // (see waitingFunction()), so for the rest only a stale copy is dropped.
   static #updateCompiledWaitingVersion(
     moduleProxy,
     moduleExName,

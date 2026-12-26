@@ -268,22 +268,6 @@ describe("ActionRunner", () => {
         assert.isAtLeast(entry.ms, 0);
         assert.isAtLeast(entry.at, entry.ms);
       });
-
-      // Profiling logs a line per call of an IR-encoded function only.
-      it("runs the action with profiling off", () => {
-        globalThis.Hologram.timings = [];
-
-        let isProfilingEnabled = null;
-
-        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
-          isProfilingEnabled = globalThis.Hologram.isProfilingEnabled;
-          return Type.componentStruct({state: Type.map()});
-        });
-
-        ActionRunner.execute(actionFor(registered(cid1)));
-
-        assert.isFalse(isProfilingEnabled);
-      });
     });
 
     describe("without a timings array", () => {
@@ -291,19 +275,6 @@ describe("ActionRunner", () => {
         ActionRunner.execute(actionFor(registered(cid1)));
 
         assert.isUndefined(globalThis.Hologram.timings);
-      });
-
-      it("runs the action with profiling on", () => {
-        let isProfilingEnabled = null;
-
-        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
-          isProfilingEnabled = globalThis.Hologram.isProfilingEnabled;
-          return Type.componentStruct({state: Type.map()});
-        });
-
-        ActionRunner.execute(actionFor(registered(cid1)));
-
-        assert.isTrue(isProfilingEnabled);
       });
     });
 
