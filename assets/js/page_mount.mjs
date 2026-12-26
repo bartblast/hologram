@@ -5,6 +5,7 @@ import ActionRunner from "./action_runner.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -27,6 +28,7 @@ import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 
@@ -113,10 +115,12 @@ export default class PageMount {
   // The identity period is the one the restored state answers for, which the page keeps.
   static restorePageState(pageSnapshot, identityPeriod) {
     const {
+      awaitingActions,
       componentRegistryEntries,
       instanceId,
       pageModule,
       pageParams,
+      pendingActions,
       requestedPage,
       scrollPosition,
       subscriptionReceipts,
@@ -129,6 +133,23 @@ export default class PageMount {
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
     PageEpochs.takeComponents();
+
+    // A snapshot taken before snapshots saved the actions has none.
+    const restoredActions = pendingActions ?? [];
+
+    // The count of changes of the logged-in user the actions are stamped with is a document's own.
+    // Another document saved only the actions of the user its snapshot was taken for, and the
+    // snapshot is restored only for that user, so they take this document's count.
+    if (!IdentityTracker.isOwnPeriod(pageSnapshot.identityPeriod)) {
+      PendingActions.stamp(restoredActions, PageUser.actorKeyChanges());
+    }
+
+    PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
+
+    // Empty when another document took the snapshot, which would be refused otherwise (see
+    // BackForward.#refusalOf). Taken over all the same, since the snapshot stays in memory and has to
+    // share the page's list, like the one above.
+    AwaitingActions.restore(PageEpochs.registryEpoch, awaitingActions ?? []);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
@@ -211,9 +232,11 @@ export default class PageMount {
   }
 
   static #mount(isPageModuleRegistered) {
-    // Nothing pending from the page the user left is dropped here. It is dropped at the instant
-    // the user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
-    // is the last point at which every pending timer provably belongs to the page being left.
+    // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
+    // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
+    // is the last point at which all of it provably belongs to the page being left. Its scheduled
+    // actions and the ones it still awaits are kept for when it is restored (see PendingActions and
+    // AwaitingActions).
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
     // registry answers for the mounted page from here. The epoch of what is displayed follows in
@@ -256,8 +279,8 @@ export default class PageMount {
     $.#renderFirst(epoch, serverError);
   }
 
-  // Queues what the page starts with: the mount's own actions, then what arrived during the
-  // transition.
+  // Queues what the page starts with: the mount's own actions, or what a restored page was still
+  // waiting for, then what arrived during the transition.
   static #queueActions(epoch, mountData) {
     // What arrived during the transition waits behind the mount's own actions, so that a page
     // starts the same way however it was reached: on a document load the page's script dispatches
@@ -287,6 +310,8 @@ export default class PageMount {
       if (mountData.isPrefetched || hasDoubtfulReceipt) {
         Client.bindSubscriptions(epoch);
       }
+    } else {
+      ActionScheduler.queuePendingActions(epoch);
     }
 
     ActionScheduler.queuePendingJsInterop();

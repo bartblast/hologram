@@ -202,8 +202,8 @@ export default class Client {
   // Any other request carries the number of the switch it makes (see #nextSwitchNumber), and the last
   // grant the tab had heard of (see SubscriptionReceiptRegistry.lastGrant).
   //
-  // The replica is named while writes of it are queued, so that the page says which of them its rows
-  // include (see DataLayer.queuedReplicaId).
+  // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
+  // page says which of them its rows include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(
     isPrefetch = false,
     switchNumber = null,
@@ -478,11 +478,12 @@ export default class Client {
     return {period, settling};
   }
 
-  // The epoch stamps the next action the reply carries: it is the page the command was sent from,
-  // so that a reply landing after a navigation is dropped as stale instead of running against the
-  // destination. A command the user triggered passes the displayed page's epoch, a command an
-  // action put passes that action's. The default reads the registry when the command is sent,
-  // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
+  // The epoch stamps the next action the reply carries: it is the page the command was sent from, so
+  // that the action of a reply landing after a navigation waits for that page to be restored instead
+  // of running against the destination (see ActionScheduler.schedulePushed). A command the user
+  // triggered passes the displayed page's epoch, a command an action put passes that action's. The
+  // default reads the registry when the command is sent, never when the reply arrives. The reply's
+  // self echoes are not stamped with it: see below.
   //
   // A command the CSRF check refused because the browser moved to another session of the same user,
   // which another tab loading at the same time can cause, is sent once more after the tab takes the
@@ -500,10 +501,15 @@ export default class Client {
     const navigation = Navigation.count;
 
     // Serialized once: a command sent again goes as it went the first time, to the module it was
-    // sent to even when the user has navigated since.
-    const body = Serializer.serialize(
-      $.buildCommandPayload(command, sentIdentity),
-      "server",
+    // sent to even when the user has navigated since. Sent as bytes, since a browser adds a content
+    // type to a string and none to bytes. The host's Plug.Parsers leaves a body without one unread,
+    // whatever it is configured with, so the server's command endpoint reads it, with a limit of its
+    // own.
+    const body = new TextEncoder().encode(
+      Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     );
 
     const sentCommand = {command};
@@ -553,7 +559,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -564,16 +569,22 @@ export default class Client {
       headers["X-Hologram-User-Seal"] = sentSeal;
     }
 
-    const opts = {
-      method: "POST",
-      headers,
-      body: Utils.stringifyWellFormed({
+    // Sent as bytes, so that the browser adds no content type and the server's sync endpoint reads
+    // the body itself (see sendCommand).
+    const body = new TextEncoder().encode(
+      Utils.stringifyWellFormed({
         instance_id: App.instanceId,
         number,
         ops,
         replaces,
         token,
       }),
+    );
+
+    const opts = {
+      method: "POST",
+      headers,
+      body,
       signal: controller.signal,
     };
 
@@ -699,7 +710,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -741,6 +751,12 @@ export default class Client {
 
         if (refusal !== null && mayRecover) {
           return refusal;
+        }
+
+        // Set only when the server itself refused the command over one of its limits, which the body
+        // names. The body of a proxy's 413 can be anything, an HTML page say.
+        if (response.headers.get("hologram-command-too-large") === "true") {
+          $.#failCommand(await response.text());
         }
 
         // Middleware that ended the command with this status changed its subscriptions first, and
@@ -1038,8 +1054,9 @@ export default class Client {
     }
 
     // Past the identity check, so that a reply made for another identity changes no receipts
-    // either. A reply whose page has been left changes none: the registry answers for the page
-    // mounted since, whose subscriptions the left page's command knew nothing of.
+    // either. A reply whose page has been left changes none, also when the page has been restored
+    // since: the registry answers for the page mounted since, whose subscriptions the left page's
+    // command knew nothing of.
     if (!PageEpochs.isLeft(epoch)) {
       App.subscriptionReceiptRegistry.mergeReply(
         Deserializer.deserialize(serializedSubReceiptAdds),

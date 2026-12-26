@@ -220,6 +220,35 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("isFinal()", () => {
+    const NOTE = "MyApp.Note";
+    const TASK = "MyApp.Task";
+
+    it("holds for no number", () => {
+      assert.isTrue(LocalDatabase.isFinal(TASK, null));
+    });
+
+    it("doesn't hold with no point told", () => {
+      assert.isFalse(LocalDatabase.isFinal(TASK, 5));
+    });
+
+    it("goes by the point every type has", () => {
+      LocalDatabase.raiseFinal(10);
+
+      assert.isTrue(LocalDatabase.isFinal(TASK, 10));
+      assert.isTrue(LocalDatabase.isFinal(null, 10n));
+      assert.isFalse(LocalDatabase.isFinal(TASK, 11));
+    });
+
+    it("goes by the point of the given type alone", () => {
+      LocalDatabase.raiseTypeFinal([TASK], 10);
+
+      assert.isTrue(LocalDatabase.isFinal(TASK, 10));
+      assert.isFalse(LocalDatabase.isFinal(NOTE, 10));
+      assert.isFalse(LocalDatabase.isFinal(null, 10));
+    });
+  });
+
   describe("reset()", () => {
     it("leaves the pending writes alone, which are not the server's to take away", () => {
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "Draft copy"});
@@ -249,6 +278,347 @@ describe("LocalDatabase", () => {
         LocalDatabase.getTargetIds("MyApp.Project", "tasks", "p1"),
         new Set(["t1"]),
       );
+    });
+  });
+
+  describe("the inverse sets reversing a to-many", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [POST]: {
+            attributes: {id: "id"},
+            relationships: {tags: {toMany: true, type: TAG}},
+            serverOnly: [],
+          },
+          [TAG]: {
+            attributes: {id: "id"},
+            inverses: {
+              posts: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: POST,
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+
+      LocalDatabase.putRow(TAG, {id: "g1"});
+      LocalDatabase.replaceFacts(TAG, "posts", "g1", ["p1"]);
+      LocalDatabase.noteLogSeq(TAG, "g1", 5);
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+      Model.reset();
+    });
+
+    const posts = (id) =>
+      Array.from(LocalDatabase.baseTargetIds(TAG, "posts", id));
+
+    it("gain the source of a pair filed", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+
+      assert.deepStrictEqual(posts("g1"), ["p1", "p2"]);
+      assert.isNull(LocalDatabase.logSeq(TAG, "g1"));
+    });
+
+    it("lose the source of a pair taken out", () => {
+      LocalDatabase.deleteFact(POST, "tags", "p1", "g1");
+
+      assert.deepStrictEqual(posts("g1"), []);
+      assert.isNull(LocalDatabase.logSeq(TAG, "g1"));
+    });
+
+    it("keep the log seq when nothing in them changes", () => {
+      LocalDatabase.addFact(POST, "tags", "p1", "g1");
+      LocalDatabase.deleteFact(POST, "tags", "p2", "g1");
+
+      assert.equal(LocalDatabase.logSeq(TAG, "g1"), 5);
+    });
+
+    it("are named once by takeMovedInverseKeys() when they change", () => {
+      LocalDatabase.addFact(POST, "tags", "p1", "g1");
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.deleteFact(POST, "tags", "p1", "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+        `${TAG} g1`,
+      ]);
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("are named by takeMovedInverseKeys() when a pair told again was moved by an answer", () => {
+      LocalDatabase.markAnswered(TAG, "g1");
+      LocalDatabase.addFact(POST, "tags", "p1", "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+        `${TAG} g1`,
+      ]);
+
+      LocalDatabase.deleteFact(POST, "tags", "p2", "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+        `${TAG} g1`,
+      ]);
+    });
+
+    it("aren't named by takeMovedInverseKeys() after discardUnstored()", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.discardUnstored();
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("aren't named by takeMovedInverseKeys() once their row is gone", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.deleteRow(TAG, "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("aren't named by takeMovedInverseKeys() after a reset", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.reset();
+      LocalDatabase.putRow(TAG, {id: "g1"});
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("aren't started by a pair the stream didn't tell", () => {
+      globalThis.Hologram.sync.lazyTypes = [POST];
+      LocalDatabase.putRow(TAG, {id: "g2"});
+
+      LocalDatabase.addFact(POST, "tags", "p1", "g2");
+
+      assert.isFalse(LocalDatabase.hasFacts(TAG, "posts", "g2"));
+    });
+
+    it("move with a set replaced only when asked to", () => {
+      LocalDatabase.replaceFacts(POST, "tags", "p2", ["g1"]);
+      assert.deepStrictEqual(posts("g1"), ["p1"]);
+
+      LocalDatabase.replaceFacts(POST, "tags", "p3", ["g1"], {
+        movesInverses: true,
+      });
+
+      assert.deepStrictEqual(posts("g1"), ["p1", "p3"]);
+    });
+
+    describe("not stated by a record", () => {
+      const tag = (facts) => ({facts, id: "g2", row: {id: "g2"}, type: TAG});
+
+      const post = (id, tags) => ({facts: {tags}, id, row: {id}, type: POST});
+
+      it("are worked out by restore(), whichever record comes first", () => {
+        LocalDatabase.restore([
+          post("p1", ["g2"]),
+          tag({articles: ["p1", "p2"]}),
+          post("p2", ["g2"]),
+        ]);
+
+        assert.deepStrictEqual(posts("g2"), ["p1", "p2"]);
+      });
+
+      describe("for a row a page carried", () => {
+        const restore = (cursor, records = [post("p2", ["g1"])]) =>
+          LocalDatabase.restore(
+            [{facts: {}, id: "g1", row: {id: "g1"}, type: TAG}, ...records],
+            null,
+            cursor,
+            true,
+            "digest-1",
+          );
+
+        beforeEach(() => {
+          LocalDatabase.markCarried(TAG, "g1");
+          LocalDatabase.noteCarriedPoint("100", "digest-1");
+        });
+
+        it("are left by restore() as the page filed them when the page is newer", () => {
+          restore("90.1");
+          LocalDatabase.markAllSynced();
+
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+        });
+
+        it("lose a wrong member at the marker when the store is newer", () => {
+          restore("110.1");
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+
+          LocalDatabase.markAllSynced();
+          assert.deepStrictEqual(posts("g1"), ["p2"]);
+        });
+
+        it("are worked out by restore() at once when the store is newer and the source type is synced", () => {
+          LocalDatabase.markTypesSynced([POST]);
+          restore("110.1");
+
+          assert.deepStrictEqual(posts("g1"), ["p2"]);
+        });
+
+        it("lose a wrong member at the marker when the store names no place", () => {
+          restore(null);
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+
+          LocalDatabase.markAllSynced();
+          assert.deepStrictEqual(posts("g1"), ["p2"]);
+        });
+
+        it("are left out of the row's record until the marker", () => {
+          restore("110.1");
+          const facts = () => LocalDatabase.records([`${TAG} g1`])[0].facts;
+
+          assert.deepStrictEqual(facts(), {});
+
+          LocalDatabase.markAllSynced();
+          assert.deepStrictEqual(facts(), {posts: ["p2"]});
+        });
+
+        it("are left by restore() as the page filed them for a lazy source type", () => {
+          globalThis.Hologram.sync.lazyTypes = [POST];
+          restore("110.1");
+          LocalDatabase.markAllSynced();
+
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+        });
+
+        // A deploy started to sync the source type after the store was written.
+        it("stay until the marker when the store lacks the source rows", () => {
+          LocalDatabase.deleteRow(POST, "p1");
+          restore("110.1", []);
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+
+          LocalDatabase.putRow(POST, {id: "p1"});
+          LocalDatabase.replaceFacts(POST, "tags", "p1", ["g1"]);
+          LocalDatabase.markAllSynced();
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+        });
+
+        // A catch-up puts a source without its pairs to the rows of a lazy type, and the session tells
+        // them after the marker, once it confirms the lazy row.
+        it("stay until the marker when a source is stored without its pair to a lazy row, and come back with the pair", () => {
+          globalThis.Hologram.sync.lazyTypes = [TAG];
+          restore("110.1", [post("p1", [])]);
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+
+          LocalDatabase.markAllSynced();
+          assert.deepStrictEqual(posts("g1"), []);
+
+          LocalDatabase.addFact(POST, "tags", "p1", "g1");
+          assert.deepStrictEqual(posts("g1"), ["p1"]);
+        });
+      });
+
+      it("are left by restore() as the record states them", () => {
+        LocalDatabase.restore([tag({posts: ["p1"]}), post("p2", ["g2"])]);
+
+        assert.deepStrictEqual(posts("g2"), ["p1"]);
+      });
+
+      it("are filed empty for a source type that isn't lazy alone", () => {
+        LocalDatabase.restore([tag({})]);
+        assert.isTrue(LocalDatabase.hasFacts(TAG, "posts", "g2"));
+
+        LocalDatabase.reset();
+        globalThis.Hologram.sync.lazyTypes = [POST];
+        LocalDatabase.restore([tag({})]);
+        assert.isFalse(LocalDatabase.hasFacts(TAG, "posts", "g2"));
+      });
+
+      it("are worked out by restore() for a lazy source type", () => {
+        globalThis.Hologram.sync.lazyTypes = [POST];
+        LocalDatabase.restore([tag({}), post("p1", ["g2"])]);
+
+        assert.deepStrictEqual(posts("g2"), ["p1"]);
+      });
+
+      it("are left unfiled by restore() for a source type that isn't served", () => {
+        globalThis.Hologram.sync.syncedTypes = [TAG];
+        LocalDatabase.restore([tag({}), post("p1", ["g2"])]);
+
+        assert.isFalse(LocalDatabase.hasFacts(TAG, "posts", "g2"));
+      });
+    });
+
+    describe("worked out at the marker", () => {
+      const wait = () =>
+        LocalDatabase.workOutPutInverses({[TAG]: [{id: "g1"}]});
+
+      it("move changes() when they gain a member", () => {
+        for (const id of ["p1", "p2"]) {
+          LocalDatabase.putRow(POST, {id});
+          LocalDatabase.replaceFacts(POST, "tags", id, ["g1"]);
+        }
+
+        wait();
+        const before = LocalDatabase.changes();
+        LocalDatabase.markAllSynced();
+
+        assert.deepStrictEqual(posts("g1"), ["p1", "p2"]);
+        assert.notEqual(LocalDatabase.changes(), before);
+      });
+
+      it("move changes() when they lose a member", () => {
+        wait();
+        const before = LocalDatabase.changes();
+        LocalDatabase.markAllSynced();
+
+        assert.deepStrictEqual(posts("g1"), []);
+        assert.notEqual(LocalDatabase.changes(), before);
+      });
+
+      // The row is stored with the set worked out, so the stored one has no other member by then.
+      it("drop the members only the stored set had", () => {
+        LocalDatabase.noteCarriedPoint("100", "digest-1");
+
+        LocalDatabase.restore(
+          [{facts: {posts: ["p9"]}, id: "g1", row: {id: "g1"}, type: TAG}],
+          null,
+          "90.1",
+          true,
+          "digest-1",
+        );
+
+        assert.include(LocalDatabase.heldOrNamedIds(POST), "p9");
+
+        wait();
+        LocalDatabase.markAllSynced();
+
+        assert.notInclude(LocalDatabase.heldOrNamedIds(POST), "p9");
+      });
+    });
+
+    it("are worked out for every held row by workOutAddedInverses()", () => {
+      LocalDatabase.putRow(TAG, {id: "g2"});
+      LocalDatabase.putRow(POST, {id: "p2"});
+      LocalDatabase.replaceFacts(POST, "tags", "p2", ["g1", "g2"]);
+
+      LocalDatabase.workOutAddedInverses([{name: "posts", type: TAG}]);
+
+      assert.deepStrictEqual(posts("g1"), ["p2"]);
+      assert.deepStrictEqual(posts("g2"), ["p2"]);
+    });
+
+    it("are left alone by a restored row", () => {
+      LocalDatabase.restore([
+        {facts: {tags: ["g1"]}, id: "p2", row: {id: "p2"}, type: POST},
+      ]);
+
+      assert.deepStrictEqual(posts("g1"), ["p1"]);
+      assert.equal(LocalDatabase.logSeq(TAG, "g1"), 5);
     });
   });
 
@@ -2305,6 +2675,52 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("knowsSet()", () => {
+    const TASK = "MyApp.Task";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            inverses: {
+              notes: {forward: "task", reference: true, type: "MyApp.Note"},
+              projects: {
+                forward: "tasks",
+                reference: false,
+                type: "MyApp.Project",
+              },
+            },
+            relationships: {
+              owner: {toMany: false, type: "MyApp.User"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => Model.reset());
+
+    it("knows a to-many and an inverse of one", () => {
+      assert.isTrue(LocalDatabase.knowsSet(TASK, "tags"));
+      assert.isTrue(LocalDatabase.knowsSet(TASK, "projects"));
+    });
+
+    for (const name of ["constructor", "notes", "other", "owner", "title"]) {
+      it(`doesn't know ${name}`, () => {
+        assert.isFalse(LocalDatabase.knowsSet(TASK, name));
+      });
+    }
+
+    it("knows any name of a type outside the model", () => {
+      assert.isTrue(LocalDatabase.knowsSet("MyApp.Other", "tags"));
+    });
+  });
+
   describe("isAllSynced()", () => {
     it("answers false before the marker arrived", () => {
       assert.isFalse(LocalDatabase.isAllSynced());
@@ -3105,6 +3521,27 @@ describe("LocalDatabase", () => {
       it("is kept with a row the base does not hold", () => {
         LocalDatabase.restore([seqRecord({}, {tags: ["g1"]})]);
 
+        assert.equal(logSeq(), 7);
+      });
+
+      // A bundle that names an inverse otherwise can have left the store.
+      it("is kept with a row whose record has a set under a name the model doesn't have", () => {
+        globalThis.Hologram.sync = {
+          model: {
+            [TASK]: {
+              attributes: {id: "id"},
+              relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+              serverOnly: [],
+            },
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.restore([seqRecord({}, {holders: ["p1"], tags: ["g1"]})]);
+
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
+        assert.isTrue(LocalDatabase.hasFacts(TASK, "tags", "t1"));
         assert.equal(logSeq(), 7);
       });
 

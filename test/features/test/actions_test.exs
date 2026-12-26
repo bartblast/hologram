@@ -33,6 +33,54 @@ defmodule HologramFeatureTests.ActionsTest do
   alias HologramFeatureTests.Actions.Page8
   alias HologramFeatureTests.Actions.Page9
 
+  defp assert_delayed_actions_ran(session) do
+    session
+    |> assert_text(css("#layout_result"), ~s/"layout_action_ran"/)
+    |> assert_text(css("#component_21_result"), ~s/"component_action_ran"/)
+    |> assert_text(css("#page_result"), ~s/"page_action_ran"/)
+  end
+
+  defp assert_slow_results_ran(session) do
+    session
+    |> assert_text(css("#layout_result"), ~s/"layout_result_ran"/)
+    |> assert_text(css("#component_result"), ~s/"component_result_ran"/)
+    |> assert_text(css("#page_result"), ~s/"page_result_ran"/)
+    |> assert_text(css("#page_busy"), "false")
+  end
+
+  defp click_delayed_action_buttons(session) do
+    session
+    |> click(button("Run delayed layout action"))
+    |> click(button("Run delayed component action"))
+    |> click(button("Run delayed page action"))
+  end
+
+  defp click_slow_action_buttons(session) do
+    session
+    |> click(button("Run slow layout action"))
+    |> click(button("Run slow component action"))
+    |> click(button("Run slow page action"))
+    |> assert_text(css("#page_busy"), "true")
+  end
+
+  # Makes the slow actions await until settle_slow_actions/2 rather than for a fixed time.
+  defp hold_slow_actions(session) do
+    execute_script(session, "globalThis.pendingSlowValues = [];")
+  end
+
+  # The actions end in microtasks, which the browser runs before it takes the next command of the
+  # test, so their results are in once this returns.
+  defp settle_slow_actions(session, expected_count) do
+    script = """
+    const pendingSlowValues = globalThis.pendingSlowValues.splice(0);
+    pendingSlowValues.forEach((settle) => settle());
+
+    return pendingSlowValues.length;
+    """
+
+    execute_script(session, script, [], fn count -> assert count == expected_count end)
+  end
+
   describe "syntax" do
     feature "text syntax", %{session: session} do
       session
@@ -472,6 +520,67 @@ defmodule HologramFeatureTests.ActionsTest do
       |> assert_text("Page 21 title")
     end
 
+    # A snapshot takes along the actions its page still waits for. Back comes well within the delay
+    # here, so they run on the restored page once the rest of it has passed.
+    feature "going back before the delay runs out runs the pending actions on the restored page",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> click_delayed_action_buttons()
+      |> click(link("Page 21 link"))
+      |> assert_page(Page21)
+      |> go_back()
+      |> assert_page(Page20)
+      |> assert_delayed_actions_ran()
+    end
+
+    # The delay keeps running while the user is away, so the actions are overdue by the time of
+    # Back. The nil on the destination shows that the layout action has not run there instead.
+    feature "going back after the delay ran out runs the pending actions on the restored page",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> click_delayed_action_buttons()
+      |> click(link("Page 21 link"))
+      |> assert_page(Page21)
+      |> sleep(3_500)
+      |> assert_text(css("#layout_result"), "nil")
+      |> go_back()
+      |> assert_page(Page20)
+      |> assert_delayed_actions_ran()
+    end
+
+    feature "going forward runs the pending actions on the restored page", %{session: session} do
+      session
+      |> visit(Page21)
+      |> click(link("Page 20 link"))
+      |> assert_page(Page20)
+      |> click_delayed_action_buttons()
+      |> go_back()
+      |> assert_page(Page21)
+      |> go_forward()
+      |> assert_page(Page20)
+      |> assert_delayed_actions_ran()
+    end
+
+    # The test's session runs Chrome with the back/forward cache turned off, so Back loads a new
+    # document, which has none of the old one's timers and finds the actions in the stored snapshot.
+    # The mark makes the test fail if the browser still brings the old document back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "going back from a page outside the app runs the pending actions on the restored page",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> mark_document()
+      |> click_delayed_action_buttons()
+      |> click(link("External link"))
+      |> assert_text("External Page")
+      |> go_back()
+      |> assert_page(Page20)
+      |> wait_for_unmarked_document()
+      |> assert_delayed_actions_ran()
+    end
+
     # Positive control for the continuation drop below: the same click arms a continuation that
     # fires when the user stays put, proving the fixture schedules a real one.
     feature "an async action's continuation fires when the user stays on the page",
@@ -641,6 +750,102 @@ defmodule HologramFeatureTests.ActionsTest do
       |> assert_page(LateResultDestinationPage)
       |> sleep(3_500)
       |> assert_text(css("#layout_result"), "nil")
+    end
+
+    # The actions settle only once the page is restored.
+    feature "going back before the slow actions settle lands their results on the restored page",
+            %{session: session} do
+      session
+      |> visit(LateResultPage)
+      |> hold_slow_actions()
+      |> click_slow_action_buttons()
+      |> click(link("Destination link"))
+      |> assert_page(LateResultDestinationPage)
+      |> go_back()
+      |> assert_page(LateResultPage)
+      |> assert_text(css("#page_busy"), "true")
+      |> settle_slow_actions(3)
+      |> assert_slow_results_ran()
+    end
+
+    # The actions settle while the user is away, so their results wait for the page. The nils on the
+    # destination show that they have not landed there instead.
+    feature "going back after the slow actions settled lands their results on the restored page",
+            %{session: session} do
+      session
+      |> visit(LateResultPage)
+      |> hold_slow_actions()
+      |> click_slow_action_buttons()
+      |> click(link("Destination link"))
+      |> assert_page(LateResultDestinationPage)
+      |> settle_slow_actions(3)
+      |> assert_text(css("#layout_result"), "nil")
+      |> assert_text(css("#page_result"), "nil")
+      |> go_back()
+      |> assert_page(LateResultPage)
+      |> assert_slow_results_ran()
+    end
+
+    feature "going back lands the command a slow action's result puts", %{session: session} do
+      session
+      |> visit(LateResultPage)
+      |> click(button("Run slow command action"))
+      |> click(link("Destination link"))
+      |> assert_page(LateResultDestinationPage)
+      |> go_back()
+      |> assert_page(LateResultPage)
+      |> assert_text(css("#page_result"), ~s/"page_command_ran"/)
+    end
+
+    feature "going back lands the navigation a slow action's result puts", %{session: session} do
+      session
+      |> visit(LateResultPage)
+      |> click(button("Run slow navigating action"))
+      |> click(link("Destination link"))
+      |> assert_page(LateResultDestinationPage)
+      |> go_back()
+      |> assert_page(LateResultPage)
+      |> assert_page(Page21)
+      |> assert_text("Page 21 title")
+    end
+
+    # The second action waits for the first one, which awaits on the same component. It keeps the
+    # result it finds, so the pair shows that it ran after the first one's result landed.
+    feature "going back runs the action that waited for a slow one after its result",
+            %{session: session} do
+      session
+      |> visit(LateResultPage)
+      |> click(button("Run slow page action"))
+      |> assert_text(css("#page_busy"), "true")
+      |> click(button("Run waiting action"))
+      |> click(link("Destination link"))
+      |> assert_page(LateResultDestinationPage)
+      |> go_back()
+      |> assert_page(LateResultPage)
+      |> assert_text(css("#page_result"), ~s/{"page_result_ran", "waiting_action_ran"}/)
+      |> assert_text(css("#page_busy"), "false")
+    end
+
+    # The test's session runs Chrome with the back/forward cache turned off, so Back loads a new
+    # document, where the action can't settle any more. The page loads fresh there, neither busy nor
+    # held by the action. The mark makes the test fail if the browser still brings the old document
+    # back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "going back from a page outside the app loads the page fresh", %{session: session} do
+      session
+      |> visit(LateResultPage)
+      |> mark_document()
+      |> click(button("Run slow page action"))
+      |> assert_text(css("#page_busy"), "true")
+      |> click(link("External link"))
+      |> assert_text("External Page")
+      |> go_back()
+      |> assert_page(LateResultPage)
+      |> wait_for_unmarked_document()
+      |> assert_text(css("#page_busy"), "false")
+      |> assert_text(css("#page_result"), "nil")
+      |> click(button("Run waiting action"))
+      |> assert_text(css("#page_result"), ~s/{nil, "waiting_action_ran"}/)
     end
   end
 

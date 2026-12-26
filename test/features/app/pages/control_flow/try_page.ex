@@ -41,6 +41,8 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="catch_error"> Catch error </button>
       <button $click="catch_struct_throw"> Catch struct throw </button>
       <button $click="catch_unmatched_kind"> Catch unmatched kind </button>
+      <button $click="catch_raising_guard"> Catch raising guard </button>
+      <button $click="catch_raising_guard_unmatched"> Catch unmatched after raising guard </button>
     </p>
     <p>
       <strong>Stacktrace</strong>
@@ -52,6 +54,7 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="else_with_match"> Else with a match </button>
       <button $click="else_without_match"> Else without a match </button>
       <button $click="else_with_struct_pattern"> Else with a struct pattern </button>
+      <button $click="else_with_raising_guard"> Else with a raising guard </button>
     </p>
     <p>
       <strong>After block</strong>
@@ -114,6 +117,33 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
         exit("my reason")
       catch
         :exit, reason -> {:caught_exit, reason}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_raising_guard, _params, component) do
+    result =
+      try do
+        throw([])
+      catch
+        x when hd(x) === 1 -> :first
+        _x -> :second
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_raising_guard_unmatched, _params, component) do
+    result =
+      try do
+        try do
+          throw([])
+        catch
+          x when hd(x) === 1 -> :first
+        end
+      catch
+        value -> {:rethrown, value}
       end
 
     put_state(component, :result, result)
@@ -187,6 +217,22 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       else
         1 -> :else_one
         2 -> :else_two
+      after
+        nil
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:else_with_raising_guard, _params, component) do
+    value = wrap_term([])
+
+    result =
+      try do
+        value
+      else
+        x when hd(x) === 1 -> :first
+        _x -> :second
       after
         nil
       end

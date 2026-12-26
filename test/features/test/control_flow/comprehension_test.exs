@@ -10,7 +10,8 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # Always update all three together.
   #
   # The mirroring is not complete yet - this file covers only the dependent-generator,
-  # position-sensitive-filter, bitstring generator, option match, and reducer tests.
+  # position-sensitive-filter, bitstring generator, failing generator guard, option match,
+  # and reducer tests.
 
   # TODO: mirror the remaining behavioral tests from the comprehension()
   # and comprehensionReduce() sections of test/javascript/interpreter_test.mjs:
@@ -39,7 +40,6 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
   # - guards: multiple guards
   # - guards: can access variables from comprehension outer scope
   # - guards: can access variables pattern matched in preceding guards
-  # - guards: errors raised inside generators are not caught
   # - filters: remove combinations that don't fullfill specified conditions
   # - filters: can access variables from comprehension outer scope
   # - unique: non-unique items are removed if 'uniq' option is set to true
@@ -136,6 +136,76 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Bitstring generator with matching source"))
       |> assert_text(css("#result"), "[1, 2]")
+    end
+  end
+
+  # A generator's guards don't follow the rule of clause guards: a raise or a non-boolean
+  # value reaches the caller instead of skipping the item.
+  describe "guards" do
+    feature "errors raised inside generators are not caught", %{session: session} do
+      assert_client_error session,
+                          ArgumentError,
+                          "errors were found at the given arguments:\n\n  * 1st argument: not a nonempty list\n",
+                          fn ->
+                            session
+                            |> visit(ComprehensionPage)
+                            |> click(button("Generator with raising guard"))
+                          end
+    end
+
+    feature "raises BadMapError when a guard reads a field of nil", %{session: session} do
+      assert_client_error session,
+                          BadMapError,
+                          "expected a map, got:\n\n    nil\n",
+                          fn ->
+                            session
+                            |> visit(ComprehensionPage)
+                            |> click(button("Generator with guard reading a field of nil"))
+                          end
+    end
+
+    feature "raises CaseClauseError when a single guard is not a boolean", %{session: session} do
+      assert_client_error session,
+                          CaseClauseError,
+                          "no case clause matching:\n\n    nil\n",
+                          fn ->
+                            session
+                            |> visit(ComprehensionPage)
+                            |> click(button("Generator with single non-boolean guard"))
+                          end
+    end
+
+    feature "raises ArgumentError when a guard followed by another one is not a boolean", %{
+      session: session
+    } do
+      assert_client_error session,
+                          ArgumentError,
+                          "argument error: nil",
+                          fn ->
+                            session
+                            |> visit(ComprehensionPage)
+                            |> click(button("Generator with non-boolean guard before another"))
+                          end
+    end
+
+    feature "raises CaseClauseError when the last of multiple guards is not a boolean", %{
+      session: session
+    } do
+      assert_client_error session,
+                          CaseClauseError,
+                          "no case clause matching:\n\n    nil\n",
+                          fn ->
+                            session
+                            |> visit(ComprehensionPage)
+                            |> click(button("Generator with non-boolean last guard"))
+                          end
+    end
+
+    feature "doesn't evaluate the guards after one that holds", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Generator with holding guard before raising one"))
+      |> assert_text(css("#result"), "[nil]")
     end
   end
 
@@ -268,6 +338,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
       |> visit(ComprehensionPage)
       |> click(button("Reducer with guard dispatch"))
       |> assert_text(css("#result"), "33")
+    end
+
+    feature "moves on to the next clause when a guard raises", %{session: session} do
+      session
+      |> visit(ComprehensionPage)
+      |> click(button("Reducer with raising guard"))
+      |> assert_text(css("#result"), "[2, 1]")
     end
 
     feature "reducer clauses can access variables from comprehension outer scope", %{

@@ -158,6 +158,9 @@ defmodule Hologram.WriteBatch do
   # The record names a batch's sender as the data layer stores a user, so a user id no user
   # entity can have - an app's own serial id - is recorded as nobody, a visitor's batch. The writes
   # still run under the user id itself, which is acting and so judged rather than trusted.
+  #
+  # A batch rewritten a write at a time can hold a write that has nothing left once it's rewritten as a whole,
+  # so a stamp no write may have doesn't refuse it before that was tried.
   defp apply_batch(envelope, raw, server_struct, translation, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -165,8 +168,14 @@ defmodule Hologram.WriteBatch do
          :ok <- check_clocks(envelope.writes, clock_allowance_ms) do
       apply_new_batch(envelope, raw, server_struct, record_actor_id, translation)
     else
-      {:rejected, index, reason} -> {:ok, refusal(index, reason, translation)}
-      answer -> answer
+      {:rejected, _index, _reason} when translation != nil and translation.info.isolated? ->
+        :translate_fallback
+
+      {:rejected, index, reason} ->
+        {:ok, refusal(index, reason, translation)}
+
+      answer ->
+        answer
     end
   end
 
@@ -331,16 +340,56 @@ defmodule Hologram.WriteBatch do
         :retranslate
 
       {:error, {:rejected, _index, _reason}}
-      when translation != nil and translation.info.settled not in [nil, %{}] ->
-        :translate_unsettled
+      when translation != nil and translation.fallback != nil ->
+        :translate_fallback
 
       {:error, {:rejected, index, reason}} ->
         keep_refused(envelope, raw, record_actor_id, refusal(index, reason, translation))
     end
   end
 
-  # A batch that settles fields is refused only when it's refused without that too: a merged value can be one
-  # no rule lets the sender set, or too long.
+  # An attempt that settles nothing but still reads other rows' deleted fields from the oplog comes after one
+  # that did both was refused. When the batch can't be rewritten so, it's settled again without those fields
+  # before anything else is tried.
+  defp apply_rewriting(
+         {:ok, _translated, %{logs_elsewhere?: false}},
+         raw,
+         server_struct,
+         clock_allowance_ms,
+         %{logs_elsewhere?: true, settles?: false} = attempt
+       ) do
+    translate_new(raw, server_struct, clock_allowance_ms, without_other_rows(attempt))
+  end
+
+  defp apply_rewriting(
+         {:rejected, _position, _reason},
+         raw,
+         server_struct,
+         clock_allowance_ms,
+         %{logs_elsewhere?: true, settles?: false} = attempt
+       ) do
+    translate_new(raw, server_struct, clock_allowance_ms, without_other_rows(attempt))
+  end
+
+  defp apply_rewriting({:ok, translated, info}, raw, server_struct, clock_allowance_ms, attempt) do
+    raw
+    |> new_translation(put_settling(info, attempt.settles?), translated)
+    |> Map.put(:fallback, fallback(attempt, info))
+    |> apply_translated(server_struct, clock_allowance_ms, attempt)
+  end
+
+  defp apply_rewriting(
+         {:rejected, position, reason},
+         raw,
+         server_struct,
+         _clock_allowance_ms,
+         _attempt
+       ) do
+    refuse_untranslated(raw, server_struct, rejection(position, reason))
+  end
+
+  # A batch refused for what the rewriting gave it is rewritten the next way (see `fallback/2`), and the last
+  # refusal stands.
   defp apply_translated(translation, server_struct, clock_allowance_ms, attempt) do
     %{info: info, raw: raw, translated: translated} = translation
 
@@ -350,10 +399,8 @@ defmodule Hologram.WriteBatch do
 
         translate_new(raw, server_struct, clock_allowance_ms, attempt)
 
-      :translate_unsettled ->
-        attempt = %{attempt | settles?: false, unchanged: info.unchanged}
-
-        translate_new(raw, server_struct, clock_allowance_ms, attempt)
+      :translate_fallback ->
+        translate_new(raw, server_struct, clock_allowance_ms, translation.fallback)
 
       answer ->
         warn_untranslated_values(translation)
@@ -739,6 +786,30 @@ defmodule Hologram.WriteBatch do
     String.to_existing_atom(name)
   rescue
     ArgumentError -> nil
+  end
+
+  # How a batch rewritten the given way is rewritten when it's refused as it's applied, nil when nothing the
+  # rewriting read from the oplog can be behind that. A settled value can be one no rule lets the sender set,
+  # or too long, and one of another row's deleted field can name a row gone for good, be taken in a unique
+  # field or be one an access rule denies. A row it names that was deleted after the writer's copy comes back
+  # instead (see `restore_targets/2`). The ways come in the order `Translation.translate/7` tries them in. A
+  # batch some write of which was rewritten another way than the others starts over, rewritten as a whole.
+  defp fallback(attempt, info) do
+    attempt = %{attempt | isolates?: false, unchanged: info.unchanged}
+
+    cond do
+      info.isolated? ->
+        attempt
+
+      attempt.settles? and info.settled != %{} ->
+        %{attempt | logs_elsewhere?: info.logs_elsewhere?, settles?: false}
+
+      info.logs_elsewhere? ->
+        without_other_rows(attempt)
+
+      true ->
+        nil
+    end
   end
 
   # Asked only about fields an envelope already admitted, so unlike the parser's own map this one
@@ -1216,7 +1287,8 @@ defmodule Hologram.WriteBatch do
   end
 
   # A batch rewritten from an older model is parsed as rewritten, and its writes are kept as they
-  # arrived.
+  # arrived. One rewritten a write at a time can hold a value the rewriting didn't judge, in a write that took
+  # it from another one's row, so it's rewritten as a whole when the parse refuses it.
   defp parse_and_apply(raw, server_struct, translation, clock_allowance_ms) do
     arrived = if translation, do: translation.raw, else: raw
 
@@ -1226,6 +1298,9 @@ defmodule Hologram.WriteBatch do
         |> Map.update!(:writes, &put_made_for(&1, translation, clock_allowance_ms))
         |> Map.update!(:writes, &put_settled(&1, translation))
         |> apply_batch(arrived, server_struct, translation, clock_allowance_ms)
+
+      _refused_or_invalid when translation != nil and translation.info.isolated? ->
+        :translate_fallback
 
       {:invalid, message} ->
         invalid(message, arrived, server_struct, translation)
@@ -1561,6 +1636,7 @@ defmodule Hologram.WriteBatch do
       "filled" => info.filled,
       "holds" => info.holds,
       "late_edits" => info.late_edits,
+      "logs_elsewhere" => info.logs_elsewhere?,
       "moved" => info.moved,
       "names" => info.names,
       "positions" => info.positions,
@@ -1730,8 +1806,10 @@ defmodule Hologram.WriteBatch do
     info = %{
       filled: recorded["filled"],
       holds: recorded["holds"],
+      isolated?: false,
       late_edits: [],
       leads: %{},
+      logs_elsewhere?: recorded["logs_elsewhere"] == true,
       made: %{},
       made_for: %{},
       moved: recorded["moved"],
@@ -1804,13 +1882,17 @@ defmodule Hologram.WriteBatch do
   defp native_answer(%{"status" => "confirmed"} = answer, raw, actor_id) do
     rejudged = current_answer(answer, [], actor_id)
 
-    case retranslate_taking(raw, %{}, actor_id, fn -> :unknown end, %{}) do
+    opts = [isolates?: false, logs_elsewhere?: false]
+
+    case retranslate_taking(raw, %{}, actor_id, fn -> :unknown end, opts) do
       {translated, writes, positions} ->
         info = %{
           filled: %{},
           holds: %{},
+          isolated?: false,
           late_edits: [],
           leads: %{},
+          logs_elsewhere?: false,
           made: %{},
           made_for: %{},
           moved: %{},
@@ -1850,17 +1932,24 @@ defmodule Hologram.WriteBatch do
   # what the recorded rewriting found so, as the rows may have changed since. A record with nothing on what
   # was superseded is of a rewriting that didn't ask the oplog, so the resend doesn't either. What was as the
   # migration filled it was so before the batch landed, and can have been edited since. A record with nothing
-  # on what was settled is of a rewriting that settled nothing for good.
+  # on what was settled is of a rewriting that settled nothing for good. One that doesn't say whether the
+  # oplog was read for other rows' deleted fields is of a version that read them only to settle a field. Nor
+  # does a record say whether the batch was rewritten as a whole, so that's tried when its writes rewritten each
+  # by its own way come to others than the recorded ones.
   defp retranslate(raw, %{positions: positions, unchanged: unchanged} = info, actor_id) do
     points = if info.superseded, do: points(raw), else: fn -> :unknown end
 
-    case retranslate_taking(raw, unchanged, actor_id, points, settled_fields(info)) do
-      {translated, writes, ^positions} -> {translated, writes}
-      _rewritten_otherwise -> nil
-    end
+    opts = [as_filled: settled_fields(info), logs_elsewhere?: info.logs_elsewhere?]
+
+    Enum.find_value([true, false], fn isolates? ->
+      case retranslate_taking(raw, unchanged, actor_id, points, [{:isolates?, isolates?} | opts]) do
+        {translated, writes, ^positions} -> {translated, writes}
+        _rewritten_otherwise -> nil
+      end
+    end)
   end
 
-  defp retranslate_taking(raw, unchanged, actor_id, points, as_filled) do
+  defp retranslate_taking(raw, unchanged, actor_id, points, opts) do
     with {:ok, steps} <- History.steps_since(raw["data_model_digest"]),
          {:ok, translated, %{positions: positions}} <-
            Translation.translate(
@@ -1870,7 +1959,7 @@ defmodule Hologram.WriteBatch do
              unchanged,
              earlier_steps(raw),
              points,
-             as_filled
+             opts
            ),
          {:ok, envelope} <- Envelope.parse(translated) do
       {translated, envelope.writes, positions}
@@ -2181,7 +2270,13 @@ defmodule Hologram.WriteBatch do
          raw,
          server_struct,
          clock_allowance_ms,
-         attempt \\ %{left: @max_translations, settles?: true, unchanged: nil}
+         attempt \\ %{
+           isolates?: true,
+           left: @max_translations,
+           logs_elsewhere?: true,
+           settles?: true,
+           unchanged: nil
+         }
        )
 
   defp translate_new(raw, _server_struct, _clock_allowance_ms, %{left: 0}) do
@@ -2193,23 +2288,18 @@ defmodule Hologram.WriteBatch do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
-        case Translation.translate(
-               raw,
-               steps,
-               actor_id,
-               attempt.unchanged,
-               earlier_steps(raw),
-               points(raw),
-               if(attempt.settles?, do: %{})
-             ) do
-          {:ok, translated, info} ->
-            raw
-            |> new_translation(put_settling(info, attempt.settles?), translated)
-            |> apply_translated(server_struct, clock_allowance_ms, attempt)
-
-          {:rejected, position, reason} ->
-            refuse_untranslated(raw, server_struct, rejection(position, reason))
-        end
+        raw
+        |> Translation.translate(
+          steps,
+          actor_id,
+          attempt.unchanged,
+          earlier_steps(raw),
+          points(raw),
+          as_filled: if(attempt.settles?, do: %{}),
+          isolates?: attempt.isolates?,
+          logs_elsewhere?: attempt.logs_elsewhere?
+        )
+        |> apply_rewriting(raw, server_struct, clock_allowance_ms, attempt)
 
       _unknown ->
         {:ok, rejection(nil, :unknown_data_model)}
@@ -2266,6 +2356,10 @@ defmodule Hologram.WriteBatch do
       Map.update!(row, name, &(&1 - amount))
     end)
   end
+
+  # The attempt after the given one that reads no other row's deleted field from the oplog, unless to settle
+  # one.
+  defp without_other_rows(attempt), do: %{attempt | logs_elsewhere?: false, settles?: true}
 
   # The values are the user's, so the log names only where they were headed.
   defp warn_untranslated_values(%{info: info, sent: sent}) do

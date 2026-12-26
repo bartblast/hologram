@@ -25,6 +25,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module14
   alias Hologram.Test.Fixtures.Entity.Module15, as: Tag
+  alias Hologram.Test.Fixtures.Entity.Module19
   alias Hologram.Test.Fixtures.Entity.Module21
   alias Hologram.Test.Fixtures.Entity.Module26, as: Channel
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
@@ -7398,7 +7399,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   end
 
   # What the file after the batch's point removed of the row.
-  defp log_removal(entity_type, id, old_data) do
+  defp log_removal(entity_type, id, old_data, digest \\ @old_digest) do
     effect = %{
       entity_id: id,
       entity_type: entity_type,
@@ -7409,7 +7410,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
       written_at: minutes_ago(10)
     }
 
-    Oplog.append_encoded([effect], @old_digest)
+    Oplog.append_encoded([effect], digest)
   end
 
   # Last edited an hour ago, by the revisions the migration left it with.
@@ -7502,8 +7503,211 @@ defmodule Hologram.WriteBatch.OldModelTest do
     end
   end
 
-  test "fills an old create from another row's value of a deleted field a newer edit had replaced" do
+  # A stop's `code` and `street`, which the file after the batch's point deletes once it made the visits' title
+  # from the given term.
+  defp stand_logged_stop_title(opts \\ []) do
     base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    term = Keyword.get(opts, :term, {:name, [:stop, :code]})
+    delete = %{op: :delete_attribute, entity_type: Stop, name: :code}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, Keyword.get(opts, :code_opts, optional: true)),
+        visit_member(Stop, :street, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: term},
+          optional: Keyword.get(opts, :optional, true)
+        ),
+        Map.merge(delete, Keyword.get(opts, :delete, %{})),
+        Map.merge(%{delete | name: :street}, Keyword.get(opts, :delete, %{}))
+      ]
+    )
+  end
+
+  defp visit_create(id, stop, minutes \\ 29),
+    do: typed_write("create", Visit, id, %{"stop_id" => stop.id}, stamp: stamp_ago(minutes))
+
+  defp stop_update(stop, new_data, minutes \\ 30),
+    do: typed_write("update", Stop, stop.id, new_data, stamp: stamp_ago(minutes))
+
+  # The title the given writes leave a visit they create with, under the given stop.
+  defp created_title(writes, stop) do
+    id = Entity.generate_id()
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope(Enum.concat(writes, [visit_create(id, stop)])), server())
+    end)
+
+    EntityOperations.get(Visit, id).title
+  end
+
+  test "fills an old create from what another row's field held when it was deleted" do
+    for optional <- [false, true] do
+      stand_logged_stop_title(optional: optional)
+
+      stop = create_stop(%{label: "North"})
+      log_removal(Stop, stop.id, %{"code" => "N1"})
+
+      # Edited after the create was made, and before the deploy.
+      edited = create_stop(%{label: "South"})
+      log_old_edit(Stop, edited.id, 20, %{"code" => "S2"})
+      log_removal(Stop, edited.id, %{"code" => "S2"})
+
+      assert created_title([], stop) == "N1"
+      assert created_title([], edited) == "S2"
+    end
+  end
+
+  test "fills an old create from a deleted field the batch sets in another row, and one it doesn't" do
+    term = {:concat, [name: [:stop, :street], value: " ", name: [:stop, :code]]}
+    stand_logged_stop_title(optional: false, term: term)
+
+    stop = create_stop(%{label: "North"})
+    log_removal(Stop, stop.id, %{"code" => "N1", "street" => "Kai"})
+
+    assert created_title([stop_update(stop, %{"street" => "Allé"})], stop) == "Allé N1"
+  end
+
+  test "fills an old create from the value that replaced another row's of a deleted field" do
+    stand_logged_stop_title()
+
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
+    log_removal(Stop, stop.id, %{"code" => "new"})
+
+    assert created_title([stop_update(stop, %{"code" => "old"})], stop) == "new"
+
+    # The batch's own newer value wins, and the older one after it loses to that.
+    winner = stop_update(stop, %{"code" => "newest"}, 15)
+
+    assert created_title([winner], stop) == "newest"
+    assert created_title([winner, stop_update(stop, %{"code" => "old"})], stop) == "newest"
+  end
+
+  # No removal is logged, so the log has the newer edit without what the field held when it was deleted.
+  test "fills an old create from another row's replaced value of a deleted field when the log has no other" do
+    for optional <- [false, true] do
+      stand_logged_stop_title(optional: optional)
+
+      stop = create_stop(%{label: "North"})
+      log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
+
+      assert created_title([stop_update(stop, %{"code" => "old"})], stop) == "old"
+    end
+  end
+
+  @doc false
+  @spec counted(integer) :: String.t()
+  def counted(count), do: "#{count}"
+
+  test "fills an old create from another row's deleted counter as the batch's sets and increments leave it" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    integer = %{op: :add_attribute, line: 1, type: :integer}
+    code = %{entity_type: Stop, name: :code, opts: [optional: true]}
+    tally = %{entity_type: Visit, name: :tally}
+    opts = [backfill: %Value{term: {:name, [:stop, :code]}}, optional: true]
+    term = {:function, __MODULE__, :counted, [:tally]}
+
+    stand_logged(
+      Enum.concat(base, [
+        Map.merge(integer, code),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        integer
+        |> Map.merge(tally)
+        |> Map.put(:opts, opts),
+        visit_member(Visit, :title, :string, backfill: %Value{term: term}, optional: true),
+        Map.put(tally, :op, :delete_attribute),
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+      ]
+    )
+
+    set = &stop_update(&1, %{"code" => &2}, &3)
+
+    increment = fn stop ->
+      stop
+      |> stop_update(%{}, 31)
+      |> Map.put("attribute_ops", %{"code" => %{"increment" => 1}})
+    end
+
+    # The log knows only of the newer edit in the first stop, and what the second one's field held too.
+    [unknown, known] = for label <- ["North", "South"], do: create_stop(%{label: label})
+    for stop <- [unknown, known], do: log_old_edit(Stop, stop.id, 20, %{"code" => 7})
+    log_removal(Stop, known.id, %{"code" => 7})
+
+    for {stop, title} <- [{unknown, "8"}, {known, "8"}] do
+      # The last value set is read when none is known to have won.
+      last = if stop == unknown, do: 8, else: 5
+
+      assert created_title([set.(stop, 5, 32), increment.(stop), set.(stop, last, 30)], stop) ==
+               title
+    end
+
+    writes = [increment.(unknown), set.(unknown, 8, 30), set.(unknown, 9, 30)]
+
+    assert created_title(writes, unknown) == "9"
+  end
+
+  # Without what the oplog says, the first update's value would land over the newer edit.
+  test "leaves out a replaced value beside a write whose required fill would get a deleted field's nil" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    term = {:coalesce, [name: [:city], name: [:stop, :code]]}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Stop, :street, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string, backfill: %Value{term: term}),
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_attribute, entity_type: Stop, name: :street}
+      ]
+    )
+
+    # The file logged the stop without a code, so it had none.
+    stop = create_stop(%{label: "North"})
+    log_removal(Stop, stop.id, %{"street" => "Kai"})
+
+    replaced = create_migrated_visit(%{title: "Oslo"})
+    log_old_edit(Visit, replaced.id, 20, %{"city" => "Oslo"})
+
+    edited = create_visit(%{stop_id: stop.id, title: "Edited"})
+
+    writes = [
+      visit_update(replaced, %{"city" => "Moss"}, stamp: stamp_ago(30)),
+      visit_update(edited, %{"city" => nil}, stamp: stamp_ago(29))
+    ]
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    end)
+
+    assert stored_visit(replaced).title == "Oslo"
+    assert stored_visit(edited).title == "Edited"
+  end
+
+  # The tab is given the stop's label for the code, edited since the deploy.
+  test "fills an old create from what another row's deleted field held, not from what the tab is given for it" do
+    stand_logged_stop_title(
+      delete: %{line: 2, opts: [old_clients_get: %Value{term: {:name, [:label]}}]}
+    )
+
+    stop = create_stop(%{label: "Edited"})
+    log_removal(Stop, stop.id, %{"code" => "N1"})
+
+    assert created_title([stop_update(stop, %{"code" => "Edited"})], stop) == "N1"
+  end
+
+  test "fills an old update's nil from what another row's field held when it was deleted" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
 
     stand_logged(
       Enum.concat(base, [
@@ -7511,25 +7715,355 @@ defmodule Hologram.WriteBatch.OldModelTest do
         visit_member(Visit, :stop, Stop, optional: true)
       ]),
       [
-        visit_member(Visit, :title, :string,
-          backfill: %Value{term: {:name, [:stop, :code]}},
-          optional: true
-        ),
+        %{
+          op: :update_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :title,
+          changes: [optional: false, backfill: %Value{term: {:name, [:stop, :code]}}]
+        },
         %{op: :delete_attribute, entity_type: Stop, name: :code}
       ]
     )
 
     stop = create_stop(%{label: "North"})
     log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
-    id = Entity.generate_id()
+    log_removal(Stop, stop.id, %{"code" => "new"})
+
+    for earlier <- [[], [stop_update(stop, %{"code" => "old"})]] do
+      visit = create_migrated_visit(%{stop_id: stop.id, title: "stored"})
+      write = visit_update(visit, %{"title" => nil}, stamp: stamp_ago(29))
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} =
+                 run(envelope(Enum.concat(earlier, [write])), server())
+      end)
+
+      assert stored_visit(visit).title == "new"
+    end
+  end
+
+  # The tab is given the stop's label for the code, edited since the deploy, and sends it back before a value
+  # that loses to an edit made before it.
+  test "fills an old update's nil from what replaced another row's value, not from what the tab is given" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    given = [old_clients_get: %Value{term: {:name, [:label]}}]
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        %{
+          op: :update_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :title,
+          changes: [optional: false, backfill: %Value{term: {:name, [:stop, :code]}}]
+        },
+        %{op: :delete_attribute, entity_type: Stop, line: 2, name: :code, opts: given}
+      ]
+    )
+
+    stop = create_stop(%{label: "Edited"})
+    log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
+    log_removal(Stop, stop.id, %{"code" => "new"})
+    visit = create_migrated_visit(%{stop_id: stop.id, title: "stored"})
 
     writes = [
-      typed_write("update", Stop, stop.id, %{"code" => "old"}, stamp: stamp_ago(30)),
-      typed_write("create", Visit, id, %{"stop_id" => stop.id}, stamp: stamp_ago(29))
+      stop_update(stop, %{"code" => "Edited"}, 32),
+      stop_update(stop, %{"code" => "old"}, 31),
+      visit_update(visit, %{"title" => nil}, stamp: stamp_ago(29))
     ]
 
-    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
-    assert EntityOperations.get(Visit, id).title == "old"
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    end)
+
+    assert stored_visit(visit).title == "new"
+  end
+
+  @doc false
+  @spec label_length(String.t()) :: non_neg_integer
+  def label_length(label), do: String.length(label)
+
+  # A stop's counter `code`, given to old tabs as its label's length. The file fills the nils of the visits'
+  # `tally` from it, makes their title from that, and deletes both counters.
+  defp stand_logged_counter do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    counter = %{op: :add_attribute, line: 1, opts: [optional: true], type: :integer}
+    deleted = %{op: :delete_attribute, line: 2}
+    given = %Value{term: {:function, __MODULE__, :label_length, [:label]}}
+    title = %Value{term: {:function, __MODULE__, :counted, [:tally]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        Map.merge(counter, %{entity_type: Stop, name: :code}),
+        Map.merge(counter, %{entity_type: Visit, name: :tally}),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        %{
+          op: :update_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :tally,
+          changes: [optional: false, backfill: %Value{term: {:name, [:stop, :code]}}]
+        },
+        visit_member(Visit, :title, :string, backfill: title, optional: true),
+        Map.merge(deleted, %{
+          entity_type: Visit,
+          name: :tally,
+          opts: [old_clients_get: %Value{term: {:value, 0}}]
+        }),
+        Map.merge(deleted, %{entity_type: Stop, name: :code, opts: [old_clients_get: given]})
+      ]
+    )
+  end
+
+  defp stop_increment(id, minutes) do
+    "update"
+    |> typed_write(Stop, id, %{}, stamp: stamp_ago(minutes))
+    |> Map.put("attribute_ops", %{"code" => %{"increment" => 1}})
+  end
+
+  test "fills an old update's nil from the counter another row's value lost to, as the batch moves it" do
+    stand_logged_counter()
+
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, 20, %{"code" => 7})
+    log_removal(Stop, stop.id, %{"code" => 7})
+
+    sent = stop_update(stop, %{"code" => 5}, 33)
+    lost = stop_update(stop, %{"code" => 9}, 31)
+
+    # Without a value that lost, what the tab is given is moved.
+    for {earlier, title} <- [
+          {[sent, stop_increment(stop.id, 32)], "6"},
+          {[sent, stop_increment(stop.id, 32), lost], "8"},
+          {[sent, lost, stop_increment(stop.id, 30)], "8"}
+        ] do
+      visit = create_migrated_visit(%{stop_id: stop.id, title: "stored"})
+      write = visit_update(visit, %{"tally" => nil}, stamp: stamp_ago(29))
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} =
+                 run(envelope(Enum.concat(earlier, [write])), server())
+      end)
+
+      assert stored_visit(visit).title == title
+    end
+  end
+
+  # The oplog can't be asked about the id, and has nothing of a row the batch makes.
+  test "refuses an old batch that moves a deleted counter of a row it makes under a malformed id" do
+    stand_logged_counter()
+
+    writes = [
+      typed_write("create", Stop, "a-b", %{"label" => "North"}, stamp: stamp_ago(32)),
+      stop_increment("a-b", 31),
+      typed_write("create", Visit, Entity.generate_id(), %{"stop_id" => "a-b", "tally" => nil},
+        stamp: stamp_ago(30)
+      )
+    ]
+
+    capture_log(fn ->
+      assert {:ok,
+              %{
+                "status" => "rejected",
+                "rejection_write_index" => 0,
+                "rejection_reason" => reason
+              }} = run(envelope(writes), server())
+
+      # The parse's, for the create's id.
+      assert reason =~ ~s|["atype","aid"]|
+    end)
+  end
+
+  test "fills no old create from another row's deleted field its sender may not read, or the log can't tell" do
+    for {code_opts, open?, minutes} <- [
+          {[optional: true], false, 29},
+          {[optional: true, server_only: true], true, 29},
+          {[optional: true], true, 179}
+        ],
+        optional <- [false, true] do
+      stand_logged_stop_title(code_opts: code_opts, optional: optional)
+
+      stop = create_stop(%{label: "North", open: open?})
+      log_removal(Stop, stop.id, %{"code" => "N1"})
+      id = Entity.generate_id()
+
+      capture_log(fn ->
+        answer = run(envelope([visit_create(id, stop, minutes)]), server())
+
+        if optional do
+          assert {:ok, %{"status" => "confirmed"}} = answer
+          assert EntityOperations.get(Visit, id).title == nil
+        else
+          assert answer == rejected(0, :backfill_failed)
+          assert EntityOperations.get(Visit, id) == nil
+        end
+      end)
+    end
+  end
+
+  # Its access rules went with the type.
+  test "refuses an old create whose required field is filled from a row of a deleted type" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        %{op: :create_entity_type, entity_type: Module21},
+        visit_member(Module21, :code, :string, optional: true),
+        visit_member(Visit, :spot, Module21, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string, backfill: %Value{term: {:name, [:spot, :code]}}),
+        %{op: :delete_relationship, entity_type: Visit, name: :spot},
+        %{op: :delete_entity_type, entity_type: Module21}
+      ]
+    )
+
+    spot_id = Entity.generate_id()
+    log_removal(Module21, spot_id, %{"code" => "N1"})
+
+    write =
+      typed_write("create", Visit, Entity.generate_id(), %{"spot_id" => spot_id},
+        stamp: stamp_ago(29)
+      )
+
+    capture_log(fn ->
+      assert run(envelope([write]), server()) == rejected(0, :backfill_failed)
+    end)
+  end
+
+  # The visits' title is made from the code of the stop their `spot` pointed at, both deleted by the file.
+  defp stand_logged_spot_title do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:spot, :code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+  end
+
+  test "fills an old update of a deleted reference from its row's deleted field unless a newer edit was made" do
+    stand_logged_spot_title()
+
+    [north, south] = for label <- ["North", "South"], do: create_stop(%{label: label})
+    log_removal(Stop, north.id, %{"code" => "N1"})
+    log_removal(Stop, south.id, %{"code" => "S2"})
+
+    for {newer?, title} <- [{true, "S2"}, {false, "Edited"}] do
+      visit = create_migrated_visit(%{title: "N1"})
+      log_removal(Visit, visit.id, %{"spot_id" => north.id})
+      log_fill(Visit, visit.id, %{"title" => "N1"})
+      DB.update!(Visit, visit.id, title: "Edited")
+
+      stamp = if newer?, do: stamp_above(stored_visit(visit)), else: stamp_ago(30)
+      write = visit_update(visit, %{"spot_id" => south.id}, stamp: stamp)
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+      end)
+
+      assert stored_visit(visit).title == title
+    end
+  end
+
+  test "fills an old create through another row's reference deleted since, from a deleted field" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Stop, :zone, Stop, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:stop, :zone, :code]}}
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Stop, name: :zone}
+      ]
+    )
+
+    zone = create_stop(%{label: "Zone"})
+    log_removal(Stop, zone.id, %{"code" => "Z9"})
+    stop = create_stop(%{label: "North"})
+    log_removal(Stop, stop.id, %{"code" => "N1", "zone_id" => zone.id})
+
+    assert created_title([], stop) == "Z9"
+  end
+
+  test "fills the row made for an old create from another row's deleted field" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    [add_city, _add_keeper] = add_stop_fields()
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        add_city,
+        add_stop(city: {:name, [:spot, :code]}),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    spot = create_stop(%{label: "North"})
+    log_removal(Stop, spot.id, %{"code" => "N1"})
+    id = Entity.generate_id()
+    write = typed_write("create", Visit, id, %{"spot_id" => spot.id}, stamp: stamp_ago(29))
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    end)
+
+    assert made_id = EntityOperations.get(Visit, id).stop_id
+    assert made_id != spot.id
+    assert stored_stop(%{id: made_id}).city == "N1"
+  end
+
+  test "answers a resend of an old create filled from another row's deleted field as first" do
+    stand_logged_stop_title(optional: false)
+
+    stop = create_stop(%{label: "North"})
+    log_removal(Stop, stop.id, %{"code" => "N1"})
+    id = Entity.generate_id()
+    batch = envelope([visit_create(id, stop)])
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = first = run(batch, server())
+      assert EntityOperations.get(Visit, id).title == "N1"
+
+      DB.update!(Visit, id, title: "Edited")
+      assert run(batch, server()) == first
+
+      # Trimmed since, the oplog has no value for the title, which a create is refused without.
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."oplog"|, [])
+
+      assert run(envelope([visit_create(Entity.generate_id(), stop)]), server()) ==
+               rejected(0, :backfill_failed)
+
+      assert run(batch, server()) == first
+    end)
+
+    assert EntityOperations.get(Visit, id).title == "Edited"
   end
 
   # The stop's area is made from its code, and the title, which is required, from the area.
@@ -7566,6 +8100,620 @@ defmodule Hologram.WriteBatch.OldModelTest do
     end)
 
     assert EntityOperations.get(Visit, id).title == "old"
+  end
+
+  # A stop's city, which holds eight characters, is made under the given name from the code of its area,
+  # deleted by the same file.
+  defp stand_logged_city(name, later \\ []) do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+    fill = %Value{term: {:name, [:area, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Stop, :code, :string, optional: true)]),
+      [
+        visit_member(Stop, name, :string, backfill: fill, optional: true),
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+        | later
+      ]
+    )
+  end
+
+  # The answer to an old create of a stop in the given area, and the stop.
+  defp answer_city(area) do
+    id = Entity.generate_id()
+    write = typed_write("create", Stop, id, %{"area_id" => area.id}, stamp: stamp_ago(29))
+
+    {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+
+    {answer, stored_stop(%{id: id})}
+  end
+
+  # The oplog knows nothing of the second area, so its stop is what a batch gets with no value from the log.
+  test "lands an old create without another row's deleted value that breaks the filled field's rules" do
+    stand_logged_city(:city)
+
+    [long, unknown, short] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Oslo"})
+
+    assert {answer, %Stop{city: nil}} = answer_city(long)
+    assert {^answer, %Stop{city: nil}} = answer_city(unknown)
+    assert answer == confirmed(%{})
+    assert {^answer, %Stop{city: "Oslo"}} = answer_city(short)
+  end
+
+  test "judges another row's deleted value by the rules of the field it's in once the later steps ran" do
+    stand_logged_city(:town, [
+      %{op: :rename_attribute, entity_type: Stop, from: :town, to: :city}
+    ])
+
+    area = create_stop(%{label: "North"})
+    log_removal(Stop, area.id, %{"code" => "Longer than eight"})
+
+    assert {answer, %Stop{city: nil}} = answer_city(area)
+    assert answer == confirmed(%{})
+  end
+
+  test "lands an old create without a value made in two steps from another row's deleted one" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Stop, :code, :string, optional: true)]),
+      [
+        visit_member(Stop, :draft, :string,
+          backfill: %Value{term: {:name, [:area, :code]}},
+          optional: true
+        ),
+        visit_member(Stop, :city, :string,
+          backfill: %Value{term: {:name, [:draft]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :draft},
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+      ]
+    )
+
+    [long, unknown, short] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Oslo"})
+
+    assert {answer, %Stop{city: nil}} = answer_city(long)
+    assert {^answer, %Stop{city: nil}} = answer_city(unknown)
+    assert {^answer, %Stop{city: "Oslo"}} = answer_city(short)
+  end
+
+  test "refuses an old create whose required field another row's deleted value breaks the rules of" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :city, :string, optional: true),
+        visit_member(Stop, :code, :string, optional: true),
+        %{op: :create_entity_type, entity_type: Place},
+        visit_member(Place, :city, :string, optional: true),
+        visit_member(Place, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Place, :street, :string, backfill: %Value{term: {:name, [:spot, :code]}}),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Place, name: :spot}
+      ]
+    )
+
+    [long, unknown, short] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Main"})
+
+    answer = fn spot ->
+      id = Entity.generate_id()
+      write = typed_write("create", Place, id, %{"spot_id" => spot.id}, stamp: stamp_ago(29))
+      {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+
+      {answer, EntityOperations.get(Place, id)}
+    end
+
+    assert answer.(long) == {rejected(0, :backfill_failed), nil}
+    assert answer.(unknown) == answer.(long)
+    assert {{:ok, %{"status" => "confirmed"}}, %Place{street: "Main"}} = answer.(short)
+  end
+
+  test "lands the row made for an old create without another row's deleted value that breaks its rules" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    [add_city, add_keeper] = add_stop_fields()
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        add_city,
+        add_keeper,
+        visit_member(Visit, :stop, Stop,
+          backfill: %Value{
+            term: {:create, [city: {:name, [:spot, :code]}, label: {:name, [:title]}]}
+          },
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    [long, unknown] = for label <- ["A", "B"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+
+    [made, same] =
+      for spot <- [long, unknown] do
+        id = Entity.generate_id()
+        new_data = %{"spot_id" => spot.id, "title" => "North"}
+        write = typed_write("create", Visit, id, new_data, stamp: stamp_ago(29))
+
+        {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+        assert {:ok, %{"status" => "confirmed"}} = answer
+
+        made_id = EntityOperations.get(Visit, id).stop_id
+
+        %{id: made_id}
+        |> stored_stop()
+        |> Map.take([:city, :label])
+      end
+
+    assert made == %{city: nil, label: "North"}
+    assert same == made
+  end
+
+  # The note is made from another row's deleted code, so the oplog is asked.
+  test "refuses an old create whose own row's value breaks the rules of the field filled from it" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+    deleted = &%{op: :delete_attribute, entity_type: Stop, name: &1}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Stop, :first, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Stop, :city, :string,
+          backfill: %Value{term: {:name, [:first]}},
+          optional: true
+        ),
+        visit_member(Visit, :note, :string,
+          backfill: %Value{term: {:name, [:stop, :code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Visit, name: :note},
+        deleted.(:code),
+        deleted.(:first)
+      ]
+    )
+
+    write =
+      typed_write("create", Stop, Entity.generate_id(), %{"first" => "Longer than eight"},
+        stamp: stamp_ago(29)
+      )
+
+    {:error, violations} = Entity.validate(Stop, %{city: "Longer than eight"})
+
+    capture_log(fn -> assert run(envelope([write]), server()) == rejected(0, violations) end)
+  end
+
+  # The visits' note, made from the stop's deleted code, has the oplog asked about other rows. The city made is
+  # too long, so the batch is translated again without settling it.
+  test "leaves out an old update's value too long for the field it settles, other rows' fields read or not" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+    deleted = &%{op: :delete_attribute, entity_type: &1, name: &2}
+    full = {:concat, [name: [:first], value: " ", name: [:last]]}
+    note = %Value{term: {:name, [:stop, :code]}}
+
+    from_other_row = [
+      visit_member(Visit, :note, :string, backfill: note, optional: true),
+      deleted.(Visit, :note)
+    ]
+
+    for ops <- [[], from_other_row] do
+      stand_logged(
+        Enum.concat(base, [
+          visit_member(Stop, :code, :string, optional: true),
+          visit_member(Stop, :first, :string, optional: true),
+          visit_member(Stop, :last, :string, optional: true),
+          visit_member(Visit, :stop, Stop, optional: true)
+        ]),
+        Enum.concat([
+          [visit_member(Stop, :city, :string, backfill: %Value{term: full}, optional: true)],
+          ops,
+          Enum.map([:code, :first, :last], &deleted.(Stop, &1))
+        ])
+      )
+
+      [short, long] =
+        for first <- ["Bo", "Maximilian"] do
+          stop = create_stop(%{city: "Ann Lee"})
+          set_revisions(Stop, stop.id, %{"city" => stamp_ago(10)})
+          log_removal(Stop, stop.id, %{"first" => "Ann", "last" => "Lee"})
+          log_fill(Stop, stop.id, %{"city" => "Ann Lee"})
+
+          write = stop_update(stop, %{"first" => first})
+          batch = envelope([write])
+          {answer, _log} = with_log(fn -> run(batch, server()) end)
+
+          assert run(batch, server()) == answer
+          {answer, stored_stop(stop).city}
+        end
+
+      # A value within the rules settles the city.
+      assert short == {confirmed(%{}), "Bo Lee"}
+
+      left_out = %{"0" => %{"first" => "Maximilian"}}
+      assert {{:ok, answer}, "Ann Lee"} = long
+
+      assert %{
+               "overridden_values" => ^left_out,
+               "status" => "confirmed",
+               "untranslated_values" => ^left_out
+             } = answer
+    end
+  end
+
+  # An old create's answer and the row it left, the first time and sent again.
+  defp answer_twice(entity_type, new_data, server) do
+    id = Entity.generate_id()
+    batch = envelope([typed_write("create", entity_type, id, new_data, stamp: stamp_ago(29))])
+
+    {answer, _log} =
+      with_log(fn ->
+        first = run(batch, server)
+        assert run(batch, server) == first
+
+        first
+      end)
+
+    {answer, EntityOperations.get(entity_type, id), batch}
+  end
+
+  defp logs_elsewhere(batch) do
+    %{translation: translation} =
+      Record.find(batch["replica_id"], batch["seq"], batch["batch_id"])
+
+    translation["logs_elsewhere"]
+  end
+
+  # A stop's keeper is made from the host of its area, a reference the same file deletes.
+  defp stand_logged_keeper(added \\ [], ops \\ [], deleted \\ []) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+
+    stand_logged(
+      Enum.concat([base, [visit_member(Stop, :host, Module14, optional: true)], added]),
+      Enum.concat([
+        [
+          visit_member(Stop, :keeper, Module14,
+            backfill: %Value{term: {:name, [:area, :host]}},
+            optional: true
+          )
+        ],
+        ops,
+        [%{op: :delete_relationship, entity_type: Stop, name: :host} | deleted]
+      ])
+    )
+  end
+
+  # The oplog knows nothing of the last area in each of the tests below, so its row is what a batch gets with
+  # no value from the log.
+  test "lands an old create without another row's deleted reference to a row gone since" do
+    stand_logged_keeper()
+
+    keeper = create_user("keeper@example.com")
+    [gone, there, unknown] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, gone.id, %{"host_id" => Entity.generate_id()})
+    log_removal(Stop, there.id, %{"host_id" => keeper.id})
+
+    assert {answer, %Stop{keeper_id: nil}, batch} =
+             answer_twice(Stop, %{"area_id" => gone.id}, server())
+
+    assert {^answer, %Stop{keeper_id: nil}, _batch} =
+             answer_twice(Stop, %{"area_id" => unknown.id}, server())
+
+    assert answer == confirmed(%{})
+    refute logs_elsewhere(batch)
+
+    keeper_id = keeper.id
+
+    assert {^answer, %Stop{keeper_id: ^keeper_id}, batch} =
+             answer_twice(Stop, %{"area_id" => there.id}, server())
+
+    assert logs_elsewhere(batch)
+  end
+
+  # Rewritten with the oplog's value, the batch would have a write more, for the stop made, and the resend's
+  # answer would be given without the title that won.
+  test "answers a resend of an old batch landed without another row's deleted reference as first" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    given = [keeper: {:name, [:spot, :host]}]
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :host, Module14, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Stop, :keeper, Module14, optional: true),
+        visit_member(Visit, :stop, Stop,
+          backfill: %Value{term: {:create, given}},
+          optional: true
+        ),
+        visit_delete(:delete_relationship, Stop, :host, [:keeper]),
+        visit_delete(:delete_relationship, Visit, :spot, [:stop])
+      ]
+    )
+
+    spot = create_stop(%{label: "A"})
+    log_removal(Stop, spot.id, %{"host_id" => Entity.generate_id()})
+
+    edited = create_visit(%{title: "New"})
+    id = Entity.generate_id()
+
+    batch =
+      envelope([
+        typed_write("create", Visit, id, %{"spot_id" => spot.id}, stamp: stamp_ago(29)),
+        visit_update(edited, %{"title" => "Old"}, stamp: stamp_ago(29))
+      ])
+
+    capture_log(fn ->
+      assert {:ok, %{"replacement_values" => %{"1" => %{"title" => "New"}}}} =
+               first = run(batch, server())
+
+      assert run(batch, server()) == first
+
+      # A record of an older version says nothing of the oplog's part.
+      statement =
+        ~s(UPDATE "hologram_system"."write_batch" SET "translation" = "translation" - $1)
+
+      assert {:ok, _result} = Connection.query(statement, ["logs_elsewhere"])
+      assert logs_elsewhere(batch) == nil
+      assert run(batch, server()) == first
+    end)
+
+    assert EntityOperations.get(Visit, id).stop_id == nil
+  end
+
+  test "lands an old create without another row's deleted value an access rule denies" do
+    stand_logged(
+      [
+        %{op: :create_entity_type, entity_type: Module14},
+        visit_member(Module14, :email, :string, []),
+        %{op: :create_entity_type, entity_type: Trip},
+        visit_member(Trip, :host, Module14, optional: true),
+        %{op: :create_entity_type, entity_type: Place},
+        visit_member(Place, :street, :string, []),
+        visit_member(Place, :trip, Trip, optional: true)
+      ],
+      [
+        visit_member(Place, :author, Module14,
+          backfill: %Value{term: {:name, [:trip, :host]}},
+          optional: true
+        ),
+        %{op: :delete_relationship, entity_type: Trip, name: :host}
+      ]
+    )
+
+    [sender, other] =
+      for email <- ["sender@example.com", "other@example.com"], do: create_user(email)
+
+    [others, own, unknown] =
+      for title <- ["A", "B", "C"] do
+        %{title: title}
+        |> Trip.new()
+        |> DB.create!()
+      end
+
+    log_removal(Trip, others.id, %{"host_id" => other.id})
+    log_removal(Trip, own.id, %{"host_id" => sender.id})
+
+    answer = &answer_twice(Place, %{"street" => "Main", "trip_id" => &1.id}, server(sender.id))
+
+    assert {first, %Place{author_id: nil, street: "Main"}, _batch} = answer.(others)
+    assert {^first, %Place{author_id: nil}, _batch} = answer.(unknown)
+    assert first == confirmed(%{})
+
+    sender_id = sender.id
+    assert {^first, %Place{author_id: ^sender_id}, _batch} = answer.(own)
+  end
+
+  # A row's given unique field is made from the code of the stop it points at.
+  defp stand_logged_unique(field, opts) do
+    others = Enum.reject([:code, :slug], &(&1 == field))
+
+    stand_logged(
+      Enum.concat([
+        visit_base(),
+        [
+          visit_member(Stop, :code, :string, optional: true),
+          %{op: :create_entity_type, entity_type: Module19},
+          visit_member(Module19, :spot, Stop, optional: true)
+        ],
+        Enum.map(others, &visit_member(Module19, &1, :string, optional: true))
+      ]),
+      [
+        visit_member(Module19, field, :string, [
+          {:backfill, %Value{term: {:name, [:spot, :code]}}} | opts
+        ]),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Module19, name: :spot}
+      ]
+    )
+
+    [taken, free, unknown] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, taken.id, %{"code" => "N1"})
+    log_removal(Stop, free.id, %{"code" => "N2"})
+
+    %{code: "N1", slug: "N1"}
+    |> Module19.new()
+    |> DB.create!()
+
+    {taken, free, unknown}
+  end
+
+  test "lands an old create without another row's deleted value taken in a unique field" do
+    {taken, free, unknown} = stand_logged_unique(:code, optional: true)
+    answer = &answer_twice(Module19, %{"slug" => &2, "spot_id" => &1.id}, server())
+
+    assert {{:ok, %{"status" => "confirmed"}}, %Module19{code: nil, slug: "a"}, _batch} =
+             answer.(taken, "a")
+
+    assert {{:ok, %{"status" => "confirmed"}}, %Module19{code: nil, slug: "b"}, _batch} =
+             answer.(unknown, "b")
+
+    assert {{:ok, %{"status" => "confirmed"}}, %Module19{code: "N2"}, _batch} = answer.(free, "c")
+  end
+
+  test "refuses an old create whose required field would hold another row's deleted value taken since" do
+    {taken, free, unknown} = stand_logged_unique(:slug, [])
+    answer = &answer_twice(Module19, %{"spot_id" => &1.id}, server())
+
+    assert {refusal, nil, _batch} = answer.(taken)
+    assert {^refusal, nil, _batch} = answer.(unknown)
+    assert refusal == rejected(0, :backfill_failed)
+    assert {{:ok, %{"status" => "confirmed"}}, %Module19{slug: "N2"}, _batch} = answer.(free)
+  end
+
+  test "refuses an old batch for its own value, with another row's deleted value or without" do
+    stand_logged_keeper()
+
+    keeper = create_user("keeper@example.com")
+    area = create_stop(%{label: "A"})
+    log_removal(Stop, area.id, %{"host_id" => keeper.id})
+
+    [filled, wrong] = ids = [Entity.generate_id(), Entity.generate_id()]
+
+    batch =
+      envelope([
+        typed_write("create", Stop, filled, %{"area_id" => area.id}, stamp: stamp_ago(29)),
+        typed_write("create", Stop, wrong, %{"area_id" => Entity.generate_id()},
+          stamp: stamp_ago(29)
+        )
+      ])
+
+    assert run(batch, server()) == rejected(1, %{area_id: [:not_found]})
+    assert run(batch, server()) == rejected(1, %{area_id: [:not_found]})
+    assert Enum.map(ids, &EntityOperations.get(Stop, &1)) == [nil, nil]
+  end
+
+  # The slug, which is required, is made from the label the update settles, so a batch creating a row with one
+  # can't be rewritten with nothing settled.
+  test "settles an old update's field when only another row's deleted value has the batch refused" do
+    deleted = &%{op: :delete_attribute, entity_type: Stop, name: &1}
+    full = %Value{term: {:concat, [name: [:first], value: " ", name: [:last]]}}
+
+    stand_logged_keeper(
+      [
+        deleted.(:label),
+        visit_member(Stop, :first, :string, optional: true),
+        visit_member(Stop, :last, :string, optional: true),
+        %{op: :create_entity_type, entity_type: Module19},
+        visit_member(Module19, :spot, Stop, optional: true)
+      ],
+      [
+        visit_member(Stop, :label, :string, backfill: full, optional: true),
+        visit_member(Module19, :code, :string, optional: true),
+        visit_member(Module19, :slug, :string, backfill: %Value{term: {:name, [:spot, :label]}}),
+        %{op: :delete_relationship, entity_type: Module19, name: :spot}
+      ],
+      Enum.map([:first, :last], deleted)
+    )
+
+    for with_slug? <- [false, true] do
+      area = create_stop(%{label: "Ann Lee"})
+      set_revisions(Stop, area.id, %{"label" => stamp_ago(10)})
+      host_id = Entity.generate_id()
+      log_removal(Stop, area.id, %{"first" => "Ann", "host_id" => host_id, "last" => "Lee"})
+      log_fill(Stop, area.id, %{"label" => "Ann Lee"})
+
+      [id, slug_id] = [Entity.generate_id(), Entity.generate_id()]
+
+      slug =
+        typed_write("create", Module19, slug_id, %{"spot_id" => area.id}, stamp: stamp_ago(29))
+
+      writes = [
+        stop_update(area, %{"first" => "Bo"}),
+        typed_write("create", Stop, id, %{"area_id" => area.id}, stamp: stamp_ago(29))
+      ]
+
+      batch = envelope(if with_slug?, do: Enum.concat(writes, [slug]), else: writes)
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} = first = run(batch, server())
+        assert run(batch, server()) == first
+      end)
+
+      assert stored_stop(area).label == "Bo Lee"
+      assert %Stop{keeper_id: nil} = stored_stop(%{id: id})
+
+      if with_slug?, do: assert(EntityOperations.get(Module19, slug_id).slug == "Bo Lee")
+    end
+  end
+
+  # The given steps make a stop's city from the visits whose `spot` points at it, and the reference alone is
+  # deleted of what they read.
+  defp stand_logged_spot_set(steps) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Visit, :spot, Stop, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      Enum.concat(steps, [%{op: :delete_relationship, entity_type: Visit, name: :spot}])
+    )
+  end
+
+  test "fills an old create from the rows pointing at it, not those a newer edit had pointed elsewhere" do
+    set = {:referencing, Visit, :spot}
+    city = &visit_member(Stop, :city, :string, backfill: %Value{term: &1}, optional: true)
+
+    tally = %{
+      op: :add_attribute,
+      entity_type: Stop,
+      line: 1,
+      name: :tally,
+      opts: [backfill: %Value{term: {:count, set}}],
+      type: :integer
+    }
+
+    for {steps, lost, won} <- [
+          {[city.({:most_common, set, :title})], nil, "Moss"},
+          {[
+             tally,
+             city.({:function, __MODULE__, :counted, [:tally]}),
+             %{op: :delete_attribute, entity_type: Stop, name: :tally}
+           ], "0", "1"}
+        ] do
+      stand_logged_spot_set(steps)
+
+      other = create_stop(%{label: "Other"})
+
+      for {newer_edit?, city} <- [{true, lost}, {false, won}] do
+        visit = create_visit(%{title: "Moss"})
+
+        if newer_edit? do
+          log_old_edit(Visit, visit.id, 20, %{"spot_id" => other.id})
+          log_removal(Visit, visit.id, %{"spot_id" => other.id})
+        end
+
+        id = Entity.generate_id()
+
+        writes = [
+          typed_write("create", Stop, id, %{"label" => "New"}, stamp: stamp_ago(31)),
+          visit_update(visit, %{"spot_id" => id}, stamp: stamp_ago(30))
+        ]
+
+        capture_log(fn ->
+          assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+        end)
+
+        assert stored_stop(%{id: id}).city == city
+      end
+    end
   end
 
   # A label made required, its nils filled from the given field, between the given ops of the same file,
@@ -8004,7 +9152,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     translate = fn as_filled ->
       {:ok, translated, info} =
-        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled)
+        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled: as_filled)
 
       {translated["writes"], info.positions}
     end
@@ -8571,7 +9719,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     translate = fn as_filled ->
       {:ok, %{"writes" => writes}, _info} =
-        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled)
+        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled: as_filled)
 
       writes
     end
@@ -9032,6 +10180,606 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
       assert stored_stop(area).city == "Oslo"
     end
+  end
+
+  # A visit's title, which is required, is made from the code of the stop it's at. The same file deletes the
+  # code.
+  defp stand_logged_spot do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    code = %Value{term: {:name, [:spot, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :city, :string, optional: true),
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string, backfill: code),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    [oslo, none] = for label <- ["Oslo", "None"], do: create_stop(%{label: label})
+    log_removal(Stop, oslo.id, %{"code" => "Oslo"})
+    log_removal(Stop, none.id, %{"open" => true})
+
+    {oslo, none}
+  end
+
+  defp spot_create(id, stop),
+    do: typed_write("create", Visit, id, %{"spot_id" => stop.id}, stamp: stamp_ago(29))
+
+  # The title a visit created at the given stop lands with after the given write, whose sender's copy is the
+  # given one.
+  defp title_beside(write, stop, copy \\ nil) do
+    id = Entity.generate_id()
+    sent = envelope([write, spot_create(id, stop)])
+    batch = if copy, do: Map.put(sent, "copy", copy), else: sent
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+    end)
+
+    EntityOperations.get(Visit, id).title
+  end
+
+  # Deletes the row after its last copy, and answers the copy and a stamp of an edit made with it.
+  defp delete_after_copy(%entity_type{id: id} = row) do
+    copy = last_copy()
+    stamp = stamp_above(row)
+    :ok = EntityOperations.delete(entity_type, id, stamp: stamp)
+
+    {copy, stamp}
+  end
+
+  test "fills an old create from the oplog beside an update it can't give a required value" do
+    {oslo, none} = stand_logged_spot()
+    visit = create_migrated_visit(%{title: "Kept"})
+    write = visit_update(visit, %{"spot_id" => none.id}, stamp: stamp_ago(30))
+
+    assert title_beside(write, oslo) == "Oslo"
+    assert stored_visit(visit).title == "Kept"
+  end
+
+  test "fills an old create from the oplog beside an update of a row that is gone" do
+    {oslo, none} = stand_logged_spot()
+    gone = %Visit{id: Entity.generate_id()}
+    write = visit_update(gone, %{"spot_id" => none.id}, stamp: stamp_ago(30))
+
+    assert title_beside(write, oslo) == "Oslo"
+    assert stored_visit(gone) == nil
+
+    # Without its reference it has no title either.
+    for spot_id <- [none.id, nil] do
+      visit = stored_visit(create_visit(%{title: "Gone"}))
+      {copy, stamp} = delete_after_copy(visit)
+
+      assert title_beside(visit_update(visit, %{"spot_id" => spot_id}, stamp: stamp), oslo, copy) ==
+               "Oslo"
+
+      assert stored_visit(visit) == nil
+    end
+  end
+
+  test "fills an old create from the oplog beside a value too long in a row that is gone" do
+    {oslo, _none} = stand_logged_spot()
+    stop = create_stop(%{label: "Gone"})
+    {copy, stamp} = delete_after_copy(stop)
+    write = typed_write("update", Stop, stop.id, %{"city" => "Longer than eight"}, stamp: stamp)
+
+    assert title_beside(write, oslo, copy) == "Oslo"
+    assert stored_stop(stop) == nil
+  end
+
+  test "refuses an old batch for the create the oplog can't give its required value" do
+    {oslo, none} = stand_logged_spot()
+    [filled, unfilled] = ids = [Entity.generate_id(), Entity.generate_id()]
+
+    batch =
+      envelope([
+        typed_write("update", Stop, oslo.id, %{"label" => "Bergen"}, stamp: stamp_above(oslo)),
+        spot_create(unfilled, none),
+        spot_create(filled, oslo)
+      ])
+
+    assert run(batch, server()) == rejected(1, :backfill_failed)
+    assert run(batch, server()) == rejected(1, :backfill_failed)
+    assert Enum.map(ids, &EntityOperations.get(Visit, &1)) == [nil, nil]
+    assert stored_stop(oslo).label == "Oslo"
+  end
+
+  # The oplog has a newer edit of the hub, so with it the update is left out and the stop keeps an area the
+  # sender may not read. The visit then has no title, whatever it takes from the oplog itself.
+  test "lands an old batch that only lands when none of its writes is filled from the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:area, :city, :keeper, :title]))
+    title = %Value{term: {:name, [:spot, :area, :label]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :hub, Stop, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Stop, :area, Stop, backfill: %Value{term: {:name, [:hub]}}, optional: true),
+        visit_member(Visit, :title, :string, backfill: title),
+        %{op: :delete_relationship, entity_type: Stop, name: :hub},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    oslo = create_stop(%{label: "Oslo"})
+    closed = create_stop(%{open: false})
+    stop = create_stop(%{area_id: closed.id})
+    set_revisions(Stop, stop.id, %{"area_id" => stamp_ago(60)})
+    log_old_edit(Stop, stop.id, 20, %{"hub_id" => closed.id})
+
+    write = stop_update(stop, %{"hub_id" => oslo.id})
+
+    assert title_beside(write, stop) == "Oslo"
+    assert stored_stop(stop).area_id == oslo.id
+  end
+
+  # Each write gets what it does when sent alone. The outdated update would land over the newer edit of the hub,
+  # and give the visit a title, only if the batch was refused otherwise, as in "lands an old batch that only
+  # lands when none of its writes is filled from the oplog".
+  test "leaves out an outdated old update beside a create with a nil the oplog can't fill" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:area, :city, :keeper, :title]))
+    note = %Value{term: {:name, [:spot, :area, :label]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :hub, Stop, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true),
+        visit_member(Visit, :note, :string, optional: true)
+      ]),
+      [
+        visit_member(Stop, :area, Stop, backfill: %Value{term: {:name, [:hub]}}, optional: true),
+        %{
+          op: :update_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :note,
+          changes: [backfill: note, optional: false]
+        },
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:note]}},
+          optional: true
+        ),
+        %{
+          op: :delete_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :note,
+          opts: [old_clients_get: %Value{term: {:value, "N"}}]
+        },
+        %{op: :delete_relationship, entity_type: Stop, name: :hub},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    oslo = create_stop(%{label: "Oslo"})
+    closed = create_stop(%{open: false})
+    stop = create_stop(%{area_id: closed.id})
+    set_revisions(Stop, stop.id, %{"area_id" => stamp_ago(60)})
+    log_old_edit(Stop, stop.id, 20, %{"hub_id" => closed.id})
+
+    id = Entity.generate_id()
+    new_data = %{"note" => nil, "spot_id" => stop.id}
+    update = stop_update(stop, %{"hub_id" => oslo.id})
+    create = typed_write("create", Visit, id, new_data, stamp: stamp_ago(29))
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope([update, create]), server())
+
+      assert overridden_values == %{"0" => %{"hub_id" => oslo.id}}
+    end)
+
+    assert stored_stop(stop).area_id == closed.id
+    assert %Visit{title: nil} = EntityOperations.get(Visit, id)
+  end
+
+  # The update settles the city as nil, which leaves the visit without its title however the create itself is
+  # rewritten. The next way no write settles a field, so the newer city stays, and the title still takes the code
+  # from the oplog.
+  test "lands an old batch that only lands when none of its writes settles a field" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    title = %Value{term: {:concat, [name: [:spot, :city], value: " ", name: [:spot, :code]]}}
+    names = [:code, :name]
+
+    stand_logged(
+      Enum.concat([
+        base,
+        Enum.map(names, &visit_member(Stop, &1, :string, optional: true)),
+        [visit_member(Visit, :spot, Stop, optional: true)]
+      ]),
+      Enum.concat([
+        [
+          visit_member(Stop, :city, :string,
+            backfill: %Value{term: {:name, [:name]}},
+            optional: true
+          ),
+          visit_member(Visit, :title, :string, backfill: title)
+        ],
+        Enum.map(names, &%{op: :delete_attribute, entity_type: Stop, name: &1}),
+        [%{op: :delete_relationship, entity_type: Visit, name: :spot}]
+      ])
+    )
+
+    stop = create_stop(%{city: "Oslo"})
+    set_revisions(Stop, stop.id, %{"city" => stamp_ago(10)})
+    log_removal(Stop, stop.id, %{"code" => "N1", "name" => "Oslo"})
+    log_fill(Stop, stop.id, %{"city" => "Oslo"})
+
+    assert title_beside(stop_update(stop, %{"name" => nil}), stop) == "Oslo N1"
+    assert stored_stop(stop).city == "Oslo"
+  end
+
+  # Rewritten as a whole, the second update has nothing left, so its stamp isn't checked.
+  test "lands an old batch with a stamp too far ahead on a write that only holds what the oplog says" do
+    {oslo, none} = stand_logged_spot()
+    [first, second] = for title <- ["A", "B"], do: create_migrated_visit(%{title: title})
+
+    batch =
+      envelope([
+        visit_update(first, %{"spot_id" => none.id}, stamp: stamp_ago(30)),
+        visit_update(second, %{"spot_id" => oslo.id}, stamp: stamp_ago(-60))
+      ])
+
+    capture_log(fn -> assert {:ok, %{"status" => "confirmed"}} = run(batch, server()) end)
+
+    assert stored_visit(first).title == "A"
+    assert stored_visit(second).title == "B"
+  end
+
+  # A stop's city is made from its first and last name, which the same file deletes. A note is made required
+  # from the city of the area, and then deleted.
+  defp stand_logged_names do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    full = %Value{term: {:concat, [name: [:first], value: " ", name: [:last]]}}
+
+    stand_logged(
+      Enum.concat(
+        base,
+        for(name <- [:first, :last, :note], do: visit_member(Stop, name, :string, optional: true))
+      ),
+      Enum.concat(
+        [
+          visit_member(Stop, :city, :string, backfill: full, optional: true),
+          %{
+            op: :update_attribute,
+            entity_type: Stop,
+            line: 1,
+            name: :note,
+            changes: [backfill: %Value{term: {:name, [:area, :city]}}, optional: false]
+          }
+        ],
+        for {name, given} <- [first: "Ann", last: "Lee", note: "N"] do
+          %{
+            op: :delete_attribute,
+            entity_type: Stop,
+            line: 1,
+            name: name,
+            opts: [old_clients_get: %Value{term: {:value, given}}]
+          }
+        end
+      )
+    )
+  end
+
+  defp create_named_stop(values \\ %{}) do
+    stop = create_stop(Map.merge(%{city: "Ann Lee", label: "A"}, values))
+    set_revisions(Stop, stop.id, %{"city" => stamp_ago(10)})
+    log_removal(Stop, stop.id, %{"first" => "Ann", "last" => "Lee"})
+    log_fill(Stop, stop.id, %{"city" => "Ann Lee"})
+
+    stop
+  end
+
+  # The note of the first stop can't be made, as the sender may not read its area. Without the oplog its city can't
+  # be either, nor the next one's note then, so each one is only rewritten without it once the one before it was.
+  test "rewrites an old batch as a whole once too many of its writes wait on each other" do
+    stand_logged_names()
+
+    closed = create_stop(%{open: false})
+
+    for {count, city} <- [{1, "Bo Lee"}, {4, "Bo Lee"}, {5, "Ann Lee"}] do
+      stops =
+        Enum.scan(1..count, closed, fn _place, area -> create_named_stop(%{area_id: area.id}) end)
+
+      other = create_named_stop()
+      noted = for stop <- stops, do: stop_update(stop, %{"first" => "Kai", "note" => nil})
+      batch = envelope(Enum.concat(noted, [stop_update(other, %{"first" => "Bo"})]))
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} = run(batch, server())
+      end)
+
+      assert stored_stop(other).city == city
+      assert Enum.map(stops, &stored_stop(&1).city) == List.duplicate("Ann Lee", count)
+    end
+  end
+
+  # The label edited since wins, and its row goes with the answer only when the batch is rewritten to the same
+  # writes again.
+  defp assert_answers_resend(writes, edited) do
+    stale = stop_update(edited, %{"label" => "Old"})
+    place = "#{length(writes)}"
+
+    batch =
+      writes
+      |> Enum.concat([stale])
+      |> envelope()
+
+    capture_log(fn ->
+      assert {:ok, %{"replacement_values" => %{^place => %{"label" => "New"}}}} =
+               first = run(batch, server())
+
+      assert run(batch, server()) == first
+    end)
+  end
+
+  test "lands an old batch without the value too long that it settles beside a write it can't fill, a resend too" do
+    stand_logged_names()
+
+    closed = create_stop(%{open: false})
+    noted = create_named_stop(%{area_id: closed.id})
+    [long, edited] = for label <- ["B", "New"], do: create_named_stop(%{label: label})
+
+    assert_answers_resend(
+      [
+        stop_update(noted, %{"first" => "Kai", "note" => nil}),
+        stop_update(long, %{"first" => "Longer than eight"})
+      ],
+      edited
+    )
+
+    assert stored_stop(long).city == "Ann Lee"
+  end
+
+  test "answers a resend of an old batch whose writes were filled apart as first" do
+    stand_logged_names()
+
+    closed = create_stop(%{open: false})
+    noted = create_named_stop(%{area_id: closed.id})
+    [named, edited] = for label <- ["B", "New"], do: create_named_stop(%{label: label})
+
+    assert_answers_resend(
+      [
+        stop_update(noted, %{"first" => "Kai", "note" => nil}),
+        stop_update(named, %{"first" => "Bo"})
+      ],
+      edited
+    )
+
+    assert stored_stop(noted).city == "Ann Lee"
+    assert stored_stop(named).city == "Bo Lee"
+  end
+
+  # The stop's label needs its own last name from the oplog, but not the code of its area, which makes the
+  # city too long. The second write can't be given a title whatever the oplog is asked.
+  test "takes from the oplog what each write of an old batch can do with" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :label, :title]))
+    member = &visit_member(&1, &2, :string, optional: true)
+    delete = &%{op: :delete_attribute, entity_type: Stop, name: &1}
+    full = %Value{term: {:concat, [name: [:first], value: " ", name: [:last]]}}
+
+    stand_logged(
+      Enum.concat([
+        base,
+        Enum.map([:code, :first, :last], &member.(Stop, &1)),
+        [visit_member(Visit, :spot, Stop, optional: true)]
+      ]),
+      Enum.concat([
+        [
+          visit_member(Stop, :label, :string, backfill: full, optional: true),
+          visit_member(Stop, :city, :string,
+            backfill: %Value{term: {:name, [:area, :code]}},
+            optional: true
+          ),
+          visit_member(Visit, :title, :string, backfill: %Value{term: {:name, [:spot, :code]}})
+        ],
+        Enum.map([:code, :first, :last], delete),
+        [%{op: :delete_relationship, entity_type: Visit, name: :spot}]
+      ])
+    )
+
+    [oslo, none, long, named] =
+      for label <- ["O", "N", "L", "Ann Lee"], do: create_stop(%{label: label})
+
+    log_removal(Stop, oslo.id, %{"code" => "Oslo"})
+    log_removal(Stop, none.id, %{"open" => true})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+
+    set_revisions(Stop, named.id, %{"area_id" => stamp_ago(60), "label" => stamp_ago(10)})
+    log_removal(Stop, named.id, %{"first" => "Ann", "last" => "Lee"})
+    log_fill(Stop, named.id, %{"label" => "Ann Lee"})
+
+    visit = create_migrated_visit(%{title: "Kept"})
+    id = Entity.generate_id()
+
+    batch =
+      envelope([
+        stop_update(named, %{"area_id" => long.id, "first" => "Bo"}),
+        visit_update(visit, %{"spot_id" => none.id}, stamp: stamp_ago(30)),
+        spot_create(id, oslo)
+      ])
+
+    capture_log(fn -> assert {:ok, %{"status" => "confirmed"}} = run(batch, server()) end)
+
+    assert %Stop{city: nil, label: "Bo Lee"} = stop = stored_stop(named)
+    assert stop.area_id == long.id
+    assert stored_visit(visit).title == "Kept"
+    assert EntityOperations.get(Visit, id).title == "Oslo"
+  end
+
+  # The area's code is too long for the created stop's city, so other rows' deleted fields aren't read after
+  # all. The update sets no deleted field itself, so the oplog has no say in it then, and a newer edit of the
+  # draft, which only the migration made from the city sent, doesn't leave out the title made from it. Rewritten
+  # each by its own way, only the create goes without what the oplog says.
+  test "rewrites an old batch no longer read from other rows' deleted fields as one that never was" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    filled = &[backfill: %Value{term: {:name, &1}}, optional: true]
+
+    last = [
+      visit_member(Visit, :title, :string, filled.([:draft])),
+      %{op: :delete_attribute, entity_type: Visit, name: :draft},
+      %{op: :delete_attribute, entity_type: Stop, name: :code}
+    ]
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Stop, :code, :string, optional: true)]),
+      Enum.concat(
+        [
+          %{
+            op: :update_attribute,
+            entity_type: Visit,
+            name: :city,
+            changes: [server_only: true]
+          },
+          visit_member(Visit, :draft, :string, filled.([:city])),
+          visit_member(Stop, :city, :string, filled.([:area, :code]))
+        ],
+        last
+      )
+    )
+
+    middle_digest = split_last_file(length(last))
+
+    [long, short] = for label <- ["A", "B"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Oslo"})
+
+    visit = create_visit(%{title: "Bergen"})
+    set_revisions(Visit, visit.id, %{"title" => stamp_ago(60)})
+
+    insert_oplog_row(%{
+      authority: "rules",
+      data_model_id: ModelHistory.model_id(middle_digest),
+      entity_id: visit.id,
+      entity_type: Visit,
+      new_data: %{"draft" => "Bergen"},
+      op: "update",
+      server_written_at: minutes_ago(12),
+      written_at: minutes_ago(12)
+    })
+
+    {:ok, steps} = History.steps_since(@old_client_digest)
+    points = fn -> History.points_since(@old_client_digest) end
+
+    translate = fn area, opts ->
+      new_data = %{"area_id" => area.id}
+
+      writes = [
+        visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(29)),
+        typed_write("create", Stop, Entity.generate_id(), new_data, stamp: stamp_ago(29))
+      ]
+
+      {:ok, %{"writes" => translated}, info} =
+        writes
+        |> envelope()
+        |> Translation.translate(
+          steps,
+          nil,
+          nil,
+          fn -> [] end,
+          points,
+          opts
+        )
+
+      titles = for %{"op" => "update"} = write <- translated, do: write["new_data"]
+      {titles, info.superseded, info.logs_elsewhere?}
+    end
+
+    assert {[], %{"0" => ["city"]}, true} = left_out = translate.(short, isolates?: false)
+
+    assert {[%{"title" => "Moss"}], %{}, false} =
+             answer = translate.(long, logs_elsewhere?: false)
+
+    assert translate.(long, isolates?: false) == answer
+    assert translate.(long, []) == left_out
+  end
+
+  # A stop's text `code`, which one file makes a number and the next one deletes, once it made the visits'
+  # title from it, by way of a `tally`.
+  defp stand_logged_number do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    title = %Value{term: {:function, __MODULE__, :counted, [:tally]}}
+
+    last = [
+      %{
+        op: :add_attribute,
+        entity_type: Visit,
+        line: 1,
+        name: :tally,
+        opts: [backfill: %Value{term: {:name, [:stop, :code]}}, optional: true],
+        type: :integer
+      },
+      visit_member(Visit, :title, :string, backfill: title, optional: true),
+      %{op: :delete_attribute, entity_type: Visit, name: :tally},
+      %{op: :delete_attribute, entity_type: Stop, name: :code}
+    ]
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        %{
+          op: :update_attribute,
+          entity_type: Stop,
+          line: 1,
+          name: :code,
+          changes: [type: :integer]
+        }
+        | last
+      ]
+    )
+
+    split_last_file(length(last))
+  end
+
+  # A stop whose code was edited the given minutes ago, and was 7 when the file deleted it.
+  defp create_numbered_stop(middle_digest, minutes) do
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, minutes, %{"code" => "7"})
+    log_removal(Stop, stop.id, %{"code" => 7}, middle_digest)
+
+    stop
+  end
+
+  test "fills an old create from what another row's field held past an outdated value no cast took" do
+    stop = create_numbered_stop(stand_logged_number(), 20)
+    text = stop_update(stop, %{"code" => "abc"}, 33)
+    number = stop_update(stop, %{"code" => "5"}, 31)
+    later_text = stop_update(stop, %{"code" => "abc"}, 30)
+
+    assert created_title([text], stop) == "7"
+    assert created_title([text, number], stop) == "7"
+    assert created_title([number, later_text], stop) == "7"
+    assert created_title([text, stop_increment(stop.id, 32), number], stop) == "8"
+  end
+
+  test "fills no old create from another row's field past a value no cast took that isn't known to be outdated" do
+    middle_digest = stand_logged_number()
+
+    # The oplog has no edit newer than the text, or doesn't reach back to it.
+    for {edited, minutes} <- [{40, 33}, {20, 182}] do
+      stop = create_numbered_stop(middle_digest, edited)
+      text = stop_update(stop, %{"code" => "abc"}, minutes)
+
+      assert created_title([text], stop) == nil
+      assert created_title([text, stop_increment(stop.id, minutes - 1)], stop) == nil
+    end
+
+    # The number is outdated, but what it lost to isn't known after the text.
+    stop = create_numbered_stop(middle_digest, 20)
+    text = stop_update(stop, %{"code" => "abc"}, 182)
+
+    assert created_title([text, stop_update(stop, %{"code" => "5"}, 31)], stop) == "5"
   end
 
   # Makes the last ops of the history's last file a file of their own, and returns the digest of the model the

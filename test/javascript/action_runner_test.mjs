@@ -16,6 +16,8 @@ import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
+import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
+import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -31,6 +33,8 @@ import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PendingActions from "../../assets/js/pending_actions.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -1776,6 +1780,7 @@ describe("ActionRunner", () => {
             epoch: 7,
             actorKeyChanges: 0,
             isPushed: false,
+            pendingEntry: null,
           },
         ]);
       });
@@ -1975,8 +1980,9 @@ describe("ActionRunner", () => {
     });
 
     // The await of an asynchronous action can span a navigation. Its result belongs to the page it
-    // ran on, so once that page has been left the whole result is dropped: the struct, the next
-    // command, the next action, the render and the next page. Each drop test runs the action on
+    // ran on, so once that page has been left, and nothing can bring it back, the whole result is
+    // dropped: the struct, the next command, the next action, the render and the next page. The
+    // drop tests run the action with no snapshot of its page. Each runs the action on
     // page 0, moves the client on while the action awaits, and settles it then. The last three tests
     // are their controls: a result whose page has not been left is processed.
     describe("result after a navigation", () => {
@@ -2118,7 +2124,7 @@ describe("ActionRunner", () => {
       //
       // The issue's own shape: the destination's markup is on screen and its bundle is still
       // loading when the await resolves, so only the displayed side has moved on.
-      it("drops the result while a navigation away from its page is still in flight", async () => {
+      it("drops the result while a navigation away from its page, which no snapshot holds, is still in flight", async () => {
         await settleAfterNavigation({registryEpoch: 0});
 
         assert.strictEqual(
@@ -2129,7 +2135,7 @@ describe("ActionRunner", () => {
 
       // The mirror of the case above: a history restore moves the registry's side on while the
       // left page's markup is still on screen.
-      it("drops the result while a history restore away from its page is still in flight", async () => {
+      it("drops the result while a history restore away from its page, which no snapshot holds, is still in flight", async () => {
         await settleAfterNavigation({domEpoch: 0});
 
         assert.strictEqual(
@@ -2159,89 +2165,252 @@ describe("ActionRunner", () => {
 
         sinon.assert.notCalled(warnStub);
       });
-    });
-  });
 
-  describe("forgetAwaiting()", () => {
-    let clock, executeStub, pendingSettles;
+      describe("of an action the queue ran", () => {
+        // Page 0's snapshots in memory, none unless a test says so.
+        let restorableStub;
 
-    const actionNamed = (name) =>
-      Type.actionStruct({
-        name: Type.atom(name),
-        params: Type.map(),
-        target: cid1,
+        let rejections;
+
+        // The rejection of an action goes on to the "unhandledrejection" listener, which would fail
+        // the test here.
+        const runAndLeave = () => {
+          const executeStub = sinon
+            .stub(ActionRunner, "execute")
+            .callsFake((...args) => {
+              const result = executeStub.wrappedMethod(...args);
+
+              result.finally = (callback) =>
+                Promise.prototype.finally
+                  .call(result, callback)
+                  .catch((error) => rejections.push(error));
+
+              return result;
+            });
+
+          ActionScheduler.enqueue(actionFor(cid1), 0);
+          executeStub.restore();
+
+          showPage(1);
+        };
+
+        const showPage = (epoch) => {
+          PageEpochs.domEpoch = epoch;
+          PageEpochs.registryEpoch = epoch;
+        };
+
+        // What a restore of page 0 does with its lists.
+        const restorePage = (epoch) => {
+          showPage(epoch);
+          AwaitingActions.restore(epoch, AwaitingActions.list(0));
+          PendingActions.restore(epoch, PendingActions.list(0));
+        };
+
+        const settleWith = async (result) => {
+          settle(result);
+          await waitForEventLoop();
+        };
+
+        beforeEach(() => {
+          rejections = [];
+
+          restorableStub = sinon
+            .stub(BackForward, "restorableSnapshots")
+            .returns([]);
+        });
+
+        // The ones a test expects it takes out itself.
+        afterEach(() => assert.deepStrictEqual(rejections, []));
+
+        it("is dropped with a warning when no snapshot can bring its page back", async () => {
+          runAndLeave();
+          await settleWith(fullResult);
+
+          sinon.assert.calledOnceWithExactly(
+            warnStub,
+            "Hologram: dropped the result of an action whose page has been left:",
+            ":test_action",
+          );
+
+          assert.deepStrictEqual(AwaitingActions.list(0), []);
+          sinon.assert.calledWithExactly(restorableStub, 0);
+
+          restorePage(2);
+          ActionRunner.run();
+
+          assert.strictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            originalStruct,
+          );
+        });
+
+        it("doesn't reach a page with the same component id", async () => {
+          restorableStub.withArgs(0).returns([{}]);
+
+          runAndLeave();
+          await settleWith(fullResult);
+          ActionRunner.run();
+
+          assert.strictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            originalStruct,
+          );
+
+          assert.equal(AwaitingActions.list(0).length, 1);
+          sinon.assert.notCalled(renderStub);
+          sinon.assert.notCalled(sendCommandStub);
+          sinon.assert.notCalled(warnStub);
+        });
+
+        it("has its writes sealed and sent when it settles, and not again when it lands", async () => {
+          setDataLayer();
+          restorableStub.withArgs(0).returns([{}]);
+          const closeSpy = sinon.spy(DataLayer, "closeBatch");
+
+          runAndLeave();
+          await settleWith(Type.componentStruct({state: writtenState}));
+
+          sinon.assert.calledOnce(closeSpy);
+          sinon.assert.calledOnce(flushStub);
+          assert.isNull(Batches.current());
+
+          restorePage(2);
+          ActionRunner.run();
+
+          assert.deepStrictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            Type.componentStruct({state: writtenState}),
+          );
+
+          sinon.assert.calledOnce(closeSpy);
+        });
+
+        it("raises when it settles with undeclared state, and releases the component", async () => {
+          setDataLayer();
+          restorableStub.withArgs(0).returns([{}]);
+          const closeSpy = sinon.spy(DataLayer, "closeBatch");
+          const discardSpy = sinon.spy(DataLayer, "discardBatch");
+
+          runAndLeave();
+
+          await settleWith(
+            Type.componentStruct({
+              state: Type.map([[Type.atom("undeclared"), Type.integer(1)]]),
+            }),
+          );
+
+          const [error, ...others] = rejections.splice(0);
+
+          assert.include(error.message, "undeclared");
+          assert.deepStrictEqual(others, []);
+          sinon.assert.calledOnce(discardSpy);
+          sinon.assert.notCalled(closeSpy);
+          assert.deepStrictEqual(AwaitingActions.list(0), []);
+
+          restorePage(2);
+          ActionRunner.run();
+
+          assert.strictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            originalStruct,
+          );
+        });
+
+        it("lands after the ones that settled before it, whichever action started first", async () => {
+          const cid3 = Type.bitstring("my_component_3");
+          const settles = new Map();
+          const ran = [];
+
+          const resultPutting = (name) =>
+            Type.componentStruct({
+              nextAction: Type.actionStruct({
+                name: Type.atom(name),
+                params: Type.map(),
+                target: cid3,
+              }),
+              state: writtenState,
+            });
+
+          registered(cid2);
+          registered(cid3);
+          restorableStub.withArgs(0).returns([{}]);
+
+          // The first two actions stop the way Task.await/1 does, so that both can await.
+          callNamedFunctionStub.callsFake((module, fun, args, context) => {
+            if (fun.value !== "action") {
+              return callNamedFunctionStub.wrappedMethod(
+                module,
+                fun,
+                args,
+                context,
+              );
+            }
+
+            const name = args.data[0].value;
+
+            if (name.startsWith("awaiting")) {
+              return ActionLock.suspend(
+                new Promise((resolve) => settles.set(name, resolve)),
+              );
+            }
+
+            ran.push(name);
+
+            return Type.componentStruct({state: Type.map()});
+          });
+
+          for (const [name, target] of [
+            ["awaiting_1", cid1],
+            ["awaiting_2", cid2],
+          ]) {
+            ActionScheduler.enqueue(
+              Type.actionStruct({
+                name: Type.atom(name),
+                params: Type.map(),
+                target: target,
+              }),
+              0,
+            );
+
+            await waitForEventLoop();
+          }
+
+          showPage(1);
+
+          settles.get("awaiting_2")(resultPutting("put_by_2"));
+          await waitForEventLoop();
+          settles.get("awaiting_1")(resultPutting("put_by_1"));
+          await waitForEventLoop();
+
+          assert.equal(AwaitingActions.list(0).length, 2);
+
+          restorePage(2);
+          ActionRunner.run();
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(ran, ["put_by_2", "put_by_1"]);
+        });
+
+        it("doesn't stop what waits behind it when applying it raises", async () => {
+          restorableStub.withArgs(0).returns([{}]);
+          renderStub.onFirstCall().throws(new Error("render failed"));
+
+          runAndLeave();
+          await settleWith(Type.componentStruct({state: writtenState}));
+          restorePage(2);
+
+          callNamedFunctionStub.resetHistory();
+          ActionQueue.enqueue(actionFor(cid1), 2, 0);
+
+          assert.throws(() => ActionRunner.run(), "render failed");
+          assert.isTrue(
+            callNamedFunctionStub
+              .getCalls()
+              .some((call) => call.args[1].value === "action"),
+          );
+          await settleWith(Type.componentStruct({state: writtenState}));
+        });
       });
-
-    const action1 = actionNamed("action_1");
-    const action2 = actionNamed("action_2");
-    const action3 = actionNamed("action_3");
-
-    const pendingPromise = () =>
-      new Promise((resolve) => {
-        pendingSettles.push(resolve);
-      });
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
-      ActionQueue.entries = [];
-      pendingSettles = [];
-
-      executeStub = sinon
-        .stub(ActionRunner, "execute")
-        .callsFake(() => undefined);
-    });
-
-    // Settles what a test left awaiting, so that the component isn't still awaiting in the next.
-    afterEach(async () => {
-      pendingSettles.forEach((settle) => settle());
-      await clock.tickAsync(0);
-
-      ActionQueue.entries = [];
-      PageEpochs.domEpoch = 0;
-      PageEpochs.registryEpoch = 0;
-      clock.restore();
-      sinon.restore();
-    });
-
-    it("lets a component whose action is awaiting run its next one", () => {
-      executeStub.onFirstCall().returns(pendingPromise());
-
-      ActionScheduler.enqueue(action1, 0);
-      ActionRunner.forgetAwaiting();
-      ActionScheduler.enqueue(action2, 0);
-
-      assert.deepStrictEqual(
-        executeStub.getCalls().map((call) => call.args[0]),
-        [action1, action2],
-      );
-    });
-
-    // The destination can hold the same cid, and its component waits for its own action.
-    it("keeps a forgotten action that settles later from releasing the component of a newer page", async () => {
-      executeStub.onFirstCall().returns(pendingPromise());
-      executeStub.onSecondCall().returns(pendingPromise());
-
-      ActionScheduler.enqueue(action1, 0);
-      ActionRunner.forgetAwaiting();
-
-      PageEpochs.domEpoch = 1;
-      PageEpochs.registryEpoch = 1;
-
-      ActionScheduler.enqueue(action2, 1);
-      ActionScheduler.enqueue(action3, 1);
-
-      pendingSettles[0]();
-      await clock.tickAsync(0);
-
-      sinon.assert.calledTwice(executeStub);
-
-      pendingSettles[1]();
-      await clock.tickAsync(0);
-
-      assert.deepStrictEqual(
-        executeStub.getCalls().map((call) => call.args[0]),
-        [action1, action2, action3],
-      );
     });
   });
 
@@ -2373,8 +2542,63 @@ describe("ActionRunner", () => {
       ]);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action2, epoch: 0, actorKeyChanges: 0, isPushed: false},
+        {
+          action: action2,
+          epoch: 0,
+          actorKeyChanges: 0,
+          isPushed: false,
+          pendingEntry: PendingActions.list(0)[0],
+        },
       ]);
+    });
+
+    it("runs an action that waited for its component once when the page stays", async () => {
+      executeActionStub.onFirstCall().returns(pendingPromise());
+
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
+
+      // Passed over once more, which adds no second entry.
+      ActionRunner.run();
+
+      assert.deepStrictEqual(PendingActions.list(0), [
+        {action: action2, actorKeyChanges: 0, dueAt: 0, isPushed: false},
+      ]);
+
+      pendingSettles[0]();
+      await clock.tickAsync(0);
+      ActionRunner.run();
+
+      assert.deepStrictEqual(
+        executeActionStub.getCalls().map((call) => call.args[0]),
+        [action1, action2],
+      );
+
+      assert.deepStrictEqual(PendingActions.list(0), []);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("drops an action that waited for its component with a warning when its page has been left and no snapshot holds the list", () => {
+      executeActionStub.onFirstCall().returns(pendingPromise());
+
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+
+      ActionRunner.run();
+
+      sinon.assert.calledOnce(executeActionStub);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action dispatched on a page that has been left:",
+        ":action_2",
+      );
+
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.deepStrictEqual(PendingActions.list(0), []);
     });
 
     // A later entry never overtakes an earlier one for the same component, whatever held the
@@ -2398,27 +2622,192 @@ describe("ActionRunner", () => {
       );
     });
 
-    // The settle of an action awaited on a page that has been left finds the epochs moved on. It
-    // still releases its own component, since the wait it ends is its own.
-    it("releases the component when its action settles after a navigation", async () => {
+    it("takes a scheduled action off its page's list before running it", () => {
+      let list;
+
+      executeActionStub.callsFake(() => {
+        list = [...PendingActions.list(0)];
+      });
+
+      ActionScheduler.schedule(action1, 0);
+      assert.equal(PendingActions.list(0).length, 1);
+
+      clock.tick(0);
+
+      assert.deepStrictEqual(list, []);
+    });
+
+    it("takes a scheduled action off its page's list when it drops it for a change of user", () => {
+      ActionScheduler.schedule(action1, 0, 1);
+      clock.tick(0);
+
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.calledOnce(warnStub);
+      assert.deepStrictEqual(PendingActions.list(0), []);
+    });
+
+    it("passes over a scheduled action that has run already", () => {
+      const entry = PendingActions.add(0, action1, 0, 0, false);
+
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+
+      ActionRunner.run();
+
+      sinon.assert.calledOnce(executeActionStub);
+      sinon.assert.notCalled(warnStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    it("keeps a scheduled action on its page's list when the page has been left and a snapshot holds the list", () => {
+      const entry = PendingActions.add(0, action1, 0, 0, false);
+
+      const holdingStub = sinon
+        .stub(PageSnapshots, "holding")
+        .withArgs(PendingActions.list(0))
+        .returns([{pendingActions: PendingActions.list(0)}]);
+
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+
+      try {
+        ActionRunner.run();
+      } finally {
+        PageSnapshots.holding.restore();
+      }
+
+      sinon.assert.calledOnce(holdingStub);
+
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.notCalled(warnStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.isTrue(PendingActions.has(0, entry));
+    });
+
+    // The page was left before it finished loading, so nothing saved it.
+    it("drops a scheduled action with a warning when its page has been left and no snapshot holds the list", () => {
+      const entry = PendingActions.add(0, action1, 0, 0, false);
+
+      ActionQueue.enqueue(action1, 0, 0, false, entry);
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+
+      ActionRunner.run();
+
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.calledOnce(warnStub);
+
+      assert.equal(
+        warnStub.firstCall.args[0],
+        "Hologram: dropped an action dispatched on a page that has been left:",
+      );
+
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.isFalse(PendingActions.has(0, entry));
+    });
+
+    it("keeps an asynchronous action on its page's awaiting list until it settles", async () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
       ActionScheduler.enqueue(action1, 0);
 
-      PageEpochs.domEpoch = 1;
-      PageEpochs.registryEpoch = 1;
+      assert.deepStrictEqual(AwaitingActions.list(0), [
+        {actorKeyChanges: 0, target: "my_component_1"},
+      ]);
 
       pendingSettles[0]();
       await clock.tickAsync(0);
 
-      ActionScheduler.enqueue(action2, 1);
+      assert.deepStrictEqual(AwaitingActions.list(0), []);
+    });
 
-      sinon.assert.calledTwice(executeActionStub);
-      assert.deepStrictEqual(executeActionStub.secondCall.args, [
-        action2,
-        1,
-        0,
-      ]);
+    // The destination can hold the same cid, and its component waits only for its own action.
+    describe("an action awaiting on a page that has been left", () => {
+      const leavePage = () => {
+        PageEpochs.domEpoch = 1;
+        PageEpochs.registryEpoch = 1;
+      };
+
+      // The rejection an action raises goes on to the "unhandledrejection" listener, which would
+      // fail the test here.
+      const rejectablePromise = () => {
+        let reject;
+
+        const promise = new Promise((_resolve, rejectPromise) => {
+          reject = rejectPromise;
+        });
+
+        promise.finally = (callback) =>
+          Promise.prototype.finally.call(promise, callback).catch(() => {});
+
+        return {promise, reject};
+      };
+
+      it("doesn't block the destination's action on the same cid", () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+
+        ActionScheduler.enqueue(action1, 0);
+        leavePage();
+        ActionScheduler.enqueue(action2, 1);
+
+        sinon.assert.calledTwice(executeActionStub);
+        assert.deepStrictEqual(executeActionStub.secondCall.args, [
+          action2,
+          1,
+          0,
+        ]);
+      });
+
+      it("leaves its page's awaiting list when it settles", async () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+
+        ActionScheduler.enqueue(action1, 0);
+        leavePage();
+
+        assert.equal(AwaitingActions.list(0).length, 1);
+
+        pendingSettles[0]();
+        await clock.tickAsync(0);
+
+        assert.deepStrictEqual(AwaitingActions.list(0), []);
+      });
+
+      for (const outcome of ["resolves", "rejects"]) {
+        it(`doesn't release the destination's component when it ${outcome}`, async () => {
+          const {promise, reject} = rejectablePromise();
+
+          executeActionStub
+            .onFirstCall()
+            .returns(outcome === "resolves" ? pendingPromise() : promise);
+
+          ActionScheduler.enqueue(action1, 0);
+          leavePage();
+
+          executeActionStub.onSecondCall().returns(pendingPromise());
+
+          ActionScheduler.enqueue(action2, 1);
+          ActionScheduler.enqueue(action3, 1);
+
+          if (outcome === "resolves") {
+            pendingSettles[0]();
+          } else {
+            reject(new Error("action failed"));
+          }
+
+          await clock.tickAsync(0);
+
+          sinon.assert.calledTwice(executeActionStub);
+
+          pendingSettles.at(-1)();
+          await clock.tickAsync(0);
+
+          assert.deepStrictEqual(
+            executeActionStub.getCalls().map((call) => call.args[0]),
+            [action1, action2, action3],
+          );
+        });
+      }
     });
 
     // The two sides disagree, so the client is mid-transition: the page the action belongs to is
@@ -2603,5 +2992,27 @@ describe("ActionRunner", () => {
         }
       });
     });
+  });
+
+  it("warnUserChanged()", () => {
+    const warnStub = sinon.stub(console, "warn");
+
+    try {
+      ActionRunner.warnUserChanged(
+        Type.actionStruct({
+          name: Type.atom("my_action"),
+          params: Type.map(),
+          target: cid1,
+        }),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        ":my_action",
+      );
+    } finally {
+      warnStub.restore();
+    }
   });
 });

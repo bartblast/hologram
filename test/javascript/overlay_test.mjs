@@ -1976,6 +1976,15 @@ describe("Overlay", () => {
         );
       });
 
+      it("keeps the target's log seq when the inverse holds the confirmed edge already", () => {
+        LocalDatabase.replaceFacts(LABEL, "todos", "l1", ["t1"]);
+        LocalDatabase.noteLogSeq(LABEL, "l1", 5);
+
+        Overlay.promote(pushed(labelEdge("add_relationship")), {});
+
+        assert.equal(LocalDatabase.logSeq(LABEL, "l1"), 5);
+      });
+
       it("promotes a confirmed deleted edge out of the ids filed for the inverse", () => {
         LocalDatabase.replaceFacts(LABEL, "todos", "l1", ["t1", "t2"]);
 

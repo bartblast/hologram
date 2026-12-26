@@ -7,6 +7,7 @@ import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import OldDatabases from "./old_databases.mjs";
+import PageAnswers from "./page_answers.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import SyncStream from "./sync_stream.mjs";
@@ -1025,6 +1026,7 @@ export default class Tabs {
         }
 
         if (startsOver === "lazyTypes") {
+          PageAnswers.settle();
           SyncStream.syncCursor = null;
         }
 
@@ -1123,9 +1125,17 @@ export default class Tabs {
       return;
     }
 
+    // Rows of this tab's types can be missing from what such a leader's stream sent, so its frame says
+    // nothing of how far a tab that follows got. The tab leaves right after it, and settles the
+    // pages' answers by the place it had before (see #partOverTypes).
+    const frame =
+      unserving && !Tabs.leader && message.event === "sync_deltas"
+        ? {...message.frame, cursor: null, final_seq: null}
+        : message.frame;
+
     SyncStream.receiveFrame(
       message.event,
-      message.frame,
+      frame,
       Tabs.#namesOwnLazyTypes(message) && !unserving,
     );
 
@@ -1136,7 +1146,8 @@ export default class Tabs {
     }
 
     // A place would name rows this tab never took up, and leading from it would ask the server only
-    // for what changed since.
+    // for what changed since. Nor does it say the tab has caught up with a page, so the pages' answers
+    // aren't settled by it (see PageAnswers.settle).
     if (Tabs.#readForeign) {
       SyncStream.syncCursor = null;
     }
@@ -1430,7 +1441,9 @@ export default class Tabs {
           // place taken up is the store's, so the rows held at it have to be the store's - the
           // server sends again only what changed after it, and an older value the page rendered
           // would stay for good. The sets a record names are the store's too; a set it says
-          // nothing about is left as the page filed it, which is what a restore does.
+          // nothing about is left as the page filed it, which is what a restore does, but for one of
+          // an inverse. Once every record is filed, that one is worked out from the pairs held, or only
+          // gains them when it holds rows of a lazy type.
           // How far their numbers are final is the store's too, written down with them.
           LocalDatabase.takeStoredFinal(base.finalSeq);
 
@@ -1455,11 +1468,15 @@ export default class Tabs {
             LocalDatabase.unmarkCarried(type, id);
 
             for (const [relationship, targetIds] of Object.entries(facts)) {
-              LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+              LocalDatabase.replaceFacts(type, relationship, id, targetIds, {
+                movesInverses: true,
+              });
             }
 
             LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
           }
+
+          LocalDatabase.workOutRecordInverses(base.records);
 
           // Ahead of the place taken up, which it's told from.
           Tabs.#noteRebuildOf(base.cursor);
@@ -1626,6 +1643,7 @@ export default class Tabs {
   // has no place left to give up (see dissolve).
   static async #partOverTypes() {
     Tabs.#ready = false;
+    PageAnswers.settle();
     SyncStream.syncCursor = null;
 
     const token = Tabs.#token;

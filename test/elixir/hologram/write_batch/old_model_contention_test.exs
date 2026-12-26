@@ -98,10 +98,15 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
     :persistent_term.put(key, {:ok, %{history | data_model_digest: Model.digest()}})
   end
 
-  # The city and the code of a visit merged into its title ten minutes ago, with a log that starts long
-  # before.
+  # The city and the code of a visit merged into its title ten minutes ago, and the code of a stop's area
+  # moved to the stop's city, with a log that starts long before.
   defp stand_merge do
     added = [
+      %{op: :create_entity_type, entity_type: Stop},
+      member(:add_attribute, Stop, :code, :string),
+      member(:add_attribute, Stop, :label, :string),
+      member(:add_attribute, Stop, :open, :boolean, default: true),
+      member(:add_relationship, Stop, :area, Stop),
       %{op: :create_entity_type, entity_type: Visit},
       member(:add_attribute, Visit, :city, :string),
       member(:add_attribute, Visit, :code, :string),
@@ -115,6 +120,11 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
         backfill: %Value{term: term},
         optional: true
       ),
+      member(:add_attribute, Stop, :city, :string,
+        backfill: %Value{term: {:name, [:area, :code]}},
+        optional: true
+      ),
+      %{op: :delete_attribute, entity_type: Stop, name: :code},
       %{op: :delete_attribute, entity_type: Visit, name: :city},
       %{op: :delete_attribute, entity_type: Visit, name: :code}
     ]
@@ -143,20 +153,27 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
 
   # What the merging file logged of the visit.
   defp log_merge(visit) do
+    effect = log_removal(visit, %{"city" => "Oslo", "code" => "N1"})
+    filled = %{effect | new_data: %{"title" => "Oslo N1"}, old_data: nil}
+
+    Oplog.append_encoded([filled], Model.digest())
+  end
+
+  # What the merging file logged of the fields it deleted from the row.
+  defp log_removal(%entity_type{id: id}, old_data) do
     effect = %{
-      entity_id: visit.id,
-      entity_type: Visit,
+      entity_id: id,
+      entity_type: entity_type,
       new_data: %{},
-      old_data: %{"city" => "Oslo", "code" => "N1"},
+      old_data: old_data,
       op: :update,
       server_written_at: minutes_ago(10),
       written_at: minutes_ago(10)
     }
 
-    filled = %{effect | new_data: %{"title" => "Oslo N1"}, old_data: nil}
-
     Oplog.append_encoded([effect], @old_digest)
-    Oplog.append_encoded([filled], Model.digest())
+
+    effect
   end
 
   defp minutes_ago(minutes), do: DateTime.add(DateTime.utc_now(), -minutes, :minute)
@@ -174,18 +191,23 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
     do: start_batch(scratch_opts, visit, [{new_data, stamp}])
 
   defp start_batch(scratch_opts, visit, updates) do
-    writes =
-      for {new_data, stamp} <- updates do
-        %{
-          "base_revisions" => %{},
-          "entity_id" => visit.id,
-          "entity_type" => inspect(Visit),
-          "new_data" => new_data,
-          "op" => "update",
-          "stamp" => stamp
-        }
-      end
+    writes = for {new_data, stamp} <- updates, do: write("update", visit, new_data, stamp)
 
+    start_writes(scratch_opts, writes)
+  end
+
+  defp write(op, %entity_type{id: id}, new_data, stamp) do
+    %{
+      "base_revisions" => %{},
+      "entity_id" => id,
+      "entity_type" => inspect(entity_type),
+      "new_data" => new_data,
+      "op" => op,
+      "stamp" => stamp
+    }
+  end
+
+  defp start_writes(scratch_opts, writes) do
     batch = %{
       "batch_id" => Entity.generate_id(),
       "instance_id" => "i1",
@@ -407,6 +429,57 @@ defmodule Hologram.WriteBatch.OldModelContentionTest do
 
     route(scratch, fn ->
       assert EntityOperations.get(Visit, visit.id).title == "Edited"
+    end)
+  end
+
+  # The first stop's city is too long with the code of its area, so that write alone goes without it.
+  test "rewrites an old batch again each write by its own way", %{
+    scratch: scratch,
+    scratch_opts: scratch_opts
+  } do
+    {visit, long, oslo} =
+      route(scratch, fn ->
+        stand_merge()
+
+        visit = create!(Visit, %{title: "Oslo N1"})
+        [long, oslo] = for label <- ["Long", "Oslo"], do: create!(Stop, %{label: label})
+
+        log_merge(visit)
+        log_removal(long, %{"code" => "Longer than eight"})
+        log_removal(oslo, %{"code" => "Oslo"})
+
+        {visit, long, oslo}
+      end)
+
+    holder =
+      start_holder(scratch_opts, visit, fn -> DB.update!(Visit, visit.id, title: "Edited") end)
+
+    stamp = visit.__meta__.revisions.title - @minute
+    [unfilled, filled] = for _place <- 1..2, do: %Stop{id: Entity.generate_id()}
+
+    writes = [
+      write("create", unfilled, %{"area_id" => long.id}, stamp),
+      write("create", filled, %{"area_id" => oslo.id}, stamp),
+      write("update", visit, %{"city" => "Moss"}, stamp)
+    ]
+
+    log =
+      capture_log(fn ->
+        batch = start_writes(scratch_opts, writes)
+        wait_for_blocked_sessions(scratch_opts, 1)
+        release(holder)
+
+        assert {:ok,
+                %{"untranslated_values" => %{"2" => %{"city" => "Moss"}}, "status" => "confirmed"}} =
+                 Task.await(batch)
+      end)
+
+    assert log =~ "left out city"
+
+    route(scratch, fn ->
+      assert EntityOperations.get(Visit, visit.id).title == "Edited"
+      assert EntityOperations.get(Stop, unfilled.id).city == nil
+      assert EntityOperations.get(Stop, filled.id).city == "Oslo"
     end)
   end
 end

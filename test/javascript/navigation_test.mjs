@@ -778,6 +778,7 @@ describe("Navigation", () => {
         const carriedCounts = [["App.Page/total/", 42, ["App.Task"]]];
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => carriedCounts,
           saved: async () => null,
@@ -799,6 +800,7 @@ describe("Navigation", () => {
         const lazyAnswers = [["c1/App.Page/total", {count: 42, key: "{}"}]];
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => lazyAnswers,
           pageCounts: () => [],
           saved: async () => null,
@@ -1196,6 +1198,7 @@ describe("Navigation", () => {
         const stopped = sinon.stub().returns(false);
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: async () => null,
@@ -1215,6 +1218,7 @@ describe("Navigation", () => {
 
       it("is shown as usual in a tab the server serves", async () => {
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: async () => null,

@@ -29,6 +29,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
   alias Hologram.Router.SearchTree
+  alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Deserializer
@@ -145,6 +146,37 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module98
   alias Hologram.Test.Fixtures.Controller.Module99
   alias Plug.Conn.WrapperError
+
+  defmodule LiveReloadStub do
+    use GenServer
+
+    @impl GenServer
+    def init(test_pid), do: {:ok, test_pid}
+
+    # Takes a while, so that a time read before the wait is told from one read after it.
+    @impl GenServer
+    def handle_call(:await_model, _from, test_pid) do
+      Process.sleep(5)
+      send(test_pid, {:model_awaited, System.system_time(:millisecond)})
+
+      {:reply, :ok, test_pid}
+    end
+  end
+
+  # A connection whose body stops arriving after its first byte.
+  defmodule StalledAdapter do
+    @spec read_req_body(any, keyword) :: {:more, binary, any}
+    def read_req_body(state, _opts) do
+      send(self(), :body_read)
+
+      {:more, "[", state}
+    end
+
+    @spec send_resp(any, Plug.Conn.status(), Plug.Conn.headers(), iodata) :: {:ok, iodata, any}
+    def send_resp(state, _status, _headers, body), do: {:ok, body, state}
+  end
+
+  @max_command_size 8_000_000
 
   @page_modules Reflection.list_pages()
 
@@ -561,6 +593,71 @@ defmodule Hologram.ControllerTest do
     {error, log} = with_log(@exception_log_opts, fn -> assert_raise WrapperError, fun end)
 
     {log, error}
+  end
+
+  # The JSON of a command as the browser spells it, with the given JSON as its only param.
+  defp command_json(param_json, name \\ :my_command_reporting_run) do
+    ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+      ~s(["aname","a#{name}"],["aparams",{"t":"m","d":[["avalue",#{param_json}]]}],) <>
+      ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
+  end
+
+  # The JSON of a command whose only param is a string, taking the given number of bytes.
+  defp command_json_of_size(size) do
+    padding_size = size - byte_size(command_json(~s("s")))
+
+    command_json(~s("s) <> String.duplicate("a", padding_size) <> ~s("))
+  end
+
+  # A command as the browser sends it: its body unread, with no content type.
+  defp command_conn(body, csrf_token \\ @masked_csrf_token) do
+    :post
+    |> Plug.Test.conn("/hologram/command", body)
+    |> Plug.Test.init_test_session(@session)
+    |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
+  end
+
+  defp stalled_command_conn do
+    ""
+    |> command_conn()
+    |> stall_body()
+  end
+
+  # Makes the conn's body stop arriving, and reports when it is read and when the session is fetched.
+  defp stall_body(conn) do
+    test_pid = self()
+
+    fetch_session = fn conn ->
+      send(test_pid, :session_fetched)
+
+      conn
+    end
+
+    conn
+    |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
+    |> Map.put(:adapter, {StalledAdapter, nil})
+  end
+
+  # What Plug.Parsers of an app makes of the conn, with the given limit on the body.
+  defp parse_body(conn, max_length) do
+    opts =
+      Plug.Parsers.init(parsers: [:json], pass: ["*/*"], json_decoder: Jason, length: max_length)
+
+    Plug.Parsers.call(conn, opts)
+  end
+
+  defp assert_command_too_large(conn, message) do
+    {refused_conn, log} = with_log(fn -> handle_command_request(conn) end)
+
+    assert refused_conn.halted == true
+    assert refused_conn.state == :sent
+    assert refused_conn.status == 413
+    assert refused_conn.resp_body == message
+    assert Plug.Conn.get_resp_header(refused_conn, "hologram-command-too-large") == ["true"]
+    assert ["text/plain" <> _charset] = Plug.Conn.get_resp_header(refused_conn, "content-type")
+
+    assert log =~ "Command refused: #{message}"
+    refute_received :my_command_reporting_run_ran
   end
 
   # Create a test connection with parsed JSON body_params (simulating what Plug.Parsers does)
@@ -1425,6 +1522,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{key: "value"},
+          sync_answers: %{"{\"entity\":\"MyApp.Tag\"}" => ["t1"]},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
@@ -1477,6 +1575,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncAnswers,
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
@@ -1572,6 +1671,8 @@ defmodule Hologram.ControllerTest do
       assert decoded["replicaId"] == "my_replica_id"
       assert decoded["replicaToken"] == "my_replica_token"
 
+      assert decoded["syncAnswers"] == %{~S|{"entity":"MyApp.Tag"}| => ["t1"]}
+
       assert decoded["syncApplied"] == %{
                "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
                "seq" => 3
@@ -1598,6 +1699,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{},
+          sync_answers: %{"{\"entity\":\"MyApp.Tag\"}" => ["t1"]},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
@@ -1671,6 +1773,8 @@ defmodule Hologram.ControllerTest do
       assert decoded["actorEntityId"] == "02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
+
+      assert decoded["syncAnswers"] == %{~S|{"entity":"MyApp.Tag"}| => ["t1"]}
 
       assert decoded["syncApplied"] == %{
                "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
@@ -1749,6 +1853,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncAnswers,
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
@@ -4847,6 +4952,303 @@ defmodule Hologram.ControllerTest do
 
       assert [{:room_b, "my_target_1", _token}] = sub_receipt_adds(response)
       refute_received {:drop_sub_receipts, _sub_keys}
+    end
+  end
+
+  describe "handle_command_request/1 body" do
+    @memory_limit_message "decoding the command takes more than the limit of 128 MB of memory"
+    @too_large_message "the command takes more than the limit of 8000000 bytes"
+    @too_many_regex_bytes_message "the command holds more than the limit of 1000000 bytes of regexes"
+    @too_many_regexes_message "the command holds more than the limit of 500 regexes"
+
+    test "runs a command whose body is unread" do
+      body = command_json(~s({"t":"m","d":[["aa","i1"],["ab","i2"]]}))
+      conn = handle_command_request(command_conn(body))
+
+      assert conn.halted == true
+      assert conn.status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    test "gives the command the params its body holds" do
+      body =
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+          ~s(["aname","amy_command_b"],["aparams",{"t":"m","d":[["aa","i1"],["ab","i2"]]}],) <>
+          ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
+
+      response =
+        body
+        |> command_conn()
+        |> handle_command_request()
+        |> Map.fetch!(:resp_body)
+        |> Jason.decode!()
+
+      assert Deserializer.deserialize(response["action"]) == %Component.Action{
+               name: :my_action_b,
+               params: %{c: 3},
+               target: "my_target_1"
+             }
+    end
+
+    test "runs a big command behind a Plug.Parsers with a smaller limit" do
+      conn =
+        7_900_000
+        |> command_json_of_size()
+        |> command_conn()
+        |> parse_body(10)
+        |> handle_command_request()
+
+      assert conn.status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    # A tab opened before a deploy that brought the unread bodies sends a content type.
+    test "runs a command whose body Plug.Parsers parsed" do
+      conn =
+        ~s("sabc")
+        |> command_json()
+        |> command_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(1_000_000)
+
+      assert %{"_json" => [4, _data]} = conn.body_params
+
+      assert handle_command_request(conn).status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    test "runs a command of exactly the size limit" do
+      body = command_json_of_size(@max_command_size)
+      assert byte_size(body) == @max_command_size
+
+      assert handle_command_request(command_conn(body)).status == 200
+      assert_received :my_command_reporting_run_ran
+    end
+
+    test "refuses a command one byte over the size limit" do
+      (@max_command_size + 1)
+      |> command_json_of_size()
+      |> command_conn()
+      |> assert_command_too_large(@too_large_message)
+    end
+
+    test "refuses a command that takes too much memory to decode" do
+      items = String.duplicate(~s("i1",), 1_400_000)
+
+      ~s({"t":"l","d":[#{items}"i1"]})
+      |> command_json()
+      |> command_conn()
+      |> assert_command_too_large(@memory_limit_message)
+    end
+
+    test "refuses a command Plug.Parsers parsed that takes too much memory to deserialize" do
+      [version, %{"d" => pairs} = data] =
+        ~s("s")
+        |> command_json()
+        |> Jason.decode!()
+
+      items = %{"t" => "l", "d" => List.duplicate("i1", 4_000_000)}
+      params = %{"t" => "m", "d" => [["avalue", items]]}
+
+      new_pairs =
+        Enum.map(pairs, fn [key, value] ->
+          [key, if(key == "aparams", do: params, else: value)]
+        end)
+
+      :post
+      |> conn_with_parsed_json("/hologram/command", [version, %{data | "d" => new_pairs}])
+      |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+      |> assert_command_too_large(@memory_limit_message)
+    end
+
+    test "refuses a command with too many regexes, small or big" do
+      regex =
+        ~s({"t":"m","d":[["a__struct__","aElixir.Regex"],["asource","sab"],["aopts",{"t":"l","d":[]}]]})
+
+      regexes = String.duplicate(regex <> ",", 500) <> regex
+
+      small_body = command_json(~s({"t":"l","d":[#{regexes}]}))
+      big_body = command_json(~s({"t":"l","d":["s#{String.duplicate("a", 100_000)}",#{regexes}]}))
+
+      assert byte_size(small_body) < 100_000
+
+      assert_command_too_large(command_conn(small_body), @too_many_regexes_message)
+      assert_command_too_large(command_conn(big_body), @too_many_regexes_message)
+    end
+
+    test "refuses a command with too many bytes of regexes" do
+      source = String.duplicate("a", 20_000)
+
+      regex =
+        ~s({"t":"m","d":[["a__struct__","aElixir.Regex"],["asource","s#{source}"],["aopts",{"t":"l","d":[]}]]})
+
+      regexes = String.duplicate(regex <> ",", 50) <> regex
+
+      ~s({"t":"l","d":[#{regexes}]})
+      |> command_json()
+      |> command_conn()
+      |> assert_command_too_large(@too_many_regex_bytes_message)
+    end
+
+    test "decodes a big command in a process with a memory cap, and a small one in place" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      mfa = {CappedProcess, :run, 2}
+
+      assert count_calls(mfa, fn ->
+               99_999
+               |> command_json_of_size()
+               |> command_conn()
+               |> handle_command_request()
+             end) == 0
+
+      assert count_calls(mfa, fn ->
+               100_000
+               |> command_json_of_size()
+               |> command_conn()
+               |> handle_command_request()
+             end) == 1
+    end
+
+    test "answers a body that is no JSON as a bad request" do
+      for body <- ["", ~s([4,), String.duplicate("a", 100_000)] do
+        conn = handle_command_request(command_conn(body))
+
+        assert conn.halted == true
+        assert conn.state == :sent
+        assert conn.status == 400
+        assert conn.resp_body == "body must be JSON"
+        assert Plug.Conn.get_resp_header(conn, "hologram-command-too-large") == []
+      end
+    end
+
+    test "answers 400 and logs the reason for an unread body that holds a value the client can't send" do
+      capture = ~s("cString\\u007Flength\\u007F1")
+      padding = ~s("s) <> String.duplicate("a", 200_000) <> ~s(")
+
+      # The second body is big enough to be decoded in a process of its own.
+      param_jsons = [capture, ~s({"t":"l","d":[#{padding},#{capture}]})]
+
+      Enum.each(param_jsons, fn param_json ->
+        {conn, log} =
+          with_log(fn ->
+            param_json
+            |> command_json()
+            |> command_conn()
+            |> handle_command_request()
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+        assert Plug.Conn.get_resp_header(conn, "hologram-command-too-large") == []
+
+        assert log =~ "request body can't be decoded"
+        assert log =~ "a function can't be sent to the server"
+      end)
+    end
+
+    test "answers 400 to an unread body that spells no command" do
+      Enum.each(["null", "[4,\"anil\"]"], fn body ->
+        {conn, _log} =
+          with_log(fn ->
+            body
+            |> command_conn()
+            |> handle_command_request()
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end)
+    end
+
+    test "answers a body that stopped arriving as a timeout" do
+      conn = handle_command_request(stalled_command_conn())
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 408
+      assert conn.resp_body == "Request Timeout"
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-too-large") == []
+    end
+
+    test "refuses a body over the limit with no valid CSRF token as forbidden" do
+      conn =
+        (@max_command_size + 1)
+        |> command_json_of_size()
+        |> command_conn("")
+        |> handle_command_request()
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(Deserializer)
+
+      body = command_json(~s("sabc"))
+      mfa = {Deserializer, :deserialize, 1}
+
+      assert count_calls(mfa, fn -> handle_command_request(command_conn(body)) end) == 1
+
+      assert count_calls(mfa, fn ->
+               assert handle_command_request(command_conn(body, "")).status == 403
+             end) == 0
+    end
+
+    # The upload can take minutes, and the session may change meanwhile.
+    test "reads the body before it fetches the session" do
+      handle_command_request(stalled_command_conn())
+
+      assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    # A save can hold the model during the upload, and the session may change during the wait.
+    test "waits on the data model in dev after it reads the body and before it fetches the session" do
+      put_hologram_env("dev")
+
+      start_supervised!(%{
+        id: LiveReloadStub,
+        start: {GenServer, :start_link, [LiveReloadStub, self(), [name: LiveReload]]}
+      })
+
+      conn = handle_command_request(stalled_command_conn())
+
+      assert {:messages, [:body_read, {:model_awaited, awaited_at}, :session_fetched | _rest]} =
+               Process.info(self(), :messages)
+
+      # The command counts as started once the wait is over.
+      assert conn.private.hologram_command_started_at >= awaited_at
+    end
+
+    test "refuses a command in dev while the database is behind, whatever its token and its body" do
+      put_hologram_env("dev")
+
+      start_supervised!(%{
+        id: LiveReloadStub,
+        start: {GenServer, :start_link, [LiveReloadStub, self(), [name: LiveReload]]}
+      })
+
+      on_exit(fn -> :persistent_term.erase({Dev, :status}) end)
+      :persistent_term.put({Dev, :status}, :mismatch)
+
+      for conn <- [
+            command_conn(command_json(~s("sabc"))),
+            command_conn("", ""),
+            stalled_command_conn()
+          ] do
+        refused_conn = handle_command_request(conn)
+
+        assert refused_conn.halted == true
+        assert refused_conn.status == 503
+        assert %{"error" => _error} = Jason.decode!(refused_conn.resp_body)
+      end
+
+      refute_received :my_command_reporting_run_ran
     end
   end
 
@@ -11001,6 +11403,14 @@ defmodule Hologram.ControllerTest do
     end
 
     defp post_sync(body, opts \\ []) do
+      body
+      |> Jason.encode!()
+      |> sync_conn(opts)
+      |> handle_sync_request()
+    end
+
+    # A sync request as the browser sends it: its body unread, with no content type.
+    defp sync_conn(json, opts \\ []) do
       session = Keyword.get(opts, :session, @session)
       csrf_token = Keyword.get(opts, :csrf_token, @masked_csrf_token)
       seal = Keyword.get(opts, :seal)
@@ -11008,12 +11418,17 @@ defmodule Hologram.ControllerTest do
       seal_headers = if seal, do: [{"x-hologram-user-seal", seal}], else: []
 
       :post
-      |> Plug.Test.conn("/hologram/sync", "")
+      |> Plug.Test.conn("/hologram/sync", json)
       |> Plug.Test.init_test_session(session)
-      |> Map.put(:body_params, body)
       |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
       |> Map.update!(:req_headers, &(seal_headers ++ &1))
-      |> handle_sync_request()
+    end
+
+    # The JSON of a sync request, padded with spaces to take the given number of bytes.
+    defp sync_json_of_size(size) do
+      sync_body()
+      |> Jason.encode!()
+      |> String.pad_trailing(size)
     end
 
     # A sync request whose token is for another session than the one it comes with.
@@ -11211,8 +11626,177 @@ defmodule Hologram.ControllerTest do
       refute_received {:sync_request, _token, _request}
     end
 
+    # Newlines take twice the bytes in JSON that they take in the external format.
+    test "passes on ops of over a megabyte of JSON behind a Plug.Parsers with a smaller limit" do
+      ops = [["release", String.duplicate("\n", 600_000)]]
+
+      json =
+        %{"ops" => ops}
+        |> sync_body()
+        |> Jason.encode!()
+
+      assert byte_size(json) > 1_200_000
+
+      conn =
+        json
+        |> sync_conn()
+        |> parse_body(10)
+        |> handle_sync_request()
+
+      assert conn.status == 204
+
+      {:ok, request} = SyncRequest.encode(3, [1, 2], ops)
+      assert_received {:sync_request, "my_token", ^request}
+    end
+
+    # A tab opened before a deploy that brought the unread bodies sends a content type.
+    test "passes on the ops of a body Plug.Parsers parsed" do
+      conn =
+        sync_body()
+        |> Jason.encode!()
+        |> sync_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(1_000_000)
+
+      assert conn.body_params == sync_body()
+
+      assert handle_sync_request(conn).status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "passes on the ops of a body of exactly the size limit" do
+      conn =
+        SyncRequest.max_body_size()
+        |> sync_json_of_size()
+        |> sync_conn()
+        |> handle_sync_request()
+
+      assert conn.status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "returns 413 when the body is one byte over the size limit" do
+      conn =
+        (SyncRequest.max_body_size() + 1)
+        |> sync_json_of_size()
+        |> sync_conn()
+        |> handle_sync_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when decoding the body takes too much memory" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(SyncRequest)
+
+      json = ~s({"ops":[) <> String.duplicate("{},", 2_600_000) <> "{}]}"
+      assert byte_size(json) < SyncRequest.max_body_size()
+
+      # Refused by the memory cap, before the size of the decoded body is checked.
+      assert count_calls({SyncRequest, :too_big?, 1}, fn ->
+               conn = handle_sync_request(sync_conn(json))
+
+               assert conn.halted == true
+               assert conn.status == 413
+               assert conn.resp_body == "Content Too Large"
+             end) == 0
+    end
+
+    test "decodes a big body in a process with a memory cap, and a small one in place" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      mfa = {CappedProcess, :run, 2}
+
+      assert count_calls(mfa, fn ->
+               handle_sync_request(sync_conn(sync_json_of_size(99_999)))
+             end) == 0
+
+      assert count_calls(mfa, fn ->
+               handle_sync_request(sync_conn(sync_json_of_size(100_000)))
+             end) == 1
+    end
+
+    test "returns 408 when the body stopped arriving" do
+      conn =
+        ""
+        |> sync_conn()
+        |> stall_body()
+        |> handle_sync_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 408
+      assert conn.resp_body == "Request Timeout"
+    end
+
+    # The upload can take minutes, and the session may change meanwhile.
+    test "reads the body before it fetches the session" do
+      ""
+      |> sync_conn()
+      |> stall_body()
+      |> handle_sync_request()
+
+      assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    test "returns 403 when a body over the size limit comes with no valid CSRF token" do
+      conn =
+        (SyncRequest.max_body_size() + 1)
+        |> sync_json_of_size()
+        |> sync_conn(csrf_token: "")
+        |> handle_sync_request()
+
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      json = sync_json_of_size(100_000)
+
+      assert count_calls({CappedProcess, :run, 2}, fn ->
+               assert handle_sync_request(sync_conn(json, csrf_token: "")).status == 403
+             end) == 0
+    end
+
+    test "returns 400 when the body isn't a JSON object" do
+      for json <- ["", ~s({"ops":), "[]", "1", String.duplicate("a", 100_000)] do
+        conn = handle_sync_request(sync_conn(json))
+
+        assert conn.halted == true
+        assert conn.state == :sent
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end
+
+      refute_received {:sync_request, _token, _request}
+    end
+
     test "returns 413 when the body is over the cap" do
       conn = post_sync(sync_body(%{"ops" => [["release", String.duplicate("a", 1_000_001)]]}))
+
+      assert conn.halted == true
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when a body Plug.Parsers parsed is over the cap" do
+      conn =
+        %{"ops" => [["release", String.duplicate("a", 1_000_001)]]}
+        |> sync_body()
+        |> Jason.encode!()
+        |> sync_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(8_000_000)
+        |> handle_sync_request()
 
       assert conn.halted == true
       assert conn.status == 413

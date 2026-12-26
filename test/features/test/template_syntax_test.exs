@@ -126,6 +126,64 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       |> assert_has(css("#float_inspect", text: "1.0e16"))
     end
 
+    # In the next three tests the whole text of the wrapper is compared, so a part of the value that
+    # ended up outside the tag would show in it.
+    feature "after a hash in attribute value", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#hash_attribute > a[href='/posts#7']"))
+      |> assert_script_result(
+        "return document.getElementById('hash_attribute').textContent;",
+        "link"
+      )
+    end
+
+    feature "after a dollar sign in attribute value", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#dollar_attribute > span[title='Price: $7']"))
+      |> assert_script_result(
+        "return document.getElementById('dollar_attribute').textContent;",
+        "price"
+      )
+    end
+
+    # The component's own text is compared too, since text left before the component would complete it
+    # to the same text in the wrapper.
+    feature "after a hash in prop value", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_script_result(
+        "return document.querySelector('#hash_prop > #my_component').textContent;",
+        "No. #7"
+      )
+      |> assert_script_result(
+        "return document.getElementById('hash_prop').textContent;",
+        "No. #7"
+      )
+    end
+
+    feature "string ending with an escaped backslash in text", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#backslash_text", text: "C:\\abc"))
+    end
+
+    feature "string ending with an escaped backslash in attribute value", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_script_result(
+        "return document.getElementById('backslash_attribute').getAttribute('data-value');",
+        "C:\\"
+      )
+    end
+
+    feature "string ending with an escaped backslash in block start", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#backslash_block", text: "xyz"))
+    end
+
     # The value is the page's, repeated here rather than read from it. Each run of the page's
     # script appends the value as read through double quotes, single quotes and backticks, so one
     # entry of three equal strings means the value arrived intact through each kind of literal and

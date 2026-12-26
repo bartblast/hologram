@@ -55,6 +55,7 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module29
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module30, as: EntityModule30
   alias Hologram.Test.Fixtures.Entity.Module39
   alias Hologram.Test.Fixtures.Entity.Module40
   alias Hologram.Test.Fixtures.Entity.Module60, as: LazyHolder
@@ -1890,6 +1891,48 @@ defmodule Hologram.Sync.SessionTest do
 
       assert %{data: data} = Enum.find(deltas, &(&1.id == parent.id))
       assert data.children == [kept.id]
+    end
+
+    # The client works out a set it can hold wrong from the rows at both ends of the pair. No policy
+    # reads this pair, so its ends come from the pair alone.
+    for {op, title} <- [add_relationship: "added", delete_relationship: "removed"] do
+      test "states the sets at both ends of a pair #{title} while away" do
+        [source, target, other_source, other_target] =
+          Enum.map(1..4, fn _index ->
+            [body: "note"]
+            |> EntityModule30.new()
+            |> DB.create!()
+          end)
+
+        :ok =
+          EntityOperations.add_relationship(EntityModule30, other_source.id, :follows, target.id)
+
+        :ok =
+          EntityOperations.add_relationship(EntityModule30, source.id, :follows, other_target.id)
+
+        if unquote(op) == :add_relationship do
+          :ok = EntityOperations.add_relationship(EntityModule30, source.id, :follows, target.id)
+        end
+
+        data = %{"relationship" => "follows", "target_id" => target.id}
+
+        start_session!(
+          gap: [logged(unquote(op), EntityModule30, source.id, data, 301)],
+          synced_types: [EntityModule30]
+        )
+
+        rows =
+          for %{op: :put_entity} = delta <- await_fill(), into: %{}, do: {delta.id, delta.data}
+
+        {target_ids, source_ids} =
+          if unquote(op) == :add_relationship,
+            do: {[other_target.id, target.id], [other_source.id, source.id]},
+            else: {[other_target.id], [other_source.id]}
+
+        assert MapSet.new(rows, &elem(&1, 0)) == MapSet.new([source.id, target.id])
+        assert Enum.sort(rows[source.id].follows) == Enum.sort(target_ids)
+        assert Enum.sort(rows[target.id].followers) == Enum.sort(source_ids)
+      end
     end
 
     # A frame carries at most one row here, and the pair hands over both of its ends.

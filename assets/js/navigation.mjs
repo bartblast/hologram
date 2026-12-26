@@ -365,6 +365,10 @@ export default class Navigation {
       BackForward.entryUrl() !== savedUrl
     ) {
       BackForward.savePageSnapshot();
+    } else if (historyEntryId === null) {
+      // Its actions went on running since it was saved too. When this write is lost, a Back from
+      // another document restores the earlier save, and an action that ran since runs again.
+      BackForward.savePageAgainIfActionsChanged();
     }
 
     // The entry's id is taken in the frame that shows the page. Until then the page being left
