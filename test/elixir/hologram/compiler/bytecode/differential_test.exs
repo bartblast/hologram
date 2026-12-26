@@ -2199,9 +2199,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     }
   end
 
-  # The errors of these functions name a line of a C file, and the ports give the one of OTP 29.
+  # The errors of these functions name a line of hash.c, and the ports give the one of OTP 29.2. Patches
+  # move the lines within a release too (28.5.0.9 has those of 29.2, and 29.1 doesn't), so this looks
+  # at a line the BEAM gives, not at its version.
   defp crypto_line_known(functions) do
-    if String.to_integer(System.otp_release()) >= 29,
+    {:badarg, {~c"hash.c", line}, _message} = catch_error(:crypto.hash(:bad, ""))
+
+    if line == 119,
       do: %{},
       else: Map.new(functions, &{&1, "by design"})
   end
