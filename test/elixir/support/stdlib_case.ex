@@ -33,8 +33,8 @@ defmodule Hologram.Test.StdlibCase do
   Runs the suite, like `{:otp, "proplists_SUITE"}`, `{:erts, "tuple_SUITE"}` or
   `{:elixir, "tuple_test"}`, in headless Chrome and flunks with every problem `problems/3` finds.
   Prints how many cases passed, failed, were skipped and weren't run, the reason of each skipped
-  one, how many callbacks of the suite and its groups failed, and which end callbacks were never
-  called because of a new browser.
+  one, how many callbacks of the suite, its groups and its ExUnit modules failed, and which end
+  callbacks were never called because of a new browser.
 
   The lists of cases hold their names. A name that several modules of the suite have goes there with
   its module, like `{EnumTest.Range, :"test slice/2"}`.
@@ -43,8 +43,8 @@ defmodule Hologram.Test.StdlibCase do
 
     * `:called` - the modules the suite calls by a name known only at run time, whose exported
       functions all go on the page (default: none)
-    * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms
-      (default: the one of `StdlibRunner.run/4`, whose limits apply)
+    * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
+      module, may run, in ms (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
       shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
@@ -102,9 +102,9 @@ defmodule Hologram.Test.StdlibCase do
   Returns a message for each case that failed without being listed, case listed as failing that timed
   out, case listed as failing that has a result but didn't fail in any of its groups, name listed
   without its module that several modules have, listed entry that isn't a case, and case listed more
-  than once, and one for a suite without cases. A failed callback of the suite or of a group always
-  gets a message, since the lists hold only cases. Takes the suite's cases, the results of the run,
-  and the lists as in `assert_suite_passes/3`.
+  than once, and one for a suite without cases. A failed callback of the suite, of a group or
+  of an ExUnit module always gets a message, since the lists hold only cases. Takes the suite's
+  cases, the results of the run, and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
           failing: case_list,
@@ -165,10 +165,10 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Returns how many cases passed, failed, were skipped and weren't run, how many callbacks of the suite
-  and its groups failed when some did, a line with the reason for each skipped case, and a line for
-  each end callback that was never called because of a new browser. Takes the suite's cases and the
-  results of the run.
+  Returns how many cases passed, failed, were skipped and weren't run, how many callbacks of the suite,
+  its groups and its ExUnit modules failed when some did, a line with the reason for each skipped
+  case, and a line for each end callback that was never called because of a new browser. Takes the
+  suite's cases and the results of the run.
   """
   @spec summary([StdlibSuite.suite_case()], [StdlibRunner.result()]) :: String.t()
   def summary(cases, results) do
@@ -235,9 +235,14 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   # Names a case's module only when several modules have a case of that name, and its groups only when
-  # they tell apart its places, for a case that is in several.
-  defp label(%{callback?: true, name: name, groups: groups}, _cases),
-    do: StdlibRunner.label(name, groups)
+  # they tell apart its places, for a case that is in several. A callback's module is named whenever the
+  # suite has several.
+  defp label(%{callback?: true, module: module, name: name, groups: groups}, cases) do
+    modules = Enum.uniq_by(cases, & &1.module)
+    module_part = if length(modules) > 1, do: [module], else: []
+
+    StdlibRunner.label(name, module_part ++ groups)
+  end
 
   defp label(%{module: module, name: name, groups: groups} = result, cases) do
     key = case_key(result)

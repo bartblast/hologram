@@ -105,6 +105,27 @@ defmodule Hologram.Test.StdlibSuiteTest do
                compile_elixir!(path, beam_dir)
     end
 
+    test "raises for a parameterized module, and unloads the suite", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "parameterized.exs")
+
+      File.write!(path, """
+      defmodule #{inspect(FirstByName)} do
+        use ExUnit.Case, parameterize: [%{a: 1}, %{a: 2}]
+        test "only one", do: :ok
+      end
+      """)
+
+      expected_message =
+        "#{inspect(FirstByName)} in #{path} is parameterized, which isn't supported"
+
+      assert_raise RuntimeError, expected_message, fn -> compile_elixir!(path, beam_dir) end
+
+      refute Code.ensure_loaded?(FirstByName)
+    end
+
     test "raises with the compile error", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "broken.exs")
       File.write!(path, "defmodule Broken do\n  def f, do: missing_variable\nend\n")

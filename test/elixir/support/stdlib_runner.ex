@@ -9,8 +9,9 @@ defmodule Hologram.Test.StdlibRunner do
   # session, so the browser is killed and the next case gets a new one.
   #
   # An OTP suite and each of its groups are scopes, which are opened and closed, by calling their
-  # init and end callbacks, as the cases need them. A new browser has no open scopes, so the ones the
-  # next case sits in are opened there again.
+  # init and end callbacks, as the cases need them. Each module of an ExUnit suite is a scope too,
+  # whose only callback is setup_all. A new browser has no open scopes, so the ones the next case sits
+  # in are opened there again.
 
   # Wallaby isn't a runtime dep of the library, see mix.exs.
   @compile {:no_warn_undefined, [Wallaby, Wallaby.Browser, Wallaby.HTTPClient]}
@@ -50,9 +51,9 @@ defmodule Hologram.Test.StdlibRunner do
   # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
   @type failure :: String.t() | {:timeout, integer}
 
-  # The groups are the names of the ones the case sits in, outermost first. A callback of the suite or
-  # of a group has a result only when it failed, or was never called because of a new browser, with
-  # the callback's name, and the group itself comes last in its groups.
+  # The groups are the names of the ones the case sits in, outermost first. A callback of the suite, of
+  # a group or of an ExUnit module has a result only when it failed, or was never called because of a
+  # new browser, with the callback's name, and the group itself comes last in its groups.
   @type result :: %{
           module: module,
           name: atom,
@@ -70,10 +71,11 @@ defmodule Hologram.Test.StdlibRunner do
   since Chrome itself hangs now and then on CI. When the second run gives an answer, the first one's
   error is printed and added to `hangs.txt`, since the client runtime may be what hung. When neither
   run gives one, the failure is a timeout if the first run timed out, and the second run's error
-  otherwise. The same goes for the init callback of the suite or of a group.
+  otherwise. The same goes for the init callback of the suite or of a group, and for the setup_all
+  callbacks of an ExUnit module, which count as one with the name `:setup_all`.
 
-  When such an init callback skips, all the cases in the suite or group are skipped. When it fails,
-  they get no result.
+  When the init callback of the suite or of a group skips, all the cases in it are skipped. When it
+  fails, they get no result, and neither do the tests of an ExUnit module whose setup_all fails.
 
   A new browser doesn't call the end callbacks of the suite and the groups that were open in the old
   one. The ones that aren't opened and closed again for a later case get a `:not_called` result for
@@ -81,9 +83,9 @@ defmodule Hologram.Test.StdlibRunner do
 
   ## Options
 
-    * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms,
-      defaults to #{@default_case_timeout}. Has to stay well below the 60 s after which Wallaby
-      sends a request again
+    * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
+      module, may run, in ms, defaults to #{@default_case_timeout}. Has to stay well below the 60
+      s after which Wallaby sends a request again
     * `:log_dir` - the dir of `hangs.txt`, defaults to the one of this run's ChromeDriver logs
     * `:not_run` - the cases to leave out, each as its name or as `{module, name}`, which get no
       result in any of their groups
@@ -295,7 +297,11 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
-  # Remembers why the scope didn't open, so that it isn't tried for each of its cases.
+  # Remembers why the scope didn't open, so that it isn't tried for each of its cases. ExUnit has no
+  # skip values.
+  defp block_scope(state, %{kind: :elixir} = scope, result, time_ms),
+    do: fail_scope(state, scope, failure(result), time_ms)
+
   defp block_scope(state, scope, result, time_ms) do
     case skip_reason(result) do
       {:ok, reason} -> put_in(state.blocked[scope.id], {:skipped, reason})
@@ -310,9 +316,12 @@ defmodule Hologram.Test.StdlibRunner do
     )
   end
 
+  # An ExUnit module has no end callback. Its scope goes by its only one when closing it fails.
+  defp end_name(%{kind: :elixir}), do: :setup_all
   defp end_name(%{group: nil}), do: :end_per_suite
   defp end_name(_scope), do: :end_per_group
 
+  defp init_name(%{kind: :elixir}), do: :setup_all
   defp init_name(%{group: nil}), do: :init_per_suite
   defp init_name(_scope), do: :init_per_group
 
@@ -380,18 +389,25 @@ defmodule Hologram.Test.StdlibRunner do
   end
 
   # The scopes the case sits in, outermost first: the suite, with the id 0, and the groups. The names
-  # in groups are the ones of the scope's path. ExUnit cases have no scopes.
-  defp scope_path(_suite_case, :elixir), do: []
+  # in groups are the ones of the scope's path. An ExUnit case sits only in its module.
+  defp scope_path(%{module: module}, :elixir),
+    do: [%{id: module, kind: :elixir, module: module, group: nil, groups: []}]
 
   defp scope_path(%{module: module} = suite_case, :otp) do
     names = group_names(suite_case)
 
     group_scopes =
       for {group, depth} <- Enum.with_index(suite_case.groups, 1) do
-        %{id: group.id, module: module, group: group.name, groups: Enum.take(names, depth)}
+        %{
+          id: group.id,
+          kind: :otp,
+          module: module,
+          group: group.name,
+          groups: Enum.take(names, depth)
+        }
       end
 
-    [%{id: 0, module: module, group: nil, groups: []} | group_scopes]
+    [%{id: 0, kind: :otp, module: module, group: nil, groups: []} | group_scopes]
   end
 
   # Returns the result of each step the answer has: "init", "case" and "end" (see stdlib_page.mjs).
@@ -583,7 +599,10 @@ defmodule Hologram.Test.StdlibRunner do
   # What Common Test makes of the results of a case's steps, except that it only warns when
   # end_per_testcase raises. That fails a case that had passed or been skipped, while a case that
   # failed keeps its own message. A returned {fail, _} takes the place of any status.
-  defp status(%{"init" => result}, _kind), do: init_status(result)
+  defp status(%{"init" => result}, :otp), do: init_status(result)
+
+  # ExUnit has no skip values, so a setup that gave no context always fails its test.
+  defp status(%{"init" => result}, :elixir), do: callback_failure("setup", result)
 
   defp status(%{"case" => case_result, "end" => end_result}, kind) do
     case_status = step_status(kind, case_result)

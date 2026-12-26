@@ -44,7 +44,8 @@ defmodule Hologram.Test.StdlibSuite do
 
   @doc """
   Compiles the ExUnit test file, together with the `test_helper.exs` beside it when there is one,
-  and the files they require.
+  and the files they require. Raises for a module with the `:parameterize` option, since its tests
+  would run once and without their parameters.
   """
   @spec compile_elixir!(Path.t(), Path.t()) :: t
   def compile_elixir!(path, beam_dir) do
@@ -73,13 +74,22 @@ defmodule Hologram.Test.StdlibSuite do
           test <- module.__ex_unit__().tests,
           do: %{module: module, name: test.name, groups: []}
 
-    %__MODULE__{
+    suite = %__MODULE__{
       kind: :elixir,
       modules: modules,
       beam_dir: beam_dir,
       cases: cases,
       callbacks: []
     }
+
+    parameterized = Enum.find(modules, &parameterized?/1)
+
+    if parameterized do
+      unload(suite)
+      raise "#{inspect(parameterized)} in #{path} is parameterized, which isn't supported"
+    end
+
+    suite
   end
 
   @doc """
@@ -225,6 +235,10 @@ defmodule Hologram.Test.StdlibSuite do
         |> group_members()
         |> list_cases(%{context | path: path}, next_id + 1)
     end)
+  end
+
+  defp parameterized?(module) do
+    exports?(module, :__ex_unit__, 1) and module.__ex_unit__(:config).parameterize != nil
   end
 
   defp resolve_group({:group, name}, groups), do: List.keyfind!(groups, name, 0)

@@ -167,6 +167,17 @@ defmodule Hologram.Test.StdlibCaseTest do
                ]
     end
 
+    test "names the module of a failed callback when the suite has several" do
+      results = [
+        %{callback_result(:setup_all, {:failed, "my message"}, []) | module: MyModule2},
+        result(:a, :passed, [], MyModule1)
+      ]
+
+      assert problems(@cases_in_modules, results, failing: [], not_run: []) == [
+               ":setup_all in MyModule2 failed: my message"
+             ]
+    end
+
     test "accepts an end callback that was never called" do
       results = [
         result(:a, {:failed, "my message"}),
