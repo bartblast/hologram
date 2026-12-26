@@ -505,6 +505,58 @@ describe("RegexEngine", () => {
       assert.isNull(match("(?<=^(a|b)\\1)c", "abc"));
     });
 
+    it("captures the longest text a lookbehind can match", () => {
+      const expected = {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 0, end: 2}],
+      };
+
+      assert.deepEqual(match("(?<=(a|ba))c", "bac"), expected);
+      assert.deepEqual(match("(?<=(x|ba|a))c", "bac"), expected);
+      assert.deepEqual(match("(?<=(b??a))c", "bac"), expected);
+    });
+
+    it("matches a backreference to the longest text a lookbehind can match", () => {
+      assert.deepEqual(match("(?<=(a|ba))c\\1", "bacba"), {
+        start: 2,
+        end: 5,
+        captures: [null, {start: 0, end: 2}],
+      });
+    });
+
+    it("captures the groups of a lookbehind from left to right", () => {
+      assert.deepEqual(match("(?<=(\\d{1,2})(\\d{1,2}))x", "123x"), {
+        start: 3,
+        end: 4,
+        captures: [null, {start: 0, end: 2}, {start: 2, end: 3}],
+      });
+    });
+
+    it("captures the last round of a repeated group in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(\\d){2})x", "12x"), {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 1, end: 2}],
+      });
+    });
+
+    it("matches an atomic group before a captured group in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(?>a)(b))c", "abc"), {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 1, end: 2}],
+      });
+    });
+
+    it("captures a greedy repeat in a lookbehind", () => {
+      assert.deepEqual(match("(?<=(\\d{1,3}))px", "120px"), {
+        start: 3,
+        end: 5,
+        captures: [null, {start: 0, end: 3}],
+      });
+    });
+
     it("matches a backreference to a group in the same negated lookbehind", () => {
       assert.isNull(match("(?<!(a)\\1)c", "aac"));
 
