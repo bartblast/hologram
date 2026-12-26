@@ -25,8 +25,12 @@ import Type from "./type.mjs";
 // and commits what each one returns: its component's struct, its batch, the render, and the
 // command, the action and the page it asks for next.
 export default class ActionRunner {
+  // How many results have been held so far, which numbers them in the order they settled (see
+  // #heldResults).
+  static #heldResultCount = 0;
+
   // The results of asynchronous actions that settled once their page had been left, each as the
-  // function that applies it, by the action's entry on its page's awaiting list (see
+  // function that applies it and its number, by the action's entry on its page's awaiting list (see
   // AwaitingActions). Kept beside the entry rather than on it, since the entry gets serialized with
   // its page's snapshot. A result waits here until run() finds its page back on screen.
   static #heldResults = new WeakMap();
@@ -361,31 +365,34 @@ export default class ActionRunner {
     );
   }
 
-  // Applies the results held for the page on screen, in the order their actions started, while the
-  // page can run actions. Each belongs to the page now, so it's applied under the page's epoch, and
-  // under the count of changes of the logged-in user its entry holds, which is kept up to date when
-  // the page is saved and restored. Returns the first error raised, if any: like a queued action's,
-  // it doesn't stop the others.
+  // Applies the results held for the page on screen, in the order they settled, as on a page that
+  // stays, while the page can run actions. Each belongs to the page now, so it's applied under the
+  // page's epoch, and under the count of changes of the logged-in user its entry holds, which is
+  // kept up to date when the page is saved and restored. Returns the first error raised, if any:
+  // like a queued action's, it doesn't stop the others.
   static #applyHeldResults() {
     const epoch = PageEpochs.registryEpoch;
     let firstError;
 
-    for (const entry of [...AwaitingActions.list(epoch)]) {
-      const applyHeld = $.#heldResults.get(entry);
+    const heldEntries = AwaitingActions.list(epoch)
+      .filter((entry) => $.#heldResults.has(entry))
+      .sort(
+        (entry1, entry2) =>
+          $.#heldResults.get(entry1).number - $.#heldResults.get(entry2).number,
+      );
 
-      if (applyHeld === undefined) {
-        continue;
-      }
-
+    for (const entry of heldEntries) {
       if (!$.#canPageRunActions()) {
         break;
       }
+
+      const {apply} = $.#heldResults.get(entry);
 
       AwaitingActions.remove(epoch, entry);
       $.#heldResults.delete(entry);
 
       try {
-        applyHeld(epoch, entry.actorKeyChanges);
+        apply(epoch, entry.actorKeyChanges);
       } catch (error) {
         firstError ??= error;
       }
@@ -394,7 +401,8 @@ export default class ActionRunner {
     return firstError;
   }
 
-  // Puts what an action returned in effect, once its batch is sealed (see #sealResult).
+  // Puts what an action returned in effect, once its batch is sealed (see #sealResult). The end time
+  // is given for a held result, whose action ended before this.
   // Deps: [:maps.get/2]
   static #applyResult(
     resultComponentStruct,
@@ -403,6 +411,7 @@ export default class ActionRunner {
     startTime,
     epoch,
     actorKeyChanges,
+    endTime = undefined,
   ) {
     let nextAction;
     let nextPage;
@@ -436,7 +445,7 @@ export default class ActionRunner {
         "Hologram: action",
         `:${name.value}`,
         "executed in",
-        PerformanceTimer.diff(startTime),
+        PerformanceTimer.diff(startTime, endTime),
       );
 
       try {
@@ -499,8 +508,8 @@ export default class ActionRunner {
     // finally runs the queue at once, which applies it. With no snapshot the page can be restored
     // from, it's dropped whole, as the queue would drop the next action. The synchronous path needs
     // no such check: the queue compared the epoch just before running the action, and nothing can
-    // navigate inside a synchronous call. Resolved rather than rejected in both cases, so that the
-    // queue's finally goes on.
+    // navigate inside a synchronous call. The queue's finally goes on either way: the promise
+    // resolves, or rejects when a result to be held has undeclared state (see #sealResult).
     if (PageEpochs.isLeft(epoch)) {
       const awaitingEntry = $.#restorableAwaitingEntry(epoch, target);
 
@@ -552,20 +561,26 @@ export default class ActionRunner {
     target,
     startTime,
   ) {
+    const endTime = performance.now();
     globalThis.Hologram.isProfilingEnabled = false;
 
     $.#sealResult(resultComponentStruct, batch, componentModule, name);
 
-    $.#heldResults.set(awaitingEntry, (epoch, actorKeyChanges) =>
-      $.#applyResult(
-        resultComponentStruct,
-        name,
-        target,
-        startTime,
-        epoch,
-        actorKeyChanges,
-      ),
-    );
+    $.#heldResultCount += 1;
+
+    $.#heldResults.set(awaitingEntry, {
+      apply: (epoch, actorKeyChanges) =>
+        $.#applyResult(
+          resultComponentStruct,
+          name,
+          target,
+          startTime,
+          epoch,
+          actorKeyChanges,
+          endTime,
+        ),
+      number: $.#heldResultCount,
+    });
 
     Hologram.dataLayer?.flush();
   }

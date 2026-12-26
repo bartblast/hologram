@@ -3231,6 +3231,146 @@ describe("PageMount", () => {
         sinon.assert.calledOnce(sendCommandStub);
       });
 
+      it("log the time they took until they settled, without the time their page was away", async () => {
+        const nowStub = sinon.stub(performance, "now").returns(1000);
+        const logStub = sinon.stub(console, "log");
+
+        try {
+          const historyId = await mountPage("PageA");
+          const action = await startAwaiting();
+          await mountPage("PageB");
+
+          nowStub.returns(4000);
+          await action.resolve(resultWith("late"));
+
+          nowStub.returns(64_000);
+          await goToAndRender(historyId);
+
+          assert.deepStrictEqual(
+            logStub
+              .getCalls()
+              .map((call) => call.args)
+              .filter(([message]) => message === "Hologram: action"),
+            [
+              [
+                "Hologram: action",
+                ":awaiting_action",
+                "executed in",
+                "3000 ms",
+              ],
+            ],
+          );
+        } finally {
+          logStub.restore();
+          nowStub.restore();
+        }
+      });
+
+      // The other action pauses without stopping at Task.await/1, so it keeps the lock.
+      it("land their result only once no other action holds the lock", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await action.resolve(resultWith("late"));
+
+        let endOther;
+
+        bodies.other_action = () =>
+          new Promise((resolve) => (endOther = resolve));
+
+        ActionScheduler.enqueue(actionNamed("other_action"));
+
+        await goToAndRender(historyId);
+        assert.isTrue(PageEpochs.isSettled());
+        assert.isFalse(PageMount.isMounting);
+        assert.isTrue(ActionLock.isHeld());
+
+        ActionRunner.run();
+        assert.notDeepEqual(pageState(), stateWith("late"));
+
+        endOther(resultWith("other"));
+        await clock.tickAsync(0);
+
+        assert.isFalse(ActionLock.isHeld());
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("land their result on their own page when they settle while a restore waits for its chunks", async () => {
+        PageCode.requestChunks(["LATE0001"]);
+        await announceChunk("LATE0001");
+
+        const historyId = await mountPage("PageA");
+        const restoredPageAction = await startAwaiting();
+        const otherHistoryId = await mountPage("PageB");
+        const leftPageAction = await startAwaiting();
+        const otherState = pageState();
+        forgetChunks();
+
+        const going = goTo(historyId);
+        await clock.tickAsync(0);
+        assert.equal(pageName(), "PageB");
+
+        await restoredPageAction.resolve(resultWith("restored_page"));
+        await leftPageAction.resolve(resultWith("left_page"));
+        assert.strictEqual(pageState(), otherState);
+
+        await announceChunk("LATE0001");
+        await going;
+        runFrame();
+        assert.equal(pageName(), "PageA");
+        assert.deepStrictEqual(pageState(), stateWith("restored_page"));
+
+        await goToAndRender(otherHistoryId);
+        assert.equal(pageName(), "PageB");
+        assert.deepStrictEqual(pageState(), stateWith("left_page"));
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("never land a result held before the logged-in user changed", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await action.resolve(resultWith("late"));
+
+        IdentityTracker.observe("tag-2");
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageB");
+        assert.notDeepEqual(pageState(), stateWith("late"));
+        sinon.assert.calledOnce(fetchPageStub);
+
+        // The page the server answers with.
+        await fetchPageStub.firstCall.args[1](pagePayload("PageA"));
+        runFrame();
+        MountGate.settle();
+        runFrame();
+
+        assert.equal(pageName(), "PageA");
+        assert.notDeepEqual(pageState(), stateWith("late"));
+      });
+
+      it("have their result dropped with a warning when they settle after the logged-in user changed", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        const epoch = PageEpochs.registryEpoch;
+        await mountPage("PageB");
+
+        IdentityTracker.observe("tag-2");
+        await action.resolve(resultWith("late"));
+
+        assert.deepStrictEqual(AwaitingActions.list(epoch), []);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped the result of an action whose page has been left:",
+          ":awaiting_action",
+        );
+
+        await goToAndRender(historyId);
+        assert.notDeepEqual(pageState(), stateWith("late"));
+      });
+
       it("put their action, command and page on the restored page", async () => {
         const historyId = await mountPage("PageA");
         const action = await startAwaiting();
@@ -3381,6 +3521,23 @@ describe("PageMount", () => {
         await goToAndRender(historyId);
         recordState("my_action");
         ActionScheduler.enqueue(actionNamed("my_action"));
+
+        assert.deepStrictEqual(seenStates, [state]);
+      });
+
+      it("release their component when they raise after Back", async () => {
+        const historyId = await mountPage("PageA");
+        const state = pageState();
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        recordState("my_action");
+        ActionScheduler.enqueue(actionNamed("my_action"));
+        assert.deepStrictEqual(seenStates, []);
+
+        await action.reject(new Error("action failed"));
+        assert.deepStrictEqual(rejections.splice(0), ["action failed"]);
 
         assert.deepStrictEqual(seenStates, [state]);
       });

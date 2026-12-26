@@ -235,7 +235,8 @@ export default class PageMount {
     // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
     // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
     // is the last point at which all of it provably belongs to the page being left. Its scheduled
-    // actions are kept for when it is restored (see PendingActions).
+    // actions and the ones it still awaits are kept for when it is restored (see PendingActions and
+    // AwaitingActions).
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
     // registry answers for the mounted page from here. The epoch of what is displayed follows in

@@ -1980,8 +1980,9 @@ describe("ActionRunner", () => {
     });
 
     // The await of an asynchronous action can span a navigation. Its result belongs to the page it
-    // ran on, so once that page has been left the whole result is dropped: the struct, the next
-    // command, the next action, the render and the next page. Each drop test runs the action on
+    // ran on, so once that page has been left, and nothing can bring it back, the whole result is
+    // dropped: the struct, the next command, the next action, the render and the next page. The
+    // drop tests run the action with no snapshot of its page. Each runs the action on
     // page 0, moves the client on while the action awaits, and settles it then. The last three tests
     // are their controls: a result whose page has not been left is processed.
     describe("result after a navigation", () => {
@@ -2123,7 +2124,7 @@ describe("ActionRunner", () => {
       //
       // The issue's own shape: the destination's markup is on screen and its bundle is still
       // loading when the await resolves, so only the displayed side has moved on.
-      it("drops the result while a navigation away from its page is still in flight", async () => {
+      it("drops the result while a navigation away from its page, which no snapshot holds, is still in flight", async () => {
         await settleAfterNavigation({registryEpoch: 0});
 
         assert.strictEqual(
@@ -2134,7 +2135,7 @@ describe("ActionRunner", () => {
 
       // The mirror of the case above: a history restore moves the registry's side on while the
       // left page's markup is still on screen.
-      it("drops the result while a history restore away from its page is still in flight", async () => {
+      it("drops the result while a history restore away from its page, which no snapshot holds, is still in flight", async () => {
         await settleAfterNavigation({domEpoch: 0});
 
         assert.strictEqual(
@@ -2313,6 +2314,81 @@ describe("ActionRunner", () => {
             ComponentRegistry.getComponentStruct(cid1),
             originalStruct,
           );
+        });
+
+        it("lands after the ones that settled before it, whichever action started first", async () => {
+          const cid3 = Type.bitstring("my_component_3");
+          const settles = new Map();
+          const ran = [];
+
+          const resultPutting = (name) =>
+            Type.componentStruct({
+              nextAction: Type.actionStruct({
+                name: Type.atom(name),
+                params: Type.map(),
+                target: cid3,
+              }),
+              state: writtenState,
+            });
+
+          registered(cid2);
+          registered(cid3);
+          restorableStub.withArgs(0).returns([{}]);
+
+          // The first two actions stop the way Task.await/1 does, so that both can await.
+          callNamedFunctionStub.callsFake((module, fun, args, context) => {
+            if (fun.value !== "action") {
+              return callNamedFunctionStub.wrappedMethod(
+                module,
+                fun,
+                args,
+                context,
+              );
+            }
+
+            const name = args.data[0].value;
+
+            if (name.startsWith("awaiting")) {
+              return ActionLock.suspend(
+                new Promise((resolve) => settles.set(name, resolve)),
+              );
+            }
+
+            ran.push(name);
+
+            return Type.componentStruct({state: Type.map()});
+          });
+
+          for (const [name, target] of [
+            ["awaiting_1", cid1],
+            ["awaiting_2", cid2],
+          ]) {
+            ActionScheduler.enqueue(
+              Type.actionStruct({
+                name: Type.atom(name),
+                params: Type.map(),
+                target: target,
+              }),
+              0,
+            );
+
+            await waitForEventLoop();
+          }
+
+          showPage(1);
+
+          settles.get("awaiting_2")(resultPutting("put_by_2"));
+          await waitForEventLoop();
+          settles.get("awaiting_1")(resultPutting("put_by_1"));
+          await waitForEventLoop();
+
+          assert.equal(AwaitingActions.list(0).length, 2);
+
+          restorePage(2);
+          ActionRunner.run();
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(ran, ["put_by_2", "put_by_1"]);
         });
 
         it("doesn't stop what waits behind it when applying it raises", async () => {
