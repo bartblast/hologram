@@ -214,7 +214,7 @@ export default class Inspector {
         return null;
 
       case "list":
-        return !Type.isEmptyList(term) && Type.isKeywordList(term)
+        return Inspector.#isPrintedAsKeywordList(term)
           ? Type.listToArray(term).flatMap((item) => Type.tupleToArray(item))
           : DeepWalk.childrenOf(term);
 
@@ -292,8 +292,8 @@ export default class Inspector {
       if (text !== "") text += ", ";
 
       text +=
-        Inspector.inspectAtom(key, opts).substring(1) +
-        ": " +
+        Interpreter.inspectAtomAs("key", Type.atomToString(key)) +
+        " " +
         Inspector._inspectStep(value, depth + 1, results, opts);
     }
 
@@ -309,7 +309,7 @@ export default class Inspector {
       return `~c"${Inspector.#escapeText(text)}"`;
     }
 
-    if (!Type.isEmptyList(term) && Type.isKeywordList(term)) {
+    if (Inspector.#isPrintedAsKeywordList(term)) {
       return Inspector.#inspectKeywordList(term, depth, results, opts);
     }
 
@@ -480,6 +480,22 @@ export default class Inspector {
         value === 27n ||
         (value >= 32n && value <= 126n)
       )) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // Mirrors Inspect.List.keyword?/1 on a nonempty list: an alias key keeps the whole list in the
+  // "{key, value}" form, since Foo: would read as the atom :Foo, not Foo.
+  static #isPrintedAsKeywordList(term) {
+    if (Type.isEmptyList(term) || !Type.isKeywordList(term)) {
+      return false;
+    }
+
+    for (const item of Type.listItems(term)) {
+      if (Type.isAlias(Type.tupleGet(item, 0))) {
         return false;
       }
     }

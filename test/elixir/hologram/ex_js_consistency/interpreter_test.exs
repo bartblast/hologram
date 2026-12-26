@@ -369,7 +369,37 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect([104 | 105], []) == "[104 | 105]"
     end
 
-    # TODO: lits / keyword list (see client-side Interpreter.inspect() tests)
+    test "list, keyword list, single item" do
+      assert Kernel.inspect([a: 1], []) == "[a: 1]"
+    end
+
+    test "list, keyword list, multiple items" do
+      assert Kernel.inspect([a: 1, b: 2], []) == "[a: 1, b: 2]"
+    end
+
+    test "list, keyword list, nil key" do
+      assert Kernel.inspect([nil: 1], []) == "[nil: 1]"
+    end
+
+    test "list, keyword list, true key" do
+      assert Kernel.inspect([true: 1], []) == "[true: 1]"
+    end
+
+    test "list, keyword list, false key" do
+      assert Kernel.inspect([false: 1], []) == "[false: 1]"
+    end
+
+    test "list, keyword list, alias key" do
+      assert Kernel.inspect([{:a, 1}, {Aaa.Bbb, 2}], []) == "[{:a, 1}, {Aaa.Bbb, 2}]"
+    end
+
+    test "list, keyword list, capitalized key that isn't an alias" do
+      assert Kernel.inspect([Aaa: 1], []) == "[Aaa: 1]"
+    end
+
+    test "list, keyword list, key that isn't a valid identifier" do
+      assert Kernel.inspect(["aaa bbb": 1], []) == ~s'["aaa bbb": 1]'
+    end
 
     test "map, empty" do
       assert Kernel.inspect(%{}, []) == "%{}"

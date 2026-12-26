@@ -12691,6 +12691,49 @@ describe("Interpreter", () => {
 
           assert.equal(result, "[a: 1, b: 2]");
         });
+
+        it("nil key", () => {
+          const term = Type.keywordList([[Type.nil(), Type.integer(1)]]);
+
+          assert.equal(Interpreter.inspect(term), "[nil: 1]");
+        });
+
+        it("true key", () => {
+          const term = Type.keywordList([
+            [Type.boolean(true), Type.integer(1)],
+          ]);
+
+          assert.equal(Interpreter.inspect(term), "[true: 1]");
+        });
+
+        it("false key", () => {
+          const term = Type.keywordList([
+            [Type.boolean(false), Type.integer(1)],
+          ]);
+
+          assert.equal(Interpreter.inspect(term), "[false: 1]");
+        });
+
+        it("alias key", () => {
+          const term = Type.keywordList([
+            [Type.atom("a"), Type.integer(1)],
+            [Type.alias("Aaa.Bbb"), Type.integer(2)],
+          ]);
+
+          assert.equal(Interpreter.inspect(term), "[{:a, 1}, {Aaa.Bbb, 2}]");
+        });
+
+        // The stand-in for Macro.inspect_atom/3 quotes a capitalized name, which the transpiled function
+        // doesn't - the Elixir consistency test pins it.
+        // it("capitalized key that isn't an alias")
+
+        it("key that isn't a valid identifier", () => {
+          const term = Type.keywordList([
+            [Type.atom("aaa bbb"), Type.integer(1)],
+          ]);
+
+          assert.equal(Interpreter.inspect(term), '["aaa bbb": 1]');
+        });
       });
     });
 
@@ -12919,6 +12962,11 @@ describe("Interpreter", () => {
     describe("deeply nested terms", () => {
       // Each shape wraps a term and puts the given text before and after the term's own text.
       const shapes = {
+        aliasKeyList: {
+          after: "}]",
+          before: "[{Aaa, ",
+          wrap: (term) => Type.keywordList([[Type.alias("Aaa"), term]]),
+        },
         improperList: {
           after: " | 1]",
           before: "[",
