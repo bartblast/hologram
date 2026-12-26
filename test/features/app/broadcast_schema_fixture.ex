@@ -1,4 +1,4 @@
-# A struct with the reflection functions of an Ecto schema, like ReflectionFixture. Only
+# A struct with the reflection functions of an Ecto schema, like ReflectionFixture. In the app, only
 # SchemaBroadcaster names this module. Naming it in any other app code would silently stop testing
 # that the functions ship for a schema only broadcasting code names.
 defmodule HologramFeatureTests.BroadcastSchemaFixture do

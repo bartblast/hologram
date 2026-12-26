@@ -2,7 +2,8 @@
 # brings, when client code calls them on a module it reads from state rather than names. No code on
 # this page may name the fixtures, server-executed code (init/3) included, otherwise the page's
 # bundle holds the functions and the scenarios silently stop testing the schemas' chunks. Nor may
-# it call __schema__/2, which only the exception's message/1 calls here.
+# this page or any other app code call __schema__/2 on a module it doesn't name: only the message/1 of
+# BroadcastExceptionFixture does, otherwise the exception scenario silently stops testing it.
 defmodule HologramFeatureTests.CallGraph.BroadcastReflectionPage do
   use Hologram.Page
 

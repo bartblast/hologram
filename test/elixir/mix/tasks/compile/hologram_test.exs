@@ -10626,6 +10626,80 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert list_changed_bundles(added_record, build_from_scratch(page_opts)) == []
     end
 
+    # Nothing names the exception, so only a function that broadcasts what it's given can bring it to
+    # the page, whose own listing stays as it was. The message/1 of a broadcast exception among the
+    # fixtures calls __schema__/2 in every build here.
+    @tag timeout: 600_000
+    test "put in a schema's chunk the function the message/1 of an exception calls when the app defines the exception",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      edit_incremental_source(
+        IncrementalBuild.WaitingPage,
+        waiting_page_source("WaitingPage", "page", "Exception.message(params.error)")
+      )
+
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+      own_opts = Keyword.put(page_opts, :own_apps, [@incremental_app])
+
+      initial_record = build_from_scratch(own_opts)
+      assert list_schema_chunk_functions(initial_record) == [__schema__: 2]
+
+      edit_incremental_source(IncrementalBuild.QuotaError, """
+      defmodule Hologram.Test.IncrementalBuild.QuotaError do
+        defexception [:schema]
+
+        def message(error), do: inspect(error.schema.__changeset__())
+      end
+      """)
+
+      own_record = build_incrementally(own_opts)
+      assert list_schema_chunk_functions(own_record) == [__changeset__: 0, __schema__: 2]
+
+      page_key = {:page, IncrementalBuild.WaitingPage}
+      assert own_record.mfas_by_bundle[page_key] == initial_record.mfas_by_bundle[page_key]
+      assert own_record.bundles[page_key] == initial_record.bundles[page_key]
+      refute IncrementalBuild.QuotaError in cache_state().chunks.gate_held_types
+
+      # The same exception as a dependency's, on an unchanged graph.
+      dependency_record = build_incrementally(page_opts)
+      assert list_schema_chunk_functions(dependency_record) == [__schema__: 2]
+
+      scratch_record = build_from_scratch(own_opts)
+      assert list_changed_bundles(own_record, scratch_record) == []
+      assert scratch_record.mfas_by_bundle[page_key] == initial_record.mfas_by_bundle[page_key]
+    end
+
+    # Neither the page nor broadcasting code names the struct.
+    @tag timeout: 600_000
+    test "put in a schema's chunk the function the implementation for a struct calls when the app defines the struct",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      edit_struct_impl("inspect(Process.get(:schema).__changeset__())")
+
+      edit_incremental_source(
+        IncrementalBuild.WaitingPage,
+        waiting_page_source("WaitingPage", "page", "to_string(params.value)")
+      )
+
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+
+      dependency_record = build_from_scratch(page_opts)
+      assert list_schema_chunk_functions(dependency_record) == []
+
+      own_record =
+        page_opts
+        |> Keyword.put(:own_apps, [@incremental_app])
+        |> build_from_scratch()
+
+      assert list_schema_chunk_functions(own_record) == [__changeset__: 0]
+
+      page_key = {:page, IncrementalBuild.WaitingPage}
+      assert own_record.mfas_by_bundle[page_key] == dependency_record.mfas_by_bundle[page_key]
+      refute IncrementalBuild.Struct1 in cache_state().chunks.gate_held_types
+    end
+
     # The page prints a value, and only the implementation for the struct it names calls the protocol.
     # The entity type the protocol is implemented for reaches the page in the rows its query includes,
     # and neither the page nor broadcasting code names it.

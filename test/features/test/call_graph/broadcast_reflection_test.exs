@@ -1,6 +1,8 @@
 defmodule HologramFeatureTests.BroadcastReflectionTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.BroadcastExceptionFixture
+  alias HologramFeatureTests.BroadcastSchemaFixture
   alias HologramFeatureTests.CallGraph.BroadcastReflectionPage
   alias HologramFeatureTests.SchemaBroadcaster
   alias HologramFeatureTests.UnnamedSchemaFixture
@@ -49,9 +51,10 @@ defmodule HologramFeatureTests.BroadcastReflectionTest do
     |> assert_text(css("#result"), inspect([:amount]))
   end
 
-  feature "exception whose message/1 calls the function of a schema it holds",
+  feature "exception passed to a broadcasting helper that doesn't name it, whose message/1 calls the function of a schema it holds",
           %{session: session} do
-    SchemaBroadcaster.broadcast_exception(@channel)
+    error = %BroadcastExceptionFixture{schema_module: BroadcastSchemaFixture}
+    SchemaBroadcaster.broadcast_given_exception(@channel, error)
 
     session
     |> assert_text(css("#received"), "exception")

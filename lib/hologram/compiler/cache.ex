@@ -48,16 +48,16 @@ defmodule Hologram.Compiler.Cache do
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/5), by signature, the modules
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
-  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The gate's held types are
-  # the struct types any page can hold, with an implementation of any protocol: the ones the chunks'
-  # reflection functions were listed for (see
-  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were
-  # off for the chunks and for the pages are kept here too (see
-  # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again exactly
-  # when the chunks are. A chunk with MFAs and
-  # no bundle info is one still to build. The regex engine's chunk and the regex
-  # compiler's are among them, with the signatures :regex_engine and :regex_compiler and no MFAs
-  # (see Hologram.Compiler.put_regex_chunks/1).
+  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The gate's held types
+  # are the struct types any page can hold, with an implementation of any protocol, and the own
+  # types are the app's own exceptions and struct types with an implementation: the chunks'
+  # reflection functions were listed for both, and for the types the graph alone gives (see
+  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were off for the
+  # chunks and for the pages are kept here too (see
+  # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
+  # exactly when the chunks are. A chunk with MFAs and no bundle info is one still to build. The
+  # regex engine's chunk and the regex compiler's are among them, with the signatures :regex_engine
+  # and :regex_compiler and no MFAs (see Hologram.Compiler.put_regex_chunks/1).
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
           gate_held_types: MapSet.t(module),
@@ -66,6 +66,7 @@ defmodule Hologram.Compiler.Cache do
           mfas_by_signature: %{MapSet.t(module) => [mfa]},
           modules: MapSet.t(module),
           off_rules: CallGraph.off_rules(),
+          own_types: MapSet.t(module),
           sizes: %{[mfa] => non_neg_integer}
         }
 

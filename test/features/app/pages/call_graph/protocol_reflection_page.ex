@@ -1,9 +1,9 @@
-# The scenarios on this page verify that reflection functions ship when the only code that calls
-# them is a struct's protocol implementation or an exception's message/1. Each scenario calls a
-# different reflection function, since one the page can call ships for every schema the page can hold.
-# Client-reachable code on this page (template, actions) must not name the fixtures nor call a
-# reflection function itself, otherwise the functions ship for the page's own calls and the scenarios
-# silently stop testing the implementations and the message function.
+# The scenarios on this page verify that reflection functions ship when the only code on the page that
+# calls them is a struct's protocol implementation or an exception's message/1. They don't show which
+# rule shipped the functions, since every schema's chunk also holds the ones another page calls on a
+# module read from state. The compiler's unit tests cover the rules one by one. Client-reachable code
+# on this page (template, actions) must not name the fixtures nor call a reflection function itself,
+# otherwise the page's own calls ship the functions too.
 defmodule HologramFeatureTests.CallGraph.ProtocolReflectionPage do
   use Hologram.Page
 

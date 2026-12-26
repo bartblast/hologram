@@ -90,6 +90,15 @@ defmodule Hologram.ReflectionTest do
     end
   end
 
+  defp in_umbrella_with_deps(dir, app, post_config, fun) do
+    project_dir = Path.join([@fixtures_dir, "umbrella_with_deps", dir])
+
+    # Nested in Hologram's own project, Mix would look the project up in Hologram's deps and find none.
+    Mix.ProjectStack.on_clean_slate(fn ->
+      Mix.Project.in_project(app, project_dir, post_config, fn _module -> fun.() end)
+    end)
+  end
+
   defp load_app_depending_on_hologram(app) do
     spec =
       {:application, app,
@@ -1601,6 +1610,33 @@ defmodule Hologram.ReflectionTest do
       |> Enum.each(fn module ->
         assert Application.get_application(module) == result[module]
       end)
+    end
+  end
+
+  describe "list_own_apps/0" do
+    test "leaves out Hologram" do
+      assert list_own_apps() == []
+    end
+
+    test "lists every child application in an umbrella root" do
+      load_app_depending_on_hologram(:own_app_fixture_a)
+
+      result =
+        in_umbrella_with_deps(".", :umbrella_with_deps_fixture, [app: nil], &list_own_apps/0)
+
+      assert Enum.sort(result) == [:own_app_fixture_a, :own_app_fixture_b]
+    end
+
+    test "lists a child application and its umbrella dependencies, without its path dependencies" do
+      result =
+        in_umbrella_with_deps(
+          "apps/own_app_fixture_a",
+          :own_app_fixture_a,
+          [],
+          &list_own_apps/0
+        )
+
+      assert result == [:own_app_fixture_a, :own_app_fixture_b]
     end
   end
 

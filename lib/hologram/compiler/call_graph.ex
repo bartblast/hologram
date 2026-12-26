@@ -1149,17 +1149,27 @@ defmodule Hologram.Compiler.CallGraph do
     * the runtime's MFAs,
     * the client code of all the given pages, with the components it reaches and the ones server
       callbacks name,
-    * the protocol implementations that code can dispatch to, for the given struct types, which any page
-      can hold, and the ones the pages' client and server code names,
+    * the protocol implementations that code can dispatch to, for the given struct types and the ones the
+      pages' client and server code names,
     * the `message/1` of the exceptions among those types, when some page's client code calls
       `Exception.message/1`. A call the runtime or a struct's protocol implementation makes does not
       ask for them, as in `list_page_mfas/5`.
 
   A call counts whatever module it is made on, so a chunk can hold a function the client never calls,
   but never lacks one a page's gate opens (see `Hologram.Compiler.DynamicCallGate`). A call only the
-  implementation or the `message/1` of a type no page holds makes does not count.
+  implementation or the `message/1` of any other type makes does not count.
 
-  The given types must include the exceptions that have no protocol implementation.
+  The given types are the ones a page can hold though its own code doesn't name them, the exceptions with
+  no protocol implementation included. The compile task gives:
+
+    * the ones named by the runtime's code, the server callbacks of its components, the code that calls a
+      broadcast function, or code any of these reaches (see `page_impl_seeds/2`),
+    * the ones a synced row can hold,
+    * every exception and every struct type with an implementation that the app itself defines, since
+      its code can pass one to a function that broadcasts whatever it is given.
+
+  So an exception or a struct type of a dependency is missed when only the caller of such a function
+  names it, and that caller is not a page's client code or server callback.
 
   The functions are added without walking on from them, and without the ones the runtime holds.
 
