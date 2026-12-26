@@ -25,6 +25,7 @@ defmodule Hologram.Reflection do
     :ecto_schema?,
     :js_imports?,
     :broadcast_caller?,
+    :operation_asker?,
     :source_path,
     :layout_module,
     :route,
@@ -76,6 +77,9 @@ defmodule Hologram.Reflection do
 
   @module_info_plt_dump_file_name "module_info.plt"
 
+  # The calls an app spells an entity operation at. Each takes the operation as its second argument.
+  @operation_ask_mfas [{Hologram.Auth, :can?, 3}, {Hologram.Auth, :can?, 4}]
+
   @page_digest_plt_dump_file_name "page_digest.plt"
 
   @page_types_plt_dump_file_name "page_types.plt"
@@ -123,6 +127,8 @@ defmodule Hologram.Reflection do
   when the function is missing or returns something that is not a literal. An error page has no route.
   `broadcast_caller?` says whether the module calls one of the broadcast functions (see
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
+  `operation_asker?` says the same of the functions that ask about an entity operation (see
+  `operation_ask_mfas/0`).
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
   `otp_callbacks` holds the exported functions that the module's OTP behaviours, like `GenServer`, call
@@ -156,6 +162,7 @@ defmodule Hologram.Reflection do
         ecto_schema?: false,
         js_imports?: false,
         broadcast_caller?: false,
+        operation_asker?: false,
         source_path: "/path/to/lib/my_page.ex",
         layout_module: MyLayout,
         route: "/my-page",
@@ -196,6 +203,7 @@ defmodule Hologram.Reflection do
             ecto_schema?: boolean,
             js_imports?: boolean,
             broadcast_caller?: boolean,
+            operation_asker?: boolean,
             source_path: String.t() | nil,
             layout_module: module | nil,
             route: term,
@@ -259,6 +267,7 @@ defmodule Hologram.Reflection do
         ecto_schema?: {:__schema__, 1} in exports and {:__changeset__, 0} in exports,
         js_imports?: {:__js_imports__, 0} in exports,
         broadcast_caller?: Enum.any?(@broadcast_mfas, &(&1 in imports)),
+        operation_asker?: Enum.any?(@operation_ask_mfas, &(&1 in imports)),
         source_path: compile_info_source(compile_info),
         layout_module: literal_return(definitions, :__layout_module__, []),
         route: literal_return(definitions, :__route__, []),
@@ -1092,6 +1101,15 @@ defmodule Hologram.Reflection do
     module
     |> Module.split()
     |> Enum.join(".")
+  end
+
+  @doc """
+  Returns the functions that ask whether the user can do an entity operation, each taking the
+  operation as its second argument.
+  """
+  @spec operation_ask_mfas() :: list(mfa)
+  def operation_ask_mfas do
+    @operation_ask_mfas
   end
 
   @doc """

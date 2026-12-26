@@ -63,9 +63,9 @@ defmodule Hologram.Compiler do
     {Hologram.Auth, :revoke_role, 4}
   ]
 
-  # The calls an app spells an entity operation at, each with the position of the argument the
-  # operation is read from.
-  @operation_asks %{{Hologram.Auth, :can?, 3} => 1, {Hologram.Auth, :can?, 4} => 1}
+  # The position of the operation among the arguments of the calls an app spells one at (see
+  # Hologram.Reflection.operation_ask_mfas/0).
+  @operation_position 1
 
   # The modules the runtime entry file always imports, by class and file under the js dir.
   @runtime_imports [
@@ -509,49 +509,36 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns every place the build spells an entity operation at, sorted by the calling function:
-  each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
-  its callers, which are only the ones in modules the graph holds (see `CallGraph.build_reach/2`),
-  with the line of the call and the operation it names - a literal atom, a literal `{name, role}`
-  tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or `{:dynamic}` when
-  the operation is computed and the build cannot read it - a tuple rather than an atom, so a name an
-  allow line carries, `:dynamic` included, is never mistaken for it.
+  Returns every place the project spells an entity operation at, sorted by the asking function: each
+  call of `Hologram.Auth.can?/3` or `can?/4` with the line of the call and the operation it names - a
+  literal atom, a literal `{name, role}` tuple of atoms, a literal `{:update, field}` or
+  `{:update, fields}` tuple, or `{:dynamic}` when the operation is computed and the build cannot read
+  it - a tuple rather than an atom, so a name an allow line carries, `:dynamic` included, is never
+  mistaken for it.
 
-  Takes the UNSPLIT call graph - `can?/3` and `can?/4` are hand-ported, so the runtime graph no longer holds the
-  vertices whose callers this reads. The IR of a caller whose module the call graph's module info
-  PLT holds is built into the IR PLT when it is missing (the compile task builds IR as it is read,
-  see `build_missing_ir!/2`); a caller the IR PLT does not hold after that is skipped, as
-  `validate_prop_usages/2` skips one.
-
-  In a module the call graph built from its BEAM file, every function is read: there the graph can
-  name an anonymous function, or a function the asking one was inlined into, as the caller.
+  Reads every function of each module the given module info PLT marks as an operation asker (see
+  `Hologram.Reflection.beam_info/1`), whether or not anything calls it. A module whose every ask
+  the Erlang compiler dropped as code that can't run isn't marked. The IR the IR PLT lacks is
+  built into it (see `build_missing_ir!/2`), which raises `Hologram.CompileError` for a module
+  without debug info.
 
   ## Options
 
-    * `:modules` - the modules whose callers are read, for a compile that validated the rest
-      already; every caller is read without it (default: none).
+    * `:modules` - the modules whose asks are read, for a compile that validated the rest already;
+      every module's are read without it (default: none).
   """
-  @spec operation_asks(CallGraph.t(), PLT.t(), T.opts()) ::
+  @spec operation_asks(PLT.t(), PLT.t(), T.opts()) ::
           list(%{mfa: mfa, line: integer | nil, operation: Entity.operation() | {:dynamic}})
-  def operation_asks(call_graph, ir_plt, opts \\ []) do
-    callers =
-      @operation_asks
-      |> Map.keys()
-      |> Enum.map(fn {module, _function, _arity} -> module end)
-      |> Enum.uniq()
-      |> Enum.flat_map(&CallGraph.remote_incoming_edges(call_graph, &1))
-      |> Enum.filter(fn {_from, to} -> Map.has_key?(@operation_asks, to) end)
-      |> Enum.map(fn {from, _to} -> from end)
-      |> Enum.filter(&match?({_module, _function, _arity}, &1))
-      |> Enum.uniq()
+  def operation_asks(module_info_plt, ir_plt, opts \\ []) do
+    modules =
+      module_info_plt
+      |> PLT.keys(%{operation_asker?: true})
+      |> scope_modules(opts[:modules])
       |> Enum.sort()
-      |> scope_callers(opts[:modules])
 
-    build_caller_ir!(callers, CallGraph.module_info_plt(call_graph), ir_plt)
+    build_missing_ir!(ir_plt, modules)
 
-    callers
-    |> put_beam_module_functions(call_graph.beam_elixir_modules, ir_plt)
-    |> Enum.flat_map(&caller_operation_asks(&1, ir_plt))
+    Enum.flat_map(modules, &module_operation_asks(&1, ir_plt))
   end
 
   @doc """
@@ -3788,17 +3775,15 @@ defmodule Hologram.Compiler do
   build does declare - so a typo or a renamed operation fails the build at the line that asks,
   rather than answering no forever as if the rules had been consulted.
 
-  The opts go to `operation_asks/3`: with `:modules`, only the asks of those modules' callers are
-  judged.
+  The opts go to `operation_asks/3`: with `:modules`, only the asks in those modules are judged.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/validate_operations!_4/README.md
   """
-  @spec validate_operations!(list(module), CallGraph.t(), PLT.t(), T.opts()) :: :ok
-  def validate_operations!(entity_types, call_graph, ir_plt, opts \\ []) do
+  @spec validate_operations!(list(module), PLT.t(), PLT.t(), T.opts()) :: :ok
+  def validate_operations!(entity_types, module_info_plt, ir_plt, opts \\ []) do
     # Seeded with the framework's own rather than left to the types to carry: every type's
     # operations include them, but an app with NO entity type contributes nothing at all, and the
-    # framework's own asks (Diff.carried/2 asks :read) are judged whenever the call graph holds the
-    # modules that make them.
+    # framework's own asks (Hologram.WriteBatch asks :read) are judged in every project.
     vocabulary =
       entity_types
       |> Enum.flat_map(&Policy.operations/1)
@@ -3831,7 +3816,7 @@ defmodule Hologram.Compiler do
       vocabulary: vocabulary
     }
 
-    call_graph
+    module_info_plt
     |> operation_asks(ir_plt, opts)
     |> Enum.each(&validate_operation_ask!(&1, declared))
   end
@@ -3940,19 +3925,6 @@ defmodule Hologram.Compiler do
     "#{ask_location(%{ask | line: nil})} (line #{line})"
   end
 
-  defp caller_operation_asks({module, function, arity} = mfa, ir_plt) do
-    case PLT.get(ir_plt, module) do
-      {:ok, %IR.ModuleDefinition{body: %IR.Block{expressions: expressions}}} ->
-        expressions
-        |> Enum.filter(&match?(%IR.FunctionDefinition{name: ^function, arity: ^arity}, &1))
-        |> Enum.flat_map(&collect_operation_asks(&1.clause.body, mfa, []))
-        |> Enum.reverse()
-
-      _fallback ->
-        []
-    end
-  end
-
   # A call of one of the asks records the operation it names and is walked into as well - the
   # args of one call can hold another. Everything else is walked the way collect_component_usages
   # walks: lists, maps (structs included), tuples, and nothing else.
@@ -3966,17 +3938,15 @@ defmodule Hologram.Compiler do
          mfa,
          acc
        ) do
-    case Map.fetch(@operation_asks, {module, function, length(args)}) do
-      {:ok, position} ->
-        operation =
-          args
-          |> Enum.at(position)
-          |> literal_operation()
+    if {module, function, length(args)} in Reflection.operation_ask_mfas() do
+      operation =
+        args
+        |> Enum.at(@operation_position)
+        |> literal_operation()
 
-        collect_operation_asks(args, mfa, [%{line: line, mfa: mfa, operation: operation} | acc])
-
-      :error ->
-        collect_operation_asks(Map.from_struct(call), mfa, acc)
+      collect_operation_asks(args, mfa, [%{line: line, mfa: mfa, operation: operation} | acc])
+    else
+      collect_operation_asks(Map.from_struct(call), mfa, acc)
     end
   end
 
@@ -4112,24 +4082,17 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The given callers, with every function of a caller's module in place of the caller when the
-  # module was built from its BEAM file, sorted.
-  defp put_beam_module_functions(callers, beam_elixir_modules, ir_plt) do
-    {beam_callers, ir_callers} =
-      Enum.split_with(callers, fn {module, _function, _arity} ->
-        CallGraph.beam_elixir_module?(beam_elixir_modules, module)
-      end)
-
-    beam_modules = MapSet.new(beam_callers, fn {module, _function, _arity} -> module end)
-
-    beam_functions =
-      for module <- beam_modules,
-          function_def <- module_function_defs(ir_plt, module),
-          uniq: true do
-        {module, function_def.name, function_def.arity}
-      end
-
-    Enum.sort(ir_callers ++ beam_functions)
+  # The asks in the module's functions, sorted by function. The sort is stable, so a function's
+  # clauses keep their order.
+  defp module_operation_asks(module, ir_plt) do
+    ir_plt
+    |> module_function_defs(module)
+    |> Enum.sort_by(&{&1.name, &1.arity})
+    |> Enum.flat_map(fn function_def ->
+      function_def.clause.body
+      |> collect_operation_asks({module, function_def.name, function_def.arity}, [])
+      |> Enum.reverse()
+    end)
   end
 
   # The given functions with every function they call, directly or through another.
@@ -4316,18 +4279,6 @@ defmodule Hologram.Compiler do
     kept_walks ++ new_walks
   end
 
-  # The IR of the callers the module info PLT holds, built into the IR PLT when it lacks it. A graph
-  # without a module info PLT (a test's) has nothing to build from, and the IR PLT is read as it is.
-  defp build_caller_ir!(_callers, nil, _ir_plt), do: :ok
-
-  defp build_caller_ir!(callers, module_info_plt, ir_plt) do
-    callers
-    |> Enum.map(fn {module, _function, _arity} -> module end)
-    |> Enum.uniq()
-    |> Enum.filter(&PLT.member?(module_info_plt, &1))
-    |> then(&build_missing_ir!(ir_plt, &1))
-  end
-
   # The type of each row a chain of relationships from a row of the given type passes through, its
   # end included.
   defp chain_types(entity_type, chain) do
@@ -4377,12 +4328,12 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The callers among the given modules, or every caller when no modules are given.
-  defp scope_callers(callers, nil), do: callers
+  # The modules that are among the given ones, or every one when none are given.
+  defp scope_modules(modules, nil), do: modules
 
-  defp scope_callers(callers, modules) do
-    module_set = MapSet.new(modules)
-    Enum.filter(callers, fn {module, _function, _arity} -> MapSet.member?(module_set, module) end)
+  defp scope_modules(modules, scope) do
+    scope_set = MapSet.new(scope)
+    Enum.filter(modules, &MapSet.member?(scope_set, &1))
   end
 
   # A literal atom, a literal {name, role} tuple of atoms, or a literal {:update, fields} tuple

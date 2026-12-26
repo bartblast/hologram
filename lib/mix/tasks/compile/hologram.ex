@@ -734,11 +734,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       # is read and no module is asked.
       entity_types = Reflection.list_entities(new_module_info_plt)
 
-      # Before the IR prune, which drops the IR this builds for a caller no page reaches.
-      maybe_validate_operations!(entity_types, call_graph, ir_plt, %{
+      # Before the IR prune, which drops the IR this builds for a module no page reaches.
+      maybe_validate_operations!(entity_types, new_module_info_plt, ir_plt, %{
         data_model_changed?: data_model_changed?,
         kept_data_layer: cache.data_layer,
-        module_digests_diff: module_digests_diff
+        module_digests_diff: module_digests_diff,
+        new_operation_askers:
+          list_new_operation_askers(new_module_info_plt, old_module_info_plt, previous_infos)
       })
 
       # The statement the data model bundle sets the client's data layer constants with and the
@@ -2661,16 +2663,36 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.list_query_shapes(module_info_plt)
   end
 
-  # The modules whose callers' asks are judged: every one when nothing was kept, and when the
-  # vocabulary the asks are judged against can have moved (see data_model_changed?/4). Else the
-  # added and edited modules alone: the rest were judged by the compile that derived the kept data
-  # layer, and their IR need not be built again (see Hologram.Compiler.operation_asks/3).
-  defp operation_ask_modules(nil, _module_digests_diff, _data_model_changed?), do: nil
+  # The modules that ask about an entity operation now and didn't before this compile, the added ones
+  # included. The digest is taken of the debug info, which is the same for every module compiled
+  # without it, so an edit that adds the first ask to such a module is in no diff, only here.
+  defp list_new_operation_askers(module_info_plt, old_module_info_plt, previous_infos) do
+    module_info_plt
+    |> PLT.keys(%{operation_asker?: true})
+    |> Enum.reject(&operation_asker_info?(previous_info(&1, old_module_info_plt, previous_infos)))
+  end
 
-  defp operation_ask_modules(_kept_data_layer, _module_digests_diff, true), do: nil
+  defp operation_asker_info?({:ok, %{operation_asker?: operation_asker?}}), do: operation_asker?
 
-  defp operation_ask_modules(_kept_data_layer, module_digests_diff, false) do
-    module_digests_diff.added_modules ++ module_digests_diff.edited_modules
+  defp operation_asker_info?(_module_info), do: false
+
+  # The modules whose asks are judged: every one when nothing was kept, and when the vocabulary the
+  # asks are judged against can have moved (see data_model_changed?/4). Else the added and edited
+  # modules and the new askers (see list_new_operation_askers/3) alone: the verdict on a module depends
+  # only on its own code and the vocabulary, so the compile that judged each of the rest still holds,
+  # and their IR need not be built again (see Hologram.Compiler.operation_asks/3).
+  defp operation_ask_modules(%{kept_data_layer: nil}), do: nil
+
+  defp operation_ask_modules(%{data_model_changed?: true}), do: nil
+
+  defp operation_ask_modules(inputs) do
+    %{module_digests_diff: module_digests_diff, new_operation_askers: new_operation_askers} =
+      inputs
+
+    Enum.uniq(
+      module_digests_diff.added_modules ++
+        module_digests_diff.edited_modules ++ new_operation_askers
+    )
   end
 
   # Whether the vocabulary the queries and the operation asks are judged against can have moved: an
@@ -3381,24 +3403,22 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A check spells the entity operation it asks about, and a name no allow line on any entity type
-  # declares is a typo or a rename - refused here rather than answered no forever. Only the asks in
-  # modules the call graph holds are judged, the others when they run (see
-  # Hologram.Policy.validate_operation!/2). Judged on every compile whose diff is not empty, whether
-  # or not the data layer is kept: an edit of any module the graph holds can add an ask, server code
+  # declares is a typo or a rename - refused here rather than answered no forever. The asks of every
+  # module are judged, whether or not anything calls it, so that an incremental compile refuses what a
+  # build into an empty build dir does. Judged on every compile whose diff is not empty or that found a
+  # new asker, whether or not the data layer is kept: an edit of any module can add an ask, server code
   # included. And on every compile that keeps no data layer, since no compile judged the asks for it.
-  # Asked of the UNSPLIT graph: the ask functions are hand-ported, so the runtime graph no longer
-  # holds the vertices whose callers this reads.
-  defp maybe_validate_operations!(entity_types, call_graph, ir_plt, inputs) do
+  defp maybe_validate_operations!(entity_types, module_info_plt, ir_plt, inputs) do
     %{
-      data_model_changed?: data_model_changed?,
       kept_data_layer: kept_data_layer,
-      module_digests_diff: module_digests_diff
+      module_digests_diff: module_digests_diff,
+      new_operation_askers: new_operation_askers
     } = inputs
 
-    if kept_data_layer == nil or
+    if kept_data_layer == nil or new_operation_askers != [] or
          module_digests_diff != %{added_modules: [], edited_modules: [], removed_modules: []} do
-      Compiler.validate_operations!(entity_types, call_graph, ir_plt,
-        modules: operation_ask_modules(kept_data_layer, module_digests_diff, data_model_changed?)
+      Compiler.validate_operations!(entity_types, module_info_plt, ir_plt,
+        modules: operation_ask_modules(inputs)
       )
     end
   end

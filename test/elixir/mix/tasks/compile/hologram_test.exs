@@ -2301,6 +2301,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     [
       IncrementalBuild.LateCallee,
       IncrementalBuild.LateHelper,
+      IncrementalBuild.OperationAsker,
+      IncrementalBuild.OperationAskerCaller,
       IncrementalBuild.QuotaError,
       IncrementalBuild.UnusedComponent
     ]
@@ -2441,6 +2443,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
       """
     )
+  end
+
+  # A module whose ask/1 asks about the given operation.
+  defp operation_asker_source(operation) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.OperationAsker do
+      def ask(entity), do: Hologram.Auth.can?(nil, #{inspect(operation)}, entity)
+    end
+    """
   end
 
   defp page_source(name, markup, init_code \\ "") do
@@ -10320,6 +10331,139 @@ defmodule Mix.Tasks.Compile.HologramTest do
                    fn ->
                      build_from_scratch(new_opts)
                    end
+    end
+
+    @tag timeout: 600_000
+    test "raise for an operation nothing declares in a module nothing calls", %{opts: opts} do
+      asker = IncrementalBuild.OperationAsker
+      expected_error = ~r/unknown operation :nope in #{inspect(asker)}\.ask\/1/
+
+      build_from_scratch(opts)
+
+      edit_incremental_source(asker, operation_asker_source(:nope))
+      assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
+
+      # The compile that failed judged nothing for the next one.
+      assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
+
+      edit_incremental_source(asker, operation_asker_source(:read))
+      assert run(opts) == :ok
+
+      # Edited once more, now that a compile took the module.
+      edit_incremental_source(asker, operation_asker_source(:nope))
+      assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
+
+      assert_raise Hologram.CompileError, expected_error, fn -> build_from_scratch(opts) end
+    end
+
+    @tag timeout: 600_000
+    test "raise for an operation nothing declares in a module only server code calls", %{
+      opts: opts
+    } do
+      asker = IncrementalBuild.OperationAsker
+      expected_error = ~r/unknown operation :nope in #{inspect(asker)}\.ask\/1/
+
+      edit_incremental_source(asker, operation_asker_source(:read))
+
+      # Like a Phoenix controller, which no page reaches.
+      edit_incremental_source(IncrementalBuild.OperationAskerCaller, """
+      defmodule Hologram.Test.IncrementalBuild.OperationAskerCaller do
+        def call, do: Hologram.Test.IncrementalBuild.OperationAsker.ask(nil)
+      end
+      """)
+
+      build_from_scratch(opts)
+
+      edit_incremental_source(asker, operation_asker_source(:nope))
+      assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
+
+      assert_raise Hologram.CompileError, expected_error, fn -> build_from_scratch(opts) end
+    end
+
+    @tag timeout: 600_000
+    test "raise for an operation nothing declares in a module an edit left unused", %{opts: opts} do
+      asker = IncrementalBuild.OperationAsker
+      edit_incremental_source(asker, operation_asker_source(:read))
+
+      edit_incremental_source(
+        IncrementalBuild.Page1,
+        page_source("Page1", "{IncrementalBuild.OperationAsker.ask(nil)}")
+      )
+
+      build_from_scratch(opts)
+
+      edit_incremental_source(
+        IncrementalBuild.Page1,
+        page_source("Page1", "<IncrementalBuild.Shared />")
+      )
+
+      assert run(opts) == :ok
+
+      edit_incremental_source(asker, operation_asker_source(:nope))
+
+      assert_raise Hologram.CompileError,
+                   ~r/unknown operation :nope in #{inspect(asker)}\.ask\/1/,
+                   fn -> run(opts) end
+    end
+
+    test "judge the operations of the edited modules alone", %{opts: opts} do
+      build_from_scratch(opts)
+
+      edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source("edited split"))
+
+      scope = [modules: [IncrementalBuild.SplitHelper]]
+
+      assert trace_calls(
+               [{Compiler, :validate_operations!, [:_, :_, :_, scope]}],
+               fn -> assert run(opts) == :ok end
+             ) == [{Compiler, :validate_operations!}]
+    end
+
+    test "raise for a module nothing calls that asks about an operation, without debug info", %{
+      opts: opts
+    } do
+      Code.put_compiler_option(:debug_info, false)
+      edit_incremental_source(IncrementalBuild.OperationAsker, operation_asker_source(:read))
+
+      assert_raise Hologram.CompileError,
+                   ~r/IncrementalBuild\.OperationAsker has no debug info/,
+                   fn -> build_from_scratch(opts) end
+    end
+
+    # The digest is taken of the debug info, so without it an edit is in no module digests diff.
+    @tag timeout: 600_000
+    test "raise for an edit that adds the first ask to a module without debug info", %{opts: opts} do
+      asker = IncrementalBuild.OperationAsker
+
+      asking_nothing_source = """
+      defmodule Hologram.Test.IncrementalBuild.OperationAsker do
+        def ask(_entity), do: true
+      end
+      """
+
+      Code.put_compiler_option(:debug_info, false)
+      edit_incremental_source(asker, asking_nothing_source)
+      build_from_scratch(opts)
+
+      expected_error = ~r/IncrementalBuild\.OperationAsker has no debug info/
+
+      edit_incremental_source(asker, operation_asker_source(:read))
+      assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
+
+      # The compile that failed judged nothing for the next one.
+      assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end
+
+      edit_incremental_source(asker, asking_nothing_source)
+      run(opts)
+
+      # The same edit in a new VM, which compares the module with the dump, so the rest isn't judged.
+      edit_incremental_source(asker, operation_asker_source(:read))
+      Cache.reset()
+
+      assert trace_calls(
+               [{Compiler, :validate_operations!, [:_, :_, :_, [modules: [asker]]]}],
+               fn -> assert_raise Hologram.CompileError, expected_error, fn -> run(opts) end end
+             ) == [{Compiler, :validate_operations!}]
     end
 
     @tag timeout: 600_000

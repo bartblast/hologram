@@ -354,13 +354,13 @@ do load        0.22 K - 326.65x slower +4.53 ms
 ### ✅ compiler » validate_operations!_4
 
 ```
-Name                      ips        average  deviation         median         99th %
-one edited page        161.27        6.20 ms     ±1.66%        6.15 ms        6.45 ms
-every caller           154.19        6.49 ms     ±6.27%        6.40 ms        7.11 ms
+Name                          ips        average  deviation         median         99th %
+one edited page            5.77 K       0.173 ms   ±129.02%       0.156 ms        0.39 ms
+every asking module        0.24 K        4.24 ms    ±41.11%        3.87 ms       10.73 ms
 
 Comparison: 
-one edited page        161.27
-every caller           154.19 - 1.05x slower +0.29 ms
+one edited page            5.77 K
+every asking module        0.24 K - 24.45x slower +4.06 ms
 ```
 
 
