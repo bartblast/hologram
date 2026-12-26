@@ -1029,9 +1029,9 @@ defmodule Hologram.Compiler.CallGraph do
     ]
   ]
 
-  # MFAs called by the JavaScript that Encoder emits for encoded terms.
-  @mfas_used_by_encoded_terms [
-    # Encoded Regex terms rebuild their compiled patterns on evaluation.
+  # MFAs called by the code Elixir compiles regex literals to.
+  @mfas_used_by_regex_literals [
+    # Imports the pattern, which the compiler exported.
     {:re, :import, 1}
   ]
 
@@ -1080,8 +1080,8 @@ defmodule Hologram.Compiler.CallGraph do
   # Hologram.Compiler.validate_server_only_mfas!/1). A protocol implementation can call one, since the
   # build can't tell an implementation the browser runs from one only the server runs, and the walks
   # that ship implementations stop at these functions. A call to one raises in the browser (see
-  # Hologram.Compiler.Encoder and Hologram.Compiler.Bytecode.Instructions.Calls). The defaulted
-  # arities are functions of their own, each a vertex a page can reach.
+  # Hologram.Compiler.Bytecode.Instructions.Calls). The defaulted arities are functions of their own,
+  # each a vertex a page can reach.
   @server_only_mfas [
     {Hologram.DB, :join_table_name, 2},
     {Hologram.DB, :schema_name, 0},
@@ -2084,7 +2084,7 @@ defmodule Hologram.Compiler.CallGraph do
   @spec list_runtime_entry_mfas :: [mfa]
   def list_runtime_entry_mfas do
     @mfas_used_by_client_runtime
-    |> Enum.reduce(@mfas_used_by_all_pages_and_components ++ @mfas_used_by_encoded_terms, fn
+    |> Enum.reduce(@mfas_used_by_all_pages_and_components ++ @mfas_used_by_regex_literals, fn
       {_key, mfas}, acc -> mfas ++ acc
     end)
     |> Enum.uniq()

@@ -200,8 +200,7 @@ defmodule Hologram.Compiler.Transformer do
       collectable: %IR.ListType{data: []},
       unique: %IR.AtomType{value: false},
       mapper: nil,
-      reducer: nil,
-      unused?: true
+      reducer: nil
     }
 
     %{
@@ -209,8 +208,7 @@ defmodule Hologram.Compiler.Transformer do
       collectable: collectable,
       unique: unique,
       mapper: mapper,
-      reducer: reducer,
-      unused?: unused?
+      reducer: reducer
     } =
       Enum.reduce(
         parts,
@@ -224,8 +222,7 @@ defmodule Hologram.Compiler.Transformer do
       unique: unique,
       mapper: mapper,
       reducer: reducer,
-      line: meta[:line],
-      unused?: unused?
+      line: meta[:line]
     }
   end
 
@@ -833,10 +830,8 @@ defmodule Hologram.Compiler.Transformer do
     %{acc | mapper: transform(block, context)}
   end
 
-  # Elixir adds "into: []" to a comprehension whose result is used, unless it has an :into or a
-  # :reduce already, so one with neither has an unused result.
   defp transform_comprehension_opt({:into, collectable}, acc, context) do
-    %{acc | collectable: transform(collectable, context), unused?: false}
+    %{acc | collectable: transform(collectable, context)}
   end
 
   defp transform_comprehension_opt({:reduce, initial_value}, acc, context) do
@@ -845,7 +840,7 @@ defmodule Hologram.Compiler.Transformer do
       clauses: []
     }
 
-    %{acc | reducer: reducer, unused?: false}
+    %{acc | reducer: reducer}
   end
 
   defp transform_comprehension_opt({:uniq, unique}, acc, context) do

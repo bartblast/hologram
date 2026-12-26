@@ -81,7 +81,7 @@ These figures are dev-mode: unminified bundles with source maps, served from loc
 
 ## Background
 
-Today `Hologram.Controller.build_page_data_payload/1` encodes the tree with `Encoder.encode_term!/1`, producing JavaScript source that reconstructs it - `Type.tuple([Type.atom("element"), Type.bitstring("div"), ...])` - which the client hands to `Interpreter.evaluateJavaScriptExpression` before anything is painted.
+When these pages were measured, `Hologram.Controller.build_page_data_payload/1` encoded the tree as code, producing JavaScript source that reconstructed it - `Type.tuple([Type.atom("element"), Type.bitstring("div"), ...])` - which the client handed to `Interpreter.evaluateJavaScriptExpression` before anything was painted.
 
 | Page | HTML | Elements | Text nodes | Attributes | Comments | Payload today |
 |------|------|----------|------------|------------|----------|---------------|

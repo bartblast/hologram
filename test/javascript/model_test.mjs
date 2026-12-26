@@ -17,8 +17,8 @@ import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The boxed forms asserted here are the ones Hologram.Compiler.Encoder.encode_term! writes for
-// the same values, which is what a template already reads when the server hands it a row - a
+// The boxed forms asserted here are the ones Hologram.Compiler.Bytecode.Constant.encode/1 writes
+// for the same values, which is what a template already reads when the server hands it a row - a
 // client that built them any other way would answer one way for a synced row and another for a
 // rendered one.
 describe("Model", () => {

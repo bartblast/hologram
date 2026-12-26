@@ -10,6 +10,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.CallGraph
@@ -6503,11 +6504,9 @@ defmodule Hologram.Compiler do
   end
 
   # A pattern travels as its source, its options and its parsed form rather than as a compiled one:
-  # a compiled pattern exists only inside the runtime that compiled it, and the encoded form of
-  # a Regex is a struct wrapping a :re.import/1 CALL, which this line sits above in the data model
-  # bundle. The client builds the pattern from the parsed form, so it doesn't need the regex
-  # compiler. The parsed form is left out when the parser doesn't handle the pattern, and the client
-  # raises when it reads such a format.
+  # a compiled pattern exists only inside the runtime that compiled it. The client builds the
+  # pattern from the parsed form, so it doesn't need the regex compiler. The parsed form is left out
+  # when the parser doesn't handle the pattern, and the client raises when it reads such a format.
   #
   # The options travel as an ENCODED TERM rather than as their names, because not all of them are
   # names: ~r/x/s reads back as [:dotall, {:newline, :anycrlf}], and a tuple has no name to write.
@@ -6569,7 +6568,7 @@ defmodule Hologram.Compiler do
     |> Enum.map(fn {key, direction} -> [Atom.to_string(key), Atom.to_string(direction)] end)
   end
 
-  # A default travels as the ENCODED TERM the declared literal becomes in transpiled code, rather
+  # A default travels as the ENCODED TERM the declared literal becomes in compiled code, rather
   # than as the way the wire spells the same value: the client applies it to a struct field, and a
   # struct field holds the literal the developer wrote. The two are not interchangeable - a float
   # attribute takes both `default: 5` and `default: 5.0`, which the wire spells alike and the term
@@ -6825,7 +6824,7 @@ defmodule Hologram.Compiler do
 
   defp render_entity_model_entry(entity_type) do
     entity_type
-    |> entity_model_members(&Encoder.encode_term!/1)
+    |> entity_model_members(&Constant.encode/1)
     |> render_json_object()
   end
 

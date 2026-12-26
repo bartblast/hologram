@@ -3638,6 +3638,36 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedDefaults do
+      use Hologram.Entity
+
+      attribute :big, :integer, default: 9_007_199_254_740_993
+      attribute :day, :date, default: ~D[2031-02-03]
+      attribute :negative_zero, :float, default: -0.0
+      attribute :ratio, :float, default: 5.0
+      attribute :small, :integer, default: 5
+      attribute :status, :enum, values: [:draft, :"in review"], default: :"in review"
+      attribute :text, :string, default: "a\"b\\c\nd<e"
+      attribute :time, :time, default: ~T[04:05:06.789]
+
+      attribute :zoned_at, :datetime,
+        default: %DateTime{
+          year: 2031,
+          month: 2,
+          day: 3,
+          hour: 4,
+          minute: 5,
+          second: 6,
+          microsecond: {0, 0},
+          time_zone: "Europe/Warsaw",
+          zone_abbr: "CET",
+          utc_offset: 3600,
+          std_offset: 0
+        }
+
+      allow :read
+    end
+
     defmodule BakedReport do
       use Hologram.Entity
 
@@ -3955,12 +3985,12 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/"count":{"max":Type.integer(10n),"min":Type.integer(1n)},/
+               ~s/"count":{"max":10,"min":1},/
              )
 
       assert String.contains?(
                js,
-               ~s/"rating":{"max":Type.float(5.0),"min":Type.integer(0n),"optional":true},/
+               ~s/"rating":{"max":Type.float(5.0),"min":0,"optional":true},/
              )
     end
 
@@ -3973,8 +4003,8 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/"released_on":{"max":Type.map([[Type.atom("__struct__"), Type.atom("Elixir.Date")], / <>
                  ~s/[Type.atom("calendar"), Type.atom("Elixir.Calendar.ISO")], / <>
-                 ~s/[Type.atom("day"), Type.integer(31n)], [Type.atom("month"), Type.integer(12n)], / <>
-                 ~s/[Type.atom("year"), Type.integer(2030n)]]),"optional":true}/
+                 ~s/[Type.atom("day"), 31], [Type.atom("month"), 12], / <>
+                 ~s/[Type.atom("year"), 2030]]),"optional":true}/
              )
     end
 
@@ -4114,6 +4144,35 @@ defmodule Hologram.CompilerTest do
       js = build_sync_constants_js(sync_constants)
 
       assert String.contains?(js, ~s/"defaults":{"c":Type.atom("x")}/)
+    end
+
+    test "injects a default of every type" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BakedDefaults])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"defaults":{"big":9007199254740993n,/ <>
+                 ~s/"day":Type.map([[Type.atom("__struct__"), Type.atom("Elixir.Date")], / <>
+                 ~s/[Type.atom("calendar"), Type.atom("Elixir.Calendar.ISO")], / <>
+                 ~s/[Type.atom("day"), 3], [Type.atom("month"), 2], [Type.atom("year"), 2031]]),/ <>
+                 ~s/"negative_zero":Type.float(-0.0),"ratio":Type.float(5.0),"small":5,/ <>
+                 ~s/"status":Type.atom("in review"),/ <>
+                 ~S/"text":Type.bitstring("a\"b\\c\nd\u{3C}e"),/ <>
+                 ~s/"time":Type.map([[Type.atom("__struct__"), Type.atom("Elixir.Time")], / <>
+                 ~s/[Type.atom("calendar"), Type.atom("Elixir.Calendar.ISO")], / <>
+                 ~s/[Type.atom("hour"), 4], [Type.atom("microsecond"), Type.tuple([789000, 3])], / <>
+                 ~s/[Type.atom("minute"), 5], [Type.atom("second"), 6]]),/ <>
+                 ~s/"zoned_at":Type.map([[Type.atom("__struct__"), Type.atom("Elixir.DateTime")], / <>
+                 ~s/[Type.atom("calendar"), Type.atom("Elixir.Calendar.ISO")], / <>
+                 ~s/[Type.atom("day"), 3], [Type.atom("hour"), 4], / <>
+                 ~s/[Type.atom("microsecond"), Type.tuple([0, 0])], [Type.atom("minute"), 5], / <>
+                 ~s/[Type.atom("month"), 2], [Type.atom("second"), 6], [Type.atom("std_offset"), 0], / <>
+                 ~s/[Type.atom("time_zone"), Type.bitstring("Europe\/Warsaw")], / <>
+                 ~s/[Type.atom("utc_offset"), 3600], [Type.atom("year"), 2031], / <>
+                 ~s/[Type.atom("zone_abbr"), Type.bitstring("CET")]])}/
+             )
     end
 
     test "leaves out the default of a server-only attribute" do
@@ -5747,6 +5806,45 @@ defmodule Hologram.CompilerTest do
       mfas
       |> build_page_js(ir_plt, @mfa_sets, opts)
       |> assert_entity_default_hidden(module)
+    end
+
+    @tag :tmp_dir
+    test "holds no server-only default or constraint of an entity type's own functions", %{
+      ir_plt: ir_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = __MODULE__.BeamRenderedEntity
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(module)} do
+          use Hologram.Entity
+
+          attribute :code, :string, default: "code-default", format: ~r/-(default|format)$/, server_only: true
+          attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+          attribute :label, :string, default: "label-default", max_length: 7001
+          attribute :token, :string, max_length: 7002, server_only: true
+        end
+        """,
+        module,
+        tmp_dir
+      )
+
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      for {name, arity} <- [__attributes__: 0, __struct__: 0, __struct__: 1] do
+        js =
+          [{module, name, arity}]
+          |> build_page_js(ir_plt, @mfa_sets, opts)
+          |> compiled_module_js(module)
+
+        assert js =~ ~s/$Interpreter_defineErlangFunction(m, "#{name}", #{arity},/
+        assert js =~ "label-default"
+
+        for text <- ["code-default", "-(default|format)", "2031", "7002"] do
+          refute String.contains?(js, text)
+        end
+      end
     end
 
     @tag :tmp_dir
@@ -11318,7 +11416,7 @@ defmodule Hologram.CompilerTest do
              }
     end
 
-    test "encodes __attributes__/0 to JavaScript with no server-only default or constraint" do
+    test "leaves no server-only default or constraint in the IR of __attributes__/0" do
       module = __MODULE__.AttributeList
 
       code = """
@@ -11334,26 +11432,26 @@ defmodule Hologram.CompilerTest do
 
       module_def = IR.for_module(module, compile_modules(code)[module])
 
-      encode = fn module_def ->
+      ir_text = fn module_def ->
         module_def
         |> function_clause_ir(:__attributes__)
-        |> Encoder.encode_ir(%Context{module: module})
+        |> inspect(limit: :infinity, printable_limit: :infinity)
       end
 
-      js_before = encode.(module_def)
+      text_before = ir_text.(module_def)
 
-      js =
+      text_after =
         module_def
         |> hide_server_only_defaults()
-        |> encode.()
+        |> ir_text.()
 
       for text <- ["code-default", "-(default|format)", "2031", "7002"] do
-        assert String.contains?(js_before, text)
-        refute String.contains?(js, text)
+        assert String.contains?(text_before, text)
+        refute String.contains?(text_after, text)
       end
 
       for text <- ["label-default", "max_length", "7001"] do
-        assert String.contains?(js, text)
+        assert String.contains?(text_after, text)
       end
     end
 
@@ -12645,25 +12743,6 @@ defmodule Hologram.CompilerTest do
       module_def = IR.for_module(StructLiterals)
 
       assert hide_server_only_defaults(module_def, plt) == module_def
-    end
-
-    test "encodes to JavaScript with no server-only default" do
-      fun_defs =
-        ReadersReport
-        |> IR.for_module()
-        |> hide_server_only_defaults()
-        |> Map.fetch!(:body)
-        |> Map.fetch!(:expressions)
-        |> Enum.filter(&match?(%IR.FunctionDefinition{name: :__struct__}, &1))
-
-      assert length(fun_defs) == 2
-
-      for fun_def <- fun_defs do
-        js = Encoder.encode_ir(fun_def.clause, %Context{module: ReadersReport})
-
-        refute String.contains?(js, ~s/Type.atom("false")/)
-        assert String.contains?(js, ~s/Type.atom("Elixir.Hologram.Entity.ServerOnly")/)
-      end
     end
 
     test "leaves the struct the server builds with its default" do

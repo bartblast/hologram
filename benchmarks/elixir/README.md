@@ -259,29 +259,6 @@ no module changes                         681.88 - 2.25x slower +0.81 ms
 ```
 
 
-### ✅ compiler » encoder » encode_term!_1
-
-```
-Name                                     ips        average  deviation         median         99th %
-10 KB of text                       12272.69      0.0815 ms    ±11.11%      0.0769 ms       0.109 ms
-200 KB binary that is not text       2656.65        0.38 ms     ±8.84%        0.36 ms        0.47 ms
-80 KB of text                        1524.40        0.66 ms     ±2.12%        0.65 ms        0.71 ms
-256 KB of non-ASCII text              680.95        1.47 ms     ±0.85%        1.47 ms        1.51 ms
-160 KB of text                        610.33        1.64 ms    ±28.48%        1.62 ms        1.77 ms
-320 KB of text                        323.23        3.09 ms     ±1.00%        3.09 ms        3.18 ms
-640 KB of text                        144.64        6.91 ms     ±2.55%        6.93 ms        7.39 ms
-
-Comparison: 
-10 KB of text                       12272.69
-200 KB binary that is not text       2656.65 - 4.62x slower +0.29 ms
-80 KB of text                        1524.40 - 8.05x slower +0.57 ms
-256 KB of non-ASCII text              680.95 - 18.02x slower +1.39 ms
-160 KB of text                        610.33 - 20.11x slower +1.56 ms
-320 KB of text                        323.23 - 37.97x slower +3.01 ms
-640 KB of text                        144.64 - 84.85x slower +6.83 ms
-```
-
-
 ### ✅ compiler » list_reach_by_page_2
 
 ```

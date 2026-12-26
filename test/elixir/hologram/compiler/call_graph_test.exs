@@ -7019,7 +7019,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "list_runtime_entry_mfas/0" do
-    test "returns the MFAs used by the client runtime, pages, components and encoded terms" do
+    test "returns the MFAs used by the client runtime, pages, components and regex literals" do
       result = list_runtime_entry_mfas()
 
       assert {:erlang, :error, 1} in result

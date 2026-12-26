@@ -14,7 +14,6 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Compiler.AST
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
   alias Hologram.Component
   alias Hologram.DatabaseError
@@ -41,10 +40,6 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Template.Renderer.Env
   alias Hologram.Test.Fixtures.Entity.Module53
   alias Hologram.Test.Fixtures.Entity.Module54
-
-  # See Hologram.Compiler.IR: `%Context{}` defaults read as concrete MapSets and won't unify
-  # with the opaque `MapSet.t()` in the specs these helpers delegate to / pass into.
-  @dialyzer :no_opaque
 
   defdelegate ast(code), to: AST, as: :for_code
   defdelegate clean_dir(file_path), to: FileUtils, as: :recreate_dir
@@ -241,16 +236,6 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
-  Encodes the given Elixir source code to JavaScript.
-  """
-  @spec encode_code(String.t(), Context.t()) :: String.t()
-  def encode_code(code, context \\ %Context{}) do
-    code
-    |> ir(context)
-    |> Encoder.encode_ir(context)
-  end
-
-  @doc """
   Returns the oplog entries of the row with the given ID, oldest first, as {op, authority, actor ID}.
   """
   @spec entity_oplog_authorities(String.t()) :: list({String.t(), String.t(), String.t() | nil})
@@ -381,21 +366,6 @@ defmodule Hologram.Test.Helpers do
       Connection.query(insert_sql, params)
 
     %{seq: seq, server_written_at: server_written_at, transaction_id: transaction_id}
-  end
-
-  @doc """
-  Encodes Elixir source code to JavaScript source code.
-
-  ## Examples
-
-      iex> js("[1, :abc]")
-      "Type.list([Type.integer(1), Type.atom(\"abc\")])"
-  """
-  @spec js(String.t()) :: String.t()
-  def js(code) do
-    code
-    |> ir(%Context{})
-    |> Encoder.encode_ir(%Context{})
   end
 
   @doc """
