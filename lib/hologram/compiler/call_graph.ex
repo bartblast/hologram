@@ -174,7 +174,7 @@ defmodule Hologram.Compiler.CallGraph do
   # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0). It isn't enough
   # for data a compile reads from the dump before it rebuilds it, like the Erlang infos: a checkout
   # built from an earlier commit of the same branch would raise on every compile.
-  @dump_version 11
+  @dump_version 12
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -1393,9 +1393,9 @@ defmodule Hologram.Compiler.CallGraph do
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
 
-  A function that starts a server with a module it names has an edge to that module's OTP vertex (see
-  `otp_vertex/1`), and with pausable execution on, the OTP vertex of an Erlang module gets the edges to
-  the module's OTP callbacks.
+  A function that starts a server with a module it names, or makes a running one switch to it, has an
+  edge to that module's OTP vertex (see `otp_vertex/1`), and with pausable execution on, the OTP
+  vertex of an Erlang module gets the edges to the module's OTP callbacks.
 
   A function that names an Elixir module by its alias atom has an edge to that module's vertex,
   except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a function listing the
@@ -2580,8 +2580,9 @@ defmodule Hologram.Compiler.CallGraph do
   the module holds them, however the name gets to OTP. So does a function that names the module as a
   supervisor's child (see `Hologram.Compiler.OtpChildren`), whether the module has OTP callbacks or
   only `child_spec/1`. The name of an Erlang module is often just an atom in some data, so it gives no
-  edge by itself: only a function that starts a server with the module has one to its OTP vertex (see
-  `Hologram.Compiler.OtpBehaviours.start_functions/0`).
+  edge by itself: only a function that starts a server with the module, or makes a running one switch
+  to it, has one to its OTP vertex (see `Hologram.Compiler.OtpBehaviours.start_functions/0` and
+  `Hologram.Compiler.OtpBehaviours.switch_tuples/0`).
 
   It's a vertex of its own, so that the walks of server code and the ones that decide what waits can
   stop at it: naming a server isn't running its callbacks. The graph has these edges only with
@@ -3269,7 +3270,11 @@ defmodule Hologram.Compiler.CallGraph do
         edge
       end
 
-    add_edges(call_graph, edges)
+    # impl_for!/1 raises Protocol.UndefinedError, whose message lists what __protocol__(:impls) returns.
+    # No code calls that function on the protocol by its name.
+    undefined_error_edge = {{module, :impl_for!, 1}, {module, :__protocol__, 1}}
+
+    add_edges(call_graph, [undefined_error_edge | edges])
   end
 
   # The reflection functions (see Hologram.Compiler.DynamicCallSites) of the types that can appear
@@ -3452,8 +3457,9 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.sort()
   end
 
-  # The vertices of the children the function gives a supervisor (see Hologram.Compiler.OtpChildren),
-  # only with pausable execution on, and none for a function that only lists a protocol's metadata.
+  # The vertices of the children the function gives a supervisor and of the Erlang modules it starts
+  # servers with or makes running ones switch to (see Hologram.Compiler.OtpChildren), only with pausable
+  # execution on, and none for a function that only lists a protocol's metadata.
   defp child_vertices(call_graph, mfa, clause) do
     if call_graph.pausable_execution? and
          not protocol_metadata_mfa?(mfa, call_graph.module_info_plt),

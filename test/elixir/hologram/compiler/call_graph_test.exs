@@ -2667,6 +2667,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, from_vertex, {:erlang, :error, 1})
     end
 
+    test "adds the edge to the function Protocol.UndefinedError's message calls",
+         %{module_info_plt: module_info_plt} do
+      call_graph = start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
+      info = CompiledErlang.info(String.Chars, @erlang_js_dir)
+      from_vertex = {String.Chars, :impl_for!, 1}
+      to_vertex = {String.Chars, :__protocol__, 1}
+
+      build_beam_module(call_graph, String.Chars, info, nil)
+      assert has_edge?(call_graph, from_vertex, to_vertex)
+
+      patch_erlang_modules(call_graph, PLT.start(), %{String.Chars => info})
+      assert has_edge?(call_graph, from_vertex, to_vertex)
+    end
+
     test "builds an Elixir module with a vertex per function and the edges of its module vertex",
          %{empty_call_graph: call_graph} do
       info = CompiledErlang.info(Module45, @erlang_js_dir)
@@ -3470,13 +3484,27 @@ defmodule Hologram.Compiler.CallGraphTest do
       pausable_call_graph = %{start() | pausable_execution?: true}
       build_beam_module(pausable_call_graph, Module82, info, module_def)
 
-      assert otp_edges(pausable_call_graph, :my_server) == [{from_vertex, otp_vertex(:my_server)}]
+      assert has_edge?(pausable_call_graph, from_vertex, otp_vertex(:my_server))
 
       plain_call_graph = %{start() | pausable_execution?: false}
       build_beam_module(plain_call_graph, Module82, info, module_def)
 
       assert has_edge?(plain_call_graph, from_vertex, {GenServer, :start_link, 2})
       refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
+    end
+
+    test "adds the edge of a function that makes a running server switch to an Erlang module, only with pausable execution on" do
+      from_vertex = {Module82, :switch_server, 1}
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build_module(pausable_call_graph, Module82)
+      assert has_edge?(pausable_call_graph, from_vertex, otp_vertex(:my_other_server))
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build_module(plain_call_graph, Module82)
+
+      assert has_vertex?(plain_call_graph, from_vertex)
+      refute has_vertex?(plain_call_graph, otp_vertex(:my_other_server))
     end
   end
 
@@ -4784,7 +4812,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {11, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {12, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -4800,7 +4828,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {11, %{modules: modules}} =
+      {12, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -4815,7 +4843,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {11, %{erlang_infos: erlang_infos}} =
+      {12, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -4835,7 +4863,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {11, _state} =
+      assert {12, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -6950,6 +6978,22 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "includes the function Protocol.UndefinedError's message calls, without the implementations it names",
+         %{full_call_graph: full_call_graph, runtime_mfas: runtime_mfas} do
+      result =
+        full_call_graph
+        |> CallGraph.clone()
+        |> remove_runtime_mfas!(runtime_mfas)
+        |> add_edge({Module14, :template, 0}, {Protocol1, :my_fun, 1})
+        |> list_page_mfas_with_analysis(Module14)
+
+      assert {Protocol1, :impl_for!, 1} in result
+      assert {Protocol1, :__protocol__, 1} in result
+
+      # The page doesn't use the struct type.
+      refute {Module.safe_concat(Protocol1, Struct1), :my_fun, 1} in result
+    end
+
     test "excludes Hex MFAs" do
       call_graph = start(module_info_plt: module_info_plt_fixture())
       build_module(call_graph, Module17)
@@ -8527,6 +8571,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String.Chars, :impl_for, 1} in result
       assert {String.Chars, :impl_for!, 1} in result
       assert {Protocol.UndefinedError, :exception, 1} in result
+      assert {String.Chars, :__protocol__, 1} in result
     end
 
     test "a standard library protocol ships its whole dispatcher, in the runtime or in the page",
@@ -8573,7 +8618,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       shipped_mfas = MapSet.new(runtime_mfas ++ page_mfas)
 
-      for protocol <- protocols, function <- [:impl_for!, :impl_for] do
+      for protocol <- protocols, function <- [:__protocol__, :impl_for!, :impl_for] do
         assert {protocol, function, 1} in shipped_mfas
       end
     end
@@ -9708,6 +9753,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Protocol1, :my_fun, 1}, {Protocol1.Integer, :my_fun, 1})
     end
 
+    test "keeps the edge to the function Protocol.UndefinedError's message calls when the protocol is edited",
+         %{empty_call_graph: call_graph} do
+      build_module(call_graph, Protocol1)
+
+      diff = %{added_modules: [], removed_modules: [], edited_modules: [Protocol1]}
+      patch(call_graph, diff)
+      build_module(call_graph, Protocol1)
+
+      assert has_edge?(call_graph, {Protocol1, :impl_for!, 1}, {Protocol1, :__protocol__, 1})
+    end
+
     test "builds no added or edited module", %{empty_call_graph: call_graph} do
       impl_module = StringCharsModule12
       from_vertex = {String.Chars, :to_string, 1}
@@ -10015,6 +10071,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String.Chars, :impl_for, 1} in result
       assert {String.Chars, :impl_for!, 1} in result
       assert {Protocol.UndefinedError, :exception, 1} in result
+    end
+
+    test "retains the function Protocol.UndefinedError's message calls, without the implementations it names",
+         %{full_call_graph: call_graph, module_info_plt: module_info_plt} do
+      result =
+        call_graph
+        |> get_graph()
+        |> protocol_dispatch_dependency_vertices([{Protocol1, :my_fun, 1}], module_info_plt)
+
+      assert {Protocol1, :__protocol__, 1} in result
+
+      implementations = Reflection.list_protocol_implementations(Protocol1, module_info_plt)
+      assert Protocol1.Integer in implementations
+
+      refute Enum.any?(result, &(vertex_module(&1) in implementations))
     end
 
     test "doesn't pull protocol implementations", %{full_call_graph: call_graph} do

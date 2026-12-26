@@ -139,6 +139,18 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     ]
   end
 
+  # The code of a tuple of OtpBehaviours.switch_tuples/0, with the given code as the element that holds the
+  # module and as each of the other ones.
+  defp switch_tuple({tag, size}, index, module, other) do
+    elements =
+      other
+      |> List.duplicate(size - 2)
+      |> List.insert_at(index - 1, module)
+      |> Enum.join(", ")
+
+    "{:#{tag}, #{elements}}"
+  end
+
   describe "list/1, modules" do
     test "element of a list" do
       assert children("[MyServer, x]") == [otp_vertex(MyServer)]
@@ -727,6 +739,135 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
   end
 
+  describe "list/1, tuples that switch a running server to another module" do
+    test "each tuple" do
+      for {tuple, {index, _kind}} <- OtpBehaviours.switch_tuples(), other <- ["1", "x"] do
+        code = switch_tuple(tuple, index, ":my_server", other)
+
+        for template <- ["TUPLE", "[TUPLE]", "[TUPLE | y]", "{:next_state, :s, y, [z, TUPLE]}"] do
+          template_code = String.replace(template, "TUPLE", code)
+
+          assert {template_code, children(template_code)} ==
+                   {template_code, [otp_vertex(:my_server)]}
+        end
+      end
+    end
+
+    test "keyword list" do
+      assert children("{:keep_state, x, [change_callback_module: :my_server]}") ==
+               [otp_vertex(:my_server)]
+
+      assert children("[push_callback_module: :my_server]") == [otp_vertex(:my_server)]
+    end
+
+    test "result of init/1" do
+      assert children("{:ok, :s, x, {:push_callback_module, :my_server}}") ==
+               [otp_vertex(:my_server)]
+
+      assert children("{:ok, :s, x, [{:push_callback_module, :my_server}]}") ==
+               [otp_vertex(:my_server)]
+    end
+
+    test "tuple in a map" do
+      assert children("%{actions: {:push_callback_module, :my_server}}") ==
+               [otp_vertex(:my_server)]
+    end
+
+    test "action given to :gen_statem.enter_loop/5" do
+      assert children(
+               ":gen_statem.enter_loop(:server_1, [], :s, x, [{:push_callback_module, :server_2}])"
+             ) == [otp_vertex(:server_1), otp_vertex(:server_2)]
+    end
+
+    test "several in one result" do
+      assert children(
+               "{:next_state, :s, x, [change_callback_module: :server_1, push_callback_module: :server_2]}"
+             ) == [otp_vertex(:server_1), otp_vertex(:server_2)]
+    end
+
+    test "handler with an id" do
+      assert children("{:swap_handler, x, y, {:my_handler, 1}, []}") == [otp_vertex(:my_handler)]
+
+      assert children("{:swap_handler, :reply, x, y, {:my_handler, z}, []}") ==
+               [otp_vertex(:my_handler)]
+    end
+
+    test "tuple where only a module can be" do
+      assert children("{:change_callback_module, {:my_server, 1}}") == []
+      assert children("{:push_callback_module, {:my_server, 1}}") == []
+    end
+
+    test "tuple that is also shaped like a child spec" do
+      assert children("{:swap_handler, reply, :permanent, x, :my_handler, []}") ==
+               [otp_vertex(:my_handler)]
+    end
+
+    test "child spec with the id :swap_handler" do
+      for type <- [":supervisor", ":worker"] do
+        code = "{:swap_handler, {MyModule, :boot, x}, :permanent, 5_000, #{type}, []}"
+
+        assert {code, children(code)} ==
+                 {code, children(String.replace(code, ":swap_handler", ":my_id"))}
+
+        assert {code, children(code)} != {code, []}
+      end
+    end
+
+    test "child in another element" do
+      assert children("{:swap_handler, x, y, :my_handler, [MyChild]}") ==
+               [otp_vertex(MyChild), otp_vertex(:my_handler)]
+    end
+
+    test "Elixir module" do
+      for {tuple, {index, _kind}} <- OtpBehaviours.switch_tuples() do
+        code = switch_tuple(tuple, index, "MyServer", "x")
+        assert {code, children(code)} == {code, []}
+      end
+    end
+
+    test "module from a variable" do
+      for {tuple, {index, _kind}} <- OtpBehaviours.switch_tuples() do
+        code = switch_tuple(tuple, index, "x", ":my_server")
+        assert {code, children(code)} == {code, []}
+      end
+
+      assert children("{:swap_handler, x, y, {z, :my_id}, []}") == []
+    end
+
+    test "tag in a tuple of another size" do
+      assert children("{:change_callback_module}") == []
+      assert children("{:change_callback_module, :my_server, x}") == []
+      assert children("{:push_callback_module, :my_server, x}") == []
+      assert children("{:swap_handler, x, y, :my_handler}") == []
+      assert children("{:swap_handler, x, y, z, :my_handler, :my_handler, []}") == []
+    end
+
+    test "tag as a map key" do
+      assert children("%{change_callback_module: :my_server}") == []
+      assert children("%{x | push_callback_module: :my_server}") == []
+    end
+
+    test "data that isn't such a tuple" do
+      assert children("{:next_state, :s, :my_server, :pop_callback_module}") == []
+      assert children("{:pop_callback_module, :my_server}") == []
+      assert children("[:change_callback_module, :my_server]") == []
+      assert children("{x, :my_server}") == []
+      assert children("{}") == []
+    end
+
+    test "patterns" do
+      code = """
+      case x do
+        {:change_callback_module, :my_server} -> 1
+        z -> {:push_callback_module, :my_server} = z
+        z -> fn {:swap_handler, _a, _b, :my_handler, _c} -> z end
+      end
+      """
+
+      assert children(code) == []
+    end
+  end
+
   describe "list/1, places" do
     test "nested code" do
       code = """
@@ -995,6 +1136,17 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "code that isn't a start function" do
       assert start_calls("[MyServer, {MyServer, x}]") == []
       assert start_calls("MyServer.start_link(x)") == []
+    end
+
+    test "tuple that switches a gen_event to another handler, shaped like a child spec" do
+      assert start_calls("{:swap_handler, reply, :permanent, x, :my_handler, []}") == []
+    end
+
+    test "child spec with the id :swap_handler" do
+      code = "{:swap_handler, {MyModule, :boot, [x]}, :permanent, 5_000, :worker, []}"
+
+      assert start_calls(code) == start_calls(String.replace(code, ":swap_handler", ":my_id"))
+      assert start_calls(code) != []
     end
 
     test "patterns and guards" do

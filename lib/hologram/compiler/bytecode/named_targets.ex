@@ -17,6 +17,11 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   #
   #     L = [X], case B of true -> foo:a(L); _ -> timer:tc(m, f, [X]) end
   #
+  # So is one with a value that is built before another call and used after it, since a call makes the
+  # scan forget what the registers hold:
+  #
+  #     L = [X], foo:a(), timer:tc(m, f, L)
+  #
   # Local calls aren't scanned. The timer module passes its own apply_after/4 a send/2 that doesn't
   # exist and that it handles itself, so an edge to it would lead nowhere.
   #
