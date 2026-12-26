@@ -63,6 +63,24 @@ defmodule HologramFeatureTests.ActionsTest do
     |> assert_text(css("#page_busy"), "true")
   end
 
+  # Makes the slow actions await until settle_slow_actions/2 rather than for a fixed time.
+  defp hold_slow_actions(session) do
+    execute_script(session, "globalThis.pendingSlowValues = [];")
+  end
+
+  # The actions end in microtasks, which the browser runs before it takes the next command of the
+  # test, so their results are in once this returns.
+  defp settle_slow_actions(session, expected_count) do
+    script = """
+    const pendingSlowValues = globalThis.pendingSlowValues.splice(0);
+    pendingSlowValues.forEach((settle) => settle());
+
+    return pendingSlowValues.length;
+    """
+
+    execute_script(session, script, [], fn count -> assert count == expected_count end)
+  end
+
   describe "syntax" do
     feature "text syntax", %{session: session} do
       session
@@ -734,16 +752,19 @@ defmodule HologramFeatureTests.ActionsTest do
       |> assert_text(css("#layout_result"), "nil")
     end
 
-    # Back comes well within the await here, so the actions settle on the restored page.
+    # The actions settle only once the page is restored.
     feature "going back before the slow actions settle lands their results on the restored page",
             %{session: session} do
       session
       |> visit(LateResultPage)
+      |> hold_slow_actions()
       |> click_slow_action_buttons()
       |> click(link("Destination link"))
       |> assert_page(LateResultDestinationPage)
       |> go_back()
       |> assert_page(LateResultPage)
+      |> assert_text(css("#page_busy"), "true")
+      |> settle_slow_actions(3)
       |> assert_slow_results_ran()
     end
 
@@ -753,10 +774,11 @@ defmodule HologramFeatureTests.ActionsTest do
             %{session: session} do
       session
       |> visit(LateResultPage)
+      |> hold_slow_actions()
       |> click_slow_action_buttons()
       |> click(link("Destination link"))
       |> assert_page(LateResultDestinationPage)
-      |> sleep(3_500)
+      |> settle_slow_actions(3)
       |> assert_text(css("#layout_result"), "nil")
       |> assert_text(css("#page_result"), "nil")
       |> go_back()
