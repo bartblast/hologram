@@ -2272,6 +2272,114 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "match/2 and match_object/2" do
+    # The client-only test has no counterpart here:
+    # "is in the trace once, above its caller"
+
+    # Checks the variables match/2 gives and the objects match_object/2 gives in each type of table.
+    # They're in key order only in an ordered set.
+    defp assert_matched(objects, pattern, expected_vars, expected_objects) do
+      for type <- @table_types,
+          {fun, expected} <- [match: expected_vars, match_object: expected_objects] do
+        table = new_table_with(type, objects)
+        result = apply(:ets, fun, [table, pattern])
+
+        if type == :ordered_set do
+          assert result === expected
+        else
+          assert Enum.sort(result) === Enum.sort(expected)
+        end
+      end
+    end
+
+    test "variables out of order and a wildcard" do
+      assert_matched(
+        [{:c, 3, 4, :b}, {:b, 2}, {:a, 1, 2, :b}],
+        {:"$3", :_, :"$1", :"$2"},
+        [[2, :b, :a], [4, :b, :c]],
+        [{:a, 1, 2, :b}, {:c, 3, 4, :b}]
+      )
+    end
+
+    test "a wildcard alone" do
+      assert_matched(@objects, :_, [[], [], []], [{:a, 1}, {:b, 2}, {:c, 3}])
+    end
+
+    test "a repeated variable" do
+      assert_matched(
+        [{:a, :a}, {:b, 2}, {1, 1}],
+        {:"$1", :"$1"},
+        [[1], [:a]],
+        [{1, 1}, {:a, :a}]
+      )
+    end
+
+    test "a bound key" do
+      assert_matched(@objects, {:b, :"$1"}, [[2]], [{:b, 2}])
+    end
+
+    test "several objects with the bound key" do
+      for {type, numbers} <- [bag: [3, 1], duplicate_bag: [3, 1, 3]] do
+        table = new_table_with(type, [{:b, 2}, {:a, 3}, {:a, 1}, {:a, 3}])
+
+        assert :ets.match(table, {:a, :"$1"}) === Enum.map(numbers, &[&1])
+        assert :ets.match_object(table, {:a, :_}) === Enum.map(numbers, &{:a, &1})
+      end
+    end
+
+    test "nothing matches" do
+      for pattern <- [{:_, 4}, {:a, 2}, {:_}, {}, [], :a, :"$$", :"$_"] do
+        assert_matched(@objects, pattern, [], [])
+      end
+    end
+
+    test "empty table" do
+      assert_matched([], :_, [], [])
+      assert_matched([], {:a, :"$1"}, [], [])
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} = run_in_process(fn -> new_table_with(:set, [{:a, 1}], [protection]) end)
+
+        assert :ets.match(table, {:"$1", :"$2"}) == [[:a, 1]]
+        assert :ets.match_object(table, :_) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError if a map key in the pattern is a variable" do
+      for type <- @table_types, objects <- [[], @objects], fun <- [:match, :match_object] do
+        table = new_table_with(type, objects)
+
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, fun, [table, {:_, %{:"$1" => 1}}]}
+      end
+    end
+
+    # The pattern is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          fun <- [:match, :match_object] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, fun, [table, {:_, %{:"$1" => 1}}]}
+      end
+    end
+  end
+
   describe "member/2" do
     test "tells whether the table has an object with the key" do
       for type <- @table_types do

@@ -2056,14 +2056,12 @@ const Erlang_Ets = {
   // End _ms_print_term/3
   // Deps: []
 
-  // Start _select/3
-  "_select/3": (functionName, args, access) => {
+  // Start _select/4
+  "_select/4": (functionName, args, spec, access) => {
     // Takes the name and the args of the function it runs for, which gets a bad table or spec
-    // reported as its own, and the access it needs, "read" or "write". Returns
-    // {table, objects, results}, with a JS array of the objects that match, the same JS objects the
-    // table has, and one of their results, in the same order.
-
-    const [tableId, spec] = args;
+    // reported as its own, the spec to run, and the access it needs, "read" or "write". The table is
+    // the first of the args. Returns {table, objects, results}, with a JS array of the objects that
+    // match, the same JS objects the table has, and one of their results, in the same order.
 
     const raise = (reason, cause) =>
       Interpreter.raiseBifError(
@@ -2075,7 +2073,7 @@ const Erlang_Ets = {
         cause,
       );
 
-    const table = ERTS.etsTables.find(tableId, access);
+    const table = ERTS.etsTables.find(args[0], access);
 
     if (typeof table === "string") {
       raise("badarg", table);
@@ -2105,7 +2103,7 @@ const Erlang_Ets = {
 
     return {table, objects, results};
   },
-  // End _select/3
+  // End _select/4
   // Deps: [:ets._ms_compile/1]
 
   // Start _update_counter/1
@@ -2737,9 +2735,10 @@ const Erlang_Ets = {
 
   // Start internal_select_delete/2
   "internal_select_delete/2": (tableId, spec) => {
-    const {table, objects, results} = Erlang_Ets["_select/3"](
+    const {table, objects, results} = Erlang_Ets["_select/4"](
       "internal_select_delete",
       [tableId, spec],
+      spec,
       "write",
     );
 
@@ -2749,7 +2748,7 @@ const Erlang_Ets = {
     return Type.integer(deleted.length);
   },
   // End internal_select_delete/2
-  // Deps: [:ets._select/3]
+  // Deps: [:ets._select/4]
 
   // Start last/1
   "last/1": (tableId) => {
@@ -2826,6 +2825,34 @@ const Erlang_Ets = {
     Erlang_Ets["_lookup_element/1"]([tableId, key, position, defaultValue]),
   // End lookup_element/4
   // Deps: [:ets._lookup_element/1]
+
+  // Start match/2
+  "match/2": (tableId, pattern) => {
+    const spec = Type.list([
+      Type.tuple([pattern, Type.list(), Type.list([Type.atom("$$")])]),
+    ]);
+
+    return Type.list(
+      Erlang_Ets["_select/4"]("match", [tableId, pattern], spec, "read")
+        .results,
+    );
+  },
+  // End match/2
+  // Deps: [:ets._select/4]
+
+  // Start match_object/2
+  "match_object/2": (tableId, pattern) => {
+    const spec = Type.list([
+      Type.tuple([pattern, Type.list(), Type.list([Type.atom("$_")])]),
+    ]);
+
+    return Type.list(
+      Erlang_Ets["_select/4"]("match_object", [tableId, pattern], spec, "read")
+        .results,
+    );
+  },
+  // End match_object/2
+  // Deps: [:ets._select/4]
 
   // Start member/2
   "member/2": (tableId, key) => {
@@ -3267,23 +3294,24 @@ const Erlang_Ets = {
   // Start select/2
   "select/2": (tableId, spec) =>
     Type.list(
-      Erlang_Ets["_select/3"]("select", [tableId, spec], "read").results,
+      Erlang_Ets["_select/4"]("select", [tableId, spec], spec, "read").results,
     ),
   // End select/2
-  // Deps: [:ets._select/3]
+  // Deps: [:ets._select/4]
 
   // Start select_count/2
   "select_count/2": (tableId, spec) => {
-    const {results} = Erlang_Ets["_select/3"](
+    const {results} = Erlang_Ets["_select/4"](
       "select_count",
       [tableId, spec],
+      spec,
       "read",
     );
 
     return Type.integer(results.filter((result) => Type.isTrue(result)).length);
   },
   // End select_count/2
-  // Deps: [:ets._select/3]
+  // Deps: [:ets._select/4]
 
   // Start select_replace/2
   "select_replace/2": (tableId, spec) => {
@@ -3313,9 +3341,10 @@ const Erlang_Ets = {
       raiseBadarg();
     }
 
-    const {objects, results} = Erlang_Ets["_select/3"](
+    const {objects, results} = Erlang_Ets["_select/4"](
       "select_replace",
       [tableId, spec],
+      spec,
       "write",
     );
 
@@ -3326,13 +3355,14 @@ const Erlang_Ets = {
     return Type.integer(objects.length);
   },
   // End select_replace/2
-  // Deps: [:ets._ms_keeps_key/2, :ets._select/3]
+  // Deps: [:ets._ms_keeps_key/2, :ets._select/4]
 
   // Start select_reverse/2
   "select_reverse/2": (tableId, spec) => {
-    const {table, results} = Erlang_Ets["_select/3"](
+    const {table, results} = Erlang_Ets["_select/4"](
       "select_reverse",
       [tableId, spec],
+      spec,
       "read",
     );
 
@@ -3343,7 +3373,7 @@ const Erlang_Ets = {
     return Type.list(isOrdered ? results.reverse() : results);
   },
   // End select_reverse/2
-  // Deps: [:ets._select/3]
+  // Deps: [:ets._select/4]
 
   // Start setopts/2
   "setopts/2": (tableId, optionOrOptions) => {

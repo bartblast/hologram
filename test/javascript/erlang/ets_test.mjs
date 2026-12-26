@@ -47,6 +47,8 @@ describe("Erlang_Ets", () => {
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_lookup_element_3 = Erlang_Ets["lookup_element/3"];
   const ets_lookup_element_4 = Erlang_Ets["lookup_element/4"];
+  const ets_match = Erlang_Ets["match/2"];
+  const ets_match_object = Erlang_Ets["match_object/2"];
   const ets_member = Erlang_Ets["member/2"];
   const ets_new = Erlang_Ets["new/2"];
   const ets_next = Erlang_Ets["next/2"];
@@ -2512,7 +2514,7 @@ describe("Erlang_Ets", () => {
         "internal_select_delete",
         [tableName, Type.list()],
         "_select",
-        3,
+        4,
       );
     });
   });
@@ -3069,6 +3071,210 @@ describe("Erlang_Ets", () => {
           args,
           "_lookup_element",
           1,
+        );
+      }
+    });
+  });
+
+  describe("match/2 and match_object/2", () => {
+    const any = atom("_");
+    const c = atom("c");
+    const one = integer(1);
+    const two = integer(2);
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+
+    const objectA = tuple([a, one]);
+    const objectB = tuple([b, two]);
+    const objectC = tuple([c, integer(3)]);
+    const objects = [objectB, objectC, objectA];
+
+    // Checks the variables match/2 gives and the objects match_object/2 gives in each type of table.
+    // They're in key order only in an ordered set.
+    function assertMatched(stored, pattern, expectedVars, expectedObjects) {
+      const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, stored);
+
+        for (const [fun, expected] of [
+          [ets_match, expectedVars.map((vars) => Type.list(vars))],
+          [ets_match_object, expectedObjects],
+        ]) {
+          const result = fun(table, pattern);
+          assert.isTrue(Type.isProperList(result));
+
+          const results = Type.listToArray(result);
+
+          if (type === "ordered_set") {
+            assert.deepStrictEqual(results, expected);
+          } else {
+            assert.deepStrictEqual(sort(results), sort(expected));
+          }
+        }
+      }
+    }
+
+    it("variables out of order and a wildcard", () => {
+      const object1 = tuple([a, one, two, b]);
+      const object2 = tuple([c, integer(3), integer(4), b]);
+
+      assertMatched(
+        [object2, objectB, object1],
+        tuple([atom("$3"), any, var1, var2]),
+        [
+          [two, b, a],
+          [integer(4), b, c],
+        ],
+        [object1, object2],
+      );
+    });
+
+    it("a wildcard alone", () => {
+      assertMatched(objects, any, [[], [], []], [objectA, objectB, objectC]);
+    });
+
+    it("a repeated variable", () => {
+      const same1 = tuple([a, a]);
+      const same2 = tuple([one, one]);
+
+      assertMatched(
+        [same1, objectB, same2],
+        tuple([var1, var1]),
+        [[one], [a]],
+        [same2, same1],
+      );
+    });
+
+    it("a bound key", () => {
+      assertMatched(objects, tuple([b, var1]), [[two]], [objectB]);
+    });
+
+    it("several objects with the bound key", () => {
+      for (const [type, numbers] of [
+        ["bag", [3, 1]],
+        ["duplicate_bag", [3, 1, 3]],
+      ]) {
+        const table = newTableWith(type, [
+          objectB,
+          ...[3, 1, 3].map((number) => tuple([a, integer(number)])),
+        ]);
+
+        assert.deepStrictEqual(
+          ets_match(table, tuple([a, var1])),
+          Type.list(numbers.map((number) => Type.list([integer(number)]))),
+        );
+
+        assert.deepStrictEqual(
+          ets_match_object(table, tuple([a, any])),
+          Type.list(numbers.map((number) => tuple([a, integer(number)]))),
+        );
+      }
+    });
+
+    it("nothing matches", () => {
+      for (const pattern of [
+        tuple([any, integer(4)]),
+        tuple([a, two]),
+        tuple([any]),
+        tuple([]),
+        Type.list(),
+        a,
+        atom("$$"),
+        atom("$_"),
+      ]) {
+        assertMatched(objects, pattern, [], []);
+      }
+    });
+
+    it("empty table", () => {
+      assertMatched([], any, [], []);
+      assertMatched([], tuple([a, var1]), [], []);
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() =>
+          newTableWith("set", [objectA], [atom(protection)]),
+        );
+
+        assert.deepStrictEqual(
+          ets_match(table, tuple([var1, var2])),
+          Type.list([Type.list([a, one])]),
+        );
+
+        assert.deepStrictEqual(
+          ets_match_object(table, any),
+          Type.list([objectA]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a map key in the pattern is a variable", () => {
+      const pattern = tuple([any, Type.map([[var1, one]])]);
+
+      for (const type of TABLE_TYPES) {
+        for (const stored of [[], objects]) {
+          const table = newTableWith(type, stored);
+
+          for (const fun of [ets_match, ets_match_object]) {
+            assertBoxedError(
+              () => fun(table, pattern),
+              "ArgumentError",
+              "argument error",
+            );
+          }
+        }
+      }
+    });
+
+    // The pattern is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const pattern = tuple([any, Type.map([[var1, one]])]);
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [one, "not an atom or a table identifier"],
+      ]) {
+        for (const fun of [ets_match, ets_match_object]) {
+          assertBoxedError(
+            () => fun(table, pattern),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      for (const name of ["match", "match_object"]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          name,
+          [tableName, any],
+          "_select",
+          4,
         );
       }
     });
@@ -4821,7 +5027,7 @@ describe("Erlang_Ets", () => {
           name,
           [tableName, Type.list()],
           "_select",
-          3,
+          4,
         );
       }
     });
@@ -5587,7 +5793,7 @@ describe("Erlang_Ets", () => {
         "select_replace",
         [newTable(), Type.list([clause(any, wholeObject, [badGuard])])],
         "_select",
-        3,
+        4,
       );
     });
   });
