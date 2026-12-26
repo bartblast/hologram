@@ -10279,7 +10279,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     batch =
       envelope([
-        stop_update(oslo, %{"label" => "Bergen"}),
+        typed_write("update", Stop, oslo.id, %{"label" => "Bergen"}, stamp: stamp_above(oslo)),
         spot_create(unfilled, none),
         spot_create(filled, oslo)
       ])
@@ -10287,6 +10287,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert run(batch, server()) == rejected(1, :backfill_failed)
     assert run(batch, server()) == rejected(1, :backfill_failed)
     assert Enum.map(ids, &EntityOperations.get(Visit, &1)) == [nil, nil]
+    assert stored_stop(oslo).label == "Oslo"
   end
 
   # The oplog has a newer edit of the hub, so with it the update is left out and the stop keeps an area the
