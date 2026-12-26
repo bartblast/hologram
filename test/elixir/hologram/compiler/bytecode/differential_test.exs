@@ -851,33 +851,35 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
-  # The client writes the settings out by hand, so this fails when a version of Elixir adds one. Mix
-  # changes some of the server's values, so only the ports are compared, and a new default of
-  # another setting in elixir:start/2 isn't caught here.
+  # The client writes the settings out by hand, so this fails when a version of Elixir adds one or
+  # changes its default. Mix changes some of them in this VM, so they come from an Erlang node that
+  # starts only Elixir.
   test "the client has the settings of :elixir_config", %{tmp_dir: tmp_dir} do
-    settings = :ets.tab2list(:elixir_config)
+    elixir_ebin = Application.app_dir(:elixir, "ebin")
 
-    ports = for {{:uri, _scheme}, _port} = setting <- settings, do: setting
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        args: [~c"-pa", String.to_charlist(elixir_ebin)],
+        connection: :standard_io
+      })
+
+    {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
+    all_settings = :peer.call(peer, :ets, :tab2list, [:elixir_config])
+    :peer.stop(peer)
 
     # Some versions of Elixir 1.19 have initial_dbg_callback, which only Mix's compiler reads.
-    names = for {name, _value} <- settings, is_atom(name), name != :initial_dbg_callback, do: name
+    settings = List.keydelete(all_settings, :initial_dbg_callback, 0)
 
-    refute ports == []
-    refute names == []
+    assert {{:uri, "https"}, 443} in settings
 
-    calls = for key <- Enum.map(ports, &elem(&1, 0)) ++ names, do: {:get, [key]}
+    calls = for {key, _value} <- settings, do: {:get, [key]}
     {:elixir_config, binary, _path} = :code.get_object_code(:elixir_config)
     results = BytecodeRunner.run_js(binary, calls, tmp_dir)
-    {port_results, name_results} = Enum.split(results, length(ports))
 
-    assert port_results == for({_key, port} <- ports, do: {:ok, port})
+    client_settings =
+      Enum.zip_with(settings, results, fn {key, _value}, result -> {key, result} end)
 
-    missing =
-      for {name, result} <- Enum.zip(names, name_results),
-          not match?({:ok, _value}, result),
-          do: name
-
-    assert missing == []
+    assert client_settings == for({key, value} <- settings, do: {key, {:ok, value}})
   end
 
   # Elixir 1.20 dropped jaro_similarity/2.
