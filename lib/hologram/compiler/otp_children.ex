@@ -8,6 +8,15 @@ defmodule Hologram.Compiler.OtpChildren do
   # of a supervisor's function, only the argument that takes a child counts, not the supervisor to stop
   # or the module of a function to run. Data that only looks like a child is taken for one too.
   #
+  # A module can also get to the supervisor through a variable, a branch or a function, like in
+  # `cache = MyCache`, `if test?, do: FakeCache, else: Cache` or `def cache, do: MyCache`. None of them is
+  # followed to where its value goes: the module is taken for a child by its place alone, so one that such
+  # a place gives for another reason is taken too. That costs size only when the module has child_spec/1,
+  # while a child that isn't found doesn't start. An argument of a local call is such a place, since the
+  # function can put it in a list, but not one of a call of another module's function or of a function
+  # value, where a module is mostly named for another reason, like in Agent.get(MyCache, fun). Nor is an
+  # option or a value in a map, like in [name: MyCache], except under a :child_spec key.
+  #
   # A module written in Erlang that the code starts a server with is found here too. Its name is a plain
   # atom, which can mean anything, so it's taken for a module only where a server is started with it.
   # It isn't found when the function that starts the server is itself named as data, like in
@@ -39,8 +48,8 @@ defmodule Hologram.Compiler.OtpChildren do
   # place of a start tuple in a child spec, what a start function runs when its whole args list, or the
   # one of the function it runs, is held in a variable, or when the supervisor adds some of the args that
   # name it, and one built by a helper in another module that gets the module alone, like
-  # Specs.child(MyServer), or gets args that aren't a written list or are a keyword list, like
-  # Specs.child(MyServer, :start_link, args).
+  # Specs.child(MyServer), where the module isn't found as a child either, or gets args that aren't a
+  # written list or are a keyword list, like Specs.child(MyServer, :start_link, args).
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
@@ -82,9 +91,18 @@ defmodule Hologram.Compiler.OtpChildren do
   each once, sorted.
 
   A child is the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
-  is an element of a list, the first element of a 2-tuple, except one written in the arguments of a call
-  that runs the function it names, like `:rpc.pmap/3`, the value of a `:child_spec` key or the argument
-  that takes a child in a call like `DynamicSupervisor.start_child/2`, and each start function.
+  is written in one of these places, and each start function:
+
+    * an element of a list, or what a `for` gives for each element
+    * the first element of a 2-tuple, except one written in the arguments of a call that runs the
+      function it names, like `:rpc.pmap/3`
+    * the value of a `:child_spec` key
+    * the argument that takes a child in a call like `DynamicSupervisor.start_child/2`
+    * an argument of a local call
+    * the whole right side of a match
+    * the whole result of a function, an anonymous function, a `with` or a `try`, or of a clause of a
+      `case`, `cond`, `with`, `try`, `receive` or `for`, and so of a branch of an `if`
+
   A start function is taken from the place of a start tuple in a child spec: from a `:start` key in a
   map, a map update or a keyword list, and from the old 6-tuple form. With its module and its name
   written out, it's also taken from:
@@ -240,6 +258,13 @@ defmodule Hologram.Compiler.OtpChildren do
     |> Enum.reduce(vertices, &add_start(&2, &1))
   end
 
+  # Adds the module that the given code gives as its result, when it's written there. The branches of a
+  # case and the like are clauses, which add their own.
+  defp add_result(vertices, %IR.Block{expressions: expressions}),
+    do: add_result(vertices, List.last(expressions))
+
+  defp add_result(vertices, ir), do: add_module(vertices, ir)
+
   defp add_server(vertices, %IR.AtomType{value: value}, _kind) do
     if Reflection.alias?(value), do: vertices, else: [CallGraph.otp_vertex(value) | vertices]
   end
@@ -280,23 +305,31 @@ defmodule Hologram.Compiler.OtpChildren do
   defp collect(%IR.AnonymousFunctionCall{function: function, args: args}, vertices),
     do: collect([function, args], add_neighbours_with_list(vertices, args))
 
-  defp collect(%IR.Clause{body: body}, vertices), do: collect(body, vertices)
+  defp collect(%IR.Clause{body: body}, vertices), do: collect_result(body, vertices)
+
+  defp collect(%IR.Comprehension{mapper: mapper} = ir, vertices),
+    do: collect_fields(ir, add_result(vertices, mapper))
 
   defp collect(%IR.ComprehensionBitstringGenerator{body: body}, vertices),
     do: collect(body, vertices)
+
+  defp collect(%IR.CondClause{body: body} = ir, vertices),
+    do: collect_fields(ir, add_result(vertices, body))
 
   defp collect(%IR.ConsOperator{head: head, tail: tail}, vertices) do
     collect([head, tail], add_module(vertices, head))
   end
 
-  defp collect(%IR.FunctionClause{body: body}, vertices), do: collect(body, vertices)
+  defp collect(%IR.FunctionClause{body: body}, vertices), do: collect_result(body, vertices)
 
   defp collect(%IR.ListType{data: data}, vertices) do
     collect(data, Enum.reduce(data, vertices, &add_module(&2, &1)))
   end
 
-  defp collect(%IR.LocalFunctionCall{args: args}, vertices),
-    do: collect(args, add_neighbours(vertices, args))
+  defp collect(%IR.LocalFunctionCall{args: args}, vertices) do
+    vertices = Enum.reduce(args, vertices, &add_module(&2, &1))
+    collect(args, add_neighbours(vertices, args))
+  end
 
   defp collect(%IR.MapType{data: data}, vertices) do
     collect_options(data, vertices)
@@ -306,7 +339,7 @@ defmodule Hologram.Compiler.OtpChildren do
     collect(map, collect_options(data, vertices))
   end
 
-  defp collect(%IR.MatchOperator{right: right}, vertices), do: collect(right, vertices)
+  defp collect(%IR.MatchOperator{right: right}, vertices), do: collect_result(right, vertices)
 
   defp collect(
          %IR.RemoteFunctionCall{
@@ -331,7 +364,12 @@ defmodule Hologram.Compiler.OtpChildren do
   defp collect(%IR.RemoteFunctionCall{module: module, args: args}, vertices),
     do: collect([module, args], add_neighbours_with_list(vertices, args))
 
-  defp collect(%IR.TryCatchClause{body: body}, vertices), do: collect(body, vertices)
+  defp collect(%IR.Try{body: body} = ir, vertices),
+    do: collect_fields(ir, add_result(vertices, body))
+
+  defp collect(%IR.TryCatchClause{body: body}, vertices), do: collect_result(body, vertices)
+
+  defp collect(%IR.TryRescueClause{body: body}, vertices), do: collect_result(body, vertices)
 
   defp collect(%IR.TupleType{data: [first, second]}, vertices) do
     collect_option({first, second}, add_module(vertices, first))
@@ -350,14 +388,13 @@ defmodule Hologram.Compiler.OtpChildren do
   defp collect(%IR.TupleType{data: [_module, _function, _args] = data}, vertices),
     do: collect(data, add_start(vertices, data))
 
-  defp collect(%IR.WithMatchClause{expression: expression}, vertices),
-    do: collect(expression, vertices)
+  defp collect(%IR.With{body: body} = ir, vertices),
+    do: collect_fields(ir, add_result(vertices, body))
 
-  defp collect(%_struct{} = ir, vertices) do
-    ir
-    |> Map.from_struct()
-    |> collect(vertices)
-  end
+  defp collect(%IR.WithMatchClause{expression: expression}, vertices),
+    do: collect_result(expression, vertices)
+
+  defp collect(%_struct{} = ir, vertices), do: collect_fields(ir, vertices)
 
   defp collect(list, vertices) when is_list(list), do: Enum.reduce(list, vertices, &collect/2)
 
@@ -375,6 +412,12 @@ defmodule Hologram.Compiler.OtpChildren do
   end
 
   defp collect(_ir, vertices), do: vertices
+
+  defp collect_fields(ir, vertices) do
+    ir
+    |> Map.from_struct()
+    |> collect(vertices)
+  end
 
   # OTP's servers label their log reports with a tuple of a module and an atom, like
   # {Task.Supervisor, :terminating}, which looks like a child. Task.Supervised has that one, so taking
@@ -394,6 +437,8 @@ defmodule Hologram.Compiler.OtpChildren do
   defp collect_option({key, value}, vertices), do: collect([key, value], vertices)
 
   defp collect_options(pairs, vertices), do: Enum.reduce(pairs, vertices, &collect_option/2)
+
+  defp collect_result(ir, vertices), do: collect(ir, add_result(vertices, ir))
 
   # The value is in the place of a start tuple. When it is one, only its elements are collected, so that
   # it isn't added again as a tuple that can be anywhere.

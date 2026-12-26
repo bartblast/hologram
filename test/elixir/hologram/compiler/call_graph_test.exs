@@ -73,7 +73,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module66
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module67
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module68
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module69
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module70
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module71
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
@@ -5072,13 +5076,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute ReachTest.ServerHelper in modules(call_graph)
     end
 
+    # The template calls a function after it names the module, since a module that a function returns is
+    # taken for a supervisor's child.
     test "doesn't build a module with child_spec/1 and no OTP callbacks named only as a value" do
       modules =
-        Map.put(
-          reach_modules_with_server(),
-          ReachTest.GenServer,
-          {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]}
-        )
+        Map.merge(reach_modules_with_server(), %{
+          ReachTest.GenServer =>
+            {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [{:template, 0, [ReachTest.GenServer, {ReachTest.ServerHelper, :fun, 0}]}]}
+        })
 
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
 
@@ -8466,6 +8474,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(result, &(elem(&1, 0) in supervisor_modules)) == []
     end
 
+    test "includes no child_spec/1 of a module that the page only calls", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Module71, :my_fun, 0}], ir_plt)
+
+      assert {Task, :async, 1} in result
+      refute {Task, :child_spec, 1} in result
+    end
+
     test "includes the children of a supervisor, one in each form", %{ir_plt: ir_plt} do
       result = otp_page_mfas([Module62], ir_plt)
 
@@ -8482,6 +8497,24 @@ defmodule Hologram.Compiler.CallGraphTest do
             {Agent.Server, :init, 1}
           ] do
         assert mfa in result
+      end
+    end
+
+    test "includes the children a supervisor gets by variables, branches and functions, and with added args",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([Module68, {Module68, :start_dynamic_child, 1}], ir_plt)
+
+      for mfa <- [
+            {Module63, :child_spec, 1},
+            {Module63, :start_link, 1},
+            {Module64, :start, 2},
+            {Module66, :child_spec, 1},
+            {Module66, :start_link, 1},
+            {Module69, :child_spec, 1},
+            {Module69, :start_link, 1},
+            {Module70, :start_link, 2}
+          ] do
+        assert {mfa, mfa in result} == {mfa, true}
       end
     end
 

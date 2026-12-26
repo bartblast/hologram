@@ -34,6 +34,13 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     )
   end
 
+  # The start functions listed for the given code, without its children and servers.
+  defp start_functions(code) do
+    code
+    |> children()
+    |> Enum.reject(&otp_vertex?/1)
+  end
+
   # The calls that the start functions in the given code make, and the given calls, whose module,
   # function and args list are code, or which are :unknown.
   defp start_calls(code) do
@@ -190,9 +197,110 @@ defmodule Hologram.Compiler.OtpChildrenTest do
              ]
     end
 
+    test "right side of a match" do
+      for code <- [
+            "x = MyServer",
+            "x = y = MyServer",
+            "x = (y.(); MyServer)",
+            "with x = MyServer, do: [x]",
+            "with x <- MyServer, do: [x]"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(MyServer)]}
+      end
+    end
+
+    test "result of a branch" do
+      for code <- [
+            "case x do 1 -> A; _y -> B end",
+            "cond do x -> A; true -> B end",
+            "with {:ok, _y} <- x, do: A, else: (_z -> B)",
+            "try do A rescue _e -> B end",
+            "try do A catch :exit, _y -> B end",
+            "try do x else 1 -> A; _y -> B end",
+            "receive do :a -> A after 10 -> B end",
+            "case x do 1 -> (y.(); A); _z -> (y.(); B) end"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(A), otp_vertex(B)]}
+      end
+    end
+
+    test "result of a nested branch" do
+      code = """
+      x =
+        case y do
+          1 ->
+            cond do
+              z -> A
+              true -> with {:ok, _v} <- z, do: B
+            end
+
+          2 ->
+            try do
+              C
+            after
+              z.()
+            end
+        end
+      """
+
+      assert children(code) == [otp_vertex(A), otp_vertex(B), otp_vertex(C)]
+    end
+
+    test "result of an anonymous function" do
+      assert children("fn -> MyServer end") == [otp_vertex(MyServer)]
+
+      assert children("fn 1 -> A; _x -> (y.(); B) end") == [otp_vertex(A), otp_vertex(B)]
+    end
+
+    test "result of a function" do
+      ir =
+        IR.for_code("def my_fun(x), do: (x.(); MyServer)", %Context{module: MyModule})
+
+      assert %IR.FunctionDefinition{} = ir
+      assert list(ir) == [otp_vertex(MyServer)]
+    end
+
+    test "what a for gives for each element" do
+      assert children("for _x <- y, do: MyServer") == [otp_vertex(MyServer)]
+
+      assert children("for x <- y, reduce: 1 do _z -> MyServer end") == [otp_vertex(MyServer)]
+    end
+
+    test "argument of a local call" do
+      assert children("child(MyServer)") == [otp_vertex(MyServer)]
+      assert children("child(x, MyServer, y)") == [otp_vertex(MyServer)]
+    end
+
+    test "argument of a call that isn't a local one" do
+      assert children("MyModule.child(MyServer)") == []
+      assert children("module.child(MyServer)") == []
+      assert children("fun.(MyServer)") == []
+    end
+
+    test "module of a call" do
+      assert children("x = MyServer.get(y)") == []
+      assert children("child(MyServer.get(y))") == []
+      assert children("fn -> MyServer.get(x) end") == []
+    end
+
+    test "option of a local call" do
+      assert children("child(name: MyServer)") == []
+      assert children("child(x, %{name: MyServer})") == []
+    end
+
+    test "value that code doesn't give as its result" do
+      for code <- [
+            "x = (MyServer; y)",
+            "try do x after MyServer end",
+            "case MyServer do x -> x end",
+            "cond do MyServer -> x end"
+          ] do
+        assert {code, children(code)} == {code, []}
+      end
+    end
+
     test "module named for another reason" do
       assert children("%Task{owner: x, pid: x, ref: x, mfa: x}") == []
-      assert children("x = MyServer") == []
       assert children("GenServer.start_link(MyServer, x)") == []
       assert children("%{MyServer => 1, server: MyServer}") == []
       assert children("{:ok, MyServer}") == []
@@ -385,7 +493,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "outside the place of one in a child spec" do
       for code <- start_places() do
-        assert {code, children(code)} == {code, mfas(MyServer, :start_link, 1..8)}
+        assert {code, start_functions(code)} == {code, mfas(MyServer, :start_link, 1..8)}
       end
     end
 
@@ -405,7 +513,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "args that aren't written out, outside the place of one in a child spec" do
       for {args, arities} <- [{"args", 0..8}, {"[x | args]", 1..8}],
           code <- ["{MyServer, :start_link, #{args}}", "child(MyServer, :start_link, #{args})"] do
-        assert {code, children(code)} == {code, mfas(MyServer, :start_link, arities)}
+        assert {code, start_functions(code)} == {code, mfas(MyServer, :start_link, arities)}
       end
     end
 
@@ -421,7 +529,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
           ],
           start = "MyPage, #{inspect(function)}, #{args}",
           code <- ["%{id: 1, start: {#{start}}}", "{#{start}}", "my_helper(#{start})"] do
-        assert {code, children(code)} == {code, mfas(MyPage, function, arities)}
+        assert {code, start_functions(code)} == {code, mfas(MyPage, function, arities)}
       end
     end
 
@@ -433,12 +541,12 @@ defmodule Hologram.Compiler.OtpChildrenTest do
           ],
           start = "Hologram.DB, :sql, #{args}",
           code <- ["%{id: 1, start: {#{start}}}", "{#{start}}", "my_helper(#{start})"] do
-        assert {code, children(code)} == {code, mfas(Hologram.DB, :sql, arities)}
+        assert {code, start_functions(code)} == {code, mfas(Hologram.DB, :sql, arities)}
       end
     end
 
     test "keyword list and empty list as the args of a call" do
-      assert children("child(MyServer, :start_link, trust: true)") ==
+      assert start_functions("child(MyServer, :start_link, trust: true)") ==
                mfas(MyServer, :start_link, 1..8)
 
       assert children("MyModule.child(MyServer, :start_link, [])") ==
@@ -452,7 +560,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
       assert children("start = {Task, :start_link, [:my_task, :run, [x]]}") == expected
 
-      assert children("child(Task, :start_link, [:my_task, :run, [x]])") == expected
+      assert start_functions("child(Task, :start_link, [:my_task, :run, [x]])") == expected
     end
 
     test "tuple written in the args of a call that runs it" do
@@ -464,12 +572,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "that only looks like one" do
       for code <- lookalikes() do
-        mfas =
-          code
-          |> children()
-          |> Enum.reject(&otp_vertex?/1)
-
-        assert {code, mfas} == {code, []}
+        assert {code, start_functions(code)} == {code, []}
       end
     end
   end
@@ -538,7 +641,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       assert children("start = {:gen_server, :start_link, [:my_server, x, []]}") ==
                Enum.sort([otp_vertex(:my_server) | mfas(:gen_server, :start_link, 3..4)])
 
-      assert children("child(GenServer, :start_link, [:my_server, x])") ==
+      assert children("MyModule.child(GenServer, :start_link, [:my_server, x])") ==
                Enum.sort([otp_vertex(:my_server) | mfas(GenServer, :start_link, 2..8)])
     end
 
@@ -550,7 +653,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             {":supervisor, :start_link, [:my_server]", mfas(:supervisor, :start_link, 2..3)},
             {"GenServer, :start_link, [:my_server]", mfas(GenServer, :start_link, 1..8)}
           ],
-          code <- ["{#{start}}", "my_helper(#{start})"] do
+          code <- ["{#{start}}", "MyModule.child(#{start})"] do
         assert {code, children(code)} ==
                  {code, Enum.sort([otp_vertex(:my_server) | vertices])}
       end
@@ -614,6 +717,11 @@ defmodule Hologram.Compiler.OtpChildrenTest do
         {MyServer, :start_link, [_y]} -> 1
         y when y == {MyServer, :start_link, [1]} -> 2
         z -> {MyServer, :start_link, [_y]} = z
+        MyServer -> 1
+        y when y == MyServer -> 2
+        z -> MyServer = z
+        z -> fn MyServer -> z end
+        z -> with MyServer <- z, do: z
       end
       """
 
