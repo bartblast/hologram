@@ -35,8 +35,9 @@ const Elixir_IO = {
     return Elixir_IO["warn/2"](message, Type.list(stacktrace));
   },
 
-  // Prints the message and where it's from as a warning of the console. Once the name standard_error
-  // isn't the browser's own device's, the text goes to that name instead, as on the BEAM.
+  // Prints the message and where it's from as a warning of the console, or collects them inside
+  // Code.with_diagnostics/2. Once the name standard_error isn't the browser's own device's, the text
+  // goes to that name instead, as on the BEAM.
   // The browser can't read the source files, so the text is always the one the server prints when it
   // can't read them either, without the line of the source.
   // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
@@ -167,16 +168,50 @@ function dropStacktraceLevels(stacktrace, levels) {
 }
 
 // Based on: :elixir_errors.emit_diagnostic/6
+// Inside Code.with_diagnostics/2, which keeps {diagnostics, log} in the process dictionary, the
+// warning is added to the diagnostics, and printed only when log is true.
 // The text shows the file and the line as the stacktrace has them, so the position, which can have a
-// column too, isn't in it.
-function emitWarning(_position, file, chardata, stacktrace) {
+// column too, is only in the diagnostic.
+function emitWarning(position, file, chardata, stacktrace) {
   // Gives a tuple for chardata with an invalid part.
   const message = Erlang_Unicode["characters_to_binary/2"](
     chardata,
     Type.atom("unicode"),
   );
 
-  printWarning(file, message, stacktrace);
+  const collectorKey = Type.atom("elixir_code_diagnostics");
+  const collector = ERTS.processDictionary.get(collectorKey);
+
+  if (collector === undefined) {
+    printWarning(file, message, stacktrace);
+    return Type.atom("ok");
+  }
+
+  const [diagnostics, log] = Type.tupleToArray(collector);
+
+  if (!Type.isBoolean(log)) {
+    Interpreter.raiseCaseClauseError(collector);
+  }
+
+  // A warning that can't be printed isn't kept.
+  if (Type.isTrue(log)) {
+    printWarning(file, message, stacktrace);
+  }
+
+  const diagnostic = Type.map([
+    [Type.atom("severity"), Type.atom("warning")],
+    [Type.atom("source"), file],
+    [Type.atom("file"), file],
+    [Type.atom("position"), position],
+    [Type.atom("message"), message],
+    [Type.atom("stacktrace"), stacktrace],
+    [Type.atom("span"), Type.nil()],
+  ]);
+
+  ERTS.processDictionary.put(
+    collectorKey,
+    Type.tuple([Type.cons(diagnostic, diagnostics), log]),
+  );
 
   return Type.atom("ok");
 }

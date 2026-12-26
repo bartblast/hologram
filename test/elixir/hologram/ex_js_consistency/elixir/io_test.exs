@@ -11,6 +11,7 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   @moduletag :consistency
 
   @file_path "lib/my_module.ex"
+  @file_mfa {:elixir_compiler, :__FILE__, 1}
   @frame {MyModule, :my_fun, 1, [file: ~c"lib/my_module.ex", line: 11]}
 
   # Compares the message without the attempted clauses, which the JavaScript twin doesn't have.
@@ -47,6 +48,46 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
   defp current_stacktrace_entry(function, line) do
     "#{Path.relative_to_cwd(__ENV__.file)}:#{line}: #{inspect(__MODULE__)}.#{function}"
+  end
+
+  # Gives the diagnostics as they are in the process dictionary, newest first, and what was printed.
+  defp collect_diagnostics(fun, opts \\ []) do
+    with_io(:stderr, fn ->
+      {diagnostics, _all} =
+        Code.with_diagnostics(opts, fn ->
+          fun.()
+          {diagnostics, _log} = Process.get(:elixir_code_diagnostics)
+          diagnostics
+        end)
+
+      diagnostics
+    end)
+  end
+
+  defp build_diagnostic(message, position, file, stacktrace) do
+    %{
+      severity: :warning,
+      source: file,
+      file: file,
+      position: position,
+      message: message,
+      stacktrace: stacktrace,
+      span: nil
+    }
+  end
+
+  defp assert_collected(stacktrace_info, position, file, stacktrace) do
+    {diagnostics, output} =
+      collect_diagnostics(fn ->
+        assert IO.warn("my warning", wrap_term(stacktrace_info)) == :ok
+      end)
+
+    assert diagnostics == [build_diagnostic("my warning", position, file, stacktrace)]
+    refute output =~ "my warning"
+  end
+
+  defp location_stacktrace({module, function, arity}, line) do
+    [{module, function, arity, [file: ~c"lib/my_module.ex", line: line]}]
   end
 
   defp env(data) do
@@ -293,6 +334,21 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         current_stacktrace_entry("warn_from_recursive_outer/0", @recursive_outer_line)
       ])
     end
+
+    test "current stacktrace, collected by Code.with_diagnostics/2" do
+      {diagnostics, output} = collect_diagnostics(&warn_from_outer/0)
+
+      assert [%{stacktrace: [inner, outer | _callers] = stacktrace} = diagnostic] = diagnostics
+      assert diagnostic == build_diagnostic("my warning", 0, nil, stacktrace)
+
+      assert {__MODULE__, :warn_from_inner, 0, inner_location} = inner
+      assert inner_location[:line] == @warn_line
+
+      assert {__MODULE__, :warn_from_outer, 0, outer_location} = outer
+      assert outer_location[:line] == @outer_line
+
+      refute output =~ "my warning"
+    end
   end
 
   describe "warn/2" do
@@ -522,6 +578,123 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         [MyModule, "my warning", 2]
       )
     end
+
+    test "inside Code.with_diagnostics/2, collects a warning with a stacktrace" do
+      stacktrace = [@frame, {MyModule, :other_fun, 1, []}]
+
+      assert_collected(stacktrace, 0, nil, stacktrace)
+      assert_collected([], 0, nil, [])
+    end
+
+    test "inside Code.with_diagnostics/2, keeps a malformed stacktrace as it is" do
+      stacktrace = wrap_term([@frame, :abc | :abc])
+
+      assert_collected(stacktrace, 0, nil, stacktrace)
+    end
+
+    test "inside Code.with_diagnostics/2, collects a warning with a keyword list" do
+      assert_collected(
+        [file: @file_path, line: 7, column: 3, module: MyModule, function: {:my_fun, 2}],
+        {7, 3},
+        @file_path,
+        location_stacktrace({MyModule, :my_fun, 2}, 7)
+      )
+
+      assert_collected(
+        [file: @file_path, line: 7],
+        7,
+        @file_path,
+        location_stacktrace(@file_mfa, 7)
+      )
+
+      assert_collected(
+        [file: @file_path, column: 3],
+        nil,
+        @file_path,
+        location_stacktrace(@file_mfa, nil)
+      )
+
+      assert_collected([line: 7], 0, nil, [])
+    end
+
+    test "inside Code.with_diagnostics/2, keeps a charlist file as it is" do
+      assert_collected(
+        [file: ~c"lib/my_module.ex", line: 7],
+        7,
+        ~c"lib/my_module.ex",
+        location_stacktrace(@file_mfa, 7)
+      )
+    end
+
+    test "inside Code.with_diagnostics/2, collects a warning with a Macro.Env" do
+      assert_collected(
+        env(module: MyModule),
+        7,
+        @file_path,
+        location_stacktrace({MyModule, :__MODULE__, 0}, 7)
+      )
+    end
+
+    test "inside Code.with_diagnostics/2, keeps several warnings, newest first" do
+      {diagnostics, _output} =
+        collect_diagnostics(fn ->
+          IO.warn("warning 1", [])
+          IO.warn(["warning", " 2"], [])
+        end)
+
+      assert diagnostics == [
+               build_diagnostic("warning 2", 0, nil, []),
+               build_diagnostic("warning 1", 0, nil, [])
+             ]
+    end
+
+    test "inside Code.with_diagnostics/2, prints the warning too when log is true" do
+      {diagnostics, output} =
+        collect_diagnostics(
+          fn ->
+            assert IO.warn("my warning", file: @file_path, line: 7, column: 3) == :ok
+          end,
+          log: true
+        )
+
+      stacktrace = location_stacktrace(@file_mfa, 7)
+
+      assert diagnostics == [build_diagnostic("my warning", {7, 3}, @file_path, stacktrace)]
+      assert output =~ "my warning\n└─ lib/my_module.ex:7: (file)\n\n"
+    end
+
+    test "inside Code.with_diagnostics/2, keeps the error of an invalid message" do
+      {diagnostics, _output} = collect_diagnostics(fn -> IO.warn([<<255>>], []) end)
+
+      assert diagnostics == [build_diagnostic({:error, "", <<255>>}, 0, nil, [])]
+    end
+
+    test "inside Code.with_diagnostics/2, raises for an invalid message and doesn't collect it when log is true" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      {diagnostics, _output} =
+        collect_diagnostics(
+          fn ->
+            assert_error ArgumentError, expected_msg, fn -> IO.warn([<<255>>], []) end
+          end,
+          log: true
+        )
+
+      assert diagnostics == []
+    end
+
+    test "inside Code.with_diagnostics/2, raises CaseClauseError when log is not a boolean" do
+      assert_error CaseClauseError, "no case clause matching:\n\n    {[], nil}\n", fn ->
+        Code.with_diagnostics([log: wrap_term(nil)], fn -> IO.warn("my warning", []) end)
+      end
+    end
+
+    test "inside Code.with_diagnostics/2, prints again afterwards" do
+      {_diagnostics, output} = collect_diagnostics(fn -> IO.warn("my warning", []) end)
+      refute output =~ "my warning"
+
+      assert_warning([], "my warning")
+    end
   end
 
   describe "warn_once/3" do
@@ -576,6 +749,24 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         capture_io(:stderr, fn -> warn_once(key, 2) end)
         assert :ets.lookup(:elixir_config, counter_key) == [{counter_key, count}]
       end
+    end
+
+    test "collected by Code.with_diagnostics/2, once per key" do
+      key = warn_once_key()
+
+      {diagnostics, output} =
+        collect_diagnostics(fn ->
+          warn_once_from_inner(key, 2)
+          warn_once_from_inner(key, 2)
+        end)
+
+      assert [%{stacktrace: [inner | _callers] = stacktrace} = diagnostic] = diagnostics
+      assert diagnostic == build_diagnostic("my warning", 0, nil, stacktrace)
+
+      assert {__MODULE__, :warn_once_from_inner, 2, location} = inner
+      assert location[:line] == @warn_once_line
+
+      refute output =~ "my warning"
     end
 
     # The first two entries have no app, file and line on the client, since hand-ported functions have
