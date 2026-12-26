@@ -14,10 +14,16 @@ defmodule Hologram.Regex.AutoPossessifierTest do
   # Returns the modes of the pattern's quantifiers in pattern order, an outer one before the ones
   # inside it. The verb keeps the parser from running the check.
   defp modes_of(source, opts) do
-    {:ok, ast} = Parser.parse("(*NO_AUTO_POSSESS)#{source}", [:unicode])
+    settings =
+      Map.new([newline: :lf, ucp: false, unicode: true], fn {name, default} ->
+        {name, :proplists.get_value(name, opts, default)}
+      end)
+
+    {:ok, ast} =
+      Parser.parse("(*NO_AUTO_POSSESS)#{source}", if(settings.unicode, do: [:unicode], else: []))
 
     ast
-    |> run(opts, :ucp in opts)
+    |> run(opts, settings)
     |> quantifier_modes()
   end
 
@@ -40,8 +46,105 @@ defmodule Hologram.Regex.AutoPossessifierTest do
   defp with_opts(test_case), do: test_case
 
   describe "run/3" do
-    test "changes no pattern without \\C" do
-      assert_modes([{"a*b", ["greedy"]}])
+    test "leaves a repeat alone when giving characters back never finds another match" do
+      assert_modes([
+        {"a*b", ["greedy"]},
+        {"\\S*\\s", ["greedy"]},
+        {"\\V*\\v", ["greedy"]},
+        {"\\H*\\h", ["greedy"]},
+        {".*\\n", ["greedy"]},
+        {"\\R*\\d", ["greedy"]},
+        {"\\p{L}*\\p{N}", ["greedy"]},
+        {"\\S*$", ["greedy"]},
+        {"\\S*", ["greedy"]},
+        {"[^\\n]*\\n", ["greedy"]},
+        {"\\S*\\s", ["greedy"], [unicode: false]},
+        {"\\Ca*b", ["greedy"], [unicode: false]}
+      ])
+    end
+
+    test "changes a repeat of an item that PCRE2 wrongly takes for disjoint from the next one" do
+      assert_modes([
+        {".*\\R", ["possessive"], [unicode: true]},
+        {".*\\R", ["possessive"], [unicode: false]},
+        {"\\N*\\R", ["possessive"], [unicode: true]},
+        {"\\N*\\R", ["possessive"], [unicode: false]},
+        {"\\R*.", ["possessive"], [unicode: true]},
+        {"\\R*.", ["possessive"], [unicode: false]},
+        {"\\R*\\N", ["possessive"], [unicode: true]},
+        {"\\R*\\N", ["possessive"], [unicode: false]},
+        {"\\R*\\s", ["possessive"], [unicode: true]},
+        {"\\R*\\s", ["possessive"], [unicode: false]},
+        {"\\S*\\R", ["possessive"], [unicode: true]},
+        {"\\S*\\R", ["possessive"], [unicode: false]},
+        {"\\S*\\v", ["possessive"], [unicode: true]},
+        {"\\S*\\v", ["possessive"], [unicode: false]},
+        {"\\S*\\h", ["possessive"], [unicode: true]},
+        {"\\S*\\h", ["possessive"], [unicode: false]},
+        {"\\v*\\S", ["possessive"], [unicode: true]},
+        {"\\v*\\S", ["possessive"], [unicode: false]},
+        {"\\h*\\S", ["possessive"], [unicode: true]},
+        {"\\h*\\S", ["possessive"], [unicode: false]},
+        {".*\\R", ["greedy"], [:dotall]},
+        {"\\R*a?\\s", ["possessive", "greedy"]},
+        {"\\R*(?:a|\\s)", ["possessive"]},
+        {"(?:\\R*\\s){2}", ["greedy", "possessive"]}
+      ])
+    end
+
+    test "changes a repeat before a $ that the newline option lets match a character of it" do
+      assert_modes([
+        {"\\S*$", ["possessive"], [newline: :any]},
+        {"\\S*\\Z", ["possessive"], [newline: :nul]},
+        {"\\S*$", ["possessive"], [newline: :nul]},
+        {"\\S*$", ["greedy"], [newline: :anycrlf]},
+        {"\\S*\\z", ["greedy"], [newline: :any]},
+        {"\\x00*$", ["possessive"], [newline: :nul]},
+        {"\\x00*$", ["greedy"], [newline: :any]},
+        {"a*$", ["greedy"], [newline: :nul]},
+        {"(*sr:\\x00*)$", ["possessive"], [newline: :nul]},
+        {"(*sr:\\S*)$", ["greedy"], [newline: :nul]}
+      ])
+    end
+
+    test "changes a repeat of a property that PCRE2 wrongly takes for disjoint from the next one" do
+      assert_modes([
+        {"\\w*\\p{Mn}", ["possessive"], [:ucp]},
+        {"\\x{301}*\\w", ["possessive"], [:ucp]},
+        {"\\s*\\p{Cf}", ["possessive"], [:ucp]},
+        {"\\P{L}*\\P{N}", ["possessive"]},
+        {"\\p{Beng}*\\p{Deva}", ["possessive"]},
+        {"\\w*\\z", ["greedy"], [:ucp]}
+      ])
+    end
+
+    test "changes a repeat before an optional negated class that lists only characters past U+00FF" do
+      assert_modes([
+        {"[ab]*[^\\x{100}\\x{200}]?+c", ["possessive", "possessive"]},
+        {"[^\\x{100}\\x{200}]*[ab]?+\\x{100}", ["possessive", "possessive"]},
+        {"[ab]*[^\\x{100}\\x{200}]c", ["greedy"]},
+        {"[ab]*[\\x{100}\\x{200}]?c", ["greedy", "greedy"]}
+      ])
+    end
+
+    test "changes a repeat that a subroutine call can go on from" do
+      assert_modes([
+        {"c(?R)a|a*", ["possessive"]},
+        {"a*b(?R)?", ["possessive", "greedy"]},
+        {"a*b(?R)?", ["possessive", "greedy"], [unicode: false]},
+        {"(a*)b(?1)", ["greedy"]}
+      ])
+    end
+
+    test "compares characters by their case variants outside Unicode mode" do
+      assert_modes([
+        {"a*A(?R)?", ["greedy", "greedy"], [:caseless, unicode: false]},
+        {"\\xe9*\\xc9(?R)?", ["possessive", "greedy"], [:caseless, unicode: false]},
+        {"\\xe9*\\xc9(?R)?", ["greedy", "greedy"], [:caseless, :ucp, unicode: false]},
+        {"[\\xe9a]*\\xc9(?R)?", ["possessive", "greedy"], [:caseless, unicode: false]},
+        {"[^\\xe9]*\\xe9(?R)?", ["possessive", "greedy"], [unicode: false]},
+        {"[\\x00-\\xff]*\\d(?R)?", ["greedy", "greedy"], [unicode: false]}
+      ])
     end
 
     test "compares a repeat with the item after it" do

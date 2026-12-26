@@ -362,7 +362,7 @@ export default class RegexAnalyzer {
     return false;
   }
 
-  static #requiresInterpreter(node, unicode) {
+  static #requiresInterpreter(node, unicode, backward = false) {
     switch (node.type) {
       case "anchor":
         return node.kind === "matchStart";
@@ -372,7 +372,7 @@ export default class RegexAnalyzer {
         // in PCRE2, which the tail-scoped native translation can't express
         return node.branches.some(
           (branch) =>
-            $.#requiresInterpreter(branch, unicode) ||
+            $.#requiresInterpreter(branch, unicode, backward) ||
             $.#leaksOptionSetting(branch),
         );
 
@@ -380,7 +380,7 @@ export default class RegexAnalyzer {
       case "group":
       case "nonCapturingGroup":
       case "optionGroup":
-        return $.#requiresInterpreter(node.content, unicode);
+        return $.#requiresInterpreter(node.content, unicode, backward);
 
       case "branchResetGroup":
       case "conditional":
@@ -405,13 +405,28 @@ export default class RegexAnalyzer {
         );
 
       case "concatenation":
-        return node.items.some((item) => $.#requiresInterpreter(item, unicode));
+        return node.items.some((item) =>
+          $.#requiresInterpreter(item, unicode, backward),
+        );
 
       case "lookaround":
-        return !node.atomic || $.#requiresInterpreter(node.content, unicode);
+        return (
+          !node.atomic ||
+          $.#requiresInterpreter(
+            node.content,
+            unicode,
+            node.direction === "behind",
+          )
+        );
 
       case "quantifier":
-        return $.#requiresInterpreter(node.item, unicode);
+        // A possessive quantifier translates to a lookahead and a backreference
+        // to what it matched, and JS reads a lookbehind backward, so there it
+        // would check the backreference first
+        return (
+          (backward && node.mode === "possessive") ||
+          $.#requiresInterpreter(node.item, unicode, backward)
+        );
 
       case "startOption":
         // Match limits require step counting, which only the interpreter

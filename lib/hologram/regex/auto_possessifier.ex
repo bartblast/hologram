@@ -1,12 +1,21 @@
 defmodule Hologram.Regex.AutoPossessifier do
   @moduledoc """
-  Makes each repeat possessive that PCRE2 makes possessive on its own, because what follows it can't
-  match what it repeats, or nothing follows it. A port of `pcre2_auto_possess.c` for a pattern in
-  UTF mode.
+  Makes repeats possessive that PCRE2 makes possessive on its own, because it finds that what follows
+  can't match what they repeat, or nothing follows. A port of `pcre2_auto_possess.c`.
 
-  Only a pattern with a `\\C` is changed: without one, giving characters back to such a repeat never
-  finds another match. After a `\\C` a repeat can start inside a character, and a shorter one can end
-  where the next item matches.
+  In most patterns giving characters back to such a repeat never finds another match, so it stays as
+  it is, which keeps it fast in a JS regex. It's changed only where the match can differ:
+
+    * PCRE2 takes some items for disjoint that do share a character. It makes the repeat in `\\R*\\s`
+      possessive, which then takes both newlines of `"\\n\\n"` and leaves none for `\\s`, so nothing
+      matches. That's a PCRE2 bug, copied on purpose to match the server.
+
+    * With a subroutine call the match can go on elsewhere from what PCRE2 takes for the end of the
+      pattern. It makes `a*` in `c(?R)a|a*` possessive, though the call goes on with an `a`. Copied on
+      purpose too.
+
+    * After a `\\C` in Unicode mode a repeat can start inside a character, and a shorter one can end
+      where the next item matches.
 
   WARNING: must make the same repeats possessive as the client's `autoPossessify()` in
   `regex_auto_possessifier.mjs`.
@@ -33,6 +42,11 @@ defmodule Hologram.Regex.AutoPossessifier do
   @high_variants_of_low_chars [0x178, 0x17F, 0x39C, 0x3BC, 0x1E9E, 0x212A, 0x212B]
 
   @low_code_points 0..0xFF
+
+  # The pairs in @type_exclusions that do share a character: a dot matches a CR when the newline is LF,
+  # \R a CR like the dot and \s do, and \S matches spaces and newlines past ASCII, like U+00A0 and
+  # U+0085.
+  @misjudged_types %{?. => ~c"R", ?R => ~c".s", ?S => ~c"Rhv", ?h => ~c"S", ?v => ~c"S"}
 
   # Max number of comparisons in one pattern, matching PCRE2 behavior.
   @max_comparisons 1000
@@ -148,30 +162,30 @@ defmodule Hologram.Regex.AutoPossessifier do
   def never_entered?(_item), do: false
 
   @doc """
-  Returns the given tree with the repeats PCRE2 makes possessive marked as possessive.
+  Returns the given tree with the repeats PCRE2 makes possessive marked as possessive, where that can
+  change the match.
 
-  Reads the `:caseless`, `:dotall`, `:multiline` and `:ungreedy` options and ignores the others.
+  Reads the `:caseless`, `:dotall`, `:multiline` and `:ungreedy` options and ignores the others. The
+  newline, ucp and unicode settings are the ones in effect, after the pattern's start options.
   """
-  @spec run(tuple, list, boolean) :: tuple
-  def run(ast, opts, ucp?) do
+  @spec run(tuple, list, %{newline: atom, ucp: boolean, unicode: boolean}) :: tuple
+  def run(ast, opts, settings) do
     state =
       write(ast, [], %{
         ascii: MapSet.new(),
         flags: Map.new([:caseless, :dotall, :multiline, :ungreedy], &{&1, &1 in opts}),
         groups: %{},
         item_steps: %{},
+        newline: settings.newline,
         single_byte?: false,
         step_count: 0,
         steps: [],
         subroutine?: false,
-        ucp?: ucp?
+        ucp?: settings.ucp,
+        unicode?: settings.unicode
       })
 
-    if state.single_byte? do
-      put_possessive(ast, [], possessive_paths(state))
-    else
-      ast
-    end
+    put_possessive(ast, [], possessive_paths(state))
   end
 
   defp possessive_paths(state) do
@@ -182,19 +196,32 @@ defmodule Hologram.Regex.AutoPossessifier do
 
     context = %{
       groups: state.groups,
+      newline: state.newline,
       steps: List.to_tuple(steps),
       subroutine?: state.subroutine?
     }
 
+    any_can_differ? = state.subroutine? or (state.single_byte? and state.unicode?)
+
     # A repeat in a repeated group is there more than once, and the tree has one node for all of
-    # them, so it has to hold for each
+    # them, so it has to hold for each. PCRE2 judges each on its own: in (?:\R*){2}\s it makes only the
+    # second repeat possessive, so "\n\n" matches here but not on the server.
     {verdicts, _count} =
       steps
       |> Enum.with_index(1)
       |> Enum.reduce({%{}, 0}, fn
         {{:item, %{path: path} = item}, next_index}, {verdicts, count} when is_list(path) ->
-          {verdict, count} = followed_by_others(item, next_index, false, context, count)
-          {Map.update(verdicts, path, verdict, &(&1 and verdict)), count}
+          tally = %{count: count, misjudged?: any_can_differ?}
+          {verdict, new_tally} = followed_by_others(item, next_index, false, context, tally)
+
+          {Map.update(
+             verdicts,
+             path,
+             {verdict, new_tally.misjudged?},
+             fn {other_verdict, misjudged?} ->
+               {other_verdict and verdict, misjudged? or new_tally.misjudged?}
+             end
+           ), new_tally.count}
 
         # PCRE2 writes \d{1,3}+ or a caseless k{1,3}+ as (?>\d\d{0,2}), where the check of the
         # second repeat ends at once
@@ -205,7 +232,7 @@ defmodule Hologram.Regex.AutoPossessifier do
           acc
       end)
 
-    for {path, true} <- verdicts, into: MapSet.new(), do: path
+    for {path, {true, true}} <- verdicts, into: MapSet.new(), do: path
   end
 
   # A script has two names, like Greek and Grek. No character is of two scripts, so the first one of a
@@ -601,47 +628,53 @@ defmodule Hologram.Regex.AutoPossessifier do
   # ---- Check of what follows a repeat ----
 
   # Returns true when no way to go on from the given step can match a character of the repeated item,
-  # with the number of comparisons made so far. A check in one of a group's branches is a comparison
-  # of its own, with the entered group forgotten, matching PCRE2 behavior.
-  defp followed_by_others(_base, _index, _entered?, _context, count)
-       when count + 1 >= @max_comparisons,
-       do: {false, count + 1}
+  # with the tally: the number of comparisons made so far, and whether this check passed two items
+  # that PCRE2 wrongly takes for disjoint. A check in one of a group's branches is a comparison of its
+  # own, with the entered group forgotten, matching PCRE2 behavior.
+  defp followed_by_others(base, index, entered?, context, tally) do
+    new_tally = %{tally | count: tally.count + 1}
 
-  defp followed_by_others(base, index, entered?, context, count) do
-    follow(base, index, entered?, context, count + 1)
+    if new_tally.count >= @max_comparisons,
+      do: {false, new_tally},
+      else: follow(base, index, entered?, context, new_tally)
   end
 
-  defp follow(base, index, _entered?, %{steps: steps}, count) when index >= tuple_size(steps) do
-    {base.greedy?, count}
+  defp follow(base, index, _entered?, %{steps: steps}, tally) when index >= tuple_size(steps) do
+    {base.greedy?, tally}
   end
 
-  defp follow(base, index, entered?, context, count) do
+  defp follow(base, index, entered?, context, tally) do
     case elem(context.steps, index) do
       :stop ->
-        {false, count}
+        {false, tally}
 
       {:alternative, group_id} ->
-        follow(base, context.groups[group_id].end, entered?, context, count)
+        follow(base, context.groups[group_id].end, entered?, context, tally)
 
       {:close, group_id} ->
         case leave_group(context.groups[group_id], base, entered?, context) do
-          :next -> follow(base, index + 1, entered?, context, count)
-          verdict -> {verdict, count}
+          :next -> follow(base, index + 1, entered?, context, tally)
+          verdict -> {verdict, tally}
         end
 
       {:open, group_id} ->
-        follow_into_group(context.groups[group_id], base, context, count)
+        follow_into_group(context.groups[group_id], base, context, tally)
 
       {:item, item} ->
-        follow_item(item, base, index, entered?, context, count)
+        follow_item(item, base, index, entered?, context, tally)
     end
   end
 
-  defp follow_item(item, base, index, entered?, context, count) do
-    cond do
-      not disjoint?(base, item) -> {false, count}
-      item[:optional?] -> follow(base, index + 1, entered?, context, count)
-      true -> {true, count}
+  defp follow_item(item, base, index, entered?, context, tally) do
+    if disjoint?(base, item) do
+      misjudged? = tally.misjudged? or misjudged?(base, item, context.newline)
+      new_tally = %{tally | misjudged?: misjudged?}
+
+      if item[:optional?],
+        do: follow(base, index + 1, entered?, context, new_tally),
+        else: {true, new_tally}
+    else
+      {false, tally}
     end
   end
 
@@ -656,33 +689,37 @@ defmodule Hologram.Regex.AutoPossessifier do
   # A subroutine call can go on elsewhere from the end of the group
   defp leave_group(%{kind: :capture}, _base, _entered?, %{subroutine?: true}), do: false
 
-  defp leave_group(%{kind: kind}, _base, _entered?, _context)
-       when kind in [:lookaround, :script_run],
-       do: false
+  defp leave_group(%{kind: :lookaround}, _base, _entered?, _context), do: false
+
+  defp leave_group(%{kind: :script_run}, %{chars: _chars, negated?: false}, _entered?, _context) do
+    :next
+  end
+
+  defp leave_group(%{kind: :script_run}, _base, _entered?, _context), do: false
 
   defp leave_group(_group, _base, _entered?, _context), do: :next
 
-  defp follow_into_group(%{closed?: true}, _base, _context, count), do: {false, count}
+  defp follow_into_group(%{closed?: true}, _base, _context, tally), do: {false, tally}
 
-  defp follow_into_group(%{kind: kind} = group, base, context, count)
+  defp follow_into_group(%{kind: kind} = group, base, context, tally)
        when kind in [:atomic, :capture, :plain] do
     {starts, [last_start]} = Enum.split(group.starts, -1)
     starts_to_check = if group[:optional?], do: [group.end + 1 | starts], else: starts
 
-    case all_followed_by_others(base, starts_to_check, context, count) do
-      {true, new_count} -> follow(base, last_start, true, context, new_count)
-      {false, new_count} -> {false, new_count}
+    case all_followed_by_others(base, starts_to_check, context, tally) do
+      {true, new_tally} -> follow(base, last_start, true, context, new_tally)
+      {false, new_tally} -> {false, new_tally}
     end
   end
 
-  defp follow_into_group(_group, _base, _context, count), do: {false, count}
+  defp follow_into_group(_group, _base, _context, tally), do: {false, tally}
 
-  defp all_followed_by_others(_base, [], _context, count), do: {true, count}
+  defp all_followed_by_others(_base, [], _context, tally), do: {true, tally}
 
-  defp all_followed_by_others(base, [start | rest], context, count) do
-    case followed_by_others(base, start, false, context, count) do
-      {true, new_count} -> all_followed_by_others(base, rest, context, new_count)
-      {false, new_count} -> {false, new_count}
+  defp all_followed_by_others(base, [start | rest], context, tally) do
+    case followed_by_others(base, start, false, context, tally) do
+      {true, new_tally} -> all_followed_by_others(base, rest, context, new_tally)
+      {false, new_tally} -> {false, new_tally}
     end
   end
 
@@ -704,7 +741,7 @@ defmodule Hologram.Regex.AutoPossessifier do
   defp describe_item({:grapheme_cluster}, _state), do: %{type: ?X}
 
   defp describe_item({:literal, code_point}, state) do
-    describe_literal(code_point, false, state.flags.caseless)
+    describe_literal(code_point, false, state)
   end
 
   defp describe_item({:newline_sequence}, _state), do: %{type: ?R}
@@ -738,13 +775,22 @@ defmodule Hologram.Regex.AutoPossessifier do
     state.ucp? and not Enum.any?(kinds, &(&1 in state.ascii))
   end
 
-  defp describe_literal(code_point, negated?, caseless?) do
-    variants = if caseless?, do: case_variants(code_point), else: []
+  defp describe_literal(code_point, negated?, state) do
+    variants = if state.flags.caseless, do: case_variants(code_point, state), else: []
 
     %{chars: [code_point | variants], negated?: negated?}
   end
 
-  defp case_variants(code_point) do
+  # Outside Unicode mode only ASCII letters have case variants, unless ucp is on
+  defp case_variants(code_point, %{ucp?: false, unicode?: false}) do
+    cond do
+      code_point in ?A..?Z -> [code_point + 32]
+      code_point in ?a..?z -> [code_point - 32]
+      true -> []
+    end
+  end
+
+  defp case_variants(code_point, _state) do
     class = "\\x{#{Integer.to_string(code_point, 16)}}"
 
     case :re.run(@cased_chars, class, [
@@ -821,24 +867,28 @@ defmodule Hologram.Regex.AutoPossessifier do
   defp matcher(source, opts) do
     {:ok, regex} = :re.compile(source, [:dollar_endonly, :unicode | opts])
 
-    fn code_point -> :re.run(<<code_point::utf8>>, regex, [{:capture, :none}]) == :match end
+    &matches_char?(regex, &1)
+  end
+
+  defp matches_char?(regex, code_point) do
+    :re.run(<<code_point::utf8>>, regex, [{:capture, :none}]) == :match
   end
 
   # ---- Classes ----
 
   # Describes a class the way PCRE2 compiles it.
   defp describe_class([{:literal, code_point}], negated?, state) do
-    describe_literal(code_point, negated?, state.flags.caseless)
+    describe_literal(code_point, negated?, state)
   end
 
   defp describe_class([{:range, code_point, code_point}], negated?, state) do
-    describe_literal(code_point, negated?, state.flags.caseless)
+    describe_literal(code_point, negated?, state)
   end
 
   defp describe_class([_first, _second] = items, false, state) do
     # Two characters that are each other's only case variant are a caseless literal
     with [first, second] <- Enum.flat_map(items, &single_code_point/1),
-         [^second] <- case_variants(first) do
+         [^second] <- case_variants(first, state) do
       %{chars: [first, second], negated?: false}
     else
       _other -> describe_listed_class(items, false, state)
@@ -853,6 +903,28 @@ defmodule Hologram.Regex.AutoPossessifier do
 
   defp single_code_point(_item), do: []
 
+  # Outside Unicode mode there's nothing past the low characters, apart from case variants with ucp
+  defp describe_listed_class(items, negated?, %{unicode?: false} = state) do
+    narrow? = not Enum.any?(items, &(member_ranges(&1, state) == :property))
+    regex = class_regex(items, negated?, state)
+
+    low =
+      @low_code_points
+      |> Enum.filter(&(:re.run(<<&1>>, regex, [{:capture, :none}]) == :match))
+      |> MapSet.new()
+
+    if narrow? and MapSet.size(low) == 256 do
+      %{type: ?a}
+    else
+      %{
+        low: if(narrow?, do: low),
+        matches: &if(&1 in @low_code_points, do: &1 in low, else: negated?),
+        narrow?: narrow?,
+        negated?: negated?
+      }
+    end
+  end
+
   defp describe_listed_class(items, negated?, state) do
     folds? = fold_matcher(items, state.flags.caseless)
 
@@ -861,7 +933,8 @@ defmodule Hologram.Regex.AutoPossessifier do
       |> Enum.map(&member_ranges(&1, state))
       |> wide_extent(folds?)
 
-    matches = class_matcher(items, negated?, state)
+    regex = class_regex(items, negated?, state)
+    matches = &matches_char?(regex, &1)
 
     low =
       @low_code_points
@@ -920,14 +993,17 @@ defmodule Hologram.Regex.AutoPossessifier do
       Enum.any?(@high_variants_of_low_chars, folds?)
   end
 
-  defp class_matcher(items, negated?, state) do
-    ucp_opts = if state.ucp?, do: [:ucp], else: []
+  defp class_regex(items, negated?, state) do
+    mode_opts = for {opt, true} <- [ucp: state.ucp?, unicode: state.unicode?], do: opt
     ascii_options = Enum.map_join(state.ascii, &"(?a#{&1})")
 
-    matcher(
-      ascii_options <> class_source(items, negated?),
-      caseless_opts(state.flags.caseless) ++ ucp_opts
-    )
+    {:ok, regex} =
+      :re.compile(
+        ascii_options <> class_source(items, negated?),
+        caseless_opts(state.flags.caseless) ++ mode_opts
+      )
+
+    regex
   end
 
   # The lowest code point from which on everything is listed, in the given ranges or by a case
@@ -1065,6 +1141,42 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   defp low_disjoint?(_narrow, _other, _next), do: false
+
+  # Returns true when two items that PCRE2 takes for disjoint can share a character. Also true for some
+  # pairs of properties that share none, which are rare or on the interpreter anyway.
+  defp misjudged?(%{property: _left} = base, %{property: _right} = next, _newline) do
+    # PCRE2 takes \P{L} and \P{N} for disjoint, and scripts that share characters
+    base.property != :category or next.property != :category or
+      (base.negated? and next.negated?)
+  end
+
+  # The check of a character leaves out the marks among the word characters
+  defp misjudged?(%{property: :word, negated?: false}, next, _newline), do: next[:type] != ?z
+
+  defp misjudged?(_base, %{property: :word, negated?: false}, _newline), do: true
+
+  # PCRE2 doesn't check whether the newline option makes $ match before a NUL, or before a newline
+  # that \S matches
+  defp misjudged?(%{type: ?S}, %{type: type}, newline) when type in ~c"$Zm" do
+    newline in [:any, :nul]
+  end
+
+  defp misjudged?(%{chars: chars, negated?: false}, %{type: type}, newline)
+       when type in ~c"$Zm" do
+    newline == :nul and 0 in chars
+  end
+
+  # PCRE2 takes [ab] and an optional [^\x{100}\x{200}] for disjoint, since it keeps no low characters
+  # for a class that lists only higher ones
+  defp misjudged?(%{narrow?: true}, %{lists_only_high?: true, negated?: true}, _newline), do: true
+
+  defp misjudged?(%{lists_only_high?: true, negated?: true}, %{narrow?: true}, _newline), do: true
+
+  defp misjudged?(%{type: base_type}, %{type: next_type}, _newline) do
+    next_type in Map.get(@misjudged_types, base_type, [])
+  end
+
+  defp misjudged?(_base, _next, _newline), do: false
 
   # True also when PCRE2 can't tell
   defp matches?(%{chars: chars, negated?: negated?}, code_point) do

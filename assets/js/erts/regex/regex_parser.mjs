@@ -57,6 +57,13 @@ const ALPHA_ASSERTIONS = {
   sr: {type: "scriptRun", atomic: false},
 };
 
+// What a pattern has to contain, without ucp and the NUL newline, for the repeats that
+// PCRE2 makes possessive on its own to change a match: a \C, \R, \S, a Unicode
+// property, a subroutine call or a character above U+00FF, as itself or as an escape
+// like \x{100} or \400. Most patterns have none and skip the check.
+const AUTO_POSSESSIFIED_SOURCE =
+  /\\[CNPRSgopx0-7]|\(\?(?:[&R\d]|[+-]\d|P>)|[\u0100-\uffff]/;
+
 // Simple single-character escapes valid in all contexts.
 const CHAR_ESCAPE_CODE_POINTS = {
   a: 7,
@@ -306,9 +313,7 @@ export default class RegexParser {
     const ast = parser.#parsePattern();
     parser.#reportDeferredErrors(ast);
 
-    if (parser.#unicode && source.includes("\\C")) {
-      parser.#autoPossessify(ast, opts);
-    }
+    parser.#autoPossessify(ast, opts);
 
     return putCrlfStarts(ast, opts, parser.#newlineType);
   }
@@ -352,9 +357,17 @@ export default class RegexParser {
     }
   }
 
-  // Makes the repeats possessive that PCRE2 makes possessive on its own, unless a
-  // start option verb turns that off.
+  // Makes the repeats possessive that PCRE2 makes possessive on its own, where that
+  // can change the match, unless a start option verb turns that off.
   #autoPossessify(ast, opts) {
+    if (
+      !this.#ucp &&
+      this.#newlineType !== "nul" &&
+      !AUTO_POSSESSIFIED_SOURCE.test(this.#source)
+    ) {
+      return;
+    }
+
     const isOff =
       ast.type === "concatenation" &&
       ast.items.some(
@@ -367,8 +380,10 @@ export default class RegexParser {
         caseless: opts.caseless === true,
         dotall: opts.dotall === true,
         multiline: opts.multiline === true,
+        newlineType: this.#newlineType,
         ucp: this.#ucp,
         ungreedy: opts.ungreedy === true,
+        unicode: this.#unicode,
       });
     }
   }
@@ -620,9 +635,12 @@ export default class RegexParser {
       isVariable && length > minLength ? [minLength, length] : length,
     );
 
-    // PCRE2 writes the measured length over the high 32 bits of the lookbehind's
-    // position, so an error raised when it's measured again has that position.
-    // Only the "lookbehind is too complicated" error can come then.
+    // PCRE2 bug, copied on purpose to match the server: PCRE2 keeps the measured
+    // length in the memory that holds the lookbehind's position, over its high 32
+    // bits. A call to a group measures the lookbehinds in the group again, and an
+    // error raised then has the damaged position. With a fixed length, a lookbehind
+    // at 3 gets 3 + 65535 * 2 ** 32, far past the pattern's end. Only the
+    // "lookbehind is too complicated" error can come then.
     this.#lookbehindPositions.set(
       node,
       (position % 2 ** 32) +

@@ -95,6 +95,11 @@ const UCP_POSIX_CONTENTS = {
 // The POSIX classes with the same characters as the shorthands that ucp changes.
 const UCP_SHORTHAND_CLASSES = {d: "digit", s: "space", w: "word"};
 
+// The pairs in TYPE_EXCLUSIONS that do share a character: a dot matches a CR when the
+// newline is LF, \R a CR like the dot and \s do, and \S matches spaces and newlines
+// past ASCII, like U+00A0 and U+0085.
+const MISJUDGED_TYPES = {".": "R", R: ".s", S: "Rhv", h: "S", v: "S"};
+
 // What the ASCII option letters keep from ucp, as their second letters: the
 // shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
 const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
@@ -103,13 +108,23 @@ const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
 // one takes milliseconds.
 const firstsOfScripts = new Map();
 
-// Makes each repeat possessive that PCRE2 makes possessive on its own, because
-// what follows it can't match what it repeats, or nothing follows it. Changes the
-// given tree. A port of pcre2_auto_possess.c for a pattern in UTF mode.
+// Makes repeats possessive that PCRE2 makes possessive on its own, because it finds
+// that what follows can't match what they repeat, or nothing follows. Changes the
+// given tree. A port of pcre2_auto_possess.c.
 //
-// Only a pattern with a \C is changed: without one, giving characters back to such
-// a repeat never finds another match. After a \C a repeat can start inside a
-// character, and a shorter one can end where the next item matches.
+// In most patterns giving characters back to such a repeat never finds another
+// match, so it stays as it is, which keeps it fast in a JS regex. It's changed only
+// where the match can differ:
+//
+//   - PCRE2 takes some items for disjoint that do share a character. It makes the
+//     repeat in \R*\s possessive, which then takes both newlines of "\n\n" and
+//     leaves none for \s, so nothing matches. That's a PCRE2 bug, copied on purpose
+//     to match the server.
+//   - With a subroutine call the match can go on elsewhere from what PCRE2 takes for
+//     the end of the pattern. It makes a* in c(?R)a|a* possessive, though the call
+//     goes on with an a. Copied on purpose too.
+//   - After a \C in Unicode mode a repeat can start inside a character, and a
+//     shorter one can end where the next item matches.
 export function autoPossessify(ast, opts) {
   const steps = [];
 
@@ -363,6 +378,7 @@ export function autoPossessify(ast, opts) {
   }
 
   let comparisonCount = 0;
+  let hasMisjudgedPair = false;
 
   // Returns true when no way to go on from the given step can match a character of
   // the repeated item
@@ -393,8 +409,11 @@ export function autoPossessify(ast, opts) {
             break;
 
           case "lookaround":
-          case "scriptRun":
             return false;
+
+          case "scriptRun":
+            if (base.chars === undefined || base.negated) return false;
+            break;
         }
 
         index++;
@@ -415,6 +434,8 @@ export function autoPossessify(ast, opts) {
         index = group.starts.at(-1);
       } else {
         if (!areDisjoint(base, step)) return false;
+
+        hasMisjudgedPair ||= isMisjudged(base, step, opts.newlineType);
         if (!step.isOptional) return true;
 
         index++;
@@ -426,19 +447,28 @@ export function autoPossessify(ast, opts) {
 
   write(ast);
 
-  if (!hasSingleByte || steps.length > MAX_STEPS) return;
+  if (steps.length > MAX_STEPS) return;
+
+  const canAnyDiffer = hasSubroutine || (hasSingleByte && opts.unicode);
 
   // A repeat in a repeated group is there more than once, and the tree has one
-  // node for all of them, so it has to hold for each
+  // node for all of them, so it has to hold for each. PCRE2 judges each on its own:
+  // in (?:\R*){2}\s it makes only the second repeat possessive, so "\n\n" matches
+  // here but not on the server.
   const verdicts = new Map();
+  const differingNodes = new Set();
 
   steps.forEach((step, index) => {
     if (step.node !== undefined) {
+      hasMisjudgedPair = false;
+
       verdicts.set(
         step.node,
         isFollowedByOthers(step, index + 1) &&
           (verdicts.get(step.node) ?? true),
       );
+
+      if (canAnyDiffer || hasMisjudgedPair) differingNodes.add(step.node);
     } else if (step.isCheckedAlone) {
       // PCRE2 writes \d{1,3}+ or a caseless k{1,3}+ as (?>\d\d{0,2}), where the
       // check of the second repeat ends at once
@@ -447,7 +477,7 @@ export function autoPossessify(ast, opts) {
   });
 
   for (const [node, isPossessive] of verdicts) {
-    if (isPossessive) node.mode = "possessive";
+    if (isPossessive && differingNodes.has(node)) node.mode = "possessive";
   }
 }
 
@@ -566,6 +596,15 @@ function arePropertiesDisjoint(left, right) {
   );
 }
 
+// Outside Unicode mode only ASCII letters have case variants, unless ucp is on
+function caseVariants(codePoint, {ucp, unicode}) {
+  const variants = ERTS.regex.caseVariants(codePoint);
+
+  return unicode || ucp
+    ? variants
+    : variants.filter((variant) => Math.max(variant, codePoint) < 128);
+}
+
 function complement(ranges) {
   return [...ranges, [MAX_CODE_POINT + 1]].map(([from], index) => [
     index === 0 ? 0 : ranges[index - 1][1] + 1,
@@ -584,16 +623,16 @@ function contentMatcher(content) {
 // Describes a class the way PCRE2 compiles it. Returns null when it has a property
 // that JS doesn't know.
 function describeClass({items, negated}, flags) {
-  const {caseless} = flags;
+  const {caseless, unicode} = flags;
 
   const literals = items.map((item) =>
     item.type === "range" && item.from === item.to ? item.from : item.codePoint,
   );
 
-  const variants = ERTS.regex.caseVariants(literals[0] ?? 0);
+  const variants = caseVariants(literals[0] ?? 0, flags);
 
   if (items.length === 1 && literals[0] !== undefined) {
-    return describeLiteral(literals[0], negated, caseless);
+    return describeLiteral(literals[0], negated, flags);
   }
 
   // Two characters that are each other's only case variant are a caseless literal
@@ -616,10 +655,29 @@ function describeClass({items, negated}, flags) {
         matches(codePoint) ||
         (caseless &&
           isFoldable &&
-          ERTS.regex.caseVariants(codePoint).some(matches)),
+          caseVariants(codePoint, flags).some(matches)),
     );
 
   const ranges = members.flatMap((member) => member.ranges ?? []);
+
+  const low = lowCodePoints().map(
+    (codePoint) => isListed(codePoint) !== negated,
+  );
+
+  // Outside Unicode mode there's nothing past the low characters, apart from case
+  // variants with ucp
+  if (!unicode) {
+    const isNarrow = members.every((member) => member.ranges !== undefined);
+
+    if (isNarrow && low.every(Boolean)) return {type: "a"};
+
+    return {
+      isNarrow,
+      low: isNarrow ? low : undefined,
+      matches: (codePoint) => low[codePoint] ?? negated,
+      negated,
+    };
+  }
 
   // The lowest code point from which on everything is listed without properties
   let wideStart = MAX_CODE_POINT + 1;
@@ -665,7 +723,6 @@ function describeClass({items, negated}, flags) {
 
   const isExtended = hasProperty || (listsWide && !coversWide);
   const matches = (codePoint) => isListed(codePoint) !== negated;
-  const low = lowCodePoints().map(matches);
 
   if (!isExtended && negated !== coversWide && low.every(Boolean)) {
     return {type: "a"};
@@ -764,7 +821,7 @@ function describeItem(node, flags) {
       return {type: "X"};
 
     case "literal":
-      return describeLiteral(node.codePoint, false, flags.caseless);
+      return describeLiteral(node.codePoint, false, flags);
 
     case "newlineSequence":
       return {type: "R"};
@@ -797,9 +854,12 @@ function describeItem(node, flags) {
   }
 }
 
-function describeLiteral(codePoint, negated, caseless) {
+function describeLiteral(codePoint, negated, flags) {
   return {
-    chars: [codePoint, ...(caseless ? ERTS.regex.caseVariants(codePoint) : [])],
+    chars: [
+      codePoint,
+      ...(flags.caseless ? caseVariants(codePoint, flags) : []),
+    ],
     negated,
   };
 }
@@ -856,6 +916,42 @@ function firstOfScript(name) {
 
 function isInRanges(ranges, codePoint) {
   return ranges.some(([from, to]) => from <= codePoint && codePoint <= to);
+}
+
+// Returns true when two items that PCRE2 takes for disjoint can share a character.
+// Also true for some pairs of properties that share none, which are rare or on the
+// interpreter anyway.
+function isMisjudged(base, next, newlineType) {
+  if (base.property !== undefined && next.property !== undefined) {
+    // PCRE2 takes \P{L} and \P{N} for disjoint, and scripts that share characters
+    return (
+      [base, next].some(({property}) => property !== "category") ||
+      (base.negated && next.negated)
+    );
+  }
+
+  // The check of a character leaves out the marks among the word characters
+  if (
+    [base, next].some(({negated, property}) => property === "word" && !negated)
+  ) {
+    return next.type !== "z";
+  }
+
+  // PCRE2 doesn't check whether the newline option makes $ match before a NUL, or
+  // before a newline that \S matches
+  if (next.type === "$" || next.type === "Z" || next.type === "m") {
+    return base.type === "S"
+      ? newlineType === "any" || newlineType === "nul"
+      : newlineType === "nul" && base.chars?.includes(0) === true;
+  }
+
+  // PCRE2 takes [ab] and an optional [^\x{100}\x{200}] for disjoint, since it keeps no
+  // low characters for a class that lists only higher ones
+  if (base.isNarrow || next.isNarrow) {
+    return [base, next].some((item) => item.listsOnlyHigh && item.negated);
+  }
+
+  return MISJUDGED_TYPES[base.type]?.includes(next.type) === true;
 }
 
 function isReadWithUcp({letter, name}, {ascii, ucp}) {

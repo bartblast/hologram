@@ -328,6 +328,19 @@ describe("RegexParser", () => {
         );
       });
 
+      it("makes a repeat before an item that PCRE2 wrongly takes for disjoint possessive", () => {
+        const expected = concat(
+          quant(0, null, "possessive", {type: "newlineSequence"}),
+          {type: "shorthand", letter: "s", negated: false},
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("\\R*\\s", {unicode: true}),
+          expected,
+        );
+        assert.deepEqual(RegexParser.parse("\\R*\\s"), expected);
+      });
+
       it("keeps a repeat greedy without \\C", () => {
         assert.deepEqual(
           RegexParser.parse("a*b", {unicode: true}),
@@ -370,6 +383,50 @@ describe("RegexParser", () => {
         assert.equal(mode("(*UTF)\\C\\W*é"), "greedy");
         assert.equal(mode("(*UTF)\\C\\W*é", {ucp: true}), "possessive");
         assert.equal(mode("(*UTF)(*UCP)\\C\\W*é"), "possessive");
+        assert.equal(mode("\\x00*$"), "greedy");
+        assert.equal(mode("\\x00*$", {newline: "nul"}), "possessive");
+        assert.equal(mode("(*NUL)\\x00*$"), "possessive");
+        assert.equal(mode("(*UTF)(*UCP)\\x{301}*\\w"), "possessive");
+        assert.equal(mode("(*NO_AUTO_POSSESS)\\R*\\s"), "greedy");
+      });
+
+      it("reads the check's items and calls in the source", () => {
+        for (const source of [
+          ".*\\R",
+          "\\S*\\v",
+          "\\P{L}*\\P{N}",
+          "\\p{Beng}*\\p{Deva}",
+          "a*b(?R)?",
+          "a*b(?0)?",
+          "a*b()(?1)?",
+          "a*b()(?-1)?",
+          "a*b(?+1)?()",
+          "a*b(?<x>)(?&x)?",
+          "a*b(?<x>)(?P>x)?",
+          "a*b()\\g<1>?",
+        ]) {
+          assert.equal(
+            RegexParser.parse(source).items[0].mode,
+            "possessive",
+            source,
+          );
+        }
+      });
+
+      it("reads the check's characters past U+00FF in the source", () => {
+        for (const source of [
+          "[ab]*[^\\x{100}\\x{200}]?+c",
+          "[ab]*[^\\o{400}\\o{401}]?+c",
+          "[ab]*[^\\400\\401]?+c",
+          "[ab]*[^\\N{U+100}\\N{U+200}]?+c",
+          "[ab]*[^ĀȀ]?+c",
+        ]) {
+          assert.equal(
+            RegexParser.parse(source, {unicode: true}).items[0].mode,
+            "possessive",
+            source,
+          );
+        }
       });
     });
 

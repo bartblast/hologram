@@ -95,6 +95,12 @@ defmodule Hologram.Regex.Parser do
     0x2029
   ]
 
+  # What a pattern has to contain, without ucp and the NUL newline, for the repeats that PCRE2 makes
+  # possessive on its own to change a match: a \C, \R, \S, a Unicode property, a subroutine call or a
+  # character above U+00FF, as itself (its first UTF-8 byte is C4 or higher) or as an escape like
+  # \x{100} or \400. Most patterns have none and skip the check.
+  @auto_possessified_source_pattern "\\\\[CNPRSgopx0-7]|\\(\\?(?:[&R\\d]|[+-]\\d|P>)|[\\xC4-\\xFF]"
+
   # Newline conventions with a two-char CR LF sequence.
   @newline_pair_conventions [:any, :anycrlf, :crlf]
 
@@ -159,9 +165,10 @@ defmodule Hologram.Regex.Parser do
   Parses the given pattern with the given `:re.compile/2` options.
 
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture` and
-  `{:newline, type}` options, in a pattern with a `\\C` also `:caseless`, `:dotall`, `:multiline`
-  and `:ungreedy`, and when the newline can be CR LF also `:dotall` and `:no_start_optimize`. Ignores
-  the others. Returns `:error` when the pattern uses a construct the parser doesn't handle.
+  `{:newline, type}` options, in a pattern where PCRE2 can change a match by making a repeat
+  possessive also `:caseless`, `:dotall`, `:multiline` and `:ungreedy`, and when the newline can be
+  CR LF also `:dotall` and `:no_start_optimize`. Ignores the others. Returns `:error` when the
+  pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -185,14 +192,19 @@ defmodule Hologram.Regex.Parser do
           else: parsed_ast
 
       possessified_ast =
-        if unicode? and "NO_AUTO_POSSESS" not in start_option_names and source =~ "\\C",
-          do: AutoPossessifier.run(ast, opts, state.ucp),
+        if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
+          do: AutoPossessifier.run(ast, opts, Map.take(end_state, [:newline, :ucp, :unicode])),
           else: ast
 
       {:ok, CrlfStarts.put(possessified_ast, opts, end_state.newline)}
     end
   catch
     :unsupported -> :error
+  end
+
+  defp auto_possessified?(source, state) do
+    state.ucp or state.newline == :nul or
+      :re.run(source, @auto_possessified_source_pattern, [{:capture, :none}]) == :match
   end
 
   defp start_option_names(source) do

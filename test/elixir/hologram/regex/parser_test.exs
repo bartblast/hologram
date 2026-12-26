@@ -161,6 +161,18 @@ defmodule Hologram.Regex.ParserTest do
                {:ok, concat([{:single_byte}, quantifier(0, nil, "possessive", lit(?a)), lit(?b)])}
     end
 
+    test "a repeat before an item that PCRE2 wrongly takes for disjoint" do
+      expected =
+        {:ok,
+         concat([
+           quantifier(0, nil, "possessive", {:newline_sequence}),
+           {:shorthand, "s", false}
+         ])}
+
+      assert parse("\\R*\\s", [:unicode]) == expected
+      assert parse("\\R*\\s", []) == expected
+    end
+
     test "without \\C" do
       assert parse("a*b", [:unicode]) ==
                {:ok, concat([quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
@@ -198,7 +210,49 @@ defmodule Hologram.Regex.ParserTest do
       assert mode.("(*UTF)\\Ca*", [:ungreedy]) == "greedy"
       assert mode.("(*UTF)\\C\\W*é", []) == "greedy"
       assert mode.("(*UTF)\\C\\W*é", [:ucp]) == "possessive"
+      assert mode.("\\x00*$", []) == "greedy"
+      assert mode.("\\x00*$", newline: :nul) == "possessive"
+      assert mode.("(*NUL)\\x00*$", []) == "possessive"
+      assert mode.("(*UTF)(*UCP)\\x{301}*\\w", []) == "possessive"
+      assert mode.("(*NO_AUTO_POSSESS)\\R*\\s", []) == "greedy"
       assert mode.("(*UTF)(*UCP)\\C\\W*é", []) == "possessive"
+    end
+
+    test "the check's items and calls in the source" do
+      for source <- [
+            ".*\\R",
+            "\\S*\\v",
+            "\\P{L}*\\P{N}",
+            "\\p{Beng}*\\p{Deva}",
+            "a*b(?R)?",
+            "a*b(?0)?",
+            "a*b()(?1)?",
+            "a*b()(?-1)?",
+            "a*b(?+1)?()",
+            "a*b(?<x>)(?&x)?",
+            "a*b(?<x>)(?P>x)?",
+            "a*b()\\g<1>?"
+          ] do
+        {:ok, {:concatenation, [{:quantifier, _min, _max, mode, _item} | _rest]}} =
+          parse(source, [])
+
+        assert {source, mode} == {source, "possessive"}
+      end
+    end
+
+    test "the check's characters past U+00FF in the source" do
+      for source <- [
+            "[ab]*[^\\x{100}\\x{200}]?+c",
+            "[ab]*[^\\o{400}\\o{401}]?+c",
+            "[ab]*[^\\400\\401]?+c",
+            "[ab]*[^\\N{U+100}\\N{U+200}]?+c",
+            "[ab]*[^ĀȀ]?+c"
+          ] do
+        {:ok, {:concatenation, [{:quantifier, _min, _max, mode, _item} | _rest]}} =
+          parse(source, [:unicode])
+
+        assert {source, mode} == {source, "possessive"}
+      end
     end
   end
 

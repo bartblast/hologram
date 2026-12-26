@@ -20,15 +20,17 @@ const quantifierModes = (value) => {
 // before the ones inside it. The verb keeps the parser from running the check.
 const modesOf = (source, opts = {}) => {
   const ast = RegexParser.parse(`(*NO_AUTO_POSSESS)${source}`, {
-    unicode: true,
+    unicode: opts.unicode ?? true,
   });
 
   autoPossessify(ast, {
     caseless: false,
     dotall: false,
     multiline: false,
+    newlineType: "lf",
     ucp: false,
     ungreedy: false,
+    unicode: true,
     ...opts,
   });
 
@@ -43,8 +45,117 @@ const assertModes = (cases) => {
 
 describe("RegexAutoPossessifier", () => {
   describe("autoPossessify()", () => {
-    it("changes no pattern without \\C", () => {
-      assertModes([["a*b", ["greedy"]]]);
+    it("leaves a repeat alone when giving characters back never finds another match", () => {
+      assertModes([
+        ["a*b", ["greedy"]],
+        ["\\S*\\s", ["greedy"]],
+        ["\\V*\\v", ["greedy"]],
+        ["\\H*\\h", ["greedy"]],
+        [".*\\n", ["greedy"]],
+        ["\\R*\\d", ["greedy"]],
+        ["\\p{L}*\\p{N}", ["greedy"]],
+        ["\\S*$", ["greedy"]],
+        ["\\S*", ["greedy"]],
+        ["[^\\n]*\\n", ["greedy"]],
+        ["\\S*\\s", ["greedy"], {unicode: false}],
+        ["\\Ca*b", ["greedy"], {unicode: false}],
+      ]);
+    });
+
+    it("changes a repeat of an item that PCRE2 wrongly takes for disjoint from the next one", () => {
+      assertModes([
+        [".*\\R", ["possessive"], {unicode: true}],
+        [".*\\R", ["possessive"], {unicode: false}],
+        ["\\N*\\R", ["possessive"], {unicode: true}],
+        ["\\N*\\R", ["possessive"], {unicode: false}],
+        ["\\R*.", ["possessive"], {unicode: true}],
+        ["\\R*.", ["possessive"], {unicode: false}],
+        ["\\R*\\N", ["possessive"], {unicode: true}],
+        ["\\R*\\N", ["possessive"], {unicode: false}],
+        ["\\R*\\s", ["possessive"], {unicode: true}],
+        ["\\R*\\s", ["possessive"], {unicode: false}],
+        ["\\S*\\R", ["possessive"], {unicode: true}],
+        ["\\S*\\R", ["possessive"], {unicode: false}],
+        ["\\S*\\v", ["possessive"], {unicode: true}],
+        ["\\S*\\v", ["possessive"], {unicode: false}],
+        ["\\S*\\h", ["possessive"], {unicode: true}],
+        ["\\S*\\h", ["possessive"], {unicode: false}],
+        ["\\v*\\S", ["possessive"], {unicode: true}],
+        ["\\v*\\S", ["possessive"], {unicode: false}],
+        ["\\h*\\S", ["possessive"], {unicode: true}],
+        ["\\h*\\S", ["possessive"], {unicode: false}],
+        [".*\\R", ["greedy"], {dotall: true}],
+        ["\\R*a?\\s", ["possessive", "greedy"]],
+        ["\\R*(?:a|\\s)", ["possessive"]],
+        ["(?:\\R*\\s){2}", ["greedy", "possessive"]],
+      ]);
+    });
+
+    it("changes a repeat before a $ that the newline option lets match a character of it", () => {
+      assertModes([
+        ["\\S*$", ["possessive"], {newlineType: "any"}],
+        ["\\S*\\Z", ["possessive"], {newlineType: "nul"}],
+        ["\\S*$", ["possessive"], {newlineType: "nul"}],
+        ["\\S*$", ["greedy"], {newlineType: "anycrlf"}],
+        ["\\S*\\z", ["greedy"], {newlineType: "any"}],
+        ["\\x00*$", ["possessive"], {newlineType: "nul"}],
+        ["\\x00*$", ["greedy"], {newlineType: "any"}],
+        ["a*$", ["greedy"], {newlineType: "nul"}],
+        ["(*sr:\\x00*)$", ["possessive"], {newlineType: "nul"}],
+        ["(*sr:\\S*)$", ["greedy"], {newlineType: "nul"}],
+      ]);
+    });
+
+    it("changes a repeat of a property that PCRE2 wrongly takes for disjoint from the next one", () => {
+      assertModes([
+        ["\\w*\\p{Mn}", ["possessive"], {ucp: true}],
+        ["\\x{301}*\\w", ["possessive"], {ucp: true}],
+        ["\\s*\\p{Cf}", ["possessive"], {ucp: true}],
+        ["\\P{L}*\\P{N}", ["possessive"]],
+        ["\\p{Beng}*\\p{Deva}", ["possessive"]],
+        ["\\w*\\z", ["greedy"], {ucp: true}],
+      ]);
+    });
+
+    it("changes a repeat before an optional negated class that lists only characters past U+00FF", () => {
+      assertModes([
+        ["[ab]*[^\\x{100}\\x{200}]?+c", ["possessive", "possessive"]],
+        ["[^\\x{100}\\x{200}]*[ab]?+\\x{100}", ["possessive", "possessive"]],
+        ["[ab]*[^\\x{100}\\x{200}]c", ["greedy"]],
+        ["[ab]*[\\x{100}\\x{200}]?c", ["greedy", "greedy"]],
+      ]);
+    });
+
+    it("changes a repeat that a subroutine call can go on from", () => {
+      assertModes([
+        ["c(?R)a|a*", ["possessive"]],
+        ["a*b(?R)?", ["possessive", "greedy"]],
+        ["a*b(?R)?", ["possessive", "greedy"], {unicode: false}],
+        ["(a*)b(?1)", ["greedy"]],
+      ]);
+    });
+
+    it("compares characters by their case variants outside Unicode mode", () => {
+      assertModes([
+        ["a*A(?R)?", ["greedy", "greedy"], {caseless: true, unicode: false}],
+        [
+          "\\xe9*\\xc9(?R)?",
+          ["possessive", "greedy"],
+          {caseless: true, unicode: false},
+        ],
+        [
+          "\\xe9*\\xc9(?R)?",
+          ["greedy", "greedy"],
+          {caseless: true, ucp: true, unicode: false},
+        ],
+        [
+          "[\\xe9a]*\\xc9(?R)?",
+          ["possessive", "greedy"],
+          {caseless: true, unicode: false},
+        ],
+        ["[^\\xe9]*\\xe9(?R)?", ["possessive", "greedy"], {unicode: false}],
+        ["[\\x00-\\xff]*\\d(?R)?", ["greedy", "greedy"], {unicode: false}],
+      ]);
     });
 
     it("compares a repeat with the item after it", () => {

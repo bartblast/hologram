@@ -3168,6 +3168,17 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    // PCRE2 makes the last repeat possessive. Without that it fails with an internal error here.
+    it("notempty rejects an empty match before a repeat that PCRE2 makes possessive", () => {
+      const result = run(
+        Type.bitstring("aa"),
+        Type.bitstring("(a\\K|b)(?=(?1))a?"),
+        [Type.atom("notempty")],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
     it("notempty_atstart allows an empty match reported past the offset after \\K", () => {
       const result = run(Type.bitstring("aa"), Type.bitstring("a\\K"), [
         Type.atom("notempty_atstart"),

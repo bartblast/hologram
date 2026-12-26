@@ -137,6 +137,16 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("a*+(?>b)"), "native");
     });
 
+    it("routes possessive quantifier in a lookbehind to the interpreter", () => {
+      assert.equal(route("(?<=a{2}+)b"), "interpreted");
+      assert.equal(route("(?<!(?:x|a{2}+))b"), "interpreted");
+      assert.equal(route("(?<=a\\S{0,3}\\v)b"), "interpreted");
+    });
+
+    it("routes possessive quantifier in a lookahead inside a lookbehind to native", () => {
+      assert.equal(route("(?<=(?=a*+)a)b"), "native");
+    });
+
     it("routes lookarounds to native", () => {
       assert.equal(route("(?=a)(?<!b)"), "native");
     });
