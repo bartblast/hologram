@@ -393,7 +393,12 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              ~s/{\nType.registerAtoms(["only_called_1", "only_matched_1", "only_matched_2", / <>
                ~s/"only_called_2", "only_matched_3", "only_matched_4"]);\n/
 
-    assert script =~ ~s/\nType.registerAtoms(["in_setup"]);\n#{setup_js}/
+    # Heredocs, like the script's own, have the line endings of their source file, which Git can make
+    # CRLF on Windows.
+    assert script =~ """
+           Type.registerAtoms(["in_setup"]);
+           #{setup_js}
+           """
   end
 
   test "the :main_js option runs the given JS in place of the compiled module", %{
