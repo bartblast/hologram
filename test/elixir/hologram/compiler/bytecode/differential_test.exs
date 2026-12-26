@@ -506,8 +506,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     only = (exports -- unsafe) -- [{:hash_xof, 3} | Map.keys(crypto_algorithm_args())]
     line_known = crypto_line_known(hash_final: 1, hash_update: 2)
 
-    run =
-      assert_runs_like_beam_in_both_modes(:crypto, tmp_dir,
+    runs =
+      all_runs_like_beam(:crypto, tmp_dir,
         only: only,
         args: crypto_args(),
         known:
@@ -611,7 +611,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         ]
       )
 
-    assert_only_crypto_lines_differ(run, line_known)
+    Enum.each(runs, &assert_only_crypto_lines_differ(&1, line_known))
   end
 
   # Apart from the :crypto test, since the generator draws the algorithms from the specs, and the
@@ -619,8 +619,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":crypto with ported algorithms", %{tmp_dir: tmp_dir} do
     line_known = crypto_line_known(hash: 2, hash_init: 1)
 
-    run =
-      assert_runs_like_beam_in_both_modes(:crypto, tmp_dir,
+    runs =
+      all_runs_like_beam(:crypto, tmp_dir,
         only: Map.keys(crypto_algorithm_args()),
         args: crypto_algorithm_args(),
         calls: 0,
@@ -628,7 +628,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         other_modules: [:lists, :maps, :proplists]
       )
 
-    assert_only_crypto_lines_differ(run, line_known)
+    Enum.each(runs, &assert_only_crypto_lines_differ(&1, line_known))
   end
 
   # Runs whole chains of init, update, final and get_data, whose states the :crypto test can't make,
@@ -1189,14 +1189,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # stacktraces, which puts the ones that call each other in a cycle into one JS function (see
   # Hologram.Compiler.Bytecode.CallGroups). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
+    [run | _pausable_runs] = all_runs_like_beam(module, tmp_dir, opts)
+
+    run
+  end
+
+  # Does what assert_runs_like_beam_in_both_modes/3 does, and returns the runs of all the modes.
+  defp all_runs_like_beam(module, tmp_dir, opts) do
     {groups?, opts} = Keyword.pop(opts, :groups?, false)
     group_modes = if groups?, do: [[pausable: :listed, stacktraces?: false]], else: []
     modes = [[], [pausable: :listed] | group_modes]
 
-    [run | _pausable_runs] =
-      assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
-
-    run
+    assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
   end
 
   defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
