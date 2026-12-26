@@ -79,6 +79,14 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     }
   end
 
+  # Neither is a start function, since target doesn't start with start.
+  def data_naming_function(module, helper) do
+    {
+      {__MODULE__, :target, [module, []]},
+      helper.child(__MODULE__, :target, [module, []])
+    }
+  end
+
   # The first call passes the parameter after the front arg, the second one calls target/3.
   def front_arg_calls(module) do
     {

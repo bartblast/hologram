@@ -1,6 +1,9 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 # A worker with no child_spec/1.
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5 do
+  # Calls __changeset__/0 on its parameter. Its name doesn't start with start.
+  def build(module), do: {:ok, module.__changeset__()}
+
   # Named like a page's init/3, which runs only on the server. Calls __changeset__/0 on its first
   # parameter.
   def init(module, _component, _server), do: {:ok, module.__changeset__()}

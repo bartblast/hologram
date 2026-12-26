@@ -19,13 +19,13 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # by hand). With pausable execution on, a child spec that names the function as its start function,
   # such as `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the
   # spec (see Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function
-  # written anywhere else, like in a variable or in the args of a helper that builds the child spec
-  # (see Hologram.Compiler.OtpChildren). A supervisor can add args to the ones in the spec, so it's a
-  # call of the function of the same name with more parameters too, and there each argument can be
-  # anything, which opens. A function that runs only on the server, like a page's init/3, is an exception,
-  # as in the graph: only a start with exactly as many written args as it takes is a call of it. With it
-  # off, the graph has no edge for them, so none is read: it would explain an edge that comes from
-  # something else.
+  # written anywhere else, like in a variable or in the args of a helper that builds the child spec,
+  # when its name starts with "start" (see Hologram.Compiler.OtpChildren). A supervisor can add args to
+  # the ones in the spec, so it's a call of the function of the same name with more parameters too, and
+  # there each argument can be anything, which opens. A function that runs only on the server, like a
+  # page's init/3, is an exception, as in the graph: only a start with exactly as many written args as
+  # it takes is a call of it. With it off, the graph has no edge for them, so none is read: it would
+  # explain an edge that comes from something else.
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
@@ -54,9 +54,10 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # Some calls through a function value stay unseen too: one of a function made from a module and a
   # name by a call that is itself indirect, and what a function that runs another one runs when it's
   # called as a value, unless the caller captures it with `&`. So do some starts: a start tuple whose
-  # module or function is held in a variable, when it's outside the place of one in a child spec, like
-  # in `Map.put(spec, :start, {mod, :start_link, [x]})`, and a module, a function and args given to a
-  # helper when the module or the function is held in a variable, or when the helper isn't a local
+  # module or function is held in a variable, or whose function has a name that doesn't start with
+  # "start", when it's outside the place of one in a child spec, like in
+  # `Map.put(spec, :start, {mod, :start_link, [x]})`, and a module, a function and args given to a
+  # helper when the same holds for the module or the function, or when the helper isn't a local
   # function and the args aren't a written list or are a keyword list. A caller with no other call that
   # names the function opens, but next to one, such as a child spec that is written out, that one alone
   # decides.

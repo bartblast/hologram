@@ -80,6 +80,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module71
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module72
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module73
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module74
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module75
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
@@ -8554,6 +8556,17 @@ defmodule Hologram.Compiler.CallGraphTest do
             {Module70, :start_link, 2}
           ] do
         assert {mfa, mfa in result} == {mfa, true}
+      end
+    end
+
+    test "includes a function whose name doesn't start with start only when a child spec starts it",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Module74, :my_fun, 1}], ir_plt)
+
+      assert {Module75, :in_child_spec, 1} in result
+
+      for function <- [:in_call, :in_tuple], arity <- 0..8 do
+        refute {Module75, function, arity} in result
       end
     end
 

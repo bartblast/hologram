@@ -88,12 +88,26 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       "{A, B, x}",
       "{A, B, [x]}",
       "child(A, B, [x])",
+      # A function with a name that doesn't start with "start".
+      "{MyServer, :charge, [x]}",
+      "{MyServer, :charge, args}",
+      "{MyServer, :charge, [x | args]}",
+      "{MyServer, :restart_link, [x]}",
+      "{MyServer, :init, [x, y, z]}",
+      "{:lists, :map, [x, y]}",
+      "Map.put(spec, :start, {MyServer, :charge, [x]})",
+      "child({MyServer, :charge, [x]})",
+      "child(MyServer, :charge, [x])",
+      "child(MyServer, :charge, args)",
+      "MyModule.child(MyServer, :charge, [x])",
+      "module.child(MyServer, :charge, [x])",
+      "fun.(MyServer, :charge, [x])",
       # An atom that isn't an Erlang module, and one that is, without such a function.
-      "{:error, :foo, [x]}",
-      "child(:error, :foo, [x])",
-      "{:lists, :no_such_function, [x]}",
-      "{:lists, :map, [x, y, z]}",
-      "{:lists, :map, [x, y, z | args]}",
+      "{:error, :start_failed, [x]}",
+      "child(:error, :start_failed, [x])",
+      "{:supervisor, :start_no_such_function, [x]}",
+      "{:supervisor, :start_child, [x, y, z]}",
+      "{:supervisor, :start_child, [x, y, z | args]}",
       # A module or a function that isn't written out.
       "{module, :start_link, [x]}",
       "{MyServer, fun, [x]}",
@@ -497,16 +511,44 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       end
     end
 
+    test "each name that starts with start, outside the place of one in a child spec" do
+      for function <- [:start, :start_link, :start_monitor],
+          start = "MyServer, #{inspect(function)}, [x]",
+          code <- ["{#{start}}", "child(#{start})", "MyModule.child(#{start})"] do
+        assert {code, start_functions(code)} == {code, mfas(MyServer, function, 1..8)}
+      end
+    end
+
+    test "name that doesn't start with start, only in the place of one in a child spec" do
+      start = "{MyServer, :run, [x]}"
+
+      for code <- [
+            "%{id: 1, start: #{start}}",
+            "%{spec | start: #{start}}",
+            "[id: 1, start: #{start}]",
+            "{1, #{start}, :permanent, 5_000, :worker, []}"
+          ] do
+        assert {code, children(code)} == {code, mfas(MyServer, :run, 1..8)}
+      end
+
+      assert children(start) == []
+    end
+
     test "Erlang module outside the place of one in a child spec" do
-      assert children("{:lists, :map, [x, y]}") == [{:lists, :map, 2}]
-      assert children("child(:lists, :map, [x, y])") == [{:lists, :map, 2}]
-      assert children("MyModule.child(:lists, :map, [x, y])") == [{:lists, :map, 2}]
+      for code <- [
+            "{:supervisor, :start_child, [x, y]}",
+            "child(:supervisor, :start_child, [x, y])",
+            "MyModule.child(:supervisor, :start_child, [x, y])"
+          ] do
+        assert {code, children(code)} == {code, [{:supervisor, :start_child, 2}]}
+      end
     end
 
     test "Erlang module that exports the function with more args, outside the place of one in a child spec" do
       for args <- ["[x]", "args", "[x | args]"],
-          code <- ["{:lists, :map, #{args}}", "child(:lists, :map, #{args})"] do
-        assert {code, children(code)} == {code, [{:lists, :map, 2}]}
+          start = ":supervisor, :start_child, #{args}",
+          code <- ["{#{start}}", "child(#{start})"] do
+        assert {code, children(code)} == {code, [{:supervisor, :start_child, 2}]}
       end
     end
 
@@ -527,8 +569,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             {"args", [0, 1, 2, 4, 5, 6, 7, 8]},
             {"[x, y, z | args]", 4..8}
           ],
-          start = "MyPage, #{inspect(function)}, #{args}",
-          code <- ["%{id: 1, start: {#{start}}}", "{#{start}}", "my_helper(#{start})"] do
+          code = "%{id: 1, start: {MyPage, #{inspect(function)}, #{args}}}" do
         assert {code, start_functions(code)} == {code, mfas(MyPage, function, arities)}
       end
     end
@@ -539,8 +580,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             {"[x, y]", [2, 4, 5, 6, 7, 8]},
             {"args", [0, 4, 5, 6, 7, 8]}
           ],
-          start = "Hologram.DB, :sql, #{args}",
-          code <- ["%{id: 1, start: {#{start}}}", "{#{start}}", "my_helper(#{start})"] do
+          code = "%{id: 1, start: {Hologram.DB, :sql, #{args}}}" do
         assert {code, start_functions(code)} == {code, mfas(Hologram.DB, :sql, arities)}
       end
     end
@@ -917,7 +957,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
 
     test "outside the place of a start tuple in a child spec, with args that aren't written out" do
-      for {module, function} <- [{"MyServer", ":start_link"}, {":lists", ":map"}],
+      for {module, function} <- [{"MyServer", ":start_link"}, {":supervisor", ":start_child"}],
           args <- ["args", "args(x)", "[x | args]"],
           code <- ["{#{module}, #{function}, #{args}}", "child(#{module}, #{function}, #{args})"] do
         assert {code, start_calls(code)} == {code, calls([{:start, module, function, args, 0}])}
@@ -925,9 +965,21 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
 
     test "Erlang module that exports the function with more args" do
-      for code <- ["{:lists, :map, [x]}", "child(:lists, :map, [x])"] do
-        assert {code, start_calls(code)} == {code, calls([{:start, ":lists", ":map", "[x]", 0}])}
+      for code <- ["{:supervisor, :start_child, [x]}", "child(:supervisor, :start_child, [x])"] do
+        assert {code, start_calls(code)} ==
+                 {code, calls([{:start, ":supervisor", ":start_child", "[x]", 0}])}
       end
+    end
+
+    test "name that doesn't start with start, only in the place of a start tuple in a child spec" do
+      start = "{MyServer, :run, [x]}"
+
+      for code <- ["%{id: 1, start: #{start}}", "{1, #{start}, :permanent, 5_000, :worker, []}"] do
+        assert {code, start_calls(code)} ==
+                 {code, calls([{:start, "MyServer", ":run", "[x]", 0}])}
+      end
+
+      assert start_calls(start) == []
     end
 
     test "start function that is an alias, in the place of a start tuple" do

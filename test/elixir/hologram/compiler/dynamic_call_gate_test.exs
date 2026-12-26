@@ -824,6 +824,15 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a function whose name doesn't start with start is followed to its args only in a child spec" do
+      opened = MapSet.new([{:__changeset__, 0}])
+      closed = MapSet.new()
+
+      assert open_from_ir_and_beam(Module4, :build_in_child_spec, 1) == [opened, opened]
+      assert open_from_ir_and_beam(Module4, :build_in_tuple, 1) == [closed, closed]
+      assert open_from_ir_and_beam(Module4, :build_parts_to_helper, 1) == [closed, closed]
+    end
+
     test "a child spec whose start function only might run the one its args name opens" do
       opened = MapSet.new([{:__changeset__, 0}])
 

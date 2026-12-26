@@ -318,6 +318,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert child_start_arg_kinds(:child_starts_of_other_functions) == []
     end
 
+    test "function named outside a child spec, with a name that doesn't start with start" do
+      assert child_start_arg_kinds(:data_naming_function) == []
+    end
+
     test "child spec in a pattern" do
       assert child_start_arg_kinds(:child_start_in_pattern) == []
     end
@@ -962,6 +966,15 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert indirect_child_starts(:child_start_on_literal_module_with_variable_args) == [
                {{Module2, :build, nil}, nil}
              ]
+    end
+
+    test "start function outside a child spec with a variable argument list, only with a name that starts with start" do
+      start = {{Module2, :start_link, nil}, nil}
+
+      assert indirect_child_starts(:start_outside_child_spec) == [start]
+      assert indirect_child_starts(:start_parts_outside_child_spec) == [start]
+      assert indirect_child_starts(:data_naming_function) == []
+      assert indirect_child_starts(:data_parts_naming_function) == []
     end
 
     test "start function on a variable with a param" do

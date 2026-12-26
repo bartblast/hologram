@@ -94,6 +94,10 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
     ]
   end
 
+  def data_naming_function(args), do: {Module2, :build, args}
+
+  def data_parts_naming_function(args), do: start_parts(Module2, :build, args)
+
   def front_arg_on_literal_module(schema), do: Agent.get(:agent, Module2, :build, [schema])
 
   def front_arg_on_literal_module_with_variable_args(args),
@@ -230,6 +234,12 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def sql_start_on_variable_with_variable_args(module, args),
     do: %{id: 1, start: {module, :sql, args}}
+
+  def start_outside_child_spec(args), do: {Module2, :start_link, args}
+
+  def start_parts(module, function, args), do: {module, function, args}
+
+  def start_parts_outside_child_spec(args), do: start_parts(Module2, :start_link, args)
 
   # Each function name differs, so that each call is listed on its own.
   def timer_functions_on_variable(module, schema) do

@@ -25,6 +25,19 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
     }
   end
 
+  # The functions named build_* also call build/1 of the worker with a written module.
+  def build_in_child_spec(component) do
+    {Module5.build(Module2), [%{id: 1, start: {Module5, :build, [component.state.module]}}]}
+  end
+
+  def build_in_tuple(component) do
+    {Module5.build(Module2), {Module5, :build, [component.state.module]}}
+  end
+
+  def build_parts_to_helper(component) do
+    {Module5.build(Module2), child_from_parts(Module5, :build, [component.state.module])}
+  end
+
   def child_from_parts(module, function, args), do: %{id: 1, start: {module, function, args}}
 
   def child_from_start(start), do: %{id: 1, start: start}

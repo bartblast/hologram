@@ -30,11 +30,13 @@ defmodule Hologram.Compiler.OtpChildren do
   # A variable isn't followed to its value. The start tuple that gets to the supervisor is nearly always
   # written out somewhere, so it's taken for a start function wherever it's written, not only in a child
   # spec, and so are a module, a function and an args list next to each other in a call, which can be one
-  # of a helper that builds the child spec. Data that only looks like that, such as the reason
-  # {GenServer, :call, [server, request]}, names a function too, which costs size only when the function
-  # exists. So does a tuple that a call runs with args of its own in front, like Registry.dispatch/3, when
-  # that call is itself named as data or gets the tuple in a variable: it's then taken for a start
-  # function, which costs the functions of that name that take the written args and more.
+  # of a helper that builds the child spec. There the function's name has to start with "start", like
+  # start_link, since a lot of other data looks the same, such as {MyApp.Billing, :charge, [user]} or the
+  # reason {GenServer, :call, [server, request]}, and the function it names can be server code that must
+  # not get to the browser. In the place of a start tuple in a child spec, any name counts. What has such
+  # a name and still isn't a start function is taken for one, like a tuple that a call runs with args of
+  # its own in front, when that call is itself named as data or gets the tuple in a variable. That costs
+  # only size: the functions of that name that take the written args and more.
   #
   # A supervisor can add args to the ones in a child spec: a DynamicSupervisor puts its :extra_arguments
   # in front of them, and a :simple_one_for_one supervisor puts the ones start_child/2 gets after them.
@@ -42,14 +44,26 @@ defmodule Hologram.Compiler.OtpChildren do
   # every arity it can be called with, up to @max_start_arity (see start_arities/3). The functions that
   # run only on the server, like a page's init/3, are taken only with the args the code shows, since
   # their code must not get to the browser because of a guess. So is a function that a start function
-  # runs, since the added args go to the start function.
+  # runs, since the added args go to the start function. A guessed arity can still reach a function like
+  # Hologram.DB.sql/3 through the code it calls. Then the build fails, also when no supervisor calls the
+  # start function with that arity (see Hologram.Compiler.validate_server_only_mfas!/1).
   #
-  # Some starts aren't found: one whose module or function is held in a variable, unless it's in the
-  # place of a start tuple in a child spec, what a start function runs when its whole args list, or the
-  # one of the function it runs, is held in a variable, or when the supervisor adds some of the args that
-  # name it, and one built by a helper in another module that gets the module alone, like
-  # Specs.child(MyServer), where the module isn't found as a child either, or gets args that aren't a
-  # written list or are a keyword list, like Specs.child(MyServer, :start_link, args).
+  # Some starts aren't found:
+  #
+  #   * one whose module or function is held in a variable, or whose function has a name that doesn't
+  #     start with "start", unless it's in the place of a start tuple in a child spec
+  #   * what a start function runs, when its whole args list, or the one of the function it runs, is held
+  #     in a variable, or when the supervisor adds some of the args that name it
+  #   * a server written in Erlang, when the args list that names it is held in a variable, like in
+  #     args = [:my_server, [], []], or has its tail in one, like in [:my_server | rest]. The function
+  #     that starts it is found
+  #   * one built by a helper in another module that gets the module alone, like Specs.child(MyServer),
+  #     where the module isn't found as a child either, or gets args that aren't a written list or are a
+  #     keyword list, like Specs.child(MyServer, :start_link, args)
+  #   * one built by a helper that gets its parts as options, like
+  #     child(mod: MyServer, fun: :start_link, args: [x])
+  #
+  # Nor are children that a match takes out of a tuple, like in {a, b} = {A, B}.
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
@@ -105,7 +119,7 @@ defmodule Hologram.Compiler.OtpChildren do
 
   A start function is taken from the place of a start tuple in a child spec: from a `:start` key in a
   map, a map update or a keyword list, and from the old 6-tuple form. With its module and its name
-  written out, it's also taken from:
+  written out, and a name that starts with `start`, like `start_link`, it's also taken from:
 
     * a `{module, function, args}` tuple anywhere, except one written in the arguments of a call that
       runs it, like `Registry.dispatch/3`
@@ -115,9 +129,8 @@ defmodule Hologram.Compiler.OtpChildren do
       have to be a written list that isn't a keyword list, unless it's empty, since otherwise they can
       be the options of the call.
 
-  In these two, the function can't be an alias, and an Erlang module has to export the function with at
-  least as many args as the code shows, since its name is a plain atom, like the ones in
-  `{:error, :not_found, [x]}`.
+  In these two, an Erlang module has to export the function with at least as many args as the code shows,
+  since its name is a plain atom, like the ones in `{:error, :start_failed, [x]}`.
 
   A start function is listed with every arity it can be called with (see `start_arities/3`), since a
   supervisor can add args, like the `:extra_arguments` of a DynamicSupervisor, and the args list doesn't
@@ -160,7 +173,7 @@ defmodule Hologram.Compiler.OtpChildren do
   each start function, the call of it, as `{:start, call}`, and when that one is written out and runs the
   function its args name, like `:proc_lib.start_link/3`, the calls its args name, as `{:run, call}` (see
   `Hologram.Compiler.MFARunners.run_calls/3`), each followed by the calls it runs in the same way, to
-  any depth. A start function is taken from the same places as in `list/1`.
+  any depth. What is taken for a start function is the same as in `list/1`.
 
   A start in a child spec that isn't written out, like one held in a variable, can run any function, so
   it's listed as `:unknown`, and a literal that isn't a start tuple isn't listed. A start function that
@@ -540,9 +553,10 @@ defmodule Hologram.Compiler.OtpChildren do
     end
   end
 
-  # Whether the given module, function and args name a start function, wherever they're written.
+  # Whether the given module, function and args, written outside the place of a start tuple in a child
+  # spec, name a start function.
   defp start?([%IR.AtomType{value: module}, %IR.AtomType{value: function}, args]) do
-    start_args?(args) and not Reflection.alias?(function) and
+    start_args?(args) and start_name?(function) and
       (Reflection.alias?(module) or exports_with_args?(module, function, args))
   end
 
@@ -580,6 +594,13 @@ defmodule Hologram.Compiler.OtpChildren do
        do: [{module, function, front_args + length(args)}]
 
   defp start_call_vertices(_not_written_out, _place), do: []
+
+  # Whether the given function has a name that start functions have, like start_link or start_monitor.
+  defp start_name?(function) do
+    function
+    |> Atom.to_string()
+    |> String.starts_with?("start")
+  end
 
   # The server that a start function starts, when it's written out. When no function with the written
   # arity starts one, the supervisor adds the missing args, which are taken to come after the written

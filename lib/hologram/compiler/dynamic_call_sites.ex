@@ -18,11 +18,12 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # function whose callers the graph knows only in part. The start function of a child spec, such as
   # `%{id: 1, start: {mod, :start_link, [x]}}`, is one too when the module or the args list isn't
   # written out, and so is one written outside a child spec that names its module and function but not
-  # its args list (see list_indirect_child_starts/1 and Hologram.Compiler.OtpChildren). One that names
-  # its module but not its args list has edges, but only up to the highest arity a start function is
-  # expected to have (see Hologram.Compiler.OtpChildren.start_arities/3). A supervisor can add args to
-  # the ones a start function is written with, so each start function also makes a call for every higher
-  # arity it can get that way, except one that runs only on the server, like a page's init/3.
+  # its args list, when the function's name starts with "start" (see list_indirect_child_starts/1 and
+  # Hologram.Compiler.OtpChildren). One that names its module but not its args list has edges, but only
+  # up to the highest arity a start function is expected to have (see
+  # Hologram.Compiler.OtpChildren.start_arities/3). A supervisor can add args to the ones a start
+  # function is written with, so each start function also makes a call for every higher arity it can get
+  # that way, except one that runs only on the server, like a page's init/3.
   #
   # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
   # like a spawn, with everything written out, and the ones those run in turn, which the call graph of a

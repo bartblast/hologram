@@ -1539,11 +1539,11 @@ defmodule Hologram.Compiler.CallGraph do
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
   function, and with pausable execution on, the children and the start functions each can give a
   supervisor (see `Hologram.Compiler.OtpChildren`) and the indirect calls those starts make (see
-  `Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1`). They go on the function of the same name and
-  arity, when the BEAM file has it, and on each function erlc inlined it into. A protocol gets no
-  indirect calls, as in the IR build. Only the compiled ones among them get the children, and an edge
-  to each function that a written-out call of a function in `Hologram.Compiler.MFARunners` names in the
-  IR function and to each one those run in turn (see
+  `Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1`). They go on the function of the
+  same name and arity, when the BEAM file has it, and on each function erlc inlined it into. A
+  protocol gets no indirect calls, as in the IR build. Only the compiled ones among them get the
+  children, and an edge to each function that a written-out call of a function in
+  `Hologram.Compiler.MFARunners` names in the IR function and to each one those run in turn (see
   `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang
   module has only the ones in its info.
 
@@ -3497,8 +3497,8 @@ defmodule Hologram.Compiler.CallGraph do
   # The edges to what the IR of the module's functions shows and their compiled code may not: their
   # dynamic and indirect calls, the children they give a supervisor, and the functions named by their
   # calls of the functions in Hologram.Compiler.MFARunners, like a spawn, with the ones those run in
-  # turn. A function that isn't
-  # compiled only raises on the client, so it gets no edge to a child or to a function it names.
+  # turn. A function that isn't compiled only raises on the client, so it gets no edge to a child or to
+  # a function it names.
   defp beam_ir_edges(_call_graph, _module, _info, nil, _protocol?), do: []
 
   defp beam_ir_edges(call_graph, module, info, module_def, protocol?) do
