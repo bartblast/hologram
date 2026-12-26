@@ -3739,8 +3739,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp calls_callback?(_ir, _dynamic_remote_call?), do: false
 
-  # The vertices of the children the function gives a supervisor (see Hologram.Compiler.OtpChildren),
-  # only with pausable execution on, and none for a function that only lists a protocol's metadata.
+  # The vertices of the children the function gives a supervisor and of the Erlang modules it starts
+  # servers with or makes running ones switch to (see Hologram.Compiler.OtpChildren), only with pausable
+  # execution on, and none for a function that only lists a protocol's metadata.
   defp child_vertices(call_graph, mfa, clause) do
     if call_graph.pausable_execution? and
          not protocol_metadata_mfa?(mfa, call_graph.module_info_plt),

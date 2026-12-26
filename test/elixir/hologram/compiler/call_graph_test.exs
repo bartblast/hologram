@@ -3925,6 +3925,32 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
     end
 
+    test "function that makes a running server switch to an Erlang module, only with pausable execution on" do
+      ir = %IR.TupleType{
+        data: [%IR.AtomType{value: :change_callback_module}, %IR.AtomType{value: :my_server}]
+      }
+
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{expressions: [ir]}
+      }
+
+      function_def = %IR.FunctionDefinition{name: :my_fun, arity: 0, clause: clause}
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build(pausable_call_graph, function_def, Module1)
+
+      assert otp_edges(pausable_call_graph, :my_server) == [
+               {{Module1, :my_fun, 0}, otp_vertex(:my_server)}
+             ]
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build(plain_call_graph, function_def, Module1)
+
+      refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
+    end
+
     test "protocol metadata function gets no children, with pausable execution on", %{
       empty_call_graph: call_graph
     } do
