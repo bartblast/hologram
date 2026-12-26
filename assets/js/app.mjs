@@ -11,6 +11,10 @@ export default class App {
   // Populated from globalThis during Hologram boot.
   static instanceId = null;
 
+  // The server's proof that it created the instance id for this tab, which the requests that carry the
+  // id send beside it. Never part of a URL or of the server struct the app's code reads.
+  static instanceToken = null;
+
   static subscriptionReceiptRegistry = SubscriptionReceiptRegistry;
 
   // The nonce is per document, so it is read from the document's own shell script, and is null
@@ -29,5 +33,6 @@ export default class App {
     }
 
     App.instanceId = globalThis.Hologram.instanceId;
+    App.instanceToken = globalThis.Hologram.instanceToken;
   }
 }

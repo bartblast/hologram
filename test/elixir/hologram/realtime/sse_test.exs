@@ -3474,7 +3474,10 @@ defmodule Hologram.Realtime.SSETest do
       checked_at = System.system_time(:millisecond)
       sub_key = {:room_a, "page"}
 
-      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [{sub_key, nil}])
+      SubscriptionRegistry.attach_connection(instance_id, "test-session-id", nil, self(), [
+        {sub_key, nil}
+      ])
+
       Tombstone.insert({{:instance, instance_id}, :room_a}, checked_at)
 
       {bindings, resp_body} =

@@ -22,6 +22,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.Receipt
   alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.SSE
@@ -597,7 +598,7 @@ defmodule Hologram.ControllerTest do
 
   # The JSON of a command as the browser spells it, with the given JSON as its only param.
   defp command_json(param_json, name \\ :my_command_reporting_run) do
-    ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+    ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],#{instance_token_json("test-instance-id")},["amodule","a#{Module6}"],) <>
       ~s(["aname","a#{name}"],["aparams",{"t":"m","d":[["avalue",#{param_json}]]}],) <>
       ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
   end
@@ -853,10 +854,48 @@ defmodule Hologram.ControllerTest do
         "d" =>
           [
             ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+            instance_token_entry(instance_id),
             ["areceipts", %{"t" => "l", "d" => serialized_receipts}]
           ] ++ extra_entries
       }
     ]
+  end
+
+  # The payload entry of the token the server gives a tab with its instance id.
+  defp instance_token_entry(instance_id) do
+    token = InstanceToken.issue(instance_id)
+
+    string_key_entry({:instance_token, "b0#{binary_to_hex(token)}"})
+  end
+
+  # The given payload with the instance token replaced, or left out for nil.
+  defp replace_instance_token([version, %{"d" => entries} = map], token) do
+    [token_key, _token] = instance_token_entry("test-instance-id")
+    other_entries = Enum.reject(entries, &match?([^token_key, _value], &1))
+
+    token_entries =
+      if token, do: [[token_key, "b0#{binary_to_hex(token)}"]], else: []
+
+    [version, %{map | "d" => other_entries ++ token_entries}]
+  end
+
+  # The given payload without the instance token, and with an entry that makes it decode to a struct.
+  defp struct_payload_without_token(body) do
+    [version, %{"d" => entries} = map] = replace_instance_token(body, nil)
+    struct_entry = ["a__struct__", "aElixir.Hologram.Component"]
+
+    [version, %{map | "d" => [struct_entry | entries]}]
+  end
+
+  # What a request naming "test-instance-id" can carry in place of the instance's token.
+  defp wrong_instance_tokens do
+    [nil, "", "test-instance-id", InstanceToken.issue("other-instance-id")]
+  end
+
+  defp instance_token_json(instance_id) do
+    instance_id
+    |> instance_token_entry()
+    |> Jason.encode!()
   end
 
   defp identity_tag_of(session) do
@@ -934,7 +973,8 @@ defmodule Hologram.ControllerTest do
         "d" =>
           [
             ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
-            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
+            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+            instance_token_entry(instance_id)
           ] ++ serialized_extra_entries
       }
     ]
@@ -1134,6 +1174,7 @@ defmodule Hologram.ControllerTest do
 
     serialized_map_data = [
       ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+      instance_token_entry(instance_id),
       ["amodule", "a#{payload.module}"],
       ["aname", "a#{payload.name}"],
       ["aparams", serialize_params(payload.params)],
@@ -1527,6 +1568,7 @@ defmodule Hologram.ControllerTest do
         csrf_token: "my_csrf_token",
         identity_tag: "my_identity_tag",
         instance_id: "my_instance_id",
+        instance_token: "my_instance_token",
         mount_data: %{
           actor_user_id: "02x9QDX4pOzriCIlt0xKjn",
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
@@ -1577,6 +1619,7 @@ defmodule Hologram.ControllerTest do
                :csrfToken,
                :identityTag,
                :instanceId,
+               :instanceToken,
                :pageDigest,
                :pageModule,
                :pageParams,
@@ -4677,6 +4720,7 @@ defmodule Hologram.ControllerTest do
 
       common_entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["asub_receipts", %{"t" => "l", "d" => []}]
       ]
 
@@ -4698,6 +4742,7 @@ defmodule Hologram.ControllerTest do
     test "returns 400 and logs the reason when the body can't be decoded" do
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["amodule", "a#{Module6}"],
         ["aname", "amy_command_a"],
         ["aparams", %{"t" => "m", "d" => []}],
@@ -4711,6 +4756,52 @@ defmodule Hologram.ControllerTest do
         |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
         |> handle_command_request()
       end)
+    end
+
+    test "returns 403 to a payload that reads as a struct without the token of the instance" do
+      parsed_json =
+        %{module: Module6, name: :my_command_a, params: %{}, target: "my_target_1"}
+        |> serialize_payload()
+        |> Jason.decode!()
+        |> struct_payload_without_token()
+
+      {conn, _log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/command", parsed_json)
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+        end)
+
+      assert conn.status == 403
+    end
+
+    test "returns 403 without the token of the instance and doesn't run the command" do
+      payload = %{
+        module: Module6,
+        name: :my_command_reporting_run,
+        params: %{},
+        target: "my_target_1"
+      }
+
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          payload
+          |> serialize_payload()
+          |> Jason.decode!()
+          |> replace_instance_token(token)
+
+        {conn, _log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json("/hologram/command", parsed_json)
+            |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+            |> handle_command_request()
+          end)
+
+        assert conn.status == 403
+        refute_received :my_command_reporting_run_ran
+      end
     end
   end
 
@@ -5008,7 +5099,7 @@ defmodule Hologram.ControllerTest do
 
     test "gives the command the params its body holds" do
       body =
-        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],#{instance_token_json("test-instance-id")},["amodule","a#{Module6}"],) <>
           ~s(["aname","amy_command_b"],["aparams",{"t":"m","d":[["aa","i1"],["ab","i2"]]}],) <>
           ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
 
@@ -6667,6 +6758,20 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
       assert Plug.Conn.get_session(conn, "my_session_key") == 456
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+    end
+
+    test "gives the page the token of the instance id it created" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module5)
+
+      boot_data = boot_data(conn.resp_body)
+
+      assert InstanceToken.valid?(boot_data["instanceToken"], boot_data["instanceId"])
     end
   end
 
@@ -9069,6 +9174,7 @@ defmodule Hologram.ControllerTest do
     test "returns 400 and logs the reason when the body can't be decoded" do
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["areceipts", %{"t" => "l", "d" => []}]
       ]
 
@@ -9079,6 +9185,44 @@ defmodule Hologram.ControllerTest do
         })
         |> handle_sse_handshake_request()
       end)
+    end
+
+    test "returns 403 to a payload that reads as a struct without the token of the instance" do
+      parsed_json =
+        "test-instance-id"
+        |> handshake_request_body([])
+        |> struct_payload_without_token()
+
+      {conn, _log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/sse/handshake", parsed_json)
+          |> handle_sse_handshake_request()
+        end)
+
+      assert conn.status == 403
+    end
+
+    test "returns 403 without the token of the instance and stashes no handshake" do
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          "test-instance-id"
+          |> handshake_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json("/hologram/sse/handshake", parsed_json)
+            |> handle_sse_handshake_request()
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 403
+        assert conn.resp_body == "Forbidden"
+        assert log =~ "SSE handshake instance token check failed"
+        assert :ets.tab2list(Handshake.ets_table_name()) == []
+      end
     end
   end
 
@@ -9585,6 +9729,7 @@ defmodule Hologram.ControllerTest do
 
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}]
       ]
 
@@ -9606,6 +9751,7 @@ defmodule Hologram.ControllerTest do
 
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["aclient_claimed_sub_keys", sub_keys]
       ]
 
@@ -9619,6 +9765,69 @@ defmodule Hologram.ControllerTest do
         |> handle_subsequent_page_request(Module4)
 
       assert conn.status == 200
+    end
+
+    test "returns 403 to a payload that reads as a struct without the token of the instance" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      parsed_json =
+        "test-instance-id"
+        |> page_request_body([])
+        |> struct_payload_without_token()
+
+      {conn, _log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            parsed_json
+          )
+          |> handle_subsequent_page_request(Module4)
+        end)
+
+      assert conn.status == 403
+    end
+
+    test "returns 403 without the token of the instance and asks for no replacement" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      for token <- wrong_instance_tokens() do
+        body =
+          "test-instance-id"
+          |> page_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json(
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+              body
+            )
+            |> handle_subsequent_page_request(Module4)
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 403
+        assert conn.resp_body == "Forbidden"
+        assert log =~ "page request instance token check failed"
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end
+    end
+
+    test "doesn't answer with an instance token" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module4)
+
+      assert conn.status == 200
+      refute conn.resp_body =~ "nstanceToken"
     end
   end
 
@@ -11448,6 +11657,7 @@ defmodule Hologram.ControllerTest do
     test "returns 400 and logs the reason when the body can't be decoded" do
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["areceipts", %{"t" => "l", "d" => []}]
       ]
 
@@ -11458,6 +11668,46 @@ defmodule Hologram.ControllerTest do
         })
         |> handle_subscriptions_request()
       end)
+    end
+
+    test "returns 403 to a payload that reads as a struct without the token of the instance", %{
+      session: session
+    } do
+      parsed_json =
+        "test-instance-id"
+        |> handshake_request_body([])
+        |> struct_payload_without_token()
+
+      {conn, _log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/subscriptions", parsed_json, session)
+          |> handle_subscriptions_request()
+        end)
+
+      assert conn.status == 403
+    end
+
+    test "returns 403 without the token of the instance and asks for no replacement", %{
+      session: session
+    } do
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          "test-instance-id"
+          |> handshake_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json("/hologram/subscriptions", parsed_json, session)
+            |> handle_subscriptions_request()
+          end)
+
+        assert conn.status == 403
+        assert log =~ "Subscriptions request instance_id mismatch"
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end
     end
   end
 
@@ -11516,6 +11766,7 @@ defmodule Hologram.ControllerTest do
       Map.merge(
         %{
           "instance_id" => "test-instance-id",
+          "instance_token" => InstanceToken.issue("test-instance-id"),
           "number" => 3,
           "ops" => [["release", "my_key"]],
           "replaces" => [1, 2],
@@ -11720,14 +11971,16 @@ defmodule Hologram.ControllerTest do
 
     # A tab opened before a deploy that brought the unread bodies sends a content type.
     test "passes on the ops of a body Plug.Parsers parsed" do
+      body = sync_body()
+
       conn =
-        sync_body()
+        body
         |> Jason.encode!()
         |> sync_conn()
         |> Plug.Conn.put_req_header("content-type", "application/json")
         |> parse_body(1_000_000)
 
-      assert conn.body_params == sync_body()
+      assert conn.body_params == body
 
       assert handle_sync_request(conn).status == 204
       assert_received {:sync_request, "my_token", _request}
@@ -11899,6 +12152,16 @@ defmodule Hologram.ControllerTest do
       Enum.each(bodies, fn body -> assert post_sync(body).status == 400 end)
 
       refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 403 without the token of the instance and passes nothing on" do
+      for token <- wrong_instance_tokens() do
+        {conn, log} = with_log(fn -> post_sync(sync_body(%{"instance_token" => token})) end)
+
+        assert conn.status == 403
+        assert log =~ "instance_id cross-check failed"
+        refute_received {:sync_request, _token, _request}
+      end
     end
   end
 

@@ -66,6 +66,7 @@ defmodule HologramClusterTests.OldBatchTest do
       "batch_id" => Entity.generate_id(),
       "data_model_digest" => recorded_client_digest(version),
       "instance_id" => boot_data["instanceId"],
+      "instance_token" => boot_data["instanceToken"],
       "replica_id" => boot_data["replicaId"],
       "replica_token" => boot_data["replicaToken"],
       "seq" => 1,

@@ -14,6 +14,7 @@ defmodule Hologram.ControllerWriteTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.LiveReload
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -127,6 +128,7 @@ defmodule Hologram.ControllerWriteTest do
       "batch_id" => Entity.generate_id(),
       "data_model_digest" => Keyword.get(opts, :data_model_digest, Model.digest()),
       "instance_id" => @instance_id,
+      "instance_token" => InstanceToken.issue(@instance_id),
       "replica_id" => replica_id,
       "seq" => 1,
       "writes" => writes
@@ -291,6 +293,22 @@ defmodule Hologram.ControllerWriteTest do
       assert [tag] = Plug.Conn.get_resp_header(conn, "hologram-identity-tag")
       assert tag == Session.identity_tag(conn)
       refute String.starts_with?(tag, "none.")
+    end
+
+    test "returns 403 without the token of the instance and applies nothing" do
+      for token <- [nil, "", @instance_id, InstanceToken.issue("other-instance-id")] do
+        replica_id = UUID.uuid4()
+
+        raw =
+          [public_write(Entity.generate_id())]
+          |> envelope(replica_id: replica_id)
+          |> Map.put("instance_token", token)
+
+        {conn, _log} = with_log(fn -> post_batch(raw) end)
+
+        assert conn.status == 403
+        assert oplog_actor_ids(replica_id) == []
+      end
     end
 
     test "applies the batch under the session's user" do

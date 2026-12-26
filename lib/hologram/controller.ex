@@ -19,6 +19,7 @@ defmodule Hologram.Controller do
   alias Hologram.Page
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.Receipt
   alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.SSE
@@ -156,8 +157,9 @@ defmodule Hologram.Controller do
   nested JSON value. Without the tree, which the markup itself is. The document-wide values a
   navigation already has join them: the asset manifest, the digest of the build's chunks (see
   `Hologram.Assets.ChunkRegistry.lookup_chunks_digest/0`), the CSRF token, the identity tag (see
-  `Hologram.Runtime.Session.identity_tag/1`), the instance id, the data layer's replica id with
-  the token proving it was minted for this session, and the sealed statement of the user (see
+  `Hologram.Runtime.Session.identity_tag/1`), the instance id with its token (see
+  `Hologram.Realtime.InstanceToken`), the data layer's replica id with the token proving it was
+  minted for this session, and the sealed statement of the user (see
   `Hologram.Runtime.Session.seal_user/1`).
   """
   @spec build_boot_data(map) :: map
@@ -166,6 +168,7 @@ defmodule Hologram.Controller do
           csrf_token: csrf_token,
           identity_tag: identity_tag,
           instance_id: instance_id,
+          instance_token: instance_token,
           replica_id: replica_id,
           replica_token: replica_token,
           user_seal: user_seal
@@ -181,6 +184,7 @@ defmodule Hologram.Controller do
       csrfToken: csrf_token,
       identityTag: identity_tag,
       instanceId: instance_id,
+      instanceToken: instance_token,
       replicaId: replica_id,
       replicaToken: replica_token,
       userSeal: user_seal
@@ -403,7 +407,7 @@ defmodule Hologram.Controller do
       protocol_version: Map.get(payload, :protocol_version)
     }
 
-    if caller_owns_instance_id?(conn, instance_id) do
+    if caller_owns_instance_id?(conn, instance_id, Map.get(payload, "instance_token")) do
       handle_validated_command_request(
         conn,
         instance_id,
@@ -415,8 +419,8 @@ defmodule Hologram.Controller do
         client_identity
       )
     else
-      # The tab's instance was established under another identity than the caller's, so this
-      # reply can be where the client learns the user changed.
+      # The tab's instance may have been established under another identity than the caller's, so
+      # this reply can be where the client learns the user changed.
       conn
       |> put_identity_tag_header()
       |> forbid("instance_id cross-check failed")
@@ -479,19 +483,28 @@ defmodule Hologram.Controller do
     {:ok, Deserializer.deserialize(parsed_json)}
   end
 
-  # Returns true when the registry has no entry for the `instance_id` (the
-  # instance hasn't attached yet, or its SSE process died and was GC'd) or
-  # when the entry's recorded `{session_id, user_id}` matches the caller's
-  # current session. Returns false when an entry exists but its identity
-  # doesn't match - the caller is using an `instance_id` they didn't
-  # establish (forgery, or post-logout stale state).
-  defp caller_owns_instance_id?(conn, instance_id) do
-    instance_ownership(conn, instance_id) == :owned
+  # Returns true when the request carries the token of the `instance_id`, and
+  # either the registry has no entry for it (the instance hasn't attached yet,
+  # its SSE process died and was GC'd, or another node holds it) or the entry's
+  # recorded `{session_id, user_id}` matches the caller's current session.
+  # Returns false when the token isn't the instance's, or when an entry exists
+  # but its identity doesn't match (post-logout stale state).
+  defp caller_owns_instance_id?(conn, instance_id, instance_token) do
+    instance_ownership(conn, instance_id, instance_token) == :owned
   end
 
   # The same session under another user is a login or logout the stream hasn't recorded yet, rather
   # than a caller claiming somebody else's tab.
-  defp instance_ownership(conn, instance_id) do
+  defp instance_ownership(conn, instance_id, instance_token) do
+    if InstanceToken.valid?(instance_token, instance_id) do
+      registered_instance_ownership(conn, instance_id)
+    else
+      :foreign
+    end
+  end
+
+  # The registry only knows the instances whose streams this node holds.
+  defp registered_instance_ownership(conn, instance_id) do
     session_id = Session.get_session_id(conn)
     user_id = Session.get_user_id(conn)
 
@@ -612,7 +625,10 @@ defmodule Hologram.Controller do
   end
 
   defp handle_validated_write_request(conn) do
-    ownership = instance_ownership(conn, conn.body_params["instance_id"])
+    %{body_params: body_params} = conn
+
+    ownership =
+      instance_ownership(conn, body_params["instance_id"], body_params["instance_token"])
 
     cond do
       ownership == :foreign ->
@@ -779,6 +795,7 @@ defmodule Hologram.Controller do
       csrf_token: masked_csrf_token,
       initial_page?: true,
       instance_id: instance_id,
+      instance_token: InstanceToken.issue(instance_id),
       replica_id: replica_id
     ]
 
@@ -822,6 +839,9 @@ defmodule Hologram.Controller do
   fresh `handshake_id`, stashes the validated bindings bound to the client's
   identity tuple, and returns the `handshake_id` for the client to use when
   opening the EventSource.
+
+  Answers 403 when the request doesn't carry the token of its instance (see
+  `Hologram.Realtime.InstanceToken`).
   """
   @spec handle_sse_handshake_request(Plug.Conn.t()) :: Plug.Conn.t()
   def handle_sse_handshake_request(initial_conn) do
@@ -835,9 +855,21 @@ defmodule Hologram.Controller do
 
       session_id ->
         case read_payload(conn, :receipts, &is_binary/1) do
-          {:ok, payload} -> answer_sse_handshake(conn, session_id, payload)
+          {:ok, payload} -> handle_sse_handshake_payload(conn, session_id, payload)
           :error -> send_text(conn, 400, "Bad Request")
         end
+    end
+  end
+
+  # Not compared with the identity the registry holds, since a tab reconnects with a handshake after
+  # its session changed too.
+  defp handle_sse_handshake_payload(conn, session_id, payload) do
+    instance_token = Map.get(payload, "instance_token")
+
+    if InstanceToken.valid?(instance_token, payload.instance_id) do
+      answer_sse_handshake(conn, session_id, payload)
+    else
+      forbid(conn, "SSE handshake instance token check failed")
     end
   end
 
@@ -905,6 +937,9 @@ defmodule Hologram.Controller do
   A tab of another build - another data model or sync protocol - is answered 409 with no page
   before anything runs, since the rows a page carries would be filed under the tab's model. The
   client loads the page as a new document then, which comes with this build's bundle.
+
+  A request without the token of its instance (see `Hologram.Realtime.InstanceToken`) is answered 403,
+  and the client loads the page as a new document too.
   """
   @spec handle_subsequent_page_request(Plug.Conn.t(), module) :: Plug.Conn.t()
   def handle_subsequent_page_request(initial_conn, page_module) do
@@ -921,19 +956,27 @@ defmodule Hologram.Controller do
      switch_number, last_grant} =
       extract_page_request_payload(payload)
 
-    if other_build?(client_build) do
-      refuse_other_build_page_request(conn)
-    else
-      answer_subsequent_page_request(
-        conn,
-        page_module,
-        instance_id,
-        client_claimed_sub_keys,
-        prefetch?,
-        client_replica_id,
-        switch_number,
-        last_grant
-      )
+    instance_token = Map.get(payload, "instance_token")
+
+    cond do
+      other_build?(client_build) ->
+        refuse_other_build_page_request(conn)
+
+      # The client loads the page as a new document then, which comes with an instance of its own.
+      not InstanceToken.valid?(instance_token, instance_id) ->
+        forbid(conn, "page request instance token check failed")
+
+      true ->
+        answer_subsequent_page_request(
+          conn,
+          page_module,
+          instance_id,
+          client_claimed_sub_keys,
+          prefetch?,
+          client_replica_id,
+          switch_number,
+          last_grant
+        )
     end
   end
 
@@ -995,9 +1038,9 @@ defmodule Hologram.Controller do
   Next to the number it can carry the last subscription granted from outside a handler that the client
   had heard of. The connection keeps the ones granted later, which the client couldn't name.
 
-  There is no CSRF check, as the SSE handshake and the page request have none: the receipts are signed
-  for the instance, so the request can bind only what they name, and clearing the bindings takes an
-  instance id, which is hard to guess.
+  There is no CSRF check, as the SSE handshake and the page request have none: like them, the request
+  has to carry the token of the instance (see `Hologram.Realtime.InstanceToken`), which only the tab
+  holds, and is answered 403 without it.
   """
   @spec handle_subscriptions_request(Plug.Conn.t()) :: Plug.Conn.t()
   def handle_subscriptions_request(initial_conn) do
@@ -1022,7 +1065,7 @@ defmodule Hologram.Controller do
 
     # A login or logout the stream hasn't recorded yet is let through, since the receipts are
     # checked against the user the cookie names.
-    if instance_ownership(conn, instance_id) == :foreign do
+    if instance_ownership(conn, instance_id, Map.get(payload, "instance_token")) == :foreign do
       forbid(conn, "Subscriptions request instance_id mismatch")
     else
       replace_subscriptions(
@@ -1111,10 +1154,16 @@ defmodule Hologram.Controller do
   end
 
   defp handle_decoded_sync_request(conn) do
-    if caller_owns_instance_id?(conn, conn.body_params["instance_id"]) do
-      route_sync_request(conn)
-    else
-      forbid(conn, "instance_id cross-check failed")
+    case conn.body_params do
+      %{"instance_id" => instance_id} = body_params when is_binary(instance_id) ->
+        if caller_owns_instance_id?(conn, instance_id, body_params["instance_token"]) do
+          route_sync_request(conn)
+        else
+          forbid(conn, "instance_id cross-check failed")
+        end
+
+      _malformed ->
+        send_sync_body_error(conn, :invalid)
     end
   end
 
@@ -1766,6 +1815,7 @@ defmodule Hologram.Controller do
         csrf_token: renderer_opts[:csrf_token],
         identity_tag: Session.identity_tag(conn),
         instance_id: renderer_opts[:instance_id],
+        instance_token: renderer_opts[:instance_token],
         mount_data: result.mount_data,
         page_digest: PageDigestRegistry.lookup(result.page_module),
         replica_id: replica_id,
@@ -2211,7 +2261,7 @@ defmodule Hologram.Controller do
     }
 
     prefetch? = Map.get(payload, "prefetch?", false)
-    client_replica_id = client_replica_id(payload["replica_id"])
+    client_replica_id = client_replica_id(Map.get(payload, "replica_id"))
     switch_number = extract_switch_number(payload)
     last_grant = extract_last_grant(payload)
 
