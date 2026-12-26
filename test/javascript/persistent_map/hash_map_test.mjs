@@ -1189,5 +1189,18 @@ describe("HashMap", () => {
       assert.equal(nodes.length, 9);
       assert.deepStrictEqual(leaves, []);
     });
+
+    it("skips nothing when visitNode returns undefined", () => {
+      const map = fromHashes([
+        [integer(1), 0x5],
+        [integer(2), 0x5],
+        [integer(3), 0x2],
+      ]);
+
+      const {nodes, leaves} = visited(map, () => undefined);
+
+      assert.equal(nodes.length, 9);
+      assert.equal(leaves.length, 3);
+    });
   });
 });

@@ -564,7 +564,7 @@ export default class HashMap {
 
   static #visitNodesFrom(node, visitNode, visitLeaf) {
     if (node instanceof CollisionNode) {
-      if (visitNode(node, node.keys.length)) {
+      if (visitNode(node, node.keys.length) !== false) {
         for (let i = 0; i < node.keys.length; ++i) {
           visitLeaf(node, node.keys[i], node.values[i]);
         }
@@ -573,7 +573,7 @@ export default class HashMap {
       return;
     }
 
-    if (!visitNode(node, node.slots.length)) {
+    if (visitNode(node, node.slots.length) === false) {
       return;
     }
 
