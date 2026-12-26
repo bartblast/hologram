@@ -61,6 +61,7 @@ describe("Erlang_Ets", () => {
   const ets_rename = Erlang_Ets["rename/2"];
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
   const ets_select = Erlang_Ets["select/2"];
+  const ets_select_3 = Erlang_Ets["select/3"];
   const ets_select_count = Erlang_Ets["select_count/2"];
   const ets_select_replace = Erlang_Ets["select_replace/2"];
   const ets_select_reverse = Erlang_Ets["select_reverse/2"];
@@ -5320,6 +5321,665 @@ describe("Erlang_Ets", () => {
           4,
         );
       }
+    });
+  });
+
+  describe("select/3", () => {
+    const any = atom("_");
+    const one = integer(1);
+    const two = integer(2);
+    const three = integer(3);
+    const c = atom("c");
+    const item = atom("item");
+    const k = atom("k");
+    const user = atom("user");
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+    const zero = integer(0);
+
+    const objectA = tuple([a, one]);
+    const objectB = tuple([b, two]);
+    const objectC = tuple([c, three]);
+    const objects = [objectB, objectC, objectA];
+
+    const specMessage = "not a valid match specification";
+
+    const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
+
+    // Checks a batch and the continuation after it, given as an array with null for its compiled
+    // match spec.
+    function assertBatch(result, batch, continuation) {
+      const [givenBatch, givenContinuation] = result;
+      const specIndex = continuation.indexOf(null);
+
+      assertBoxedTrue(ets_is_compiled_ms(givenContinuation[specIndex]));
+      assert.deepStrictEqual(givenBatch, Type.list(batch));
+
+      assert.deepStrictEqual(
+        givenContinuation.with(specIndex, null),
+        continuation,
+      );
+    }
+
+    // A clause with one body expression.
+    function clause(head, body = atom("$_"), guards = []) {
+      return tuple([head, Type.list(guards), Type.list([body])]);
+    }
+
+    function deepList() {
+      let deep = Type.list();
+
+      for (let i = 0; i < 20_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      return deep;
+    }
+
+    // The result of a call that reaches the end of the table with a batch.
+    function lastBatch(batch) {
+      return tuple([Type.list(batch), endOfTable]);
+    }
+
+    // A spec that gives the whole object for each of the heads.
+    function specFor(heads) {
+      return Type.list(heads.map((head) => clause(head)));
+    }
+
+    it("a limit under, equal to and over the number of matches", () => {
+      for (const type of TABLE_TYPES) {
+        for (const head of [any, tuple([any, var1])]) {
+          const table = newTableWith(type, objects);
+          const spec = specFor([head]);
+
+          for (const limit of [1, 2, 3]) {
+            const batch = Type.listToArray(
+              ets_select_3(table, spec, integer(limit))[0],
+            );
+
+            assert.strictEqual(batch.length, limit);
+            assert.includeDeepMembers(objects, batch);
+          }
+
+          for (const limit of [4, 2n ** 59n - 1n]) {
+            const [batch, rest] = ets_select_3(table, spec, integer(limit));
+
+            assert.deepStrictEqual(sort(Type.listToArray(batch)), [
+              objectA,
+              objectB,
+              objectC,
+            ]);
+
+            assert.strictEqual(rest, endOfTable);
+          }
+        }
+      }
+    });
+
+    it("gives the results of the match spec", () => {
+      const spec = Type.list([
+        clause(tuple([b, any])),
+        clause(tuple([var1, var2]), var1, [tuple([atom(">"), var2, one])]),
+      ]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        const [batch, rest] = ets_select_3(table, spec, three);
+
+        assert.deepStrictEqual(sort(Type.listToArray(batch)), [c, objectB]);
+        assert.strictEqual(rest, endOfTable);
+      }
+    });
+
+    it("no results", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const spec of [
+          Type.list(),
+          specFor([tuple([any, integer(4)])]),
+          specFor([tuple([a, integer(4)])]),
+          specFor([tuple([atom("d"), any])]),
+          specFor([tuple([]), atom("foo")]),
+        ]) {
+          assert.strictEqual(ets_select_3(table, spec, one), endOfTable);
+        }
+
+        const emptyTable = newTable([atom(type)]);
+
+        for (const spec of [
+          Type.list(),
+          specFor([any]),
+          specFor([tuple([a, any])]),
+        ]) {
+          assert.strictEqual(ets_select_3(emptyTable, spec, one), endOfTable);
+        }
+      }
+    });
+
+    it("a bound key", () => {
+      const spec = specFor([tuple([b, any]), tuple([])]);
+
+      for (const type of TABLE_TYPES) {
+        for (const limit of [one, two]) {
+          assert.deepStrictEqual(
+            ets_select_3(newTableWith(type, objects), spec, limit),
+            lastBatch([objectB]),
+          );
+        }
+      }
+    });
+
+    it("an ordered set gives the objects in key order, and where to go on from", () => {
+      const table = newTableWith("ordered_set", objects);
+      const nil = Type.list();
+      const boundHeads = [tuple([c, any]), tuple([a, any])];
+
+      for (const [heads, limit, batch, lastKey, end] of [
+        [[any], 1, [objectA], a, nil],
+        [[any], 2, [objectA, objectB], b, nil],
+        // A full batch has a continuation also at the end of the table.
+        [[any], 3, [objectA, objectB, objectC], c, nil],
+        [[tuple([any, two])], 1, [objectB], b, nil],
+        [[tuple([b, any]), tuple([any, one])], 1, [objectA], a, nil],
+        [boundHeads, 1, [objectA], a, c],
+        [boundHeads, 2, [objectA, objectC], c, c],
+        // The range ends with a key the BEAM takes for no end.
+        [[tuple([b, any]), tuple([nil, any])], 1, [objectB], b, nil],
+      ]) {
+        assertBatch(
+          ets_select_3(table, specFor(heads), integer(limit)),
+          batch,
+          [table, lastKey, end, integer(limit), null, nil, zero, zero],
+        );
+      }
+    });
+
+    it("a key given in part in an ordered set", () => {
+      const keyed = (name, number) => tuple([tuple([name, number]), a]);
+      const users = [one, two, three].map((number) => keyed(user, number));
+      const userKey = tuple([user, any]);
+      const spec = specFor([tuple([userKey, any])]);
+
+      const table = newTableWith("ordered_set", [
+        keyed(item, one),
+        ...users,
+        keyed(atom("zone"), one),
+      ]);
+
+      for (const limit of [two, three]) {
+        assertBatch(ets_select_3(table, spec, limit), users.slice(0, limit), [
+          table,
+          tuple([user, limit]),
+          userKey,
+          limit,
+          null,
+          Type.list(),
+          zero,
+          zero,
+        ]);
+      }
+
+      assert.deepStrictEqual(
+        ets_select_3(table, spec, integer(4)),
+        lastBatch(users),
+      );
+
+      assert.strictEqual(
+        ets_select_3(
+          table,
+          specFor([tuple([tuple([atom("team"), any]), any])]),
+          one,
+        ),
+        endOfTable,
+      );
+    });
+
+    it("equal integer and float keys in an ordered set", () => {
+      const object = tuple([float(1.0), a]);
+      const table = newTableWith("ordered_set", [object, tuple([two, b])]);
+      const integerHead = tuple([one, any]);
+      const floatHead = tuple([float(1.0), any]);
+
+      for (const [heads, expected] of [
+        [[integerHead], endOfTable],
+        [[floatHead], lastBatch([object])],
+        [[integerHead, floatHead], lastBatch([object])],
+        [[floatHead, integerHead], lastBatch([object])],
+      ]) {
+        assert.deepStrictEqual(
+          ets_select_3(table, specFor(heads), one),
+          expected,
+        );
+      }
+    });
+
+    // The BEAM picks the wrong range of keys, and the client does the same.
+    it("keys whose range is a single key in an ordered set", () => {
+      const key = tuple([one, two]);
+      const otherKey = tuple([float(1.0), one]);
+      const object = tuple([key, a]);
+      const table = newTableWith("ordered_set", [object, tuple([otherKey, b])]);
+
+      assert.deepStrictEqual(
+        ets_select_3(
+          table,
+          specFor([tuple([key, any]), tuple([otherKey, any])]),
+          one,
+        ),
+        lastBatch([object]),
+      );
+    });
+
+    // The key is below the lower end of the range, but only past the wildcard that is their tail.
+    it("a stored key with a wildcard as a list tail in an ordered set", () => {
+      const key = tuple([Type.improperList([one, any]), one]);
+      const lowerEnd = tuple([Type.improperList([float(1.0), any]), three]);
+      const table = newTableWith("ordered_set", [tuple([key, a])]);
+
+      assert.strictEqual(
+        ets_select_3(
+          table,
+          specFor([tuple([lowerEnd, any]), tuple([key, any])]),
+          one,
+        ),
+        endOfTable,
+      );
+    });
+
+    // The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
+    it("a native record key whose variables are renumbered", () => {
+      const record = (name) =>
+        nativeRecordFixture([atom(name)], {fieldNames: ["x"]});
+
+      const object = tuple([record("$0"), one]);
+      const recordHead = tuple([record("$30"), atom("$30")]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, [object]);
+
+        assert.strictEqual(
+          ets_select_3(table, specFor([recordHead]), one),
+          endOfTable,
+        );
+
+        const result = ets_select_3(
+          table,
+          specFor([recordHead, tuple([one, any])]),
+          one,
+        );
+
+        if (type === "ordered_set") {
+          assertBatch(
+            result,
+            [object],
+            [
+              table,
+              record("$0"),
+              record("$30"),
+              one,
+              null,
+              Type.list(),
+              zero,
+              zero,
+            ],
+          );
+        } else {
+          assert.strictEqual(result, endOfTable);
+        }
+      }
+
+      // The range is a single key.
+      const pair = tuple([one, two]);
+      const pairObject = tuple([pair, a]);
+
+      const spec = specFor([
+        tuple([pair, any]),
+        tuple([tuple([float(1.0), record("$30")]), atom("$30")]),
+      ]);
+
+      assert.deepStrictEqual(
+        ets_select_3(newTableWith("ordered_set", [pairObject]), spec, one),
+        lastBatch([pairObject]),
+      );
+    });
+
+    it("several objects with one key", () => {
+      const stored = Array.from({length: 7}, (_item, i) =>
+        tuple([k, integer(i + 1)]),
+      );
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        for (const head of [any, tuple([k, any])]) {
+          const table = newTableWith(type, stored);
+          const spec = specFor([head]);
+
+          for (let limit = 1; limit <= 6; ++limit) {
+            const result = ets_select_3(table, spec, integer(limit));
+
+            // The slot index is the client's own when the key isn't bound.
+            assertBatch(result, stored.slice(7 - limit), [
+              table,
+              result[1][1],
+              integer(limit),
+              null,
+              Type.list(stored.slice(0, 7 - limit)),
+              integer(7 - limit),
+            ]);
+          }
+
+          assert.deepStrictEqual(
+            ets_select_3(table, spec, integer(7))[0],
+            Type.list(stored),
+          );
+
+          assert.deepStrictEqual(
+            ets_select_3(table, spec, integer(8)),
+            lastBatch(stored),
+          );
+        }
+      }
+    });
+
+    it("the continuation for a bound key with several objects", () => {
+      const [k1, k2, k3] = [one, two, three].map((number) =>
+        tuple([k, number]),
+      );
+
+      const spec = specFor([tuple([k, any])]);
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTableWith(type, [k1, tuple([atom("j"), one]), k2, k3]);
+
+        assertBatch(
+          ets_select_3(table, spec, two),
+          [k2, k3],
+          [table, integer(-1), two, null, Type.list([k1]), one],
+        );
+
+        assert.deepStrictEqual(
+          ets_select_3(table, spec, three),
+          lastBatch([k1, k2, k3]),
+        );
+      }
+    });
+
+    // Only an ordered set keeps the table as it was given.
+    it("a named table in the continuation", () => {
+      const name = atom("hologram_ets_test_select_3");
+      const spec = specFor([tuple([any, any])]);
+
+      for (const type of TABLE_TYPES) {
+        ets_new(name, Type.list([atom(type), namedTable]));
+        const reference = ets_whereis(name);
+
+        ets_insert(
+          name,
+          Type.list(
+            Array.from({length: 2000}, (_item, i) =>
+              tuple([integer(i + 1), a]),
+            ),
+          ),
+        );
+
+        for (const table of [name, reference]) {
+          const [batch, continuation] = ets_select_3(table, spec, one);
+
+          assert.strictEqual(Type.listLength(batch), 1);
+
+          assert.deepStrictEqual(
+            continuation[0],
+            type === "ordered_set" ? table : reference,
+          );
+        }
+
+        ets_delete_1(name);
+      }
+    });
+
+    it("raises ArgumentError for a bad limit", () => {
+      const spec = specFor([any]);
+
+      for (const type of TABLE_TYPES) {
+        for (const [limit, message] of [
+          [zero, buildArgumentErrorMsg(3, "out of range")],
+          [integer(-1), buildArgumentErrorMsg(3, "out of range")],
+          [float(1.0), buildArgumentErrorMsg(3, "not an integer")],
+          [a, buildArgumentErrorMsg(3, "not an integer")],
+          [integer(2n ** 59n), "argument error"],
+          [integer(2n ** 64n), "argument error"],
+        ]) {
+          for (const stored of [[], objects]) {
+            const table = newTableWith(type, stored);
+
+            assertBoxedError(
+              () => ets_select_3(table, spec, limit),
+              "ArgumentError",
+              message,
+            );
+          }
+        }
+      }
+    });
+
+    it("raises for a bad match spec, also when the table is empty", () => {
+      const deepSpec = Type.list([clause(any, deepList())]);
+
+      for (const type of TABLE_TYPES) {
+        for (const stored of [[], objects]) {
+          const table = newTableWith(type, stored);
+
+          for (const spec of [
+            a,
+            Type.improperList([clause(any), a]),
+            Type.list([tuple([any, Type.list()])]),
+            Type.list([clause(any, one, [tuple([one])])]),
+            ERTS.uniqueReference(),
+          ]) {
+            assertBoxedError(
+              () => ets_select_3(table, spec, one),
+              "ArgumentError",
+              buildArgumentErrorMsg(2, specMessage),
+            );
+          }
+
+          // The error's message takes a compiled match spec for a valid one.
+          const compiledSpec = ets_match_spec_compile(specFor([any]));
+
+          assertBoxedError(
+            () => ets_select_3(table, compiledSpec, one),
+            "ArgumentError",
+            "argument error",
+          );
+
+          assertBoxedError(
+            () => ets_select_3(table, deepSpec, one),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [one, "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_select_3(table, specFor([any]), one),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+
+    it("checks the table first, then the limit, then the match spec", () => {
+      const limitSpec = Type.list([clause(any, deepList())]);
+      const table = newTable();
+
+      const tableError = [
+        1,
+        "the table identifier does not refer to an existing ETS table",
+      ];
+
+      const specError = [2, specMessage];
+      const limitError = [3, "out of range"];
+
+      // The message has all of the bad arguments, but only a table that was checked is in it.
+      for (const [args, errors] of [
+        [
+          [tableName, a, zero],
+          [tableError, specError, limitError],
+        ],
+        [
+          [table, a, zero],
+          [specError, limitError],
+        ],
+        // The error's message takes an empty match spec for a bad one.
+        [
+          [table, Type.list(), zero],
+          [specError, limitError],
+        ],
+      ]) {
+        assertBoxedError(
+          () => ets_select_3(...args),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg(errors),
+        );
+      }
+
+      // The match spec alone would raise a SystemLimitError.
+      for (const args of [
+        [tableName, limitSpec, one],
+        [table, limitSpec, zero],
+      ]) {
+        assertBoxedError(
+          () => ets_select_3(...args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    // Client-only
+    it("reads whole slots until it has enough results", () => {
+      const spec = specFor([any]);
+
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTableWith(
+          type,
+          Array.from({length: 2000}, (_item, i) => tuple([integer(i)])),
+        );
+
+        const etsTable = ERTS.etsTables.find(table, "read");
+        const inSlots = (count) =>
+          Array.from({length: count}, (_item, i) => etsTable.slot(i)).flat();
+
+        const firstSlot = inSlots(1);
+        assert.isAbove(firstSlot.length, 1);
+
+        // The slot has more results than the limit.
+        assertBatch(ets_select_3(table, spec, one), firstSlot.slice(-1), [
+          table,
+          one,
+          one,
+          null,
+          Type.list(firstSlot.slice(0, -1)),
+          integer(firstSlot.length - 1),
+        ]);
+
+        // The results of a later slot come first.
+        const limit = integer(firstSlot.length + etsTable.slot(1).length);
+
+        assertBatch(
+          ets_select_3(table, spec, limit),
+          [...etsTable.slot(1), ...firstSlot],
+          [table, two, limit, null, Type.list(), zero],
+        );
+
+        assert.strictEqual(
+          ets_select_3(table, spec, integer(2000))[1],
+          endOfTable,
+        );
+
+        const slotIndexes = [];
+
+        etsTable.slot = (index) => {
+          slotIndexes.push(index);
+          return EtsTable.prototype.slot.call(etsTable, index);
+        };
+
+        ets_select_3(table, spec, one);
+        assert.deepStrictEqual(slotIndexes, [0]);
+      }
+    });
+
+    // Client-only
+    it("reads an ordered set only as far as it needs to", () => {
+      const groupOf = (name) =>
+        Array.from({length: 10}, (_item, i) =>
+          tuple([tuple([name, integer(i)]), a]),
+        );
+
+      const table = newTableWith(
+        "ordered_set",
+        [item, user, atom("zone")].flatMap((name) => groupOf(name)),
+      );
+
+      const etsTable = ERTS.etsTables.find(table, "read");
+      let readCount = 0;
+
+      etsTable.objectsFrom = function* (isBelow) {
+        for (const object of EtsTable.prototype.objectsFrom.call(
+          etsTable,
+          isBelow,
+        )) {
+          ++readCount;
+          yield object;
+        }
+      };
+
+      const spec = specFor([tuple([tuple([user, any]), any])]);
+
+      ets_select_3(table, spec, three);
+      assert.strictEqual(readCount, 3);
+
+      // The first object past the end of the range stops the walk.
+      readCount = 0;
+      ets_select_3(table, spec, integer(100));
+      assert.strictEqual(readCount, 11);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "select",
+        [tableName, Type.list(), one],
+        "_select_limit",
+        4,
+      );
     });
   });
 

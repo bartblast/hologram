@@ -1462,12 +1462,15 @@ const Erlang_Ets = {
     };
 
     // Returns what the heads tell about the keys of the objects that can match, or null when all
-    // objects of the table must be read. Otherwise it's {keys, isLookup, least, most}:
+    // objects of the table must be read. Otherwise it's {keys, isLookup, isSingleKey, least, most}:
     // - keys: a JS array of the keys of the heads that can match, empty when none can.
     // - isLookup: whether the objects are looked up by the keys, since each of them is an exact one.
     //   It's false only in an ordered set, which then reads the range of the keys.
-    // - least, most: the ends of that range, for compareRangeEnd(). Set only for an ordered set with
-    //   keys, also for a lookup.
+    // - isSingleKey: whether the BEAM looks up a single key, least, when it reads an ordered set in
+    //   batches. It walks the range of the keys otherwise, also when isLookup is true. It can be true
+    //   when isLookup is false, since the BEAM doesn't care about renumbered variables.
+    // - least, most: the ends of that range, for compareRangeEnd().
+    // The last three are set only for an ordered set with keys, also for a lookup.
     const keyBounds = (table) => {
       const keys = [];
       let areKeysBound = true;
@@ -1527,6 +1530,12 @@ const Erlang_Ets = {
       // some of the objects past a wrong end.
       // TODO: drop the copied wrong ends (isSettled in replacesRangeEnd), but not the range, once OTP
       // fixes this bug (see: https://github.com/erlang/otp/issues/12489).
+      //
+      // The BEAM stops its walk at the first object past the end. A stored key with the same literal
+      // wildcard as a list tail as the end can be past it in the middle of the range, and then the BEAM
+      // misses the matching objects behind it, while candidates() drops only that one object. This isn't
+      // part of the bug above, and it's not copied, since what the BEAM gives also depends on the
+      // direction of the walk, on every 1,000th object and on the order of the inserts.
       let least = keys[0];
       let most = keys[0];
 
@@ -1540,7 +1549,10 @@ const Erlang_Ets = {
         }
       }
 
-      return {keys, isLookup, least, most};
+      const isSingleKey =
+        areKeysBound && Interpreter.compareTerms(least, most) === 0;
+
+      return {keys, isLookup, isSingleKey, least, most};
     };
 
     // Returns a JS array of the objects of the table to run the program on, in key order for an
@@ -1569,7 +1581,8 @@ const Erlang_Ets = {
       }
 
       // The lookup doesn't go by the range, and the search stops at the first wildcard in an end, so
-      // both can give objects that the BEAM doesn't visit.
+      // both can give objects that the BEAM doesn't visit. The BEAM stops at such an object instead of
+      // dropping it, see keyBounds().
       return objects.filter((object) => {
         const key = table.keyOf(object);
 
@@ -2130,6 +2143,279 @@ const Erlang_Ets = {
   },
   // End _select/4
   // Deps: [:ets._ms_compile/1]
+
+  // Start _select_batch_hashed/3
+  "_select_batch_hashed/3": (table, program, state) => {
+    // Gives the first batch of a select with a limit on a table of any type but ordered_set, the way
+    // select_chunk_on_loop_ended() in erl_db_hash.c does. The state has the limit, as a term.
+    // Returns {batch, continuation}, {batch, :"$end_of_table"} or :"$end_of_table".
+    //
+    // A slot is always read in full, so there can be more results than the limit. The ones left over
+    // go to the continuation: {table_ref, slot_index, limit, compiled_spec, rest, rest_size}. The
+    // slot_index is the next slot to read, or -1 after the last one.
+    //
+    // The order of the objects is documented as not to rely on in these types, and three things
+    // differ here on purpose:
+    // - The table keeps its 256 slots when it grows, so with many objects there are more in a slot.
+    // - The results of several bound keys are in the order of the heads, as select/2 gives them, and
+    //   on the BEAM the ones of later heads come first.
+    // - The BEAM orders the rest in another way when the call pauses, which it does after 1,000 objects
+    //   without enough results.
+
+    const {limit} = state;
+    const limitNumber = Number(limit);
+
+    let matches = Type.list();
+    let got = 0;
+
+    const addMatches = (objects) => {
+      for (const object of objects.toReversed()) {
+        const result = program.run(object);
+
+        if (result !== undefined) {
+          matches = Type.cons(result, matches);
+          ++got;
+        }
+      }
+    };
+
+    const bounds = program.keyBounds(table);
+    let slotIndex = 0;
+
+    if (bounds === null) {
+      const slotCount = table.slotCount();
+
+      while (slotIndex !== -1 && got < limitNumber) {
+        addMatches(table.slot(slotIndex));
+        slotIndex = slotIndex + 1 < slotCount ? slotIndex + 1 : -1;
+      }
+    } else {
+      addMatches(table.lookupAll(bounds.keys));
+      slotIndex = -1;
+    }
+
+    const endOfTable = Type.atom("$end_of_table");
+    const restSize = Math.max(got - limitNumber, 0);
+    const restItems = [];
+
+    for (let i = 0; i < restSize; ++i) {
+      restItems.push(Type.listHead(matches));
+      matches = Type.listTail(matches);
+    }
+
+    if (restSize === 0 && slotIndex === -1) {
+      return got === 0 ? endOfTable : Type.tuple([matches, endOfTable]);
+    }
+
+    const compiledSpec = Erlang["make_ref/0"]();
+    ERTS.matchSpecRegistry.put(compiledSpec, program);
+
+    return Type.tuple([
+      matches,
+      Type.tuple([
+        table.reference,
+        Type.integer(slotIndex),
+        limit,
+        compiledSpec,
+        Type.list(restItems),
+        Type.integer(restSize),
+      ]),
+    ]);
+  },
+  // End _select_batch_hashed/3
+  // Deps: [:erlang.make_ref/0]
+
+  // Start _select_batch_ordered/3
+  "_select_batch_ordered/3": (table, program, state) => {
+    // Gives the first batch of a select with a limit on an ordered_set, the way
+    // db_select_chunk_tree_common() in erl_db_tree.c does. The state has:
+    // - tableId: the table as the caller gave it, a name or a reference.
+    // - limit: the limit, as a term.
+    // - isReverse: whether to walk from the last key to the first.
+    // Returns {batch, continuation}, {batch, :"$end_of_table"} or :"$end_of_table".
+    //
+    // The continuation is {table_id, last_key, end, limit, compiled_spec, accum, reverse, got}. The
+    // end is the end of the range of keys to walk, or [] when there's none. The accum and got are for
+    // the BEAM's own pauses, so they're always [] and 0 here.
+
+    const {tableId, limit, isReverse} = state;
+
+    const endOfTable = Type.atom("$end_of_table");
+    const limitNumber = Number(limit);
+    const bounds = program.keyBounds(table);
+
+    // No head can match.
+    if (bounds?.keys.length === 0) {
+      return endOfTable;
+    }
+
+    if (bounds?.isSingleKey) {
+      const results = table
+        .lookup(bounds.least)
+        .map((object) => program.run(object))
+        .filter((result) => result !== undefined);
+
+      return results.length === 0
+        ? endOfTable
+        : Type.tuple([Type.list(results), endOfTable]);
+    }
+
+    let end = Type.list();
+    let objects;
+
+    // The searches for the start turn the tail skip off, as compareRangeEnd() asks for.
+    if (isReverse) {
+      end = bounds?.least ?? end;
+
+      objects = table.objectsBefore(
+        (key) =>
+          bounds === null ||
+          program.compareRangeEnd(bounds.most, key, false) >= 0,
+      );
+    } else {
+      end = bounds?.most ?? end;
+
+      objects = table.objectsFrom(
+        (key) =>
+          bounds !== null &&
+          program.compareRangeEnd(bounds.least, key, false) > 0,
+      );
+    }
+
+    // As on the BEAM, a range that ends with the key [] has no end.
+    const hasEnd = !Type.isEmptyList(end);
+
+    // The BEAM checks this on each object only for the first 1,000, and then once per 1,000. That's
+    // left out on purpose, as in the candidates() of _ms_compile/1.
+    const isPastEnd = (key) => {
+      if (!hasEnd) {
+        return false;
+      }
+
+      const order = program.compareRangeEnd(end, key);
+
+      return isReverse ? order > 0 : order < 0;
+    };
+
+    // The search for the start can land on objects that are before it with the tail skip on. The BEAM
+    // never starts its walk on one, but once it's started, it doesn't look at the start again.
+    const isBeforeStart = (key) => {
+      if (bounds === null) {
+        return false;
+      }
+
+      return isReverse
+        ? program.compareRangeEnd(bounds.most, key) < 0
+        : program.compareRangeEnd(bounds.least, key) > 0;
+    };
+
+    const results = [];
+    let lastKey = null;
+
+    for (const object of objects) {
+      const key = table.keyOf(object);
+
+      if (lastKey === null && isBeforeStart(key)) {
+        continue;
+      }
+
+      lastKey = key;
+
+      if (isPastEnd(key)) {
+        break;
+      }
+
+      const result = program.run(object);
+
+      if (result !== undefined) {
+        results.push(result);
+      }
+
+      if (results.length === limitNumber) {
+        break;
+      }
+    }
+
+    if (results.length < limitNumber) {
+      return results.length === 0
+        ? endOfTable
+        : Type.tuple([Type.list(results), endOfTable]);
+    }
+
+    const compiledSpec = Erlang["make_ref/0"]();
+    ERTS.matchSpecRegistry.put(compiledSpec, program);
+
+    // A full batch has a continuation also when nothing is left in the table.
+    return Type.tuple([
+      Type.list(results),
+      Type.tuple([
+        tableId,
+        lastKey,
+        end,
+        limit,
+        compiledSpec,
+        Type.list(),
+        Type.integer(isReverse ? 1 : 0),
+        Type.integer(0),
+      ]),
+    ]);
+  },
+  // End _select_batch_ordered/3
+  // Deps: [:erlang.make_ref/0]
+
+  // Start _select_limit/4
+  "_select_limit/4": (functionName, args, spec, isReverse) => {
+    // Runs a select with a limit and gives its first batch. Takes the name and the args of the
+    // function it runs for, which gets the errors reported as its own, the spec to run and whether to
+    // walk an ordered set backwards. The table is the first of the args and the limit the third.
+
+    const raise = (reason, cause) =>
+      Interpreter.raiseBifError(
+        reason,
+        "ets",
+        functionName,
+        args,
+        undefined,
+        cause,
+      );
+
+    const [tableId, , limit] = args;
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raise("badarg", table);
+    }
+
+    // The BEAM takes only a small integer (60-bit on 64-bit hosts).
+    if (
+      !Type.isInteger(limit) ||
+      Type.integerToBigInt(limit) < 1n ||
+      Type.integerToBigInt(limit) > 2n ** 59n - 1n
+    ) {
+      raise("badarg");
+    }
+
+    if (Type.isEmptyList(spec)) {
+      return Type.atom("$end_of_table");
+    }
+
+    const {errors, program, reason} = Erlang_Ets["_ms_compile/1"](spec);
+
+    if (errors) {
+      raise(reason);
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return table.type === "ordered_set"
+      ? Erlang_Ets["_select_batch_ordered/3"](table, program, {
+          tableId,
+          limit,
+          isReverse,
+        })
+      : Erlang_Ets["_select_batch_hashed/3"](table, program, {limit});
+  },
+  // End _select_limit/4
+  // Deps: [:ets._ms_compile/1, :ets._select_batch_hashed/3, :ets._select_batch_ordered/3]
 
   // Start _update_counter/1
   "_update_counter/1": (args) => {
@@ -3379,6 +3665,17 @@ const Erlang_Ets = {
     ),
   // End select/2
   // Deps: [:ets._select/4]
+
+  // Start select/3
+  "select/3": (tableId, spec, limit) =>
+    Erlang_Ets["_select_limit/4"](
+      "select",
+      [tableId, spec, limit],
+      spec,
+      false,
+    ),
+  // End select/3
+  // Deps: [:ets._select_limit/4]
 
   // Start select_count/2
   "select_count/2": (tableId, spec) => {
