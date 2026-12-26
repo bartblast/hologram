@@ -879,9 +879,8 @@ defmodule Hologram.ControllerTest do
     [version, %{map | "d" => other_entries ++ token_entries}]
   end
 
-  # The given payload without the instance token, and with an entry that makes it decode to a struct.
-  defp struct_payload_without_token(body) do
-    [version, %{"d" => entries} = map] = replace_instance_token(body, nil)
+  # The given payload with an entry that makes it decode to a struct. It keeps its instance token.
+  defp struct_payload([version, %{"d" => entries} = map]) do
     struct_entry = ["a__struct__", "aElixir.Hologram.Component"]
 
     [version, %{map | "d" => [struct_entry | entries]}]
@@ -4758,14 +4757,14 @@ defmodule Hologram.ControllerTest do
       end)
     end
 
-    test "returns 403 to a payload that reads as a struct without the token of the instance" do
+    test "returns 400 to a payload that reads as a struct" do
       parsed_json =
         %{module: Module6, name: :my_command_a, params: %{}, target: "my_target_1"}
         |> serialize_payload()
         |> Jason.decode!()
-        |> struct_payload_without_token()
+        |> struct_payload()
 
-      {conn, _log} =
+      {conn, log} =
         with_log(fn ->
           :post
           |> conn_with_parsed_json("/hologram/command", parsed_json)
@@ -4773,7 +4772,8 @@ defmodule Hologram.ControllerTest do
           |> handle_command_request()
         end)
 
-      assert conn.status == 403
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
     end
 
     test "returns 403 without the token of the instance and doesn't run the command" do
@@ -9187,20 +9187,21 @@ defmodule Hologram.ControllerTest do
       end)
     end
 
-    test "returns 403 to a payload that reads as a struct without the token of the instance" do
+    test "returns 400 to a payload that reads as a struct" do
       parsed_json =
         "test-instance-id"
         |> handshake_request_body([])
-        |> struct_payload_without_token()
+        |> struct_payload()
 
-      {conn, _log} =
+      {conn, log} =
         with_log(fn ->
           :post
           |> conn_with_parsed_json("/hologram/sse/handshake", parsed_json)
           |> handle_sse_handshake_request()
         end)
 
-      assert conn.status == 403
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
     end
 
     test "returns 403 without the token of the instance and stashes no handshake" do
@@ -9767,15 +9768,15 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 200
     end
 
-    test "returns 403 to a payload that reads as a struct without the token of the instance" do
+    test "returns 400 to a payload that reads as a struct" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
 
       parsed_json =
         "test-instance-id"
         |> page_request_body([])
-        |> struct_payload_without_token()
+        |> struct_payload()
 
-      {conn, _log} =
+      {conn, log} =
         with_log(fn ->
           :post
           |> conn_with_parsed_json(
@@ -9785,7 +9786,8 @@ defmodule Hologram.ControllerTest do
           |> handle_subsequent_page_request(Module4)
         end)
 
-      assert conn.status == 403
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
     end
 
     test "returns 403 without the token of the instance and asks for no replacement" do
@@ -11670,22 +11672,23 @@ defmodule Hologram.ControllerTest do
       end)
     end
 
-    test "returns 403 to a payload that reads as a struct without the token of the instance", %{
+    test "returns 400 to a payload that reads as a struct", %{
       session: session
     } do
       parsed_json =
         "test-instance-id"
         |> handshake_request_body([])
-        |> struct_payload_without_token()
+        |> struct_payload()
 
-      {conn, _log} =
+      {conn, log} =
         with_log(fn ->
           :post
           |> conn_with_parsed_json("/hologram/subscriptions", parsed_json, session)
           |> handle_subscriptions_request()
         end)
 
-      assert conn.status == 403
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
     end
 
     test "returns 403 without the token of the instance and asks for no replacement", %{

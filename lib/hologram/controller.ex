@@ -1896,9 +1896,13 @@ defmodule Hologram.Controller do
 
   # The code past the payload's reading enumerates the list under the given key and names topics by
   # the instance ID, so a payload where either is anything else, or where an item of the list isn't
-  # valid, doesn't have the shape the client sends.
+  # valid, doesn't have the shape the client sends. Neither does a struct, whatever fields it has.
   defp client_payload?(payload, list_key, valid_item?) do
     case payload do
+      %{__struct__: _name} ->
+        Logger.warning("request payload is a struct")
+        false
+
       %{^list_key => list, instance_id: instance_id}
       when is_list(list) and is_binary(instance_id) ->
         not List.improper?(list) and Enum.all?(list, valid_item?)
