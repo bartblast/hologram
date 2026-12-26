@@ -1086,6 +1086,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.write!(@manifest_path, "manifest #{System.unique_integer([:positive])}")
   end
 
+  # What an Erlang module's info keeps of a BEAM file it can tell is still the same one.
+  defp file_stamp(path) do
+    %{ctime: ctime, inode: inode, mtime: mtime, size: size} = File.stat!(path, time: :posix)
+    {ctime, inode, mtime, size}
+  end
+
   defp find_editable_runtime_module do
     %{editable_modules: editable_modules, module_infos: module_infos, runtime: runtime} =
       cache_state()
@@ -5358,6 +5364,28 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # The edited page's own info is the one built.
       assert count_calls({CompiledErlang, :info, 3}, fn -> run(opts) end) == 1
       assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
+    end
+
+    @tag :skip_on_windows
+    test "a run with nothing changed reads only the BEAM files whose stamp isn't kept", %{
+      opts: opts
+    } do
+      run(opts)
+
+      infos = PLT.get_all(cache_state().call_graph.erlang_info_plt)
+
+      # A file another test has just written has no stamp yet, or an old one.
+      num_not_kept =
+        Enum.count(infos, fn {_module, info} ->
+          info.digest != :missing and info.beam_stamp != file_stamp(info.beam_path)
+        end)
+
+      Code.ensure_loaded!(CompiledErlang)
+
+      assert count_calls({CompiledErlang, :read_beam, 2}, fn -> run(opts) end) ==
+               num_not_kept
+
+      assert num_not_kept < map_size(infos)
     end
 
     test "a run into an empty build dir holds only the reached modules in the graph", %{
