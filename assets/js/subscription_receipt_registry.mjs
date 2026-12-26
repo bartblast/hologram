@@ -120,17 +120,29 @@ export default class SubscriptionReceiptRegistry {
   // Merges what the live connection sends into the entries and into every claim. The connection
   // speaks for the tab whatever page is mounted, so the page a claim is mounted with keeps it -
   // unlike a command's reply, which speaks for the page that sent the command. The adds are
-  // subscriptions granted from outside a handler, and come with the id of the grant.
-  static mergeStreamed(adds, drops, grantId = null) {
+  // subscriptions granted from outside a handler, and come with the id of the grant and the handshake
+  // id of the stream that told of it. A stream being replaced can still tell of one once the new
+  // stream has opened, and its receipts are kept, but the server no longer knows the grant (see
+  // `startStream/1`).
+  static mergeStreamed(
+    adds,
+    drops,
+    grantId = null,
+    handshakeId = $.streamHandshakeId,
+  ) {
+    const isCurrentStream = handshakeId === $.streamHandshakeId;
+
     $.merge(adds, drops);
 
-    if (grantId !== null) {
+    if (isCurrentStream && grantId !== null) {
       $.lastGrantId = grantId;
     }
 
     for (const claim of $.claims) {
       $.#mergeInto(claim, adds, drops);
       $.#forgetGrants(claim, drops);
+
+      if (!isCurrentStream) continue;
 
       const {grantedKeys} = $.#claimStates.get(claim);
 

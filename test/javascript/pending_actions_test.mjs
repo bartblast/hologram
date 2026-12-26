@@ -105,6 +105,34 @@ describe("PendingActions", () => {
     });
   });
 
+  describe("onRun()", () => {
+    it("returns the callback the entry was added with", () => {
+      const onRun = () => {};
+      const entry = PendingActions.add(3, action1, 0, 0, true, onRun);
+
+      assert.strictEqual(PendingActions.onRun(entry), onRun);
+    });
+
+    it("returns undefined for an entry with no callback, and for no entry", () => {
+      const entry = PendingActions.add(3, action1, 0, 0, true);
+
+      assert.isUndefined(PendingActions.onRun(entry));
+      assert.isUndefined(PendingActions.onRun(null));
+    });
+
+    // The entries are stored with their page's snapshot, and a function can't be.
+    it("keeps the callback out of the entry", () => {
+      const entry = PendingActions.add(3, action1, 0, 0, true, () => {});
+
+      assert.hasAllKeys(entry, [
+        "action",
+        "actorKeyChanges",
+        "dueAt",
+        "isPushed",
+      ]);
+    });
+  });
+
   describe("restore()", () => {
     it("makes the given array the epoch's list", () => {
       const entry = PendingActions.add(3, action1, 0, 0, false);
@@ -136,6 +164,14 @@ describe("PendingActions", () => {
   });
 
   describe("stamp()", () => {
+    it("keeps the null count of an action any user may run", () => {
+      const entry = PendingActions.add(3, action1, null, 0, true);
+
+      PendingActions.stamp(PendingActions.list(3), 5);
+
+      assert.isNull(entry.actorKeyChanges);
+    });
+
     it("sets the count of changes of the logged-in user on the entries in place", () => {
       const entry1 = PendingActions.add(3, action1, 0, 0, false);
       const entry2 = PendingActions.add(3, action2, 1, 0, true);

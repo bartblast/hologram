@@ -329,6 +329,47 @@ defmodule Hologram.Realtime.TombstoneTest do
     end
   end
 
+  describe "revoked_since?/3" do
+    setup do
+      [identities: [instance: "my-instance", session: "my-session", user: "my-user"]]
+    end
+
+    test "finds a tombstone of each identity, on the component or the whole channel", %{
+      identities: identities
+    } do
+      for {identity, index} <- Enum.with_index(identities) do
+        component_channel = {:component, index}
+        whole_channel = {:whole, index}
+
+        insert(key({identity, component_channel, "c1"}), @timestamp)
+        insert(key({identity, whole_channel}), @timestamp)
+
+        assert revoked_since?({component_channel, "c1"}, identities, @timestamp)
+        assert revoked_since?({whole_channel, "c1"}, identities, @timestamp)
+
+        refute revoked_since?({component_channel, "c2"}, identities, @timestamp)
+      end
+    end
+
+    test "passes over a tombstone older than the given time", %{identities: identities} do
+      insert(key({{:user, "my-user"}, :notifications}), @timestamp)
+
+      refute revoked_since?({:notifications, "c1"}, identities, @timestamp + 1)
+    end
+
+    test "passes over a tombstone of another identity", %{identities: identities} do
+      insert(key({{:user, "other-user"}, :notifications}), @timestamp)
+
+      refute revoked_since?({:notifications, "c1"}, identities, @timestamp)
+    end
+
+    test "passes over an identity with a nil id" do
+      insert(key({{:user, nil}, :notifications}), @timestamp)
+
+      refute revoked_since?({:notifications, "c1"}, [user: nil], @timestamp)
+    end
+  end
+
   describe "start_link/1" do
     test "starts under a supervisor and registers itself by module name" do
       assert process_name_registered?(Tombstone)

@@ -2,9 +2,10 @@
 
 // The actions waiting to run, in the order they arrived. Every entry carries the epoch of the page
 // the action belongs to and how many times the logged-in user had changed when it was dispatched
-// (see ActionScheduler.enqueue), whether the server pushed it (see ActionScheduler.schedulePushed),
-// and the entry its page's list of pending actions holds for it (see PendingActions), null for an
-// action that is on no list: one that was never scheduled, or whose page was already left then.
+// (see ActionScheduler.enqueue), null for an action any user may run, whether the server pushed it
+// (see ActionScheduler.schedulePushed), and the entry its page's list of pending actions holds for it
+// (see PendingActions), null for an action that is on no list: one that was never scheduled, or whose
+// page was already left then.
 // The queue holds the entries and nothing else: ActionRunner runs them.
 export default class ActionQueue {
   // Made public to make tests easier

@@ -13,7 +13,10 @@ import IdentityTracker from "./identity_tracker.mjs";
 import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import PageTransition from "./page_transition.mjs";
+import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
@@ -28,6 +31,9 @@ export default class Sse {
   // second missing one is the verdict.
   static HEARTBEAT_TIMEOUT_INTERVALS = 2;
 
+  // How long a broadcast is held for (see #held), so that none runs long after it was sent.
+  static HELD_BROADCAST_MAX_MS = 10_000;
+
   static MAX_RECONNECT_DELAY = 5_000;
 
   // How many answered handshakes can put off a reload for expired receipts while a tab still holds
@@ -37,8 +43,24 @@ export default class Sse {
   // can take longer to upload (see Writes.send).
   static MAX_RELOAD_DEFERRALS = 12;
 
+  // How many broadcasts the client remembers running (see #ranBroadcasts).
+  static MAX_REMEMBERED_BROADCASTS = 1_000;
+
   static RECONNECT_BACKOFF_FACTOR = 2;
   static RECONNECT_JITTER = 0.25;
+
+  // How long a new stream waits for a retired one that is still connecting (see
+  // #awaitRetiredConnects).
+  static RETIRED_CONNECT_WAIT_MS = 2_000;
+
+  // How long a retired stream is kept once the new one has opened, for a node on an earlier release,
+  // which doesn't end the stream another node took over.
+  static RETIRED_GRACE_MS = 1_000;
+
+  // How long a retired stream is kept at most. Over HTTP/1.1 it holds one of the few connections the
+  // browser allows per origin, and could keep the handshake of the new one from going out.
+  static RETIRED_MAX_MS = 10_000;
+
   static SSE_PATH = "/hologram/sse";
 
   // How long a stream has to last before the client forgets the failures that preceded
@@ -99,11 +121,36 @@ export default class Sse {
 
   static stabilityTimer = null;
 
+  // The broadcasts retired streams delivered for a user before a handshake said who the user is, each
+  // as {broadcast, epoch, heldAt} (see #receiveBroadcast). They outlive their stream, since it can end
+  // before that handshake answers, and no other copy comes of one sent before the new stream
+  // subscribed.
+  static #held = [];
+
+  // The latest identity the tab heard of, as {actorKey, identityTag} (see noteIdentity).
+  static #identity = null;
+
   // Sets the deadline of the last handshake started, null when it's over (see limitHandshake).
   static #limitPending = null;
 
   // The callers of reattach() still waiting to hear whether a stream opened (see reattach).
   static #openWaiters = [];
+
+  // The components each of the latest broadcasts was scheduled for, by the broadcast's id, oldest
+  // first, each with {actorKeyChanges, epoch, hasRun}: the count of changes of the logged-in user it
+  // was scheduled under (null for any user), the page it was scheduled on, and whether it has run.
+  // The stream being replaced and the one replacing it can both deliver a broadcast, and it must run
+  // once per component. It's kept across streams, since the second copy can come late.
+  static #ranBroadcasts = new Map();
+
+  // The streams reconnect() replaced that still deliver until the new one takes over, each with its
+  // timers and what settles the wait for it to connect (see #awaitRetiredConnects).
+  static #retiring = new Map();
+
+  // Who the last accepted handshake said the stream serves, as {actorKey}. Null while a new handshake
+  // is due or on its way, from a reconnect() or a scheduled retry until it's accepted: the tab can't
+  // tell yet whose broadcasts a retired stream may run.
+  static #servedUser = null;
 
   // Exponential backoff with ±RECONNECT_JITTER noise. Mirrors the established
   // pattern in `Hologram.Connection` so consecutive SSE reconnect failures
@@ -216,19 +263,10 @@ export default class Sse {
     }
   }
 
-  // Closes the stream there is, and stops the clocks it was keeping: the heartbeat watchdog, which
-  // would otherwise end whatever stream stands in its place at its deadline, and the stability
-  // timer, which would clear the failure count on the strength of a stream that is gone. And the
-  // page no longer says it is connected until the stream that replaces it opens.
+  // Closes the stream there is.
   static closeStream() {
-    clearTimeout($.heartbeatTimer);
-    clearTimeout($.stabilityTimer);
-
     $.eventSource?.close();
-
-    Hologram.dataLayer?.streamClosed();
-
-    GlobalRegistry.set("sseConnected?", false);
+    $.#leaveStream();
   }
 
   // Deps: [:maps.get/2]
@@ -323,6 +361,8 @@ export default class Sse {
       // The follow can have opened a new stream already.
       if (isStale() || !opens) return;
 
+      $.#takeServedUser({actorKey, identityTag});
+
       const refreshed = Deserializer.deserialize(serializedRefreshed);
 
       // Before the greeting, so the stream opens under the identity this tab will send with. The
@@ -363,6 +403,19 @@ export default class Sse {
       App.subscriptionReceiptRegistry.refreshStreamed(refreshed);
       $.heartbeatIntervalMs = heartbeatIntervalMs;
 
+      if ($.#connectingRetired().length > 0) {
+        await $.#awaitRetiredConnects(isStale);
+
+        if (isStale()) return;
+
+        // A batch refused during the wait asked for a fresh pair, which only a handshake brings, and
+        // this one was already over. Nothing failed, so there's no backoff. The new connect finds no
+        // retired stream still connecting, so it doesn't wait here again.
+        if (Hologram.dataLayer?.awaitsFreshPair()) {
+          return $.reconnect();
+        }
+      }
+
       // Still waiting after an answer: it came from a node of an older build during a deploy, or
       // from a handshake that started before this tab asked. Writes are held until one brings the
       // identity, so this asks again.
@@ -382,18 +435,37 @@ export default class Sse {
         ...greeting,
       });
 
+      // The stream this one replaces can be on another node, which has to hand its subscriptions
+      // over.
+      if ($.#retiring.size > 0) {
+        params.set("replaces", "1");
+      }
+
       // Whatever was here goes first. Two connects can be in flight at once, like a page's first
       // one and a retry a dying stream scheduled, and the second to arrive would otherwise leave
       // the first's stream open with nothing referring to it, delivering every action and every
       // frame a second time.
       $.closeStream();
 
-      $.eventSource = new EventSource(`${$.SSE_PATH}?${params}`);
+      const source = new EventSource(`${$.SSE_PATH}?${params}`);
+      $.eventSource = source;
+
+      // A retired stream goes on delivering actions, broadcasts, and receipts added and dropped. The
+      // rest is only for the current one: the data layer has left the retired one's sync session, its
+      // heartbeat says nothing of the current one, and a live reload event reaches both. A receipt it
+      // refreshes can be the previous user's, and would replace the one the new user got for the same
+      // subscription.
+      const currentOnly = {
+        addEventListener: (type, listener) =>
+          source.addEventListener(type, (event) => {
+            if (source === $.eventSource) listener(event);
+          }),
+      };
 
       // An action or a broadcast arrives as JSON holding the serialized term and the digests of the
       // chunks the struct types in it need, which are loaded before the action runs (see
       // ActionScheduler.schedulePushed). The other events carry the serialized term alone.
-      $.eventSource.addEventListener("action", (event) => {
+      source.addEventListener("action", (event) => {
         const {action: serializedAction, chunks} = JSON.parse(event.data);
         const action = Deserializer.deserialize(serializedAction);
         const target = Erlang_Maps["get/2"](Type.atom("target"), action);
@@ -410,7 +482,7 @@ export default class Sse {
         ActionScheduler.schedulePushed(action, chunks);
       });
 
-      $.eventSource.addEventListener("add_sub_receipts", (event) => {
+      source.addEventListener("add_sub_receipts", (event) => {
         const receipts = Deserializer.deserialize(event.data);
 
         // The event's id is the grant's id on the server.
@@ -418,42 +490,29 @@ export default class Sse {
           receipts,
           Type.list(),
           Number(event.lastEventId),
+          handshakeId,
         );
       });
 
-      $.eventSource.addEventListener("broadcast", (event) => {
-        const {chunks, data} = JSON.parse(event.data);
-        const envelope = Deserializer.deserialize(data);
-        const [actionName, params, cidsList] = envelope.data;
-
-        for (const cid of cidsList.data) {
-          if (!ComponentRegistry.isCidRegistered(cid)) continue;
-
-          const action = Type.actionStruct({
-            name: actionName,
-            params: params,
-            target: cid,
-          });
-
-          ActionScheduler.schedulePushed(action, chunks);
-        }
+      source.addEventListener("broadcast", (event) => {
+        $.#receiveBroadcast(source, JSON.parse(event.data));
       });
 
       // Live reload events carry plain JSON, when they carry anything, rather than serialized
       // terms: the server builds them outside any page, from a compile error and a list of
       // page names.
-      $.eventSource.addEventListener("compilation_error", (event) => {
+      currentOnly.addEventListener("compilation_error", (event) => {
         LiveReload.showErrorOverlay(JSON.parse(event.data));
       });
 
-      $.eventSource.addEventListener("compiled", () => {
+      currentOnly.addEventListener("compiled", () => {
         LiveReload.hideErrorOverlay();
       });
 
       // The code compiled, but the dev database isn't in step with it: the page is paused behind the
       // dev database notice, which the page's own runtime doesn't run. It comes in place of a
       // compiled event, so the compilation error overlay goes too.
-      $.eventSource.addEventListener("database_mismatch", () => {
+      currentOnly.addEventListener("database_mismatch", () => {
         LiveReload.hideErrorOverlay();
         DatabaseNotice.mount(document, {
           csrfToken: () => globalThis.Hologram.csrfToken,
@@ -463,30 +522,30 @@ export default class Sse {
         });
       });
 
-      $.eventSource.addEventListener("css_changed", (event) => {
+      currentOnly.addEventListener("css_changed", (event) => {
         LiveReload.swapStylesheets(JSON.parse(event.data));
       });
 
-      $.eventSource.addEventListener("drop_sub_receipts", (event) => {
+      source.addEventListener("drop_sub_receipts", (event) => {
         const keys = Deserializer.deserialize(event.data);
         App.subscriptionReceiptRegistry.mergeStreamed(Type.list(), keys);
       });
 
-      $.eventSource.addEventListener("heartbeat", () => {
+      currentOnly.addEventListener("heartbeat", () => {
         $.armHeartbeatWatchdog();
 
         // The one wake-up that comes with nothing happening (see DataLayer.streamBeat).
         Hologram.dataLayer?.streamBeat();
       });
 
-      $.eventSource.addEventListener("refresh_sub_receipts", (event) => {
+      currentOnly.addEventListener("refresh_sub_receipts", (event) => {
         const refreshed = Deserializer.deserialize(event.data);
         App.subscriptionReceiptRegistry.refreshStreamed(refreshed);
       });
 
-      Hologram.dataLayer?.listenToStream($.eventSource);
+      Hologram.dataLayer?.listenToStream(currentOnly);
 
-      $.eventSource.addEventListener("reload", (event) => {
+      currentOnly.addEventListener("reload", (event) => {
         LiveReload.handleReload(
           JSON.parse(event.data),
           MountedPage.module(),
@@ -495,7 +554,14 @@ export default class Sse {
         );
       });
 
-      $.eventSource.onopen = () => {
+      source.onopen = () => {
+        if (source !== $.eventSource) {
+          $.#retiring.get(source)?.settleConnect();
+          return;
+        }
+
+        $.#limitRetired();
+
         // Not before it opens: the server takes a request that names another stream than its own as
         // sent before that one opened (see SubscriptionReceiptRegistry.lastGrant).
         App.subscriptionReceiptRegistry.startStream(handshakeId);
@@ -523,8 +589,14 @@ export default class Sse {
       // handshake protocol from scratch after an exponential backoff delay.
       // No retry cap: the receipt-expiry path inside `connect()` handles the
       // "give up and reload" case organically once stored receipts age out.
-      $.eventSource.onerror = (event) => {
-        $.handleStreamLoss(event.type);
+      //
+      // A retired stream is only closed: the new one is on its way already.
+      source.onerror = (event) => {
+        if (source === $.eventSource) {
+          $.handleStreamLoss(event.type);
+        } else {
+          $.#closeRetired(source);
+        }
       };
     } catch (error) {
       // Leaving the page aborts a handshake in flight.
@@ -562,7 +634,8 @@ export default class Sse {
 
   // Whether there is a stream, open or opening. Its handshake is over, and without a reconnect the
   // next one comes only once it is lost. Without a stream a handshake is on its way or scheduled, or
-  // comes with start() or resume().
+  // comes with start() or resume(), or the connect waits for a retired stream and then sees for
+  // itself whether another one is needed.
   static hasStream() {
     return (
       $.eventSource !== null && $.eventSource.readyState !== EventSource.CLOSED
@@ -575,7 +648,33 @@ export default class Sse {
     $.#limitPending?.();
   }
 
-  // Drops the stream and opens a new one, for a client whose greeting has changed since it
+  // Takes in who the server says is signed in, from an accepted handshake or from the data layer as it
+  // follows a change of user (see DataLayer.followIdentity), and drops the held broadcasts of anyone
+  // else. The same user under another tag has logged out and in again in the meantime, even if the tab
+  // never heard of the logout, so nothing held from before it runs. A handshake the data layer refused
+  // isn't taken in: its cookie is behind, and can name who was there before a login.
+  static noteIdentity({actorKey, identityTag}) {
+    const owner = actorKey ?? null;
+    const isSameUser = $.#identity?.actorKey === owner;
+    const previousTag = isSameUser ? $.#identity.identityTag : null;
+
+    // A server on an earlier release can name no tag.
+    const tag = identityTag ?? previousTag;
+
+    const isBackAgain = previousTag !== null && tag !== previousTag;
+
+    $.#held = isBackAgain
+      ? []
+      : $.#held.filter(({broadcast}) => broadcast.owner === owner);
+
+    $.#identity = {actorKey: owner, identityTag: tag};
+
+    if ($.#servedUser !== null) {
+      $.#servedUser = {actorKey: owner};
+    }
+  }
+
+  // Replaces the stream with a new one, for a client whose greeting has changed since it
   // connected - a replica whose identity was refused and replaced is the case that needs it. The
   // server decides what a stream serves from what it was greeted with, so a client that becomes
   // somebody else mid-page has to say so, and the only place it says anything is the connect.
@@ -586,9 +685,14 @@ export default class Sse {
   // Answers the connect's own promise, so a caller that wants to know the new stream is up can
   // wait for it. Nothing in the framework does - a replaced stream is opened and forgotten.
   //
+  // The stream there is goes on delivering until the new one takes over, so that no broadcast sent
+  // in between is lost (see #retireStream). With `closeFirst` it's closed at once, for a caller that
+  // needs the server to bind the receipts the handshake presents rather than keep the subscriptions
+  // of the stream before.
+  //
   // A page that has been left opens no stream: resume() connects, with the greeting of that
   // moment, if the browser brings the page back.
-  static reconnect() {
+  static reconnect({closeFirst = false} = {}) {
     if ($.isSuspended) return Promise.resolve();
 
     // A retry the dying stream had already scheduled is called off, or it would open a second
@@ -600,8 +704,15 @@ export default class Sse {
     // last it would replace this stream with its own.
     $.runId++;
 
-    $.closeStream();
+    if (closeFirst) {
+      $.closeStream();
+      $.#closeAllRetired();
+    } else {
+      $.#retireStream();
+    }
+
     $.eventSource = null;
+    $.#servedUser = null;
     $.runId++;
 
     return $.connect();
@@ -670,6 +781,9 @@ export default class Sse {
     // reconnect() can call it off.
     clearTimeout($.reconnectTimer);
 
+    // The user can change before the retry's handshake says who it is.
+    $.#servedUser = null;
+
     $.reconnectAttempts++;
     const delay = $.computeReconnectDelay($.reconnectAttempts);
 
@@ -693,7 +807,7 @@ export default class Sse {
     }
   }
 
-  // Closes the stream when the page is left (pagehide), whether the document is being
+  // Closes the streams when the page is left (pagehide), whether the document is being
   // destroyed or put into the back/forward cache. Chrome keeps the stream of a destroyed
   // document open (https://issues.chromium.org/issues/358538891), and over HTTP/1.1 six such
   // streams use up the connections the browser allows per origin, so every further request
@@ -710,7 +824,59 @@ export default class Sse {
     $.reloadDeferrals = 0;
 
     $.closeStream();
+    $.#closeAllRetired();
+    $.#held = [];
     $.#settleOpenWaiters(false);
+  }
+
+  // Waits for the retired streams still connecting to open or fail, up to a limit, then closes those
+  // that did neither. The server can have ended an older stream for one of them already, so closing it
+  // at once would leave nothing delivering. And one that attached after the new stream would take its
+  // place on the server. Closing it makes that unlikely but can't rule it out, since the server may be
+  // handling its request already. The new stream then ends, and the client reconnects.
+  static async #awaitRetiredConnects(isStale) {
+    let limit;
+
+    await Promise.race([
+      Promise.all(
+        $.#connectingRetired().map((source) => $.#retiring.get(source).connect),
+      ),
+      new Promise((resolve) => {
+        limit = setTimeout(resolve, $.RETIRED_CONNECT_WAIT_MS);
+      }),
+    ]);
+
+    clearTimeout(limit);
+
+    // The run that replaced this one waits for them itself.
+    if (isStale()) return;
+
+    $.#connectingRetired().forEach($.#closeRetired);
+  }
+
+  static #closeAllRetired() {
+    [...$.#retiring.keys()].forEach($.#closeRetired);
+  }
+
+  // Closed also when the browser reported an error, since it would retry the URL otherwise.
+  static #closeRetired(source) {
+    const retired = $.#retiring.get(source);
+
+    if (!retired) return;
+
+    $.#retiring.delete(source);
+
+    clearTimeout(retired.graceTimer);
+    clearTimeout(retired.maxTimer);
+
+    source.close();
+    retired.settleConnect();
+  }
+
+  static #connectingRetired() {
+    return [...$.#retiring.keys()].filter(
+      (source) => source.readyState === EventSource.CONNECTING,
+    );
   }
 
   // Leaves any receipt added while the handshake was under way, which it didn't present - one
@@ -735,11 +901,197 @@ export default class Sse {
     }
   }
 
+  // Stops the clocks the stream was keeping: the heartbeat watchdog, which would otherwise end
+  // whatever stream stands in its place at its deadline, and the stability timer, which would clear
+  // the failure count on the strength of a stream that is gone. And the page no longer says it is
+  // connected until the stream that replaces it opens.
+  static #leaveStream() {
+    clearTimeout($.heartbeatTimer);
+    clearTimeout($.stabilityTimer);
+
+    Hologram.dataLayer?.streamClosed();
+
+    GlobalRegistry.set("sseConnected?", false);
+  }
+
+  // The server ends the retired streams itself once the new one has attached. This closes those it
+  // didn't.
+  static #limitRetired() {
+    for (const [source, retired] of $.#retiring) {
+      retired.graceTimer ??= setTimeout(
+        () => $.#closeRetired(source),
+        $.RETIRED_GRACE_MS,
+      );
+    }
+  }
+
+  // Marks the broadcast as scheduled for the component, and returns the mark, or null when an
+  // earlier copy has run or still can on the page on screen. One scheduled on a page left before it
+  // ran waits for that page's restore (see PendingActions), and never runs on another page, so its
+  // copy may run there. Nor does one scheduled for a user who changed before it ran. A component that
+  // wasn't mounted isn't marked, since nothing ran for it.
+  //
+  // A copy is still refused when the earlier one never runs because its chunk failed to load. That
+  // takes a failed download in the moment both streams deliver.
+  static #markBroadcast(id, cid, actorKeyChanges) {
+    let ranCids = $.#ranBroadcasts.get(id);
+
+    if (!ranCids) {
+      ranCids = new Map();
+      $.#ranBroadcasts.set(id, ranCids);
+
+      // Counts broadcasts, not components, so one sent to many components can't push itself out.
+      // None is forgotten while a retired stream can still deliver a second copy.
+      while (
+        $.#retiring.size === 0 &&
+        $.#ranBroadcasts.size > $.MAX_REMEMBERED_BROADCASTS
+      ) {
+        $.#ranBroadcasts.delete($.#ranBroadcasts.keys().next().value);
+      }
+    }
+
+    const cidKey = Type.encodeMapKey(cid);
+
+    const earlierMark = ranCids.get(cidKey);
+
+    if (
+      earlierMark &&
+      (earlierMark.hasRun ||
+        (PendingActions.isSamePage(
+          earlierMark.epoch,
+          PageEpochs.componentsEpoch,
+        ) &&
+          PageUser.isCurrent(
+            earlierMark.epoch,
+            earlierMark.actorKeyChanges,
+            true,
+          )))
+    ) {
+      return null;
+    }
+
+    const mark = {
+      actorKeyChanges,
+      epoch: PageEpochs.componentsEpoch,
+      hasRun: false,
+    };
+
+    ranCids.set(cidKey, mark);
+
+    return mark;
+  }
+
+  // Runs a broadcast the given stream delivered. A retired stream may not have heard that the user
+  // changed, and then still delivers the previous user's subscriptions. So one of theirs is held until
+  // a handshake says who the user is (see #held), while one authorized by nobody runs at once. A node on an
+  // earlier release sends no owner and no id, so its broadcasts can't be told apart or matched with
+  // their copies, and don't run.
+  static #receiveBroadcast(source, broadcast) {
+    if (source === $.eventSource) {
+      $.#runBroadcast(broadcast);
+      return;
+    }
+
+    const {id = null, owner} = broadcast;
+
+    if (id === null || owner === undefined) return;
+
+    if (owner === null || owner === $.#servedUser?.actorKey) {
+      $.#runBroadcast(broadcast);
+    } else if ($.#servedUser === null && $.#retiring.has(source)) {
+      $.#held.push({
+        broadcast,
+        epoch: PageEpochs.componentsEpoch,
+        heldAt: Date.now(),
+      });
+    }
+  }
+
+  // Leaves the stream but keeps it delivering until the server ends it, which it does once the new
+  // stream has attached. A stream still connecting is kept too: the server can already have ended the
+  // one before for it.
+  static #retireStream() {
+    if ($.hasStream()) {
+      const source = $.eventSource;
+
+      let settleConnect;
+
+      const connect = new Promise((resolve) => {
+        settleConnect = resolve;
+      });
+
+      $.#retiring.set(source, {
+        connect,
+        graceTimer: null,
+        maxTimer: setTimeout(() => $.#closeRetired(source), $.RETIRED_MAX_MS),
+        settleConnect,
+      });
+    }
+
+    $.#leaveStream();
+  }
+
+  // Runs the broadcast for each mounted component it names, except those it already ran for. One
+  // from a node on an earlier release has no id to tell a second copy by, so it always runs.
+  //
+  // One authorized by nobody runs whoever is logged in by then, and one with an owner only for the
+  // user it arrived for (see ActionScheduler.schedulePushed). An earlier release names no owner, so
+  // its broadcasts are taken as having one.
+  static #runBroadcast({chunks, data, id = null, owner}) {
+    const envelope = Deserializer.deserialize(data);
+    const [actionName, params, cidsList] = envelope.data;
+
+    const actorKeyChanges = owner === null ? null : PageUser.actorKeyChanges();
+
+    for (const cid of cidsList.data) {
+      if (!ComponentRegistry.isCidRegistered(cid)) continue;
+
+      const mark =
+        id === null ? null : $.#markBroadcast(id, cid, actorKeyChanges);
+
+      if (id !== null && mark === null) continue;
+
+      const action = Type.actionStruct({
+        name: actionName,
+        params: params,
+        target: cid,
+      });
+
+      ActionScheduler.schedulePushed(
+        action,
+        chunks,
+        PageEpochs.componentsEpoch,
+        actorKeyChanges,
+        mark && (() => (mark.hasRun = true)),
+      );
+    }
+  }
+
   static #settleOpenWaiters(opened) {
     const waiters = $.#openWaiters;
     $.#openWaiters = [];
 
     for (const resolve of waiters) resolve(opened);
+  }
+
+  // Takes who an accepted handshake says the stream serves, and runs the broadcasts held for that
+  // user. One held too long is dropped, and so is one that arrived on another page, as an action that
+  // waits for its chunks is (see ActionScheduler.schedulePushed). Each runs in a microtask of its own,
+  // so that one that throws neither fails the handshake nor stops the others.
+  static #takeServedUser(identity) {
+    $.noteIdentity(identity);
+    $.#servedUser = {actorKey: identity.actorKey ?? null};
+
+    const held = $.#held;
+    $.#held = [];
+
+    for (const {broadcast, epoch, heldAt} of held) {
+      if (Date.now() - heldAt > $.HELD_BROADCAST_MAX_MS) continue;
+
+      queueMicrotask(() => {
+        if (epoch === PageEpochs.componentsEpoch) $.#runBroadcast(broadcast);
+      });
+    }
   }
 
   // The identity the receipts were issued for. Before any page or handshake has said, the

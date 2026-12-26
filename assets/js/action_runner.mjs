@@ -202,8 +202,8 @@ export default class ActionRunner {
   // An action stamped with a page that has been left, or whose navigation failed before it could
   // mount, is dropped when the walk reaches it - nothing can answer for it any more. So is an action
   // that was waiting while someone logged in or out: what it reads, the user it acts as and its
-  // render would be the new user's. The warning is the trace a button that appears to do nothing
-  // leaves behind.
+  // render would be the new user's. Not one that any user may run, though. The warning is the trace
+  // a button that appears to do nothing leaves behind.
   //
   // A scheduled action is also on its page's list of pending actions (see PendingActions), which it
   // leaves when it runs or is dropped for a change of user. When its page has been left, it only
@@ -294,7 +294,15 @@ export default class ActionRunner {
         let result;
 
         try {
-          result = $.execute(action, epoch, actorKeyChanges);
+          PendingActions.onRun(pendingEntry)?.();
+
+          // An action any user may run acts as the one logged in now. From here on it's that user's,
+          // like the next action and the command it brings.
+          result = $.execute(
+            action,
+            epoch,
+            actorKeyChanges ?? PageUser.actorKeyChanges(),
+          );
         } catch (error) {
           firstError ??= error;
           continue;

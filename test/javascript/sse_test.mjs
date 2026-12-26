@@ -9,6 +9,8 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -25,9 +27,14 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
+import PendingActions from "../../assets/js/pending_actions.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SubscriptionReceiptRegistry from "../../assets/js/subscription_receipt_registry.mjs";
@@ -94,6 +101,37 @@ describe("Sse", () => {
         replicaRefused,
       }),
     });
+  }
+
+  // Each stream its own object with a ready state, so a test can tell them apart and reconnect()
+  // keeps the one it replaces. A test that uses them ends with Sse.suspend(), which lets go of
+  // those kept. Answers the streams opened, in order.
+  function stubDistinctStreams() {
+    const streams = [];
+
+    globalThis.EventSource = sinon.stub().callsFake(() => {
+      const stream = {
+        ...mockEventSource,
+        close: sinon.spy(function () {
+          this.readyState = 2;
+        }),
+        listeners: {},
+        readyState: 0,
+      };
+
+      streams.push(stream);
+
+      return stream;
+    });
+
+    Object.assign(globalThis.EventSource, {CONNECTING: 0, OPEN: 1, CLOSED: 2});
+
+    return streams;
+  }
+
+  function openStream(stream) {
+    stream.readyState = 1;
+    stream.onopen({});
   }
 
   beforeEach(() => {
@@ -232,7 +270,6 @@ describe("Sse", () => {
 
       await askToTheEnd();
 
-      sinon.assert.calledOnce(mockEventSource.close);
       sinon.assert.calledOnce(globalThis.EventSource);
     });
 
@@ -612,7 +649,7 @@ describe("Sse", () => {
 
     // The greeting is built at connect time and nowhere else, so a client whose identity changed
     // has to open a stream again for the server to hear about it.
-    it("closes the stream and opens a new one carrying the current identity", async () => {
+    it("opens a new stream carrying the current identity", async () => {
       setDataLayer();
       globalThis.Hologram.sync = {
         dataModelDigest: "a3f9c2",
@@ -635,7 +672,6 @@ describe("Sse", () => {
 
       await Sse.reconnect();
 
-      assert.isTrue(mockEventSource.close.calledOnce);
       assert.equal(globalThis.EventSource.callCount, 2);
 
       assert.include(
@@ -791,6 +827,640 @@ describe("Sse", () => {
     });
   });
 
+  describe("a stream being replaced", () => {
+    const chat = Type.bitstring("chat");
+
+    let broadcastCount = 0;
+    let clock;
+    let scheduleStub;
+    let streams;
+
+    // The ids are unique, since the client remembers them for as long as the page lives.
+    const deliver = (stream, fields) => {
+      const envelope = Type.tuple([
+        Type.atom("my_action"),
+        Type.map(),
+        Type.list([chat]),
+      ]);
+
+      stream.listeners.broadcast({
+        data: JSON.stringify({
+          chunks: [],
+          data: serializedValue(envelope),
+          id: `replaced-${++broadcastCount}`,
+          owner: null,
+          ...fields,
+        }),
+      });
+    };
+
+    // Holds the next handshake until the test answers it.
+    const holdHandshake = () => {
+      let answer;
+
+      fetchStub.returns(new Promise((resolve) => (answer = resolve)));
+
+      return (session = {}) => {
+        answer({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            handshakeId: "held",
+            heartbeatIntervalMs: 15_000,
+            refreshedReceipts: serializedValue(Type.list()),
+            ...session,
+          }),
+        });
+
+        return clock.tickAsync(0);
+      };
+    };
+
+    const openedUrl = (index) => globalThis.EventSource.getCall(index).args[0];
+
+    beforeEach(async () => {
+      clock = sinon.useFakeTimers();
+
+      sinon.stub(Logger, "debug");
+      scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
+      streams = stubDistinctStreams();
+      initComponentRegistryEntry(chat);
+      stubHandshakeResponse({actorKey: "i1"});
+
+      Sse.start();
+      await clock.tickAsync(0);
+      openStream(streams[0]);
+    });
+
+    afterEach(() => {
+      Sse.suspend();
+      Sse.isSuspended = false;
+    });
+
+    it("stays open and delivers during the handshake", () => {
+      holdHandshake();
+      Sse.reconnect();
+
+      deliver(streams[0]);
+
+      sinon.assert.notCalled(streams[0].close);
+      sinon.assert.calledOnce(scheduleStub);
+    });
+
+    it("delivers until the new stream opens", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      deliver(streams[0]);
+
+      assert.equal(streams.length, 2);
+      sinon.assert.notCalled(streams[0].close);
+      sinon.assert.calledOnce(scheduleStub);
+    });
+
+    it("runs a broadcast both streams deliver once", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+      openStream(streams[1]);
+
+      deliver(streams[0], {id: "both-streams"});
+      deliver(streams[1], {id: "both-streams"});
+
+      sinon.assert.calledOnce(scheduleStub);
+    });
+
+    it("runs a broadcast once, however many came before its second copy", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+      openStream(streams[1]);
+
+      deliver(streams[1], {id: "before-many"});
+
+      for (let i = 0; i < Sse.MAX_REMEMBERED_BROADCASTS; i++) {
+        deliver(streams[1]);
+      }
+
+      scheduleStub.resetHistory();
+      deliver(streams[0], {id: "before-many"});
+
+      sinon.assert.notCalled(scheduleStub);
+    });
+
+    it("isn't kept once it is closed", async () => {
+      streams[0].close();
+
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      assert.notInclude(openedUrl(1), "replaces");
+    });
+
+    describe("a broadcast a user's subscription brought", () => {
+      it("is held, then runs once the handshake names the same user", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        sinon.assert.notCalled(scheduleStub);
+
+        await answer({actorKey: "i1"});
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("is dropped once the handshake names another user", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        await answer({actorKey: "i2"});
+
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("is dropped once the handshake names nobody", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        await answer({actorKey: null});
+
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("runs even when its stream closed first", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        streams[0].onerror({type: "error"});
+        await answer({actorKey: "i1"});
+
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("runs when it was held for as long as the limit", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        await clock.tickAsync(Sse.HELD_BROADCAST_MAX_MS);
+        await answer({actorKey: "i1"});
+
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("is dropped when it was held for longer than the limit", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        await clock.tickAsync(Sse.HELD_BROADCAST_MAX_MS + 1);
+        await answer({actorKey: "i1"});
+
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("is dropped when the user logged out and in again meanwhile", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        Sse.noteIdentity({actorKey: null, identityTag: "2.nobody"});
+        Sse.noteIdentity({actorKey: "i1", identityTag: "3.i1"});
+        await answer({actorKey: "i1", identityTag: "3.i1"});
+
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("is dropped when the tab only hears of the new login, not of the logout", async () => {
+        Sse.noteIdentity({actorKey: "i1", identityTag: "1.i1"});
+
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        await answer({actorKey: "i1", identityTag: "3.i1"});
+
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("runs when the tab hears of the login while it is held", async () => {
+        const answer = holdHandshake();
+        Sse.noteIdentity({actorKey: null, identityTag: "1.nobody"});
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        Sse.noteIdentity({actorKey: "i1", identityTag: "2.i1"});
+        sinon.assert.notCalled(scheduleStub);
+
+        await answer({actorKey: "i1", identityTag: "2.i1"});
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("runs when a server that names no tag names the same user", async () => {
+        Sse.noteIdentity({actorKey: "i1", identityTag: "1.i1"});
+
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        await answer({actorKey: "i1"});
+
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("is dropped when the page is left", async () => {
+        holdHandshake();
+        Sse.reconnect();
+        deliver(streams[0], {owner: "i1"});
+
+        Sse.suspend();
+        stubHandshakeResponse({actorKey: "i1"});
+        Sse.resume();
+        await clock.tickAsync(0);
+
+        assert.equal(streams.length, 2);
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("isn't run for a user the tab left after the handshake", async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+        Sse.noteIdentity({actorKey: "i2", identityTag: "2.i2"});
+
+        deliver(streams[0], {owner: "i1"});
+        sinon.assert.notCalled(scheduleStub);
+
+        deliver(streams[0], {owner: "i2"});
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("stays held when the data layer refuses the handshake", async () => {
+        setDataLayer();
+        const takeHandshake = sinon.stub(DataLayer, "takeHandshake");
+        takeHandshake.returns(false);
+
+        Sse.reconnect();
+        deliver(streams[0], {owner: "i1"});
+        await clock.tickAsync(0);
+
+        sinon.assert.notCalled(scheduleStub);
+
+        takeHandshake.returns(true);
+        Sse.reconnect();
+        await clock.tickAsync(0);
+
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("is dropped when the page changed while it was held", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        sinon.stub(PageEpochs, "componentsEpoch").value(-1);
+        await answer({actorKey: "i1"});
+
+        sinon.assert.notCalled(scheduleStub);
+      });
+
+      it("doesn't fail the handshake or stop the others when it throws", async () => {
+        const queued = [];
+        sinon.stub(globalThis, "queueMicrotask").callsFake((callback) => {
+          queued.push(callback);
+        });
+
+        scheduleStub.onFirstCall().throws(new Error("my error"));
+
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        deliver(streams[0], {owner: "i1"});
+        await answer({actorKey: "i1"});
+
+        assert.equal(streams.length, 2);
+        assert.isNull(Sse.reconnectTimer);
+
+        assert.equal(queued.length, 2);
+        assert.throws(queued[0], "my error");
+
+        queued[1]();
+        sinon.assert.calledTwice(scheduleStub);
+      });
+
+      it("is held again once the new stream is lost", async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+        streams[1].onerror({type: "error"});
+
+        deliver(streams[0], {owner: "i1"});
+        sinon.assert.notCalled(scheduleStub);
+
+        await clock.tickAsync(Sse.BASE_RECONNECT_DELAY * 2);
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("is compared with the user directly after the handshake", async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+
+        deliver(streams[0], {owner: "i2"});
+        sinon.assert.notCalled(scheduleStub);
+
+        deliver(streams[0], {owner: "i1"});
+        sinon.assert.calledOnce(scheduleStub);
+      });
+
+      it("is held again once the stream is replaced again", async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+
+        const answer = holdHandshake();
+        Sse.reconnect();
+
+        deliver(streams[0], {owner: "i1"});
+        sinon.assert.notCalled(scheduleStub);
+
+        await answer({actorKey: "i1"});
+        sinon.assert.calledOnce(scheduleStub);
+      });
+    });
+
+    it("drops a broadcast with no id or no owner", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      deliver(streams[0], {id: null});
+      deliver(streams[0], {id: undefined});
+      deliver(streams[0], {owner: undefined});
+
+      sinon.assert.notCalled(scheduleStub);
+    });
+
+    it("goes on delivering actions, and receipts added and dropped", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      const action = Type.actionStruct({
+        name: Type.atom("my_action"),
+        target: chat,
+      });
+
+      const {listeners} = streams[0];
+
+      listeners.action({
+        data: JSON.stringify({action: serializedValue(action), chunks: []}),
+      });
+
+      sinon.assert.calledOnceWithExactly(scheduleStub, action, []);
+
+      listeners.add_sub_receipts({
+        data: serializedText(Type.list([receiptA, receiptB])),
+      });
+
+      listeners.drop_sub_receipts({
+        data: serializedText(Type.list([bindingB])),
+      });
+
+      assert.deepStrictEqual(
+        [...SubscriptionReceiptRegistry.entries],
+        [[encodedBindingA, receiptA]],
+      );
+    });
+
+    it("ignores the receipts it refreshes", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      streams[1].listeners.add_sub_receipts({
+        data: serializedText(Type.list([receiptA])),
+      });
+
+      const staleReceiptA = receipt(Type.atom("room_a"), "page", "stale-a");
+
+      streams[0].listeners.refresh_sub_receipts({
+        data: serializedText(Type.list([staleReceiptA])),
+      });
+
+      assert.deepStrictEqual(
+        [...SubscriptionReceiptRegistry.entries],
+        [[encodedBindingA, receiptA]],
+      );
+    });
+
+    it("ignores its sync, heartbeat and live reload events", async () => {
+      const streamBeat = sinon.stub();
+      const syncListener = sinon.stub();
+
+      setDataLayer();
+      sinon.stub(DataLayer, "streamBeat").callsFake(streamBeat);
+
+      sinon.stub(DataLayer, "listenToStream").callsFake((source) => {
+        source.addEventListener("sync_deltas", syncListener);
+      });
+
+      const liveReload = [
+        sinon.stub(LiveReload, "showErrorOverlay"),
+        sinon.stub(LiveReload, "hideErrorOverlay"),
+        sinon.stub(LiveReload, "swapStylesheets"),
+        sinon.stub(LiveReload, "handleReload"),
+        sinon.stub(DatabaseNotice, "mount"),
+      ];
+
+      await Sse.reconnect();
+      const {listeners} = streams[1];
+      const kinds = [
+        "compilation_error",
+        "compiled",
+        "css_changed",
+        "database_mismatch",
+        "heartbeat",
+        "reload",
+        "sync_deltas",
+      ];
+
+      const deliverAll = () =>
+        kinds.forEach((kind) => listeners[kind]({data: "[]"}));
+
+      deliverAll();
+      [...liveReload, streamBeat, syncListener].forEach((stub) => {
+        sinon.assert.called(stub);
+        stub.resetHistory();
+      });
+
+      holdHandshake();
+      Sse.reconnect();
+      deliverAll();
+
+      [...liveReload, streamBeat, syncListener].forEach((stub) =>
+        sinon.assert.notCalled(stub),
+      );
+    });
+
+    it("is closed when it fails, with no retry scheduled", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      streams[0].onerror({type: "error"});
+
+      sinon.assert.calledOnce(streams[0].close);
+      sinon.assert.notCalled(streams[1].close);
+      assert.isNull(Sse.reconnectTimer);
+      assert.equal(Sse.reconnectAttempts, 0);
+    });
+
+    it("is closed a moment after the new stream opened", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+      openStream(streams[1]);
+
+      await clock.tickAsync(Sse.RETIRED_GRACE_MS - 1);
+      sinon.assert.notCalled(streams[0].close);
+
+      await clock.tickAsync(1);
+      sinon.assert.calledOnce(streams[0].close);
+      sinon.assert.notCalled(streams[1].close);
+    });
+
+    it("is closed after a while when no new stream opens", async () => {
+      holdHandshake();
+      Sse.reconnect();
+
+      await clock.tickAsync(Sse.RETIRED_MAX_MS - 1);
+      sinon.assert.notCalled(streams[0].close);
+
+      await clock.tickAsync(1);
+      sinon.assert.calledOnce(streams[0].close);
+    });
+
+    it("is closed when the page is left", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+      Sse.reconnect();
+
+      Sse.suspend();
+
+      sinon.assert.calledOnce(streams[0].close);
+      sinon.assert.calledOnce(streams[1].close);
+    });
+
+    it("is named in the new stream's URL", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      assert.notInclude(openedUrl(0), "replaces");
+      assert.include(openedUrl(1), "&replaces=1");
+    });
+
+    it("is not named once it has closed", async () => {
+      const answer = holdHandshake();
+      Sse.reconnect();
+
+      streams[0].onerror({type: "error"});
+      await answer();
+
+      assert.notInclude(openedUrl(1), "replaces");
+    });
+
+    describe("while still connecting", () => {
+      beforeEach(async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+
+        Sse.reconnect();
+        await clock.tickAsync(0);
+      });
+
+      it("holds back the new stream until it opens", async () => {
+        assert.equal(streams.length, 2);
+
+        openStream(streams[1]);
+        await clock.tickAsync(0);
+
+        assert.equal(streams.length, 3);
+        assert.include(openedUrl(2), "&replaces=1");
+        sinon.assert.notCalled(streams[1].close);
+
+        // The page is connected once the current stream opens, not a retired one.
+        assert.isFalse(globalThis.Hologram["sseConnected?"]);
+      });
+
+      it("holds back the new stream until it fails", async () => {
+        streams[1].onerror({type: "error"});
+        await clock.tickAsync(0);
+
+        assert.equal(streams.length, 3);
+        sinon.assert.calledOnce(streams[1].close);
+      });
+
+      it("is closed once the wait for it is over", async () => {
+        await clock.tickAsync(Sse.RETIRED_CONNECT_WAIT_MS - 1);
+        assert.equal(streams.length, 2);
+        sinon.assert.notCalled(streams[1].close);
+
+        await clock.tickAsync(1);
+        assert.equal(streams.length, 3);
+        sinon.assert.calledOnce(streams[1].close);
+        sinon.assert.notCalled(streams[0].close);
+      });
+
+      it("lets only the latest reconnect open a stream", async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+
+        openStream(streams[1]);
+        await clock.tickAsync(0);
+
+        assert.equal(streams.length, 3);
+      });
+
+      it("shakes hands again when a batch refused meanwhile needs a new pair", async () => {
+        setDataLayer();
+        sinon.stub(DataLayer, "awaitsFreshPair").returns(true);
+        const handshakes = fetchStub.callCount;
+
+        openStream(streams[1]);
+        await clock.tickAsync(0);
+
+        // At once, with no backoff: nothing failed.
+        assert.equal(fetchStub.callCount, handshakes + 1);
+        assert.equal(streams.length, 3);
+        assert.isNull(Sse.reconnectTimer);
+        assert.equal(Sse.reconnectAttempts, 0);
+      });
+
+      it("opens no stream once the page is left", async () => {
+        Sse.suspend();
+        await clock.tickAsync(Sse.RETIRED_CONNECT_WAIT_MS);
+
+        assert.equal(streams.length, 2);
+      });
+    });
+
+    describe("with closeFirst", () => {
+      it("is closed at once", async () => {
+        const answer = holdHandshake();
+        Sse.reconnect({closeFirst: true});
+
+        sinon.assert.calledOnce(streams[0].close);
+
+        await answer();
+        assert.notInclude(openedUrl(1), "replaces");
+      });
+
+      it("is closed along with those kept before it", async () => {
+        Sse.reconnect();
+        await clock.tickAsync(0);
+
+        Sse.reconnect({closeFirst: true});
+
+        sinon.assert.calledOnce(streams[0].close);
+        sinon.assert.calledOnce(streams[1].close);
+      });
+    });
+  });
+
   describe("reattach()", () => {
     let clock;
 
@@ -806,8 +1476,7 @@ describe("Sse", () => {
       return state;
     };
 
-    // Each stream its own object, so a test can tell which one opened.
-    const streams = [];
+    let streams;
 
     beforeEach(async () => {
       clock = sinon.useFakeTimers();
@@ -815,30 +1484,13 @@ describe("Sse", () => {
       sinon.stub(Logger, "debug");
       sinon.stub(Math, "random").returns(0.5);
 
-      streams.length = 0;
-
-      globalThis.EventSource = sinon.stub().callsFake(() => {
-        const stream = {
-          ...mockEventSource,
-          close: sinon.spy(function () {
-            this.readyState = 2;
-          }),
-          listeners: {},
-          readyState: 0,
-        };
-
-        streams.push(stream);
-
-        return stream;
-      });
-
-      globalThis.EventSource.CLOSED = 2;
+      streams = stubDistinctStreams();
 
       stubHandshakeResponse();
 
       Sse.start();
       await clock.tickAsync(0);
-      streams[0].onopen({});
+      openStream(streams[0]);
     });
 
     // Settles any waiter a failed assertion left, so none answers into the next test.
@@ -847,11 +1499,10 @@ describe("Sse", () => {
       clock.restore();
     });
 
-    it("closes the stream and opens a new one", async () => {
+    it("opens a new stream", async () => {
       Sse.reattach();
       await clock.tickAsync(0);
 
-      sinon.assert.calledOnce(streams[0].close);
       assert.equal(streams.length, 2);
     });
 
@@ -861,7 +1512,7 @@ describe("Sse", () => {
 
       assert.isFalse(reattaching.isSettled);
 
-      streams[1].onopen({});
+      openStream(streams[1]);
       await clock.tickAsync(0);
 
       assert.isTrue(reattaching.opened);
@@ -889,7 +1540,7 @@ describe("Sse", () => {
       assert.isFalse(reattaching.isSettled);
       assert.equal(streams.length, 2);
 
-      streams[1].onopen({});
+      openStream(streams[1]);
       await clock.tickAsync(0);
 
       assert.isTrue(reattaching.opened);
@@ -902,10 +1553,12 @@ describe("Sse", () => {
       Sse.reconnect();
       await clock.tickAsync(0);
 
-      assert.isFalse(reattaching.isSettled);
-      sinon.assert.calledOnce(streams[1].close);
+      openStream(streams[1]);
+      await clock.tickAsync(0);
 
-      streams[2].onopen({});
+      assert.isFalse(reattaching.isSettled);
+
+      openStream(streams[2]);
       await clock.tickAsync(0);
 
       assert.isTrue(reattaching.opened);
@@ -926,7 +1579,7 @@ describe("Sse", () => {
       assert.isFalse(reattaching.isSettled);
       assert.equal(streams.length, 2);
 
-      streams[1].onopen({});
+      openStream(streams[1]);
       await clock.tickAsync(0);
 
       assert.isTrue(reattaching.opened);
@@ -942,7 +1595,7 @@ describe("Sse", () => {
 
       await clock.tickAsync(Sse.computeReconnectDelay(1));
 
-      streams[1].onopen({});
+      openStream(streams[1]);
       await clock.tickAsync(0);
 
       assert.isTrue(reattaching.opened);
@@ -959,7 +1612,7 @@ describe("Sse", () => {
 
       await clock.tickAsync(Sse.computeReconnectDelay(1));
 
-      streams[2].onopen({});
+      openStream(streams[2]);
       await clock.tickAsync(0);
 
       assert.isTrue(reattaching.opened);
@@ -1046,7 +1699,7 @@ describe("Sse", () => {
       const reattaching = watch(Sse.reattach());
 
       await clock.tickAsync(Config.reattachTimeoutMs);
-      streams[1].onopen({});
+      openStream(streams[1]);
       await clock.tickAsync(0);
 
       assert.isFalse(reattaching.opened);
@@ -1057,7 +1710,7 @@ describe("Sse", () => {
       const second = watch(Sse.reattach());
       await clock.tickAsync(0);
 
-      streams.at(-1).onopen({});
+      openStream(streams.at(-1));
       await clock.tickAsync(0);
 
       assert.isTrue(first.opened);
@@ -2657,7 +3310,7 @@ describe("Sse", () => {
       sinon.assert.calledOnce(mockEventSource.close);
     });
 
-    // The stream it watched is closed, and a new handshake may still be on its way.
+    // The stream it watched is replaced, and a new handshake may still be on its way.
     it("is cancelled when the stream is replaced on purpose", async () => {
       await Sse.connect();
       Sse.eventSource.onopen({});
@@ -2670,7 +3323,6 @@ describe("Sse", () => {
         clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS * 2),
       );
 
-      sinon.assert.calledOnce(mockEventSource.close);
       sinon.assert.calledTwice(fetchStub);
       assert.equal(Sse.reconnectAttempts, 0);
     });
@@ -2684,7 +3336,7 @@ describe("Sse", () => {
 
       clock.tick(1_000 * Sse.HEARTBEAT_TIMEOUT_INTERVALS);
 
-      sinon.assert.calledOnce(mockEventSource.close);
+      sinon.assert.notCalled(mockEventSource.close);
       assert.equal(Sse.reconnectAttempts, 0);
     });
 
@@ -3158,6 +3810,9 @@ describe("Sse", () => {
         [
           Type.actionStruct({name: actionName, params: params, target: chat}),
           ["AAAAAAAA", "BBBBBBBB"],
+          PageEpochs.componentsEpoch,
+          0,
+          null,
         ],
         [
           Type.actionStruct({
@@ -3166,6 +3821,9 @@ describe("Sse", () => {
             target: sidebar,
           }),
           ["AAAAAAAA", "BBBBBBBB"],
+          PageEpochs.componentsEpoch,
+          0,
+          null,
         ],
       ]);
     });
@@ -3199,6 +3857,9 @@ describe("Sse", () => {
         scheduleStub,
         Type.actionStruct({name: actionName, params: params, target: chat}),
         [],
+        PageEpochs.componentsEpoch,
+        0,
+        null,
       );
     });
 
@@ -3222,6 +3883,341 @@ describe("Sse", () => {
       });
 
       sinon.assert.notCalled(scheduleStub);
+    });
+
+    describe("one that waits when the logged-in user changes", () => {
+      const chat = Type.bitstring("chat");
+
+      let actorKeyChanges, executeStub, originalEntries;
+
+      const deliver = (fields) => {
+        const envelope = Type.tuple([
+          Type.atom("my_action"),
+          Type.map(),
+          Type.list([chat]),
+        ]);
+
+        Sse.eventSource.listeners.broadcast({
+          data: JSON.stringify({
+            chunks: [],
+            data: serializedValue(envelope),
+            ...fields,
+          }),
+        });
+      };
+
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+      const loadChunk = () => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "AAAAAAAA"},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+      };
+
+      beforeEach(async () => {
+        initComponentRegistryEntry(chat);
+        stubHandshakeResponse();
+        await Sse.connect();
+
+        actorKeyChanges = 1;
+
+        sinon
+          .stub(PageUser, "actorKeyChanges")
+          .callsFake(() => actorKeyChanges);
+
+        sinon.stub(PageCode, "requestChunks");
+        sinon.stub(console, "warn");
+        executeStub = sinon.stub(ActionRunner, "execute");
+
+        originalEntries = ActionQueue.entries;
+        ActionQueue.entries = [];
+      });
+
+      afterEach(() => {
+        PageRender.isRendering = false;
+        ActionQueue.entries = originalEntries;
+        ScriptRegistry.statuses.clear();
+        ScriptRegistry.waiters = [];
+        delete globalThis.Hologram.pendingScripts;
+      });
+
+      // A login and a logout both move the count of changes, so one stands for either.
+      const waits = [
+        {
+          name: "for a chunk",
+          fields: {chunks: ["AAAAAAAA"]},
+          end: loadChunk,
+        },
+        {
+          name: "on the action queue",
+          fields: {},
+          start: () => (PageRender.isRendering = true),
+          end: () => {
+            PageRender.isRendering = false;
+            ActionRunner.run();
+          },
+        },
+      ];
+
+      for (const {name, fields, start, end} of waits) {
+        it(`runs one authorized by nobody that waits ${name}`, async () => {
+          start?.();
+          deliver({...fields, id: `anonymous ${name}`, owner: null});
+          await flush();
+
+          actorKeyChanges = 2;
+          end();
+          await flush();
+
+          sinon.assert.calledOnce(executeStub);
+          assert.strictEqual(executeStub.firstCall.args[2], 2);
+        });
+
+        it(`drops one with an owner, or with none named, that waits ${name}`, async () => {
+          start?.();
+          deliver({...fields, id: `owned ${name}`, owner: "user-1"});
+          deliver({...fields, id: `unnamed ${name}`});
+          await flush();
+
+          actorKeyChanges = 2;
+          end();
+          await flush();
+
+          sinon.assert.notCalled(executeStub);
+        });
+
+        it(`runs a copy of one with an owner that was dropped as it waited ${name}`, async () => {
+          const identity = {id: `dropped copy ${name}`, owner: "user-1"};
+
+          start?.();
+          deliver({...fields, ...identity});
+          await flush();
+
+          actorKeyChanges = 2;
+          end();
+          deliver({chunks: [], ...identity});
+          await flush();
+
+          sinon.assert.calledOnce(executeStub);
+        });
+
+        it(`drops one authorized by nobody whose page is left while it waits ${name}`, async () => {
+          start?.();
+          deliver({...fields, id: `left ${name}`, owner: null});
+          await flush();
+
+          sinon.stub(PageEpochs, "isLeft").returns(true);
+          end();
+          await flush();
+
+          sinon.assert.notCalled(executeStub);
+        });
+      }
+    });
+
+    it("doesn't run a copy that comes on a later page than the one it ran on", async () => {
+      const chat = Type.bitstring("chat");
+
+      initComponentRegistryEntry(chat);
+      stubHandshakeResponse();
+      await Sse.connect();
+
+      const executeStub = sinon.stub(ActionRunner, "execute");
+
+      const deliverAndWait = () => {
+        Sse.eventSource.listeners.broadcast({
+          data: JSON.stringify({
+            chunks: [],
+            data: serializedValue(
+              Type.tuple([
+                Type.atom("my_action"),
+                Type.map(),
+                Type.list([chat]),
+              ]),
+            ),
+            id: "ran-on-earlier-page",
+            owner: null,
+          }),
+        });
+
+        return new Promise((resolve) => setTimeout(resolve, 5));
+      };
+
+      await deliverAndWait();
+
+      const {componentsEpoch, domEpoch, registryEpoch} = PageEpochs;
+      PageEpochs.componentsEpoch = componentsEpoch + 1;
+      PageEpochs.domEpoch = domEpoch + 1;
+      PageEpochs.registryEpoch = registryEpoch + 1;
+
+      try {
+        await deliverAndWait();
+        sinon.assert.calledOnce(executeStub);
+      } finally {
+        Object.assign(PageEpochs, {componentsEpoch, domEpoch, registryEpoch});
+      }
+    });
+
+    // The ids are unique to each test, since the client remembers them for as long as the page lives.
+    describe("a broadcast delivered more than once", () => {
+      const chat = Type.bitstring("chat");
+      const sidebar = Type.bitstring("sidebar");
+
+      let scheduleStub;
+
+      const deliver = (cids, fields) => {
+        const envelope = Type.tuple([
+          Type.atom("my_action"),
+          Type.map(),
+          Type.list(cids),
+        ]);
+
+        Sse.eventSource.listeners.broadcast({
+          data: JSON.stringify({
+            chunks: [],
+            data: serializedValue(envelope),
+            ...fields,
+          }),
+        });
+      };
+
+      const target = Type.atom("target");
+
+      const ranTargets = () =>
+        scheduleStub.args.map(([action]) =>
+          Erlang_Maps["get/2"](target, action),
+        );
+
+      beforeEach(async () => {
+        initComponentRegistryEntry(chat);
+        initComponentRegistryEntry(sidebar);
+
+        stubHandshakeResponse();
+        scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
+
+        await Sse.connect();
+      });
+
+      it("runs once per component", () => {
+        deliver([chat, sidebar], {id: "once-per-cid"});
+        deliver([chat, sidebar], {id: "once-per-cid"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, sidebar]);
+      });
+
+      it("runs once per component when the copies come on different streams", async () => {
+        deliver([chat], {id: "two-streams"});
+        await Sse.reconnect();
+        deliver([chat], {id: "two-streams"});
+
+        assert.deepStrictEqual(ranTargets(), [chat]);
+      });
+
+      it("runs for the components an earlier copy didn't name", () => {
+        deliver([chat], {id: "other-cids"});
+        deliver([chat, sidebar], {id: "other-cids"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, sidebar]);
+      });
+
+      it("runs for a component that wasn't mounted when an earlier copy came", () => {
+        const late = Type.bitstring("late");
+
+        deliver([late], {id: "mounted-late"});
+        initComponentRegistryEntry(late);
+        deliver([late], {id: "mounted-late"});
+
+        assert.deepStrictEqual(ranTargets(), [late]);
+      });
+
+      it("runs broadcasts with different ids", () => {
+        deliver([chat], {id: "different-1"});
+        deliver([chat], {id: "different-2"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("always runs one with a null id", () => {
+        deliver([chat], {id: null});
+        deliver([chat], {id: null});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("always runs one with no id", () => {
+        deliver([chat], {});
+        deliver([chat], {});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("runs once for each of more components than the broadcasts it remembers", () => {
+        const cids = Array.from(
+          {length: Sse.MAX_REMEMBERED_BROADCASTS + 1},
+          (_item, index) => Type.bitstring(`many_${index}`),
+        );
+
+        cids.forEach((cid) => initComponentRegistryEntry(cid));
+
+        deliver(cids, {id: "many-cids"});
+        deliver(cids, {id: "many-cids"});
+
+        assert.deepStrictEqual(ranTargets(), cids);
+      });
+
+      it("runs a copy once the page was left before the earlier one ran", () => {
+        deliver([chat], {id: "left-page"});
+
+        sinon.stub(PageEpochs, "componentsEpoch").value(1_000);
+        deliver([chat], {id: "left-page"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("doesn't run a copy while the earlier one waits on the same page, restored", () => {
+        deliver([chat], {id: "restored-page"});
+
+        PendingActions.restore(
+          1_001,
+          PendingActions.list(PageEpochs.componentsEpoch),
+        );
+
+        sinon.stub(PageEpochs, "componentsEpoch").value(1_001);
+        deliver([chat], {id: "restored-page"});
+
+        assert.deepStrictEqual(ranTargets(), [chat]);
+      });
+
+      it("doesn't run a copy once the earlier one ran, on a later page either", () => {
+        deliver([chat], {id: "ran-then-left"});
+
+        const onRun = scheduleStub.firstCall.args[4];
+        onRun();
+
+        sinon.stub(PageEpochs, "componentsEpoch").value(1_000);
+        deliver([chat], {id: "ran-then-left"});
+
+        assert.deepStrictEqual(ranTargets(), [chat]);
+      });
+
+      it("forgets the oldest broadcast past the limit", () => {
+        deliver([chat], {id: "oldest"});
+        deliver([chat], {id: "second-oldest"});
+
+        for (let i = 0; i < Sse.MAX_REMEMBERED_BROADCASTS - 1; i++) {
+          deliver([chat], {id: `newer-${i}`});
+        }
+
+        scheduleStub.resetHistory();
+
+        deliver([chat], {id: "second-oldest"});
+        assert.deepStrictEqual(ranTargets(), []);
+
+        deliver([chat], {id: "oldest"});
+        assert.deepStrictEqual(ranTargets(), [chat]);
+      });
     });
   });
 

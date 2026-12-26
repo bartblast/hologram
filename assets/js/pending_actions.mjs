@@ -5,10 +5,10 @@
 // so what it was waiting for when it was left still runs once it's back.
 //
 // An entry holds the action, how many times the logged-in user had changed when it was scheduled, or
-// when its page was last saved or restored (see stamp), the wall-clock time its delay runs out at,
-// and whether the server pushed it. It's told apart by identity, and stays in its list until
-// ActionRunner runs its action, or until it's dropped, because the user changed or because its page
-// was left and no snapshot can bring it back.
+// when its page was last saved or restored (see stamp), null for an action any user may run, the
+// wall-clock time its delay runs out at, and whether the server pushed it. It's told apart by
+// identity, and stays in its list until ActionRunner runs its action, or until it's dropped, because
+// the user changed or because its page was left and no snapshot can bring it back.
 export default class PendingActions {
   // Made public to make tests easier
   // The list of each epoch, created on first use. A page's visit and its restore name the same
@@ -16,14 +16,22 @@ export default class PendingActions {
   // which are much bigger, are kept for the document's life too.
   static lists = new Map();
 
+  // What to call as an entry's action starts (see onRun), by the entry. Kept beside the entries
+  // rather than in them, since they are stored with their page's snapshot, and a function can't be.
+  static #onRunCallbacks = new WeakMap();
+
   // Adds an action to the list of the given epoch and returns its entry.
-  static add(epoch, action, actorKeyChanges, delay, isPushed) {
+  static add(epoch, action, actorKeyChanges, delay, isPushed, onRun = null) {
     const entry = {
       action: action,
       actorKeyChanges: actorKeyChanges,
       dueAt: Date.now() + delay,
       isPushed: isPushed,
     };
+
+    if (onRun !== null) {
+      $.#onRunCallbacks.set(entry, onRun);
+    }
 
     $.list(epoch).push(entry);
 
@@ -52,6 +60,12 @@ export default class PendingActions {
     return list;
   }
 
+  // The callback of the sender that wants to know that the entry's action ran, if it has one. An
+  // entry another document stored has none.
+  static onRun(entry) {
+    return $.#onRunCallbacks.get(entry);
+  }
+
   static remove(epoch, entry) {
     const list = $.list(epoch);
     const index = list.indexOf(entry);
@@ -70,10 +84,13 @@ export default class PendingActions {
   }
 
   // Records the entries of the given list as scheduled under the given count of changes of the
-  // logged-in user. In place, since the timers find their entries by identity.
+  // logged-in user. In place, since the timers find their entries by identity. An action any user may
+  // run keeps its null count.
   static stamp(list, actorKeyChanges) {
     for (const entry of list) {
-      entry.actorKeyChanges = actorKeyChanges;
+      if (entry.actorKeyChanges !== null) {
+        entry.actorKeyChanges = actorKeyChanges;
+      }
     }
   }
 }

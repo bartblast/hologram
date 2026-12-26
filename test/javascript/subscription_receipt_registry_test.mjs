@@ -362,6 +362,31 @@ describe("SubscriptionReceiptRegistry", () => {
 
       assert.isTrue(claim.has(encodedKeyA()));
     });
+
+    it("keeps the receipt of a grant another stream than the current one told of, not its id", () => {
+      SubscriptionReceiptRegistry.startStream("handshake-2");
+      const claim = SubscriptionReceiptRegistry.claim();
+      const added = receipt(Type.atom("room_b"), "page", "token-b");
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([added]),
+        Type.list(),
+        7,
+        "handshake-1",
+      );
+
+      assert.equal(SubscriptionReceiptRegistry.lastGrantId, 0);
+      assert.isTrue(claim.has(encodedKeyB()));
+
+      // Not among the claim's granted keys, so the page's answer can drop it.
+      SubscriptionReceiptRegistry.mount(
+        claim,
+        Type.list(),
+        Type.list([key(Type.atom("room_b"), "page")]),
+      );
+
+      assert.isFalse(SubscriptionReceiptRegistry.entries.has(encodedKeyB()));
+    });
   });
 
   describe("refreshStreamed()", () => {

@@ -956,8 +956,10 @@ export default class Client {
       }
 
       if (isTaken ? isResent : hasFailed) {
-        // Not awaited: what waits for the run doesn't wait for the stream.
-        Sse.reconnect();
+        // Closed first, so that the handshake binds the receipts it presents rather than keep the
+        // subscriptions of the old stream. Not awaited: what waits for the run doesn't wait for the
+        // stream.
+        Sse.reconnect({closeFirst: true});
         return;
       }
 

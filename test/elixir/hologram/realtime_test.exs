@@ -41,7 +41,8 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action(channel, :append_message, text: "hi")
 
-      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     test "accepts params as a map" do
@@ -50,7 +51,8 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action(channel, :append_message, %{text: "hi"})
 
-      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     test "broadcasts to the session channel topic" do
@@ -59,7 +61,8 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action(channel, :append_message, text: "hi")
 
-      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     # The test process has no instance.
@@ -71,7 +74,8 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action(channel, :append_message, text: "hi")
 
-      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     test "broadcasts to the user channel topic" do
@@ -80,7 +84,8 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action(channel, :show_toast, text: "hi")
 
-      assert_receive {:broadcast_action, ^channel, :show_toast, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, ^channel, :show_toast, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     test "supports the no-params arity" do
@@ -89,7 +94,22 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action(channel, :reload_session)
 
-      assert_receive {:broadcast_action, ^channel, :reload_session, %{}, []}
+      assert_receive {:broadcast_action, ^channel, :reload_session, %{}, [{:broadcast, _id}]}
+    end
+
+    test "gives each broadcast an id of its own" do
+      instance_id = subscribe_to_identity_channel(:instance)
+      channel = {:instance, instance_id}
+
+      broadcast_action(channel, :ping_1)
+      broadcast_action(channel, :ping_2)
+
+      assert_receive {:broadcast_action, ^channel, :ping_1, %{}, [{:broadcast, id_1}]}
+      assert_receive {:broadcast_action, ^channel, :ping_2, %{}, [{:broadcast, id_2}]}
+
+      assert is_binary(id_1)
+      assert is_binary(id_2)
+      assert id_1 != id_2
     end
 
     test "raises ArgumentError when channel fails validation" do
@@ -117,7 +137,7 @@ defmodule Hologram.RealtimeTest do
 
       in_instance(own, fn -> broadcast_action(channel, :ping) end)
 
-      assert_receive {:broadcast_action, ^channel, :ping, %{}, []}
+      assert_receive {:broadcast_action, ^channel, :ping, %{}, [{:broadcast, _id}]}
     end
 
     test "doesn't reach another instance's subscriber on the same app channel", %{other: other} do
@@ -157,16 +177,18 @@ defmodule Hologram.RealtimeTest do
 
       broadcast_action_except(excluded_identity, {:instance, instance_id}, :ping)
 
-      assert_receive {:broadcast_action, _channel, :ping, _params, [^excluded_identity]}
+      assert_receive {:broadcast_action, _channel, :ping, _params,
+                      [{:broadcast, _id}, ^excluded_identity]}
     end
 
-    test "passes a list of excluded identities through unchanged" do
+    test "keeps a list of excluded identities unchanged after the broadcast id" do
       instance_id = subscribe_to_identity_channel(:instance)
       excluded = [{:instance, "other"}, {:session, "session-1"}, {:user, "user-1"}]
 
       broadcast_action_except(excluded, {:instance, instance_id}, :ping, text: "hi")
 
-      assert_receive {:broadcast_action, _channel, :ping, %{text: "hi"}, ^excluded}
+      assert_receive {:broadcast_action, _channel, :ping, %{text: "hi"},
+                      [{:broadcast, _id} | ^excluded]}
     end
   end
 
@@ -226,7 +248,7 @@ defmodule Hologram.RealtimeTest do
       result = flush_broadcasts(server)
 
       assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"},
-                      [{:instance, ^instance_id}]}
+                      [{:broadcast, _id}, {:instance, ^instance_id}]}
 
       assert result.broadcasts == []
     end
@@ -247,8 +269,11 @@ defmodule Hologram.RealtimeTest do
 
       flush_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, :first, _params, [{:instance, ^instance_id}]}
-      assert_receive {:broadcast_action, ^channel, :second, _params, [{:instance, ^instance_id}]}
+      assert_receive {:broadcast_action, ^channel, :first, _params,
+                      [{:broadcast, _id}, {:instance, ^instance_id}]}
+
+      assert_receive {:broadcast_action, ^channel, :second, _params,
+                      [{:broadcast, _id}, {:instance, ^instance_id}]}
     end
 
     test "auto-excludes the originator's instance via excluded_identities" do
@@ -264,7 +289,8 @@ defmodule Hologram.RealtimeTest do
 
       flush_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, :ping, _params, [{:instance, ^instance_id}]}
+      assert_receive {:broadcast_action, ^channel, :ping, _params,
+                      [{:broadcast, _id}, {:instance, ^instance_id}]}
     end
 
     test "merges dev-supplied except identities with the auto-excluded originator instance" do
@@ -285,7 +311,7 @@ defmodule Hologram.RealtimeTest do
 
       flush_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, :ping, _params, excluded}
+      assert_receive {:broadcast_action, ^channel, :ping, _params, [{:broadcast, _id} | excluded]}
 
       assert Enum.sort(excluded) ==
                Enum.sort([{:instance, instance_id}, {:session, "some-session-id"}])
@@ -310,7 +336,8 @@ defmodule Hologram.RealtimeTest do
 
       flush_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, :ping, _params, [^originator]}
+      assert_receive {:broadcast_action, ^channel, :ping, _params,
+                      [{:broadcast, _id}, ^originator]}
     end
 
     test "fires a queued broadcast on an application channel" do
@@ -331,7 +358,7 @@ defmodule Hologram.RealtimeTest do
       flush_broadcasts(server)
 
       assert_receive {:broadcast_action, {:room, 42}, :append_message, %{text: "hi"},
-                      [{:instance, "test-instance"}]}
+                      [{:broadcast, _id}, {:instance, "test-instance"}]}
     end
   end
 
@@ -359,7 +386,8 @@ defmodule Hologram.RealtimeTest do
 
       result = flush_terminal_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, ^channel, :append_message, %{text: "hi"},
+                      [{:broadcast, _id}]}
 
       assert result == %{server | broadcasts: []}
     end
@@ -378,8 +406,8 @@ defmodule Hologram.RealtimeTest do
 
       flush_terminal_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, action_name_1, _params, []}
-      assert_receive {:broadcast_action, ^channel, action_name_2, _params, []}
+      assert_receive {:broadcast_action, ^channel, action_name_1, _params, [{:broadcast, _id}]}
+      assert_receive {:broadcast_action, ^channel, action_name_2, _params, [{:broadcast, _id}]}
 
       assert [action_name_1, action_name_2] == [:first, :second]
     end
@@ -397,7 +425,7 @@ defmodule Hologram.RealtimeTest do
 
       flush_terminal_broadcasts(server)
 
-      assert_receive {:broadcast_action, ^channel, :ping, _params, []}
+      assert_receive {:broadcast_action, ^channel, :ping, _params, [{:broadcast, _id}]}
     end
 
     test "keeps dev-supplied except identities, the originator's instance included" do
@@ -419,7 +447,11 @@ defmodule Hologram.RealtimeTest do
       flush_terminal_broadcasts(server)
 
       assert_receive {:broadcast_action, ^channel, :ping, _params,
-                      [{:session, "some-session-id"}, {:instance, ^instance_id}]}
+                      [
+                        {:broadcast, _id},
+                        {:session, "some-session-id"},
+                        {:instance, ^instance_id}
+                      ]}
     end
   end
 
@@ -788,14 +820,14 @@ defmodule Hologram.RealtimeTest do
       subscribe({:user, 999}, :notifications, "c1")
 
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      SubscriptionRegistry.update_identity("instance-1", "session-1", 999)
+      SubscriptionRegistry.update_identity("instance-1", self(), "session-1", 999)
 
       assert SubscriptionRegistry.bindings_of("instance-1") == %{}
     end
 
     test "gossips both binding-level and channel-wide purges on the tombstone topic for connected targets" do
       :ok = SubscriptionRegistry.register_connection("instance-1", self())
-      SubscriptionRegistry.update_identity("instance-1", "session-1", 7)
+      SubscriptionRegistry.update_identity("instance-1", self(), "session-1", 7)
       :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
 
       subscribe({:user, 7}, :notifications, "c1")

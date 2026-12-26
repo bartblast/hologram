@@ -786,7 +786,7 @@ export default class Batches {
 
             Sse.reconnect();
 
-            // After the old stream is closed, whose frames would put the marks back. Not once the
+            // After the old stream is left, whose frames would put the marks back. Not once the
             // batch has left the queue: the tab can have followed another user during the write, and
             // the marks of that user's batches are from another pair.
             //
@@ -807,7 +807,9 @@ export default class Batches {
           // once the retry set below is due. Once per backoff, as a switch is. Not while a handshake
           // is coming anyway, as before the first one answers: asking would abort it, and one slower
           // than the backoff would never answer. That one gets a deadline instead, so that one that
-          // never answers is given up on. The stream's opening sends the batch again.
+          // never answers is given up on. The stream's opening sends the batch again. A connect whose
+          // handshake is over but that still waits for the stream it replaces sees for itself that a
+          // fresh pair is needed (see Sse.connect).
           //
           // For a taken number also where the fresh pair is the one in use, a cached page's own:
           // another pair cures that, where a 403 of the pair minted for this render would be one of

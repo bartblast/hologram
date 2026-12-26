@@ -87,9 +87,45 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     Map.get(entry, :replaced_at)
   end
 
-  defp switch_number_of(instance_id) do
+  defp sse_pid_of(instance_id) do
     [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
-    Map.get(entry, :switch_number)
+    entry.sse_pid
+  end
+
+  # Attaches a connection of one user with the given bindings, then one of another user onto its
+  # entry, and returns what the second attach did.
+  defp supersede(prior_user_id, new_user_id, bindings) do
+    prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+    new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+    attach_connection("test-instance-id", nil, prior_user_id, prior_pid, bindings)
+    attach_connection("test-instance-id", nil, new_user_id, new_pid, [])
+  end
+
+  # Has the binding, which is among the entry's `:withheld` or `:unheard` ones, be so since the
+  # given time.
+  defp put_time_at(instance_id, kind, key, time) do
+    [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
+    new_entry = Map.update!(entry, kind, &Map.replace!(&1, key, time))
+
+    :ets.insert(ets_table_name(), {instance_id, new_entry})
+  end
+
+  defp unheard_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
+    entry.unheard
+  end
+
+  defp withheld_keys_of(instance_id) do
+    instance_id
+    |> withheld_of()
+    |> Map.keys()
+    |> Enum.sort()
+  end
+
+  defp withheld_of(instance_id) do
+    [{^instance_id, entry}] = :ets.lookup(ets_table_name(), instance_id)
+    entry.withheld
   end
 
   describe "apply_deltas/4" do
@@ -139,8 +175,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
 
     test "is a no-op when re-adding an already-present key (does not retag)" do
-      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
-      :ok = register_connection("test-instance-id", sse_pid)
+      attach_connection("test-instance-id", nil, "test-original-user-id", self(), [])
 
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], "test-original-user-id")
 
@@ -452,6 +487,70 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       refute log =~ "No connection attached"
     end
+
+    test "takes an add for a withheld key as new" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, "user-1"}])
+
+      assert apply_deltas("test-instance-id", [{:room_a, "page"}], [], "user-2") ==
+               {[{:room_a, "page"}], []}
+
+      assert bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => "user-2",
+               {:room_b, "page"} => "user-1"
+             }
+
+      assert withheld_keys_of("test-instance-id") == [{:room_b, "page"}]
+    end
+
+    test "records when a binding of a user the entry doesn't know was made" do
+      attach_connection("test-instance-id", nil, "my-user", self(), [])
+      before_add = System.system_time(:millisecond)
+
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], "other-user")
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "my-user")
+      apply_deltas("test-instance-id", [{:room_c, "page"}], [], nil)
+
+      assert %{{:room_a, "page"} => made_at} = unheard = unheard_of("test-instance-id")
+      assert map_size(unheard) == 1
+      assert made_at >= before_add
+
+      assert map_size(deliverable_bindings_of("test-instance-id")) == 3
+    end
+
+    test "takes an add for an unheard key as new" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      before_add = System.system_time(:millisecond)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user") == {[key], []}
+      assert %{^key => made_at} = unheard_of("test-instance-id")
+      assert made_at >= before_add
+    end
+
+    test "keeps the time of an unheard binding until it is dropped" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "my-user")
+      assert %{^key => 1_000} = unheard_of("test-instance-id")
+
+      apply_deltas("test-instance-id", [], [key], nil)
+      refute is_map_key(unheard_of("test-instance-id"), key)
+    end
+
+    test "drops a withheld binding with its mark" do
+      key = {:room_a, "page"}
+      supersede("user-1", nil, [{key, "user-1"}])
+
+      assert apply_deltas("test-instance-id", [], [key], nil) == {[], [key]}
+      assert bindings_of("test-instance-id") == %{}
+      assert withheld_keys_of("test-instance-id") == []
+    end
   end
 
   describe "apply_deltas/5" do
@@ -599,7 +698,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "attach_connection/6" do
+  describe "attach_connection/7" do
     test "creates a fresh entry whose bindings field equals the supplied validated_bindings" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -698,40 +797,174 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert :ets.lookup(ets_table_name(), "test-instance-id") != []
     end
 
-    test "preserves the prior bindings across a supersede" do
+    test "keeps the prior bindings across a supersede and ignores the supplied ones" do
       prior_pid = spawn(fn -> Process.sleep(:infinity) end)
       new_pid = spawn(fn -> Process.sleep(:infinity) end)
 
       attach_connection(
         "test-instance-id",
         "old-session",
-        "old-user",
+        "test-user-id",
         prior_pid,
         [
-          {{:room_a, "page"}, "old-user"},
-          {{:room_b, "comp_1"}, "old-user"}
+          {{:room_a, "page"}, "test-user-id"},
+          {{:room_b, "comp_1"}, nil}
         ]
       )
 
-      # New client claims different bindings - registry should ignore them
-      # and keep the prior canonical set.
-      attach_connection(
-        "test-instance-id",
-        "new-session",
-        "new-user",
-        new_pid,
-        [{{:room_c, "page"}, "new-user"}]
-      )
+      validated_channels =
+        attach_connection(
+          "test-instance-id",
+          "new-session",
+          "test-user-id",
+          new_pid,
+          [{{:room_c, "page"}, "test-user-id"}]
+        )
+
+      assert Enum.sort(validated_channels) == [:room_a, :room_b]
 
       [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
 
       assert entry.bindings == %{
-               {:room_a, "page"} => "old-user",
-               {:room_b, "comp_1"} => "old-user"
+               {:room_a, "page"} => "test-user-id",
+               {:room_b, "comp_1"} => nil
              }
 
       assert entry.session_id == "new-session"
-      assert entry.user_id == "new-user"
+      assert entry.user_id == "test-user-id"
+    end
+
+    test "withholds the prior bindings another user authorized" do
+      supersede("old-user", "new-user", [
+        {{:room_a, "page"}, "old-user"},
+        {{:room_b, "page"}, nil},
+        {{:room_c, "page"}, "new-user"}
+      ])
+
+      assert bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => "old-user",
+               {:room_b, "page"} => nil,
+               {:room_c, "page"} => "new-user"
+             }
+
+      assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
+    end
+
+    test "withholds every prior binding a user authorized from an anonymous connection" do
+      supersede("old-user", nil, [
+        {{:room_a, "page"}, "old-user"},
+        {{:room_b, "page"}, nil}
+      ])
+
+      assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
+    end
+
+    test "returns the channels of withheld bindings too" do
+      validated_channels = supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}])
+
+      assert validated_channels == [:room_a]
+    end
+
+    test "works out anew what is withheld on each attach" do
+      supersede("user-1", nil, [
+        {{:room_a, "page"}, "user-1"},
+        {{:room_b, "page"}, "user-2"}
+      ])
+
+      next_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, "user-1", next_pid, [])
+
+      assert withheld_keys_of("test-instance-id") == [{:room_b, "page"}]
+    end
+
+    test "marks a withheld binding with the time it went silent" do
+      before_attach = System.system_time(:millisecond)
+      supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}])
+      after_attach = System.system_time(:millisecond)
+
+      assert %{{:room_a, "page"} => withheld_at} = withheld_of("test-instance-id")
+      assert withheld_at in before_attach..after_attach
+    end
+
+    test "keeps the earlier time of a binding that is still withheld" do
+      supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}])
+      put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_000)
+
+      next_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, "other-user", next_pid, [])
+
+      assert withheld_of("test-instance-id") == %{{:room_a, "page"} => 1_000}
+    end
+
+    test "keeps the time of a binding withheld on the node that handed it over" do
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => "old-user"},
+        replaced_at: nil,
+        switch_number: nil,
+        withheld: %{{:room_a, "page"} => 1_000}
+      }
+
+      attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+      assert withheld_of("test-instance-id") == %{{:room_a, "page"} => 1_000}
+    end
+
+    test "withholds an unheard binding from the time it was made" do
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], "my-user")
+      put_time_at("test-instance-id", :unheard, {:room_a, "page"}, 1_000)
+
+      next_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, "other-user", next_pid, [])
+
+      assert withheld_of("test-instance-id") == %{{:room_a, "page"} => 1_000}
+      assert unheard_of("test-instance-id") == %{}
+    end
+
+    test "keeps the time of an unheard binding handed over, made before or after the ask" do
+      handed_over = %{
+        asked_at: 1_000,
+        bindings: %{{:room_a, "page"} => "old-user", {:room_b, "page"} => "old-user"},
+        replaced_at: nil,
+        switch_number: nil,
+        unheard: %{{:room_a, "page"} => 999, {:room_b, "page"} => 1_001},
+        withheld: %{}
+      }
+
+      attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+      assert withheld_of("test-instance-id") == %{
+               {:room_a, "page"} => 999,
+               {:room_b, "page"} => 1_001
+             }
+    end
+
+    test "withholds what was handed over from the ask on" do
+      handed_over = %{
+        asked_at: 1_000,
+        bindings: %{{:room_a, "page"} => "old-user"},
+        replaced_at: nil,
+        switch_number: nil,
+        withheld: %{}
+      }
+
+      attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+      assert withheld_of("test-instance-id") == %{{:room_a, "page"} => 1_000}
+    end
+
+    test "withholds from now on when there is no time of the ask" do
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => "old-user"},
+        replaced_at: nil,
+        switch_number: nil
+      }
+
+      before_attach = System.system_time(:millisecond)
+      attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+      assert %{{:room_a, "page"} => withheld_at} = withheld_of("test-instance-id")
+      assert withheld_at >= before_attach
     end
 
     test "starts a fresh entry with no replaced_at" do
@@ -807,6 +1040,85 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       attach_connection("test-instance-id", nil, nil, new_pid, [], 20)
 
       assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "attaches onto an entry handed over from another node as onto a prior one" do
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => "old-user", {:room_b, "page"} => nil},
+        replaced_at: 1_234,
+        switch_number: 10
+      }
+
+      validated_channels =
+        attach_connection(
+          "test-instance-id",
+          "new-session",
+          "new-user",
+          self(),
+          [{{:room_c, "page"}, nil}],
+          20,
+          handed_over
+        )
+
+      assert Enum.sort(validated_channels) == [:room_a, :room_b]
+      assert bindings_of("test-instance-id") == handed_over.bindings
+      assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
+      assert replaced_at_of("test-instance-id") == 1_234
+      assert switch_number_of("test-instance-id") == 10
+      assert identity_of("test-instance-id") == {"new-session", "new-user"}
+    end
+
+    test "takes the given switch number when the entry handed over has none" do
+      handed_over = %{bindings: %{}, replaced_at: nil, switch_number: nil}
+
+      attach_connection("test-instance-id", nil, nil, self(), [], 20, handed_over)
+
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "attaches onto the entry of this node rather than onto one handed over" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, prior_pid, [{{:room_a, "page"}, nil}])
+
+      handed_over = %{
+        bindings: %{{:room_b, "page"} => nil},
+        replaced_at: 1_234,
+        switch_number: 10
+      }
+
+      attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
+      assert replaced_at_of("test-instance-id") == nil
+    end
+
+    @tag attach_wait_ms: @parked_wait_ms
+    test "refuses a parked command that started before the page swap of an entry handed over" do
+      task =
+        Task.async(fn ->
+          apply_deltas("test-instance-id", [{:room_b, "page"}], [], nil, 1_233)
+        end)
+
+      wait_until(fn ->
+        SubscriptionRegistry
+        |> :sys.get_state()
+        |> Map.fetch!(:waiters)
+        |> Map.has_key?("test-instance-id")
+      end)
+
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => nil},
+        replaced_at: 1_234,
+        switch_number: nil
+      }
+
+      capture_log(fn ->
+        attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
+
+        assert Task.await(task) == :stale
+      end)
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
     end
 
     @tag attach_wait_ms: @parked_wait_ms
@@ -933,6 +1245,29 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
+  describe "deliverable_bindings_of/1" do
+    test "leaves out the withheld bindings" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, nil}])
+
+      assert deliverable_bindings_of("test-instance-id") == %{{:room_b, "page"} => nil}
+    end
+
+    test "returns every binding of an entry made by register_connection/2" do
+      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
+      register_connection("test-instance-id", sse_pid)
+
+      assert deliverable_bindings_of("test-instance-id") == %{}
+
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], "user-1")
+
+      assert deliverable_bindings_of("test-instance-id") == %{{:room_a, "page"} => "user-1"}
+    end
+
+    test "returns an empty map when no entry exists" do
+      assert deliverable_bindings_of("unknown-instance") == %{}
+    end
+  end
+
   describe "diff_sub_keys/2" do
     test "returns every new key as an add and every claimed key as a drop when disjoint" do
       assert diff_sub_keys([{:room_a, "page"}], [{:room_b, "page"}]) ==
@@ -971,13 +1306,13 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "drop_for_identity_change/2" do
+  describe "drop_for_identity_change/3" do
     test "drops bindings whose authorizing_user_id is non-nil and not equal to new_user_id" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
       :ok = register_connection("test-instance-id", sse_pid)
       apply_deltas("test-instance-id", [{:room_a, "page"}, {:room_b, "comp_1"}], [], 7)
 
-      {dropped_keys, _zero_crossings} = drop_for_identity_change("test-instance-id", 8)
+      {dropped_keys, _zero_crossings} = drop_for_identity_change("test-instance-id", sse_pid, 8)
 
       assert Enum.sort(dropped_keys) == [{:room_a, "page"}, {:room_b, "comp_1"}]
       assert bindings_of("test-instance-id") == %{}
@@ -989,7 +1324,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], nil)
       apply_deltas("test-instance-id", [{:room_b, "comp_1"}], [], 7)
 
-      {dropped_keys, _zero_crossings} = drop_for_identity_change("test-instance-id", 8)
+      {dropped_keys, _zero_crossings} = drop_for_identity_change("test-instance-id", sse_pid, 8)
 
       assert dropped_keys == [{:room_b, "comp_1"}]
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
@@ -1001,7 +1336,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
       apply_deltas("test-instance-id", [{:room_b, "comp_1"}], [], 8)
 
-      {dropped_keys, _zero_crossings} = drop_for_identity_change("test-instance-id", 8)
+      {dropped_keys, _zero_crossings} = drop_for_identity_change("test-instance-id", sse_pid, 8)
 
       assert dropped_keys == [{:room_a, "page"}]
       assert bindings_of("test-instance-id") == %{{:room_b, "comp_1"} => 8}
@@ -1012,7 +1347,8 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       :ok = register_connection("test-instance-id", sse_pid)
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
 
-      {_dropped_keys, zero_crossing_channels} = drop_for_identity_change("test-instance-id", 8)
+      {_dropped_keys, zero_crossing_channels} =
+        drop_for_identity_change("test-instance-id", sse_pid, 8)
 
       assert zero_crossing_channels == [:room_a]
     end
@@ -1023,13 +1359,35 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
       apply_deltas("test-instance-id", [{:room_a, "comp_1"}], [], nil)
 
-      {_dropped_keys, zero_crossing_channels} = drop_for_identity_change("test-instance-id", 8)
+      {_dropped_keys, zero_crossing_channels} =
+        drop_for_identity_change("test-instance-id", sse_pid, 8)
 
       assert zero_crossing_channels == []
     end
 
     test "returns {[], []} for an unknown instance_id" do
-      assert drop_for_identity_change("test-unknown-instance-id", 8) == {[], []}
+      assert drop_for_identity_change("test-unknown-instance-id", self(), 8) == {[], []}
+    end
+
+    test "withholds the new user's bindings no more and drops the other withheld ones" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, "user-2"}])
+
+      assert drop_for_identity_change(
+               "test-instance-id",
+               sse_pid_of("test-instance-id"),
+               "user-2"
+             ) ==
+               {[{:room_a, "page"}], [:room_a]}
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
+      assert withheld_keys_of("test-instance-id") == []
+    end
+
+    test "drops nothing for a connection that doesn't own the entry" do
+      supersede("user-1", "user-1", [{{:room_a, "page"}, "user-1"}])
+
+      assert drop_for_identity_change("test-instance-id", self(), nil) == {[], []}
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "user-1"}
     end
   end
 
@@ -1094,6 +1452,163 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     test "returns {[], []} for an unknown instance_id" do
       assert drop_keys("test-unknown-instance-id", [{:room_a, "page"}]) == {[], []}
     end
+
+    test "drops a withheld binding with its mark" do
+      key = {:room_a, "page"}
+      supersede("user-1", nil, [{key, "user-1"}, {{:room_b, "page"}, "user-1"}])
+
+      assert drop_keys("test-instance-id", [key]) == {[key], [:room_a]}
+      assert withheld_keys_of("test-instance-id") == [{:room_b, "page"}]
+
+      # Bound again, the key is not withheld.
+      apply_deltas("test-instance-id", [key], [], "user-1")
+      assert deliverable_bindings_of("test-instance-id") == %{key => "user-1"}
+    end
+  end
+
+  describe "drop_revoked/2" do
+    test "drops the given withheld bindings and returns their keys" do
+      supersede("old-user", nil, [
+        {{:room_a, "page"}, "old-user"},
+        {{:room_b, "page"}, "old-user"}
+      ])
+
+      revoked =
+        "test-instance-id"
+        |> withheld_bindings_of()
+        |> Map.take([{:room_a, "page"}])
+
+      assert drop_revoked("test-instance-id", revoked) == [{:room_a, "page"}]
+
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "old-user"}
+      assert withheld_keys_of("test-instance-id") == [{:room_b, "page"}]
+    end
+
+    test "drops the given unheard bindings" do
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "my-user")
+
+      revoked = unwatched_bindings_of("test-instance-id")
+
+      assert drop_revoked("test-instance-id", revoked) == [{:room_a, "page"}]
+      assert bindings_of("test-instance-id") == %{}
+      assert unheard_of("test-instance-id") == %{}
+    end
+
+    test "leaves alone a binding made anew since it was read" do
+      supersede("old-user", nil, [
+        {{:room_a, "page"}, "old-user"},
+        {{:room_b, "page"}, "old-user"}
+      ])
+
+      put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_000)
+      put_time_at("test-instance-id", :withheld, {:room_b, "page"}, 1_000)
+      revoked = withheld_bindings_of("test-instance-id")
+
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], nil)
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "old-user")
+
+      assert drop_revoked("test-instance-id", revoked) == []
+
+      assert bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => nil,
+               {:room_b, "page"} => "old-user"
+             }
+    end
+
+    test "tells the connection of a channel only when its last binding is dropped" do
+      attach_connection("test-instance-id", nil, nil, self(), [
+        {{:room_a, "chat"}, nil},
+        {{:room_a, "page"}, "old-user"},
+        {{:room_b, "page"}, "old-user"}
+      ])
+
+      revoked = withheld_bindings_of("test-instance-id")
+      drop_revoked("test-instance-id", revoked)
+
+      assert_received {:unsub, :room_b}
+      refute_received {:unsub, :room_a}
+    end
+
+    test "returns an empty list when there is no entry" do
+      assert drop_revoked("test-instance-id", %{{:room_a, "page"} => {"my-user", 1_000}}) == []
+    end
+  end
+
+  describe "hand_over/2" do
+    test "removes the caller's entry and returns what the next attach needs" do
+      supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}])
+      sse_pid = sse_pid_of("test-instance-id")
+
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "old-user", 10)
+      replaced_at = replaced_at_of("test-instance-id")
+
+      put_time_at("test-instance-id", :unheard, {:room_a, "page"}, 1_000)
+
+      assert hand_over("test-instance-id", sse_pid) == %{
+               bindings: %{{:room_a, "page"} => "old-user"},
+               replaced_at: replaced_at,
+               switch_number: 10,
+               unheard: %{{:room_a, "page"} => 1_000},
+               withheld: %{}
+             }
+
+      assert bindings_of("test-instance-id") == nil
+    end
+
+    test "returns the withheld bindings too" do
+      bindings = [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}]
+      supersede("old-user", nil, bindings)
+
+      assert %{bindings: handed_bindings} =
+               hand_over("test-instance-id", sse_pid_of("test-instance-id"))
+
+      assert handed_bindings == Map.new(bindings)
+    end
+
+    test "returns the times the withheld bindings went silent" do
+      supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}])
+      put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_000)
+
+      assert %{withheld: %{{:room_a, "page"} => 1_000}} =
+               hand_over("test-instance-id", sse_pid_of("test-instance-id"))
+    end
+
+    test "returns no numbers for an entry that never had them" do
+      :ok = register_connection("test-instance-id", self())
+
+      assert hand_over("test-instance-id", self()) == %{
+               bindings: %{},
+               replaced_at: nil,
+               switch_number: nil,
+               unheard: %{},
+               withheld: %{}
+             }
+    end
+
+    test "leaves the entry of another connection alone" do
+      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, sse_pid, [{{:room_a, "page"}, nil}])
+
+      assert hand_over("test-instance-id", self()) == nil
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
+    end
+
+    test "returns nil for an unknown instance_id" do
+      assert hand_over("test-unknown-instance-id", self()) == nil
+    end
+
+    test "stops watching the caller, whose end leaves a later entry in place" do
+      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", nil, nil, sse_pid, [])
+
+      hand_over("test-instance-id", sse_pid)
+
+      assert :sys.get_state(SubscriptionRegistry).refs == %{}
+
+      registry_pid = Process.whereis(SubscriptionRegistry)
+      assert Process.info(registry_pid, :monitors) == {:monitors, []}
+    end
   end
 
   describe "grant_binding/5" do
@@ -1117,13 +1632,23 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
 
     test "records the grant id of a key bound already, without retagging it" do
-      :ok = register_connection("test-instance-id", self())
+      attach_connection("test-instance-id", nil, 7, self(), [])
       apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
 
       :ok = grant_binding("test-instance-id", {:room_a, "page"}, 8, 10, self())
 
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 7}
       assert grants_of("test-instance-id") == %{{:room_a, "page"} => 10}
+    end
+
+    test "retags a key bound for a user the entry doesn't know" do
+      :ok = register_connection("test-instance-id", self())
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], 7)
+
+      :ok = grant_binding("test-instance-id", {:room_a, "page"}, 8, 20, self())
+
+      assert bindings_of("test-instance-id") == %{{:room_a, "page"} => 8}
+      assert grants_of("test-instance-id") == %{{:room_a, "page"} => 20}
     end
 
     test "records the last grant id of a key granted again" do
@@ -1167,6 +1692,24 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
+  describe "other_users_keys/2" do
+    test "returns the keys of the bindings other users authorized" do
+      bindings = %{
+        {:room_a, "page"} => "user-1",
+        {:room_b, "page"} => "user-2",
+        {:room_c, "page"} => nil
+      }
+
+      assert other_users_keys(bindings, "user-1") == [{:room_b, "page"}]
+    end
+
+    test "returns the keys of all users' bindings for nobody" do
+      bindings = %{{:room_a, "page"} => "user-1", {:room_b, "page"} => nil}
+
+      assert other_users_keys(bindings, nil) == [{:room_a, "page"}]
+    end
+  end
+
   describe "register_connection/2" do
     test "inserts an entry whose sse_pid and sse_ref round-trip through the documented shape" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -1199,6 +1742,33 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
   end
 
   describe "replace_bindings/5" do
+    test "keeps the silent time of a newer grant, and its grant id" do
+      key = {:room_a, "page"}
+
+      :ok = register_connection("test-instance-id", self())
+      :ok = grant_binding("test-instance-id", key, 7, 10, self())
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      replace_bindings("test-instance-id", [{:room_b, "page"}], 7, 1, 9)
+
+      assert bindings_of("test-instance-id") == %{key => 7, {:room_b, "page"} => 7}
+      assert grants_of("test-instance-id") == %{key => 10}
+      assert %{^key => 1_000} = unheard_of("test-instance-id")
+    end
+
+    test "forgets the silent time of a grant the page's request had heard of" do
+      key = {:room_a, "page"}
+
+      :ok = register_connection("test-instance-id", self())
+      :ok = grant_binding("test-instance-id", key, 7, 10, self())
+
+      replace_bindings("test-instance-id", [], 7, 1, 10)
+
+      assert bindings_of("test-instance-id") == %{}
+      assert grants_of("test-instance-id") == %{}
+      assert unheard_of("test-instance-id") == %{}
+    end
+
     test "replaces the binding set wholesale" do
       :ok = register_connection("test-instance-id", self())
 
@@ -1222,6 +1792,19 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       replace_bindings("test-instance-id", [{:room_a, "page"}], "test-new-user-id")
 
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "test-new-user-id"}
+    end
+
+    test "takes every binding of a user the entry doesn't know as made now" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      replace_bindings("test-instance-id", [key], "my-user")
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      before_replacement = System.system_time(:millisecond)
+      replace_bindings("test-instance-id", [key], "my-user")
+
+      assert %{^key => made_at} = unheard_of("test-instance-id")
+      assert made_at >= before_replacement
     end
 
     test "sends {:sub, channel} for a channel the replacement newly binds" do
@@ -1440,7 +2023,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       drops = [
         fn -> apply_deltas("test-instance-id", [], [{:room_a, "page"}], 7) end,
         fn -> drop_keys("test-instance-id", [{:room_a, "page"}]) end,
-        fn -> drop_for_identity_change("test-instance-id", 8) end
+        fn -> drop_for_identity_change("test-instance-id", self(), 8) end
       ]
 
       :ok = register_connection("test-instance-id", self())
@@ -1462,6 +2045,16 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert :ets.lookup(ets_table_name(), "test-unknown-instance-id") == []
       refute_receive {:sub, _channel}
+    end
+
+    test "leaves nothing withheld" do
+      key = {:room_a, "page"}
+      supersede("user-1", nil, [{key, "user-1"}, {{:room_b, "page"}, "user-1"}])
+
+      replace_bindings("test-instance-id", [key], "user-1")
+
+      assert bindings_of("test-instance-id") == %{key => "user-1"}
+      assert withheld_keys_of("test-instance-id") == []
     end
   end
 
@@ -1485,20 +2078,56 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "update_identity/3" do
+  describe "update_identity/4" do
     test "updates session_id and user_id on an existing entry" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
       :ok = register_connection("test-instance-id", sse_pid)
 
-      :ok = update_identity("test-instance-id", "test-session-id", "test-user-id")
+      :ok = update_identity("test-instance-id", sse_pid, "test-session-id", "test-user-id")
 
       assert identity_of("test-instance-id") == {"test-session-id", "test-user-id"}
     end
 
     test "is a no-op for an unknown instance_id" do
-      :ok = update_identity("test-unknown-instance-id", "test-session-id", "test-user-id")
+      :ok = update_identity("test-unknown-instance-id", self(), "test-session-id", "test-user-id")
 
       assert identity_of("test-unknown-instance-id") == nil
+    end
+
+    test "withholds the bindings of the given user no more, and only those" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, "user-2"}])
+
+      update_identity("test-instance-id", sse_pid_of("test-instance-id"), nil, "user-1")
+
+      assert withheld_keys_of("test-instance-id") == [{:room_b, "page"}]
+    end
+
+    test "has the bindings of the given user unheard no more, and only those" do
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], "user-1")
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "user-2")
+      put_time_at("test-instance-id", :unheard, {:room_b, "page"}, 1_000)
+
+      update_identity("test-instance-id", self(), nil, "user-1")
+
+      assert unheard_of("test-instance-id") == %{{:room_b, "page"} => 1_000}
+    end
+
+    test "keeps every withheld binding withheld when nobody is logged in" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}])
+
+      update_identity("test-instance-id", sse_pid_of("test-instance-id"), nil, nil)
+
+      assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
+    end
+
+    test "changes nothing for a connection that doesn't own the entry" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}])
+
+      :ok = update_identity("test-instance-id", self(), "other-session", "user-1")
+
+      assert identity_of("test-instance-id") == {nil, nil}
+      assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
     end
   end
 
@@ -1711,6 +2340,81 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       :sys.get_state(SubscriptionRegistry)
 
       assert [{"test-instance-id", _entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
+    end
+  end
+
+  describe "switch_number_of/1" do
+    test "returns the number of the last numbered switch" do
+      attach_connection("test-instance-id", nil, nil, self(), [], 10)
+
+      assert switch_number_of("test-instance-id") == 10
+    end
+
+    test "returns nil when there was no numbered switch" do
+      :ok = register_connection("test-instance-id", self())
+
+      assert switch_number_of("test-instance-id") == nil
+    end
+
+    test "returns nil when there is no entry" do
+      assert switch_number_of("test-instance-id") == nil
+    end
+  end
+
+  describe "unwatched_bindings/1" do
+    test "returns each withheld or unheard binding with its user and its time" do
+      entry = %{
+        bindings: %{
+          {:room_a, "page"} => "user-1",
+          {:room_b, "page"} => nil,
+          {:room_c, "page"} => "user-2"
+        },
+        unheard: %{{:room_c, "page"} => 2_000},
+        withheld: %{{:room_a, "page"} => 1_000}
+      }
+
+      assert unwatched_bindings(entry) == %{
+               {:room_a, "page"} => {"user-1", 1_000},
+               {:room_c, "page"} => {"user-2", 2_000}
+             }
+    end
+
+    test "returns an empty map when no times are given" do
+      assert unwatched_bindings(%{bindings: %{{:room_a, "page"} => "my-user"}}) == %{}
+    end
+  end
+
+  describe "unwatched_bindings_of/1" do
+    test "returns the withheld and the unheard bindings of the entry" do
+      supersede("user-1", nil, [{{:room_a, "page"}, "user-1"}, {{:room_b, "page"}, nil}])
+      apply_deltas("test-instance-id", [{:room_c, "page"}], [], "user-2")
+      put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_000)
+      put_time_at("test-instance-id", :unheard, {:room_c, "page"}, 2_000)
+
+      assert unwatched_bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => {"user-1", 1_000},
+               {:room_c, "page"} => {"user-2", 2_000}
+             }
+    end
+
+    test "returns an empty map when there is no entry" do
+      assert unwatched_bindings_of("test-instance-id") == %{}
+    end
+  end
+
+  describe "withheld_bindings_of/1" do
+    test "returns the withheld bindings of the entry" do
+      supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}])
+      apply_deltas("test-instance-id", [{:room_c, "page"}], [], "other-user")
+      put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_000)
+
+      assert withheld_bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => {"old-user", 1_000}
+             }
+    end
+
+    test "returns an empty map when there is no entry" do
+      assert withheld_bindings_of("test-instance-id") == %{}
     end
   end
 end

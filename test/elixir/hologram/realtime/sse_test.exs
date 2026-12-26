@@ -15,6 +15,7 @@ defmodule Hologram.Realtime.SSETest do
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.FinalSeq
@@ -41,6 +42,9 @@ defmodule Hologram.Realtime.SSETest do
 
     wait_for_process_cleanup(SubscriptionRegistry)
     start_supervised!(SubscriptionRegistry)
+
+    wait_for_process_cleanup(Tombstone)
+    start_supervised!(Tombstone)
 
     :ok
   end
@@ -111,6 +115,38 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  # Attaches a stream of the given user, in a process of its own unless one is given.
+  defp attach_stream(instance_id, user_id, pid \\ nil) do
+    stream_pid = pid || spawn(fn -> Process.sleep(:infinity) end)
+    SubscriptionRegistry.attach_connection(instance_id, nil, user_id, stream_pid, [])
+  end
+
+  # Stands in for the tab's previous stream on another node: tells the test what it was asked, and
+  # answers with the given entry, a moment later.
+  defp stream_on_other_node_stub(instance_id, handed_over) do
+    test_pid = self()
+
+    pid =
+      spawn(fn ->
+        topic = Realtime.instance_announce_topic(instance_id)
+        Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+        send(test_pid, :subscribed)
+
+        receive do
+          {:hand_over, reply_to, ref, _session_id, _user_id} = message ->
+            send(test_pid, {:asked, message})
+            send(test_pid, {:asked_by, System.system_time(:millisecond)})
+            Process.sleep(5)
+            send(reply_to, {:handed_over, ref, handed_over})
+        end
+      end)
+
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    assert_receive :subscribed
+
+    pid
+  end
+
   # Plug.Test.Adapter sends `{:plug_conn, :sent}` to the owner on send_chunked.
   # Consume it so tests that drive process_message/2 directly see only the
   # messages they sent themselves.
@@ -119,6 +155,39 @@ defmodule Hologram.Realtime.SSETest do
       {:plug_conn, :sent} -> :ok
     end
   end
+
+  # The filter a draining stream goes on with after the message.
+  defp drain_filter_after(context, message) do
+    send(self(), message)
+
+    assert {:cont, _conn, _session_id, _user_id, filter} =
+             process_drain_message(context.conn, "s1", "new-user", drain_opts(context))
+
+    filter
+  end
+
+  defp drain_delivers?(context, filter, channel) do
+    send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+    opts = [{:drain_filter, filter} | drain_opts(context)]
+
+    assert {:cont, conn} = process_drain_message(context.conn, "s1", "new-user", opts)
+
+    conn.resp_body != ""
+  end
+
+  # With the same bindings and switch number as the entry of the describe's setup.
+  defp drain_opts(%{source: :handed_over}) do
+    handed_over = %{
+      bindings: %{{{:room, 1}, "chat"} => nil, {{:room, 2}, "chat"} => "new-user"},
+      session_id: "new-session",
+      switch_number: 10,
+      user_id: "new-user"
+    }
+
+    [handed_over: handed_over]
+  end
+
+  defp drain_opts(%{source: :entry}), do: []
 
   # Pulls the signed token out of a serialized add_sub_receipts chunk, which carries it as
   # the third element of each {channel, cid, token} tuple, a string marked with "s".
@@ -198,6 +267,14 @@ defmodule Hologram.Realtime.SSETest do
   defp replaced_at_of(instance_id) do
     [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
     entry.replaced_at
+  end
+
+  # Marks the subscription as revoked for the user at the given time, without the message of a kick,
+  # which a stream that doesn't know of the user doesn't get.
+  defp revoke(user_id, channel, revoked_at) do
+    {{:user, user_id}, channel}
+    |> Tombstone.key()
+    |> Tombstone.insert(revoked_at)
   end
 
   defp switch_number_of(instance_id) do
@@ -325,19 +402,21 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  describe "encode_broadcast_envelope/4" do
+  describe "encode_broadcast_envelope/6" do
     test "names the chunks the struct types in the params need" do
       params = %{time: ~T[12:34:56]}
       serialized = Serializer.serialize!({:append, params, ["chat"]})
       expected = Jason.decode!(serialized)
 
       assert 42
-             |> encode_broadcast_envelope(:append, params, ["chat"])
+             |> encode_broadcast_envelope(nil, nil, :append, params, ["chat"])
              |> decode_envelope() ==
                {"broadcast", 42,
                 %{
                   "chunks" => ["AAAAAAAA", "CCCCCCCC"],
-                  "data" => expected
+                  "data" => expected,
+                  "id" => nil,
+                  "owner" => nil
                 }}
     end
 
@@ -346,8 +425,10 @@ defmodule Hologram.Realtime.SSETest do
       expected = Jason.decode!(serialized)
 
       assert 42
-             |> encode_broadcast_envelope(:append, %{text: "hi"}, ["chat"])
-             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => expected}}
+             |> encode_broadcast_envelope(nil, nil, :append, %{text: "hi"}, ["chat"])
+             |> decode_envelope() ==
+               {"broadcast", 42,
+                %{"chunks" => [], "data" => expected, "id" => nil, "owner" => nil}}
     end
 
     test "wraps a multi-cid payload in a broadcast SSE event envelope" do
@@ -356,8 +437,10 @@ defmodule Hologram.Realtime.SSETest do
       expected = Jason.decode!(serialized)
 
       assert 42
-             |> encode_broadcast_envelope(:append, %{text: "hi"}, cids)
-             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => expected}}
+             |> encode_broadcast_envelope(nil, nil, :append, %{text: "hi"}, cids)
+             |> decode_envelope() ==
+               {"broadcast", 42,
+                %{"chunks" => [], "data" => expected, "id" => nil, "owner" => nil}}
     end
 
     test "handles empty params" do
@@ -365,8 +448,17 @@ defmodule Hologram.Realtime.SSETest do
       expected = Jason.decode!(serialized)
 
       assert 1
-             |> encode_broadcast_envelope(:ping, %{}, ["page"])
-             |> decode_envelope() == {"broadcast", 1, %{"chunks" => [], "data" => expected}}
+             |> encode_broadcast_envelope(nil, nil, :ping, %{}, ["page"])
+             |> decode_envelope() ==
+               {"broadcast", 1,
+                %{"chunks" => [], "data" => expected, "id" => nil, "owner" => nil}}
+    end
+
+    test "carries the broadcast's id and the key of the user who authorized the subscriptions" do
+      envelope = encode_broadcast_envelope(42, "my-broadcast-id", 7, :ping, %{}, ["page"])
+
+      assert {"broadcast", 42, %{"id" => "my-broadcast-id", "owner" => "i7"}} =
+               decode_envelope(envelope)
     end
 
     test "replaces server-only attribute values in the broadcast params with the sentinel" do
@@ -377,7 +469,7 @@ defmodule Hologram.Realtime.SSETest do
         token: "tok_M6zY"
       }
 
-      envelope = encode_broadcast_envelope(42, :append, %{row: row}, ["chat"])
+      envelope = encode_broadcast_envelope(42, nil, nil, :append, %{row: row}, ["chat"])
 
       assert String.contains?(envelope, @server_only_token)
       refute String.contains?(envelope, "note_secret_v2")
@@ -743,6 +835,317 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_drain_message/4" do
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      # The entry is the new stream's.
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(new_pid, :kill) end)
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        "new-session",
+        "new-user",
+        new_pid,
+        [{{{:room, 1}, "chat"}, nil}, {{{:room, 2}, "chat"}, "new-user"}],
+        10
+      )
+
+      [conn: conn, instance_id: instance_id]
+    end
+
+    test "delivers a broadcast on the bindings the entry holds", %{conn: conn} do
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [{:broadcast, "my-id"}]})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+
+      assert {"broadcast", _id, %{"id" => "my-id", "owner" => nil}} =
+               decode_envelope(updated_conn.resp_body)
+    end
+
+    test "doesn't deliver on a binding dropped since", %{conn: conn, instance_id: instance_id} do
+      SubscriptionRegistry.drop_keys(instance_id, [{{:room, 1}, "chat"}])
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "doesn't deliver once the entry is gone", %{conn: conn, instance_id: instance_id} do
+      :ets.delete(SubscriptionRegistry.ets_table_name(), instance_id)
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "doesn't deliver on a withheld binding", %{conn: conn, instance_id: instance_id} do
+      attach_stream(instance_id, nil)
+
+      send(self(), {:broadcast_action, {:room, 2}, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_drain_message(conn, "old-session", "new-user")
+      assert updated_conn.resp_body == ""
+    end
+
+    test "honors an exclusion of either stream's identities", %{conn: conn} do
+      for excluded_identity <- [
+            {:session, "old-session"},
+            {:user, "old-user"},
+            {:session, "new-session"},
+            {:user, "new-user"}
+          ] do
+        send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [excluded_identity]})
+
+        assert {:cont, updated_conn} = process_drain_message(conn, "old-session", "old-user")
+        assert updated_conn.resp_body == ""
+      end
+    end
+
+    test "leaves the entry alone on messages that change it", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+
+      for message <- [
+            {:identity_changed, "other-session", "other-user", "my-tag"},
+            {:add_subscription, {:room, 2}, "chat"},
+            {:drop_channel, {:room, 1}},
+            {:replace_subscriptions, [], "other-user"}
+          ] do
+        send(self(), message)
+
+        result = process_drain_message(conn, "old-session", nil)
+        assert elem(result, 0) == :cont
+        assert elem(result, 1).resp_body == ""
+      end
+
+      assert :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id) ==
+               [{instance_id, entry}]
+    end
+
+    test "delivers on the bindings handed over, whatever the entry holds", %{conn: conn} do
+      handed_over = %{
+        bindings: %{{{:room, 2}, "chat"} => nil},
+        session_id: "taker-session",
+        user_id: nil
+      }
+
+      opts = [handed_over: handed_over]
+
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, []})
+      assert {:cont, updated_conn_1} = process_drain_message(conn, "old-session", nil, opts)
+      assert updated_conn_1.resp_body == ""
+
+      send(self(), {:broadcast_action, {:room, 2}, :my_action, %{}, []})
+      assert {:cont, updated_conn_2} = process_drain_message(conn, "old-session", nil, opts)
+      assert updated_conn_2.resp_body =~ "event: broadcast\n"
+    end
+
+    test "honors an exclusion of its identities and of those it handed over to", %{conn: conn} do
+      handed_over = %{
+        bindings: %{{{:room, 1}, "chat"} => nil},
+        session_id: "taker-session",
+        user_id: "taker-user"
+      }
+
+      for excluded_identity <- [
+            {:session, "old-session"},
+            {:user, "old-user"},
+            {:session, "taker-session"},
+            {:user, "taker-user"}
+          ] do
+        send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [excluded_identity]})
+
+        assert {:cont, updated_conn} =
+                 process_drain_message(conn, "old-session", "old-user", handed_over: handed_over)
+
+        assert updated_conn.resp_body == ""
+      end
+    end
+
+    # Each runs once on the entry here and once on bindings handed over to another node.
+    for {name, source} <- [{"the entry here", :entry}, {"bindings handed over", :handed_over}] do
+      describe_bindings = "on #{name}"
+
+      @tag source: source
+      test "delivers no more to a kicked channel, #{describe_bindings}", context do
+        filter = drain_filter_after(context, {:drop_channel, {:room, 1}})
+
+        refute drain_delivers?(context, filter, {:room, 1})
+        assert drain_delivers?(context, filter, {:room, 2})
+      end
+
+      @tag source: source
+      test "delivers no more to a kicked component, #{describe_bindings}", context do
+        filter = drain_filter_after(context, {:drop_sub_receipts, [{{:room, 1}, "chat"}]})
+
+        refute drain_delivers?(context, filter, {:room, 1})
+        assert drain_delivers?(context, filter, {:room, 2})
+      end
+
+      @tag source: source
+      test "delivers no more on another user's binding once the user changed, " <>
+             describe_bindings,
+           context do
+        filter = drain_filter_after(context, {:identity_changed, "s2", "other-user", "my-tag"})
+
+        assert drain_delivers?(context, filter, {:room, 1})
+        refute drain_delivers?(context, filter, {:room, 2})
+      end
+
+      # The old stream ran as nobody all along, and the new one attached as the user who then left.
+      @tag source: source
+      test "delivers no more on the new stream's user's binding once that user logged out, " <>
+             describe_bindings,
+           context do
+        send(self(), {:identity_changed, "s1", nil, "my-tag"})
+
+        assert {:cont, _conn, "s1", nil, filter} =
+                 process_drain_message(context.conn, "s1", nil, drain_opts(context))
+
+        assert drain_delivers?(context, filter, {:room, 1})
+        refute drain_delivers?(context, filter, {:room, 2})
+      end
+
+      @tag source: source
+      test "goes on delivering when only the session changed, #{describe_bindings}", context do
+        filter = drain_filter_after(context, {:identity_changed, "s2", "new-user", "my-tag"})
+
+        assert drain_delivers?(context, filter, {:room, 2})
+      end
+
+      @tag source: source
+      test "delivers only on the bindings of the page switched to, #{describe_bindings}",
+           context do
+        for message <- [
+              {:replace_subscriptions, [{{:room, 1}, "chat"}], "new-user", 10, nil},
+              {:replace_subscriptions, [{{:room, 1}, "chat"}], "new-user"}
+            ] do
+          filter = drain_filter_after(context, message)
+
+          assert drain_delivers?(context, filter, {:room, 1})
+          refute drain_delivers?(context, filter, {:room, 2})
+        end
+      end
+
+      @tag source: source
+      test "passes over a page switch older than the last one, #{describe_bindings}", context do
+        send(self(), {:replace_subscriptions, [], "new-user", 9, nil})
+
+        assert {:cont, _conn} =
+                 process_drain_message(context.conn, "s1", "new-user", drain_opts(context))
+
+        filter = drain_filter_after(context, {:replace_subscriptions, [], "new-user", 20, nil})
+        send(self(), {:replace_subscriptions, [{{:room, 1}, "chat"}], "new-user", 15, nil})
+
+        assert {:cont, _conn} =
+                 process_drain_message(context.conn, "s1", "new-user", [
+                   {:drain_filter, filter} | drain_opts(context)
+                 ])
+      end
+    end
+
+    test "passes over the copy of a numbered page switch", %{conn: conn} do
+      send(self(), {:replace_subscriptions, MapSet.new(), "new-user"})
+
+      assert {:cont, ^conn} = process_drain_message(conn, "s1", "new-user")
+    end
+
+    test "goes on as the new user, on that user's topics, once the user changed", %{conn: conn} do
+      send(self(), {:identity_changed, "s2", "other-user", "my-tag"})
+
+      assert {:cont, ^conn, "s2", "other-user", filter} =
+               process_drain_message(conn, "s1", nil)
+
+      assert subscriber?(Realtime.user_announce_topic("other-user"), self())
+      assert subscriber?(Realtime.session_announce_topic("s2"), self())
+
+      send(
+        self(),
+        {:broadcast_action, {:room, 1}, :my_action, %{}, [{:user, "other-user"}]}
+      )
+
+      assert {:cont, updated_conn} =
+               process_drain_message(conn, "s2", "other-user", drain_filter: filter)
+
+      assert updated_conn.resp_body == ""
+    end
+
+    test "leaves the registry alone on a kick", %{conn: conn, instance_id: instance_id} do
+      bindings = SubscriptionRegistry.bindings_of(instance_id)
+
+      for message <- [
+            {:drop_channel, {:room, 1}},
+            {:drop_sub_receipts, [{{:room, 1}, "chat"}]}
+          ] do
+        send(self(), message)
+
+        assert {:cont, ^conn, "old-session", nil, _filter} =
+                 process_drain_message(conn, "old-session", nil)
+
+        assert SubscriptionRegistry.bindings_of(instance_id) == bindings
+      end
+    end
+
+    test "drops a kicked binding that is withheld, and tells the client", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      key = {{:room, 2}, "chat"}
+
+      for message <- [{:drop_channel, {:room, 2}}, {:drop_sub_receipts, [key]}] do
+        SubscriptionRegistry.replace_bindings(
+          instance_id,
+          [key, {{:room, 3}, "chat"}],
+          "new-user"
+        )
+
+        attach_stream(instance_id, nil)
+        send(self(), message)
+
+        assert {:cont, updated_conn, "s1", "new-user", _filter} =
+                 process_drain_message(conn, "s1", "new-user")
+
+        assert updated_conn.resp_body =~ "event: drop_sub_receipts\n"
+
+        assert SubscriptionRegistry.bindings_of(instance_id) == %{
+                 {{:room, 3}, "chat"} => "new-user"
+               }
+      end
+    end
+
+    test "leaves a kicked binding that was withheld and is subscribed again", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      key = {{:room, 2}, "chat"}
+      attach_stream(instance_id, nil)
+      SubscriptionRegistry.apply_deltas(instance_id, [key], [], "new-user")
+      send(self(), {:drop_sub_receipts, [key]})
+
+      assert {:cont, ^conn, "s1", "new-user", _filter} =
+               process_drain_message(conn, "s1", "new-user")
+
+      assert %{^key => "new-user"} = SubscriptionRegistry.bindings_of(instance_id)
+    end
+
+    test "halts on a message the adapter closes on", %{conn: conn} do
+      send(self(), :goodbye)
+
+      assert {:halt, ^conn} = process_drain_message(conn, "old-session", nil, adapter: Module1)
+    end
+
+    test "halts when the drain is over", %{conn: conn} do
+      send(self(), :superseded_drain_over)
+
+      assert {:halt, ^conn} = process_drain_message(conn, "old-session", nil)
+    end
+  end
+
   describe "process_message/4 on {:sync_frame, ...}" do
     test "writes a chunk from the stream's sync session as it came" do
       conn = prepared_test_conn()
@@ -1084,7 +1487,7 @@ defmodule Hologram.Realtime.SSETest do
 
     test "replies with the idempotence-filtered deltas, not the requested ones" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
-      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+      attach_stream(instance_id, "test-user-id", self())
 
       SubscriptionRegistry.apply_deltas(instance_id, [{:room_a, "page"}], [], "test-user-id")
 
@@ -1110,7 +1513,7 @@ defmodule Hologram.Realtime.SSETest do
 
     test "registers the binding once when the same request is delivered twice" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
-      :ok = SubscriptionRegistry.register_connection(instance_id, self())
+      attach_stream(instance_id, "test-user-id", self())
 
       conn = prepared_test_conn()
       waiter_ref = make_ref()
@@ -1311,6 +1714,70 @@ defmodule Hologram.Realtime.SSETest do
                decode_envelope(updated_conn.resp_body)
     end
 
+    test "emits one event per authorizing user, all with the broadcast's id" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id, user_id: 7)
+      channel = {:room, 1}
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        7,
+        self(),
+        [{{channel, "chat"}, nil}, {{channel, "minimap"}, 7}, {{channel, "sidebar"}, 7}]
+      )
+
+      send(
+        self(),
+        {:broadcast_action, channel, :my_action, %{}, [{:broadcast, "my-broadcast-id"}]}
+      )
+
+      {:cont, updated_conn} = process_message(conn, nil, 7)
+
+      events =
+        updated_conn.resp_body
+        |> String.split(~r/(?<=\n\n)/, trim: true)
+        |> Enum.map(fn chunk ->
+          {"broadcast", _id, data} = decode_envelope(chunk)
+          {data["owner"], data["id"], data["data"]}
+        end)
+        |> Enum.sort()
+
+      serialized_anonymous_data = Serializer.serialize!({:my_action, %{}, ["chat"]})
+      anonymous_data = Jason.decode!(serialized_anonymous_data)
+
+      serialized_user_data = Serializer.serialize!({:my_action, %{}, ["minimap", "sidebar"]})
+      user_data = Jason.decode!(serialized_user_data)
+
+      assert events == [
+               {nil, "my-broadcast-id", anonymous_data},
+               {"i7", "my-broadcast-id", user_data}
+             ]
+    end
+
+    test "emits a null id for a broadcast sent without one" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        nil,
+        self(),
+        [{{{:room, 1}, "chat"}, nil}]
+      )
+
+      # A node on an earlier release sends only the excluded identities.
+      send(
+        self(),
+        {:broadcast_action, {:room, 1}, :my_action, %{}, [{:instance, "other-instance"}]}
+      )
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert {"broadcast", _id, %{"id" => nil}} = decode_envelope(updated_conn.resp_body)
+    end
+
     test "emits nothing when no binding matches the broadcast's channel" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
@@ -1400,6 +1867,26 @@ defmodule Hologram.Realtime.SSETest do
       assert updated_conn.resp_body == ""
     end
 
+    test "drops the broadcast when an excluded identity follows the broadcast's id" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        nil,
+        self(),
+        [{{{:room, 1}, "chat"}, nil}]
+      )
+
+      excluded = [{:broadcast, "my-broadcast-id"}, {:instance, instance_id}]
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, excluded})
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert updated_conn.resp_body == ""
+    end
+
     test "excludes against the reconciled loop-state identity, not the conn's attach-time identity" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       conn = prepared_test_conn_with_identities(instance_id: instance_id, user_id: "stale-user")
@@ -1466,12 +1953,364 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 with withheld bindings" do
+    # The test process is a stream attached as nobody onto an entry where Bob has a binding.
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      channel = {:room, 1}
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      attach_stream(instance_id, nil)
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], "bob")
+      attach_stream(instance_id, nil, self())
+
+      [channel: channel, conn: conn, instance_id: instance_id]
+    end
+
+    test "doesn't deliver a broadcast on them", %{channel: channel, conn: conn} do
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body == ""
+    end
+
+    test "delivers once the stream is told of the login that bound them", %{
+      channel: channel,
+      conn: conn
+    } do
+      send(self(), {:identity_changed, "my-session", "bob", "1.tag"})
+
+      assert {:cont, told_conn, "my-session", "bob", nil} = process_message(conn, nil, nil)
+      refute told_conn.resp_body =~ "event: drop_sub_receipts"
+
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(told_conn, "my-session", "bob")
+      assert updated_conn.resp_body =~ "event: broadcast\n"
+    end
+
+    test "still doesn't deliver once the stream is told of a logout", %{
+      channel: channel,
+      conn: conn
+    } do
+      send(self(), {:identity_changed, "my-session", nil, "1.tag"})
+
+      assert {:cont, told_conn, "my-session", nil, nil} = process_message(conn, nil, nil)
+
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(told_conn, "my-session", nil)
+      refute updated_conn.resp_body =~ "event: broadcast\n"
+    end
+
+    test "delivers on one that is subscribed again", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], nil)
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert {"broadcast", _id, %{"owner" => nil}} = decode_envelope(updated_conn.resp_body)
+    end
+
+    test "drops them on {:drop_channel, ...}", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      send(self(), {:drop_channel, channel})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body =~ "event: drop_sub_receipts\n"
+
+      [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+      assert entry.bindings == %{}
+      assert entry.withheld == %{}
+    end
+
+    test "drops one kicked while withheld when the stream is told of the login", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      revoke("bob", channel, System.system_time(:millisecond))
+      send(self(), {:identity_changed, "my-session", "bob", "1.tag"})
+
+      assert {:cont, told_conn, "my-session", "bob", nil} = process_message(conn, nil, nil)
+      assert told_conn.resp_body =~ "event: drop_sub_receipts\n"
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+
+      assert_received {:unsub, ^channel}
+    end
+
+    test "keeps one kicked before it was withheld", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      [{^instance_id, entry}] = :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+      %{{^channel, "chat"} => withheld_at} = entry.withheld
+
+      revoke("bob", channel, withheld_at - 1)
+      send(self(), {:identity_changed, "my-session", "bob", "1.tag"})
+
+      assert {:cont, told_conn, "my-session", "bob", nil} = process_message(conn, nil, nil)
+      refute told_conn.resp_body =~ "event: drop_sub_receipts\n"
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{
+               {channel, "chat"} => "bob"
+             }
+    end
+  end
+
+  describe "process_message/4 with bindings of a user the stream doesn't know yet" do
+    # The test process is a stream attached as nobody, and the page switched to was rendered for Bob.
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      channel = {:room, 1}
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      attach_stream(instance_id, nil, self())
+      SubscriptionRegistry.replace_bindings(instance_id, [{channel, "chat"}], "bob")
+      assert_received {:sub, ^channel}
+
+      [channel: channel, conn: conn, instance_id: instance_id]
+    end
+
+    test "drops one kicked since when the stream is told of the login", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      revoke("bob", channel, System.system_time(:millisecond))
+      send(self(), {:identity_changed, "my-session", "bob", "1.tag"})
+
+      assert {:cont, told_conn, "my-session", "bob", nil} = process_message(conn, nil, nil)
+      assert told_conn.resp_body =~ "event: drop_sub_receipts\n"
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
+    test "delivers throughout on one kicked before it was made", %{
+      channel: channel,
+      conn: conn,
+      instance_id: instance_id
+    } do
+      %{{^channel, "chat"} => {"bob", made_at}} =
+        SubscriptionRegistry.unwatched_bindings_of(instance_id)
+
+      revoke("bob", channel, made_at - 1)
+
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+      assert {:cont, conn_before} = process_message(conn, nil, nil)
+      assert conn_before.resp_body =~ "event: broadcast\n"
+
+      send(self(), {:identity_changed, "my-session", "bob", "1.tag"})
+      assert {:cont, told_conn, "my-session", "bob", nil} = process_message(conn, nil, nil)
+      refute told_conn.resp_body =~ "event: drop_sub_receipts\n"
+
+      send(self(), {:broadcast_action, channel, :my_action, %{}, []})
+      assert {:cont, conn_after} = process_message(told_conn, "my-session", "bob")
+      assert conn_after.resp_body =~ "event: broadcast\n"
+    end
+  end
+
+  describe "process_message/4 on {:missed_kicks, ...}" do
+    test "tells the client to drop the receipts, but not of one bound again" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      attach_stream(instance_id, nil)
+      SubscriptionRegistry.apply_deltas(instance_id, [{:room_b, "page"}], [], nil)
+
+      send(self(), {:missed_kicks, [{:room_a, "page"}, {:room_b, "page"}]})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body =~ "event: drop_sub_receipts\n"
+      assert updated_conn.resp_body =~ "room_a"
+      refute updated_conn.resp_body =~ "room_b"
+    end
+  end
+
   describe "process_message/4 on {:close, ...}" do
     test "halts" do
       conn = prepared_test_conn()
-      send(self(), {:close, :superseded})
+      send(self(), {:close, :lease_ended})
 
       assert {:halt, ^conn} = process_message(conn, nil, nil)
+    end
+
+    test "drains when another stream superseded this one" do
+      conn = prepared_test_conn()
+      send(self(), {:close, :superseded})
+
+      assert {:drain, ^conn} = process_message(conn, nil, nil)
+    end
+
+    test "joins the announce topics of the stream that superseded this one" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      user_id = "test-user-#{:erlang.unique_integer([:positive])}"
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(new_pid, :kill) end)
+
+      SubscriptionRegistry.attach_connection(instance_id, "new-session", user_id, new_pid, [])
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), {:close, :superseded})
+
+      assert {:drain, _conn} = process_message(conn, "old-session", nil)
+
+      for topic <- [
+            Realtime.session_announce_topic("new-session"),
+            Realtime.user_announce_topic(user_id)
+          ] do
+        Phoenix.PubSub.broadcast(Hologram.PubSub, topic, {:heard_on, topic})
+        assert_receive {:heard_on, ^topic}
+      end
+    end
+
+    test "stops the sync session of a superseded stream" do
+      conn = prepared_test_conn()
+      session = held_sync_session_stub()
+      send(self(), {:close, :superseded})
+
+      assert {:drain, ^conn} = process_message(conn, nil, nil, sync_session: session)
+      assert_receive {:sync_stop_received, ^session}
+
+      {:links, links} = Process.info(self(), :links)
+      refute session in links
+
+      send(session, :go)
+    end
+
+    test "drains a superseded stream whose sync waits for a held data model" do
+      conn = prepared_test_conn()
+      send(self(), {:close, :superseded})
+
+      assert {:drain, ^conn} = process_message(conn, nil, nil, sync_session: {:held, true})
+    end
+  end
+
+  describe "process_message/4 on {:hand_over, ...}" do
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      [conn: conn, instance_id: instance_id]
+    end
+
+    test "answers with its entry and drains, leaving out other users' bindings", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      bindings = %{
+        {{:room, 1}, "chat"} => nil,
+        {{:room, 2}, "chat"} => "old-user",
+        {{:room, 3}, "chat"} => "new-user"
+      }
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        "old-session",
+        "old-user",
+        self(),
+        Map.to_list(bindings),
+        10
+      )
+
+      ref = make_ref()
+      send(self(), {:hand_over, self(), ref, "new-session", "new-user"})
+
+      assert {:drain, _conn, handed_over} = process_message(conn, "old-session", "old-user")
+
+      assert handed_over == %{
+               bindings: %{{{:room, 1}, "chat"} => nil, {{:room, 3}, "chat"} => "new-user"},
+               session_id: "new-session",
+               switch_number: 10,
+               user_id: "new-user"
+             }
+
+      assert_received {:handed_over, ^ref,
+                       %{bindings: ^bindings, replaced_at: nil, switch_number: 10}}
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == nil
+    end
+
+    test "joins the new user's announce topics and leaves out what that user was kicked from", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      # Withheld, as this stream is nobody's.
+      SubscriptionRegistry.attach_connection(instance_id, "old-session", nil, self(), [
+        {{{:room, 1}, "chat"}, "bob"},
+        {{{:room, 2}, "chat"}, "bob"}
+      ])
+
+      revoke("bob", {:room, 1}, System.system_time(:millisecond))
+      send(self(), {:hand_over, self(), make_ref(), "new-session", "bob"})
+
+      assert {:drain, _conn, handed_over} = process_message(conn, "old-session", nil)
+
+      assert handed_over.bindings == %{{{:room, 2}, "chat"} => "bob"}
+      assert subscriber?(Realtime.user_announce_topic("bob"), self())
+      assert subscriber?(Realtime.session_announce_topic("new-session"), self())
+    end
+
+    test "follows the channel changes that arrived after the ask", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      attach_stream(instance_id, nil, self())
+
+      topic_1 = Realtime.channel_topic({:room, 1})
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic_1)
+
+      send(self(), {:hand_over, self(), make_ref(), "new-session", nil})
+
+      # The registry tells this process of the added channel, behind the ask.
+      SubscriptionRegistry.apply_deltas(instance_id, [{{:room, 2}, "chat"}], [], nil)
+      send(self(), {:unsub, {:room, 1}})
+
+      assert {:drain, _conn, handed_over} = process_message(conn, nil, nil)
+
+      assert handed_over.bindings == %{{{:room, 2}, "chat"} => nil}
+      assert subscriber?(Realtime.channel_topic({:room, 2}), self())
+      refute subscriber?(topic_1, self())
+    end
+
+    test "stops the sync session", %{conn: conn, instance_id: instance_id} do
+      attach_stream(instance_id, nil, self())
+      session = held_sync_session_stub()
+      send(self(), {:hand_over, self(), make_ref(), "new-session", nil})
+
+      assert {:drain, _conn, _handed_over} =
+               process_message(conn, nil, nil, sync_session: session)
+
+      assert_receive {:sync_stop_received, ^session}
+
+      send(session, :go)
+    end
+
+    test "stays silent and goes on when the entry is another stream's", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      attach_stream(instance_id, nil)
+      send(self(), {:hand_over, self(), make_ref(), "new-session", nil})
+
+      assert {:cont, _conn} = process_message(conn, nil, nil)
+
+      refute_received {:handed_over, _ref, _handed_over}
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
+    test "stays silent and goes on when there is no entry", %{conn: conn} do
+      send(self(), {:hand_over, self(), make_ref(), "new-session", nil})
+
+      assert {:cont, _conn} = process_message(conn, nil, nil)
+      refute_received {:handed_over, _ref, _handed_over}
     end
   end
 
@@ -2195,6 +3034,51 @@ defmodule Hologram.Realtime.SSETest do
 
       refute_receive :hello
     end
+
+    # Both messages can wait ahead of the {:close, :superseded} the stream has yet to read.
+    test "leaves another user's bindings withheld when a superseded stream reads a late login" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      attach_stream(instance_id, nil, self())
+      SubscriptionRegistry.apply_deltas(instance_id, [{:notifications, "c1"}], [], "bob")
+      assert_received {:sub, :notifications}
+
+      send(self(), {:identity_changed, "session-1", "bob", "1.tag"})
+      attach_stream(instance_id, nil)
+
+      assert {:cont, _conn, "session-1", "bob", nil} = process_message(conn, "session-1", nil)
+
+      assert SubscriptionRegistry.identity_of(instance_id) == {nil, nil}
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:notifications, "c1"} => "bob"}
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{}
+    end
+
+    test "drops nothing when a superseded stream reads a late logout" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      topic = Realtime.channel_topic(:notifications)
+
+      attach_stream(instance_id, "bob", self())
+      SubscriptionRegistry.apply_deltas(instance_id, [{:notifications, "c1"}], [], "bob")
+      assert_received {:sub, :notifications}
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      send(self(), {:identity_changed, "session-1", nil, "1.tag"})
+      attach_stream(instance_id, "bob")
+
+      assert {:cont, updated_conn, "session-1", nil, nil} =
+               process_message(conn, "session-1", "bob")
+
+      assert SubscriptionRegistry.identity_of(instance_id) == {nil, "bob"}
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) ==
+               %{{:notifications, "c1"} => "bob"}
+
+      # Nor does it act as if it had: the client keeps its receipt, and the stream its topic.
+      refute updated_conn.resp_body =~ "event: drop_sub_receipts"
+      assert subscriber?(topic, self())
+    end
   end
 
   describe "process_message/4 on :refresh_receipts" do
@@ -2227,6 +3111,42 @@ defmodule Hologram.Realtime.SSETest do
       {:cont, updated_conn} = process_message(conn, nil, nil)
 
       assert updated_conn.resp_body == ""
+    end
+
+    test "leaves out the withheld bindings" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        nil,
+        self(),
+        [{{:notifications, "anonymous-cid"}, nil}, {{:notifications, "withheld-cid"}, "bob"}]
+      )
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), :refresh_receipts)
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body =~ "anonymous-cid"
+      refute updated_conn.resp_body =~ "withheld-cid"
+    end
+
+    test "leaves out the bindings of a user the stream doesn't know yet" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      attach_stream(instance_id, nil, self())
+      SubscriptionRegistry.apply_deltas(instance_id, [{:notifications, "nobodys-cid"}], [], nil)
+      SubscriptionRegistry.apply_deltas(instance_id, [{:notifications, "bobs-cid"}], [], "bob")
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), :refresh_receipts)
+
+      # Past the message about the channel.
+      assert_received {:sub, :notifications}
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body =~ "nobodys-cid"
+      refute updated_conn.resp_body =~ "bobs-cid"
     end
 
     test "schedules the next refresh after handling one" do
@@ -2528,7 +3448,7 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  describe "attach_validated_subscriptions/2" do
+  describe "attach_validated_subscriptions/3" do
     test "round-trips the validated bindings into the registry" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       conn = conn_with_identities(instance_id: instance_id)
@@ -2646,6 +3566,243 @@ defmodule Hologram.Realtime.SSETest do
           assert switch_number_of(instance_id) == nil
         end
       )
+    end
+  end
+
+  describe "attach_validated_subscriptions/3 on a stream that replaces another one" do
+    setup do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session = %{hologram_session_id: "new-session", hologram_user_id: "new-user"}
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&switch_number=20&replaces=1")
+        |> Plug.Test.init_test_session(session)
+
+      [conn: conn, instance_id: instance_id]
+    end
+
+    test "attaches onto the entry the stream on another node hands over", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      handed_over = %{
+        bindings: %{{:room_a, "page"} => nil, {:room_b, "page"} => "old-user"},
+        replaced_at: 1_234,
+        switch_number: 10
+      }
+
+      stream_on_other_node_stub(instance_id, handed_over)
+
+      # Long, so that a slow run still gets the answer.
+      attach_validated_subscriptions(conn, [{{:room_c, "page"}, nil}], hand_over_wait_ms: 5_000)
+
+      test_pid = self()
+      assert_received {:asked, {:hand_over, ^test_pid, _ref, "new-session", "new-user"}}
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == handed_over.bindings
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{
+               {:room_a, "page"} => nil
+             }
+
+      assert replaced_at_of(instance_id) == 1_234
+      assert switch_number_of(instance_id) == 10
+
+      assert subscriber?(Realtime.channel_topic(:room_a), self())
+      refute subscriber?(Realtime.channel_topic(:room_c), self())
+    end
+
+    test "drops what its user was kicked from while it was withheld on the other node", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      withheld_at = System.system_time(:millisecond) - 1_000
+
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{
+          {:room_a, "page"} => "new-user",
+          {:room_b, "page"} => "new-user",
+          {:room_c, "page"} => "new-user"
+        },
+        replaced_at: nil,
+        switch_number: nil,
+        withheld: %{{:room_a, "page"} => withheld_at, {:room_b, "page"} => withheld_at}
+      })
+
+      revoke("new-user", :room_a, withheld_at)
+      revoke("new-user", :room_b, withheld_at - 1)
+
+      # Never withheld, so its kick is an old one.
+      revoke("new-user", :room_c, withheld_at)
+
+      attach_validated_subscriptions(conn, [], hand_over_wait_ms: 5_000)
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{
+               {:room_b, "page"} => "new-user",
+               {:room_c, "page"} => "new-user"
+             }
+
+      refute subscriber?(Realtime.channel_topic(:room_a), self())
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "drops what its user was kicked from while it was withheld on this node", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        nil,
+        spawn(fn -> Process.sleep(:infinity) end),
+        [{{:room_a, "page"}, "new-user"}, {{:room_b, "page"}, "new-user"}]
+      )
+
+      revoke("new-user", :room_a, System.system_time(:millisecond))
+      revoke("new-user", :room_b, 1_000)
+
+      attach_validated_subscriptions(conn, [])
+
+      assert SubscriptionRegistry.deliverable_bindings_of(instance_id) == %{
+               {:room_b, "page"} => "new-user"
+             }
+
+      refute subscriber?(Realtime.channel_topic(:room_a), self())
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "drops what its user was kicked from before the other node's stream knew of them", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      made_at = System.system_time(:millisecond) - 1_000
+
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{{:room_a, "page"} => "new-user", {:room_b, "page"} => "new-user"},
+        replaced_at: nil,
+        switch_number: nil,
+        unheard: %{{:room_a, "page"} => made_at, {:room_b, "page"} => made_at},
+        withheld: %{}
+      })
+
+      revoke("new-user", :room_a, made_at)
+      revoke("new-user", :room_b, made_at - 1)
+
+      attach_validated_subscriptions(conn, [], hand_over_wait_ms: 5_000)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_b, "page"} => "new-user"}
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "drops what its user was kicked from before this node's stream knew of them", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      attach_stream(instance_id, nil)
+
+      SubscriptionRegistry.replace_bindings(
+        instance_id,
+        [{:room_a, "page"}, {:room_b, "page"}],
+        "new-user"
+      )
+
+      revoke("new-user", :room_a, System.system_time(:millisecond))
+      revoke("new-user", :room_b, 1_000)
+
+      attach_validated_subscriptions(conn, [])
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_b, "page"} => "new-user"}
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "drops what was withheld for longer than a kick is remembered", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      oldest_kick_at = System.system_time(:millisecond) - Tombstone.tombstone_ttl_ms()
+
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{{:room_a, "page"} => "new-user", {:room_b, "page"} => "new-user"},
+        replaced_at: nil,
+        switch_number: nil,
+        withheld: %{
+          {:room_a, "page"} => oldest_kick_at - 1,
+          {:room_b, "page"} => oldest_kick_at + 60_000
+        }
+      })
+
+      attach_validated_subscriptions(conn, [], hand_over_wait_ms: 5_000)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_b, "page"} => "new-user"}
+      assert_received {:missed_kicks, [{:room_a, "page"}]}
+    end
+
+    test "withholds what another node handed over from the ask on", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{{:room_a, "page"} => "old-user"},
+        replaced_at: nil,
+        switch_number: nil,
+        withheld: %{}
+      })
+
+      attach_validated_subscriptions(conn, [], hand_over_wait_ms: 5_000)
+
+      assert_received {:asked_by, asked_by}
+
+      assert %{{:room_a, "page"} => {"old-user", withheld_at}} =
+               SubscriptionRegistry.withheld_bindings_of(instance_id)
+
+      assert withheld_at <= asked_by
+    end
+
+    test "attaches with the validated bindings when no answer comes", %{
+      conn: conn,
+      instance_id: instance_id
+    } do
+      attach_validated_subscriptions(conn, [{{:room_c, "page"}, nil}], hand_over_wait_ms: 10)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:room_c, "page"} => nil}
+      assert switch_number_of(instance_id) == 20
+    end
+
+    test "doesn't get its own ask", %{conn: conn, instance_id: instance_id} do
+      Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.instance_announce_topic(instance_id))
+
+      attach_validated_subscriptions(conn, [], hand_over_wait_ms: 10)
+
+      refute_received {:hand_over, _reply_to, _ref, _session_id, _user_id}
+    end
+
+    test "doesn't ask when this node has an entry", %{conn: conn, instance_id: instance_id} do
+      attach_stream(instance_id, nil)
+
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{},
+        replaced_at: nil,
+        switch_number: nil
+      })
+
+      attach_validated_subscriptions(conn, [])
+
+      refute_receive {:asked, _message}
+    end
+
+    test "doesn't ask when the client keeps no other stream", %{instance_id: instance_id} do
+      stream_on_other_node_stub(instance_id, %{
+        bindings: %{},
+        replaced_at: nil,
+        switch_number: nil
+      })
+
+      [instance_id: instance_id]
+      |> conn_with_identities()
+      |> attach_validated_subscriptions([])
+
+      refute_receive {:asked, _message}
     end
   end
 
@@ -2838,7 +3995,7 @@ defmodule Hologram.Realtime.SSETest do
         Realtime.subscribe({:user, 7}, :notifications, "c2")
       end)
 
-      assert_receive {:broadcast_action, :notifications, :ping, %{}, []}
+      assert_receive {:broadcast_action, :notifications, :ping, %{}, [{:broadcast, _id}]}
       assert_receive {:add_subscription, :notifications, "c2"}
     end
 
@@ -3127,15 +4284,164 @@ defmodule Hologram.Realtime.SSETest do
       Process.exit(pid, :kill)
     end
 
-    test "exits cleanly on {:close, reason}" do
-      conn = conn_with_instance_id()
-      pid = spawn(fn -> stream(conn) end)
+    test "ends at once on a close other than a supersede" do
+      conn = Plug.Conn.fetch_query_params(conn_with_instance_id())
+      instance_id = conn.query_params["instance_id"]
+      {pid, ref} = spawn_monitor(fn -> stream(conn, superseded_drain_ms: 60_000) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
 
-      Process.sleep(50)
-      send(pid, {:close, :superseded})
-      Process.sleep(50)
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end)
+      send(pid, {:close, :lease_ended})
 
-      refute Process.alive?(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+    end
+
+    test "delivers a broadcast sent after another stream superseded it, then ends" do
+      conn = Plug.Conn.fetch_query_params(conn_with_instance_id())
+      instance_id = conn.query_params["instance_id"]
+      channel = {:room, 1}
+      test_pid = self()
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          result = stream(conn, superseded_drain_ms: 500)
+          send(test_pid, {:resp_body, result.resp_body})
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end)
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], nil)
+
+      topic = Realtime.channel_topic(channel)
+      wait_until(fn -> subscriber?(topic, pid) end)
+
+      # Attached, but subscribed to no channel yet.
+      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [])
+
+      message = {:broadcast_action, channel, :my_action, %{}, [{:broadcast, "my-id"}]}
+      Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
+
+      assert_receive {:resp_body, resp_body}, 3_000
+      assert resp_body =~ "event: broadcast\n"
+      assert resp_body =~ "my-id"
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+
+      # The new stream's entry outlives it.
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{channel, "chat"} => nil}
+    end
+
+    test "asks for the entry of the stream it replaces before it attaches" do
+      conn =
+        %{}
+        |> conn_with_instance_id("&replaces=1")
+        |> Plug.Conn.fetch_query_params()
+
+      instance_id = conn.query_params["instance_id"]
+
+      handed_over = %{bindings: %{{:room_a, "page"} => nil}, replaced_at: nil, switch_number: nil}
+      stream_on_other_node_stub(instance_id, handed_over)
+
+      # Long, so that a slow run still gets the answer.
+      pid = spawn(fn -> stream(conn, hand_over_wait_ms: 5_000) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert_receive {:asked, {:hand_over, ^pid, _ref, _session_id, nil}}, 1_000
+
+      wait_until(fn ->
+        SubscriptionRegistry.bindings_of(instance_id) == handed_over.bindings
+      end)
+    end
+
+    test "delivers a broadcast sent after it handed its entry over, then ends" do
+      conn = Plug.Conn.fetch_query_params(conn_with_instance_id())
+      instance_id = conn.query_params["instance_id"]
+      channel = {:room, 1}
+      test_pid = self()
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          result = stream(conn, superseded_drain_ms: 500)
+          send(test_pid, {:resp_body, result.resp_body})
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end)
+      SubscriptionRegistry.apply_deltas(instance_id, [{channel, "chat"}], [], nil)
+
+      topic = Realtime.channel_topic(channel)
+      wait_until(fn -> subscriber?(topic, pid) end)
+
+      hand_over_ref = make_ref()
+
+      Phoenix.PubSub.broadcast(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic(instance_id),
+        {:hand_over, self(), hand_over_ref, "new-session", nil}
+      )
+
+      assert_receive {:handed_over, ^hand_over_ref, %{bindings: bindings}}, 1_000
+      assert bindings == %{{channel, "chat"} => nil}
+
+      message = {:broadcast_action, channel, :my_action, %{}, [{:broadcast, "my-id"}]}
+      Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
+
+      assert_receive {:resp_body, resp_body}, 3_000
+      assert resp_body =~ "event: broadcast\n"
+      assert resp_body =~ "my-id"
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+    end
+
+    test "delivers nothing on a binding kicked after it handed its entry over" do
+      conn = Plug.Conn.fetch_query_params(conn_with_instance_id())
+      instance_id = conn.query_params["instance_id"]
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          result = stream(conn, superseded_drain_ms: 500)
+          send(test_pid, {:resp_body, result.resp_body})
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end)
+
+      channels = [{:room, 1}, {:room, 2}, {:room, 3}]
+      adds = Enum.map(channels, &{&1, "chat"})
+      SubscriptionRegistry.apply_deltas(instance_id, adds, [], nil)
+
+      wait_until(fn ->
+        Enum.all?(channels, &subscriber?(Realtime.channel_topic(&1), pid))
+      end)
+
+      announce_topic = Realtime.instance_announce_topic(instance_id)
+      hand_over_ref = make_ref()
+
+      Phoenix.PubSub.broadcast(
+        Hologram.PubSub,
+        announce_topic,
+        {:hand_over, self(), hand_over_ref, "new-session", nil}
+      )
+
+      assert_receive {:handed_over, ^hand_over_ref, _handed_over}, 1_000
+
+      for message <- [{:drop_channel, {:room, 1}}, {:drop_sub_receipts, [{{:room, 2}, "chat"}]}] do
+        Phoenix.PubSub.broadcast(Hologram.PubSub, announce_topic, message)
+      end
+
+      for {:room, number} = channel <- channels do
+        message = {:broadcast_action, channel, :my_action, %{}, [{:broadcast, "my-id-#{number}"}]}
+        Phoenix.PubSub.broadcast(Hologram.PubSub, Realtime.channel_topic(channel), message)
+      end
+
+      assert_receive {:resp_body, resp_body}, 3_000
+      refute resp_body =~ "my-id-1"
+      refute resp_body =~ "my-id-2"
+      assert resp_body =~ "my-id-3"
     end
 
     test "configures the SSE process's max_heap_size flag" do

@@ -2667,6 +2667,35 @@ describe("ActionRunner", () => {
         assertDroppedForUserChange(delayedAction);
       });
 
+      it("runs a pushed action for any user, as the user logged in now", () => {
+        PageRender.isRendering = true;
+        ActionScheduler.enqueue(action1, 0, null, true);
+        actorKeyChanges = 1;
+        PageRender.isRendering = false;
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 1);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("calls back for an action that runs, and not for one it drops", () => {
+        const onRun1 = sinon.stub();
+        const onRun2 = sinon.stub();
+
+        PageRender.isRendering = true;
+        ActionScheduler.schedule(action1, 0, 0, true, onRun1);
+        ActionScheduler.schedule(action2, 0, null, true, onRun2);
+        clock.tick(0);
+        actorKeyChanges = 1;
+        PageRender.isRendering = false;
+
+        ActionRunner.run();
+
+        sinon.assert.notCalled(onRun1);
+        sinon.assert.calledOnce(onRun2);
+      });
+
       // The first page saying who the client is isn't a change of user, so what a page script
       // dispatched during boot, before the first mount, still runs.
       it("runs an action dispatched before the first mount took up the user", () => {
