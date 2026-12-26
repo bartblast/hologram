@@ -63,6 +63,10 @@ defmodule Hologram.Assets.PathRegistryTest do
     File.write!(file_path, content)
   end
 
+  test "app_static_dir/0" do
+    assert app_static_dir() == AssetPathRegistryStub.static_dir()
+  end
+
   test "get_mapping/0", %{mapping: mapping} do
     AssetPathRegistry.start_link([])
     assert get_mapping() == mapping
@@ -155,6 +159,56 @@ defmodule Hologram.Assets.PathRegistryTest do
                {:ok, "/test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
     end
 
+    test "picks the plain file over a copy that holds its content at the root of the static dir in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+
+      init(nil)
+
+      assert lookup("test_file_12.css") == {:ok, "/test_file_12.css"}
+      assert lookup("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css") == :error
+    end
+
+    test "picks a copy that holds the content of the file at its key in a folder in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_dir_3/test_file_12.css", "new content")
+
+      write_static_file(
+        "test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css",
+        "new content"
+      )
+
+      init(nil)
+
+      assert lookup("test_dir_3/test_file_12.css") ==
+               {:ok, "/test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
+    end
+
+    test "picks a copy that holds the content of the file at its key at the root of the static dir in test" do
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+
+      init(nil)
+
+      assert lookup("test_file_12.css") ==
+               {:ok, "/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
+    end
+
+    test "picks a copy of a file with no extension that holds its content in a folder in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_dir_3/LICENSE", "new content")
+      write_static_file("test_dir_3/LICENSE-96c15c2bb2921193bf290df8cd85e2ba", "new content")
+
+      init(nil)
+
+      assert lookup("test_dir_3/LICENSE") ==
+               {:ok, "/test_dir_3/LICENSE-96c15c2bb2921193bf290df8cd85e2ba"}
+    end
+
     test "picks the copy the cache manifest names as the latest outside dev and test" do
       put_hologram_env("prod")
 
@@ -180,6 +234,26 @@ defmodule Hologram.Assets.PathRegistryTest do
                {:ok, "/test_dir_3/test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}
     end
 
+    test "picks the copy the cache manifest names as the latest at the root of the static dir outside dev and test" do
+      put_hologram_env("prod")
+
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css", "old content")
+      write_static_file("test_file_12-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.css", "older content")
+
+      write_cache_manifest(~S"""
+      {"latest": {"test_file_12.css": "test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}}
+      """)
+
+      init(nil)
+
+      assert lookup("test_file_12.css") ==
+               {:ok, "/test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}
+
+      assert root_copy?("test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css")
+      refute root_copy?("test_file_12-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.css")
+    end
+
     test "picks the copy the cache manifest names as the latest when nothing is at its key outside dev and test" do
       put_hologram_env("prod")
 
@@ -196,6 +270,22 @@ defmodule Hologram.Assets.PathRegistryTest do
 
       assert lookup("test_dir_3/test_file_12.css") ==
                {:ok, "/test_dir_3/test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}
+    end
+
+    test "picks the copy of a file with no extension outside dev and test" do
+      put_hologram_env("prod")
+
+      write_static_file("LICENSE", "new content")
+      write_static_file("LICENSE-96c15c2bb2921193bf290df8cd85e2ba", "new content")
+
+      write_cache_manifest(~S"""
+      {"latest": {"LICENSE": "LICENSE-96c15c2bb2921193bf290df8cd85e2ba"}}
+      """)
+
+      init(nil)
+
+      assert lookup("LICENSE") == {:ok, "/LICENSE-96c15c2bb2921193bf290df8cd85e2ba"}
+      assert lookup("LICENSE-96c15c2bb2921193bf290df8cd85e2ba") == :error
     end
 
     test "picks the plain file when the cache manifest names no copy for it outside dev and test" do
@@ -451,6 +541,57 @@ defmodule Hologram.Assets.PathRegistryTest do
     end
   end
 
+  describe "root_copy?/1" do
+    setup do
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+      write_static_file("test_file_12-0f5f13cf0b14c88bd431ef163b63d68d.css", "old content")
+      write_static_file("test_file_13-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+
+      AssetPathRegistry.start_link([])
+
+      :ok
+    end
+
+    test "copy the key of a root file maps to" do
+      assert root_copy?("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css")
+    end
+
+    test "copy of a root file with no extension" do
+      write_static_file("LICENSE", "new content")
+      write_static_file("LICENSE-96c15c2bb2921193bf290df8cd85e2ba", "new content")
+      AssetPathRegistry.update([""])
+
+      assert root_copy?("LICENSE-96c15c2bb2921193bf290df8cd85e2ba")
+    end
+
+    test "copy in a folder" do
+      file_path = "test_dir_1/test_dir_2/test_file_1-d41d8cd98f00b204e9800998ecf8427e.css"
+
+      assert lookup("test_dir_1/test_dir_2/test_file_1.css") == {:ok, "/" <> file_path}
+      refute root_copy?(file_path)
+    end
+
+    test "plain root file" do
+      refute root_copy?("test_file_12.css")
+    end
+
+    test "copy that no longer holds the content of the file at its key" do
+      refute root_copy?("test_file_12-0f5f13cf0b14c88bd431ef163b63d68d.css")
+    end
+
+    test "copy with nothing at its key" do
+      file_name = "test_file_13-96c15c2bb2921193bf290df8cd85e2ba.css"
+
+      assert lookup(file_name) == {:ok, "/" <> file_name}
+      refute root_copy?(file_name)
+    end
+
+    test "name that isn't in the static dir" do
+      refute root_copy?("test_file_14-96c15c2bb2921193bf290df8cd85e2ba.css")
+    end
+  end
+
   describe "update/1" do
     setup do
       AssetPathRegistry.start_link([])
@@ -486,6 +627,19 @@ defmodule Hologram.Assets.PathRegistryTest do
 
       assert lookup("test_dir_3/test_file_12.css") ==
                {:ok, "/test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
+    end
+
+    test "keeps the plain file at the root of the static dir when a copy that holds its content appears in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_file_12.css", "new content")
+      update(["test_file_12.css"])
+
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+      update(["test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"])
+
+      assert lookup("test_file_12.css") == {:ok, "/test_file_12.css"}
+      assert lookup("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css") == :error
     end
 
     test "adds a new file" do

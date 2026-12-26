@@ -45,6 +45,14 @@ defmodule Hologram.Assets.PathRegistry do
   end
 
   @doc """
+  Returns the path of the app's static dir the registry is filled from.
+  """
+  @spec app_static_dir() :: String.t()
+  def app_static_dir do
+    impl().static_dir()
+  end
+
+  @doc """
   Returns the implementation of the asset path registry's bundles dir path.
   """
   @spec bundles_dir() :: String.t()
@@ -113,6 +121,19 @@ defmodule Hologram.Assets.PathRegistry do
     list_bundle_paths()
     |> build_bundle_entries()
     |> refresh_entries(&bundle_key?/1)
+  end
+
+  @doc """
+  Returns true if the given file name is that of the digested copy a file at the root of the app's
+  static dir is served from, or false otherwise. A copy the registry maps no file to, such as one an
+  earlier build left, isn't one, and neither is a copy in a folder.
+  """
+  @spec root_copy?(String.t()) :: boolean
+  def root_copy?(file_name) do
+    static_path = asset_key(file_name)
+
+    not String.contains?(file_name, "/") and static_path != file_name and
+      lookup(static_path) == {:ok, "/" <> file_name}
   end
 
   @doc """
@@ -235,12 +256,21 @@ defmodule Hologram.Assets.PathRegistry do
   # its digest is the MD5 of the file at its key, which is how phx.digest names it. Elsewhere the
   # static files are built once, and the cache manifest phx.digest writes along names the latest
   # copy of each key, which also settles between the copies of an earlier run, with no file read.
+  #
+  # In dev a copy never stands in for a file at the root of the static dir: new Phoenix apps set
+  # raise_on_missing_only on their Plug.Static there, which raises on a request for a root copy
+  # before it reaches Hologram.Router.
   defp copy_picker(static_dir) do
-    if Hologram.env() in [:dev, :test] do
-      &pick_copy_by_content(static_dir, &1, &2)
-    else
-      latest_copies = read_latest_copies(static_dir)
-      &pick_copy_by_manifest(latest_copies, &1, &2)
+    case Hologram.env() do
+      :dev ->
+        &pick_folder_copy_by_content(static_dir, &1, &2)
+
+      :test ->
+        &pick_copy_by_content(static_dir, &1, &2)
+
+      _env ->
+        latest_copies = read_latest_copies(static_dir)
+        &pick_copy_by_manifest(latest_copies, &1, &2)
     end
   end
 
@@ -313,9 +343,9 @@ defmodule Hologram.Assets.PathRegistry do
   end
 
   # A copy's digest suffix is the 32 hex chars of an MD5, as `mix phx.digest` writes it, anywhere in
-  # the app's static dir.
+  # the app's static dir. Nothing follows it in the copy of a file with no extension, such as LICENSE.
   defp match_copy_digest(relative_path) do
-    match_digest_suffix(:md5, ~r"^(.+)\-([0-9a-f]{32})(.+)$", relative_path)
+    match_digest_suffix(:md5, ~r"^(.+)\-([0-9a-f]{32})(.*)$", relative_path)
   end
 
   defp match_digest_suffix(kind, regex, relative_path) do
@@ -350,6 +380,12 @@ defmodule Hologram.Assets.PathRegistry do
 
   defp pick_copy_by_manifest(latest_copies, key, key_copies) do
     Enum.find(key_copies, fn {_key, path, _digest} -> path == latest_copies[key] end)
+  end
+
+  defp pick_folder_copy_by_content(static_dir, key, key_copies) do
+    if String.contains?(key, "/") do
+      pick_copy_by_content(static_dir, key, key_copies)
+    end
   end
 
   # The "latest" map of the cache manifest `mix phx.digest` writes, from each key to its newest

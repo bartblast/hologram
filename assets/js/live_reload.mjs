@@ -221,7 +221,7 @@ export default class LiveReload {
     }
 
     const relativePath = path.replace(/^\//, "");
-    const digestMatch = relativePath.match(/^(.+)-([0-9a-f]{32})(.+)$/);
+    const digestMatch = relativePath.match(/^(.+)-([0-9a-f]{32})(.*)$/);
     const staticPath = digestMatch
       ? digestMatch[1] + digestMatch[3]
       : relativePath;
