@@ -523,6 +523,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_path: ~c"/my_module.beam",
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      named_types: [],
       otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
@@ -1089,6 +1090,11 @@ defmodule Hologram.Compiler.CallGraphTest do
             ],
             do: {from, {module, name, arity}}
 
+      # elixir_config starts with the first call of one of these.
+      elixir_config_edges =
+        for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
+            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 1}}
+
       elixir_edges = [
         {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
         {{Supervisor, :start_link, 2}, {Supervisor.Default, :init, 1}},
@@ -1105,7 +1111,11 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+        {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
@@ -1114,18 +1124,23 @@ defmodule Hologram.Compiler.CallGraphTest do
           server_edges ++
           gen_server_edges ++
           gen_statem_edges ++
-          gen_event_edges ++ bridge_edges ++ system_edges ++ elixir_edges ++ other_edges
+          gen_event_edges ++
+          bridge_edges ++
+          system_edges ++
+          elixir_config_edges ++
+          elixir_edges ++
+          other_edges
 
       for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)
       end
 
       # Some edges start at private functions, whose arity can change with OTP.
-      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
-      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
-
       gen_event_info = CompiledErlang.info(:gen_event, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_event_info.compiled[{:decode_msg, 7}]
+
+      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
 
       gen_statem_info = CompiledErlang.info(:gen_statem, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_statem_info.compiled[{:loop_msg, 4}]
@@ -1141,6 +1156,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       # with no server.
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 6})
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
+    end
+
+    test "elixir_config is reached only from the functions that call it", %{
+      empty_call_graph: call_graph
+    } do
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+      add_non_discoverable_edges(pausable_call_graph)
+
+      info = CompiledErlang.info(:elixir_config, @erlang_js_dir)
+      build_beam_module(pausable_call_graph, :elixir_config, info, nil)
+
+      reaches_server? = fn function, arity ->
+        call_graph
+        |> get_graph()
+        |> Digraph.reachable([{:elixir_config, function, arity}])
+        |> Enum.any?(fn {module, _function, _arity} ->
+          module in [:gen_server, :hologram_kernel]
+        end)
+      end
+
+      for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2] do
+        assert reaches_server?.(name, arity)
+      end
+
+      for {name, arity} <- [get: 1, get: 2, identifier_tokenizer: 0, is_bootstrap: 0] do
+        assert has_vertex?(call_graph, {:elixir_config, name, arity})
+        refute reaches_server?.(name, arity)
+      end
     end
 
     test "both ends of the edges only pausable execution needs exist in the running version" do
@@ -1187,6 +1230,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                Supervisor,
                Task.Supervisor,
                :auth,
+               :elixir_config,
                :erl_distribution,
                :gen_event,
                :gen_server,
@@ -1422,16 +1466,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert edges(call_graph) == []
     end
 
-    test "atom type IR, which is kernel_sup", %{empty_call_graph: call_graph} do
-      ir = %IR.AtomType{value: :kernel_sup}
+    test "atom type IR, which is the name of a server started on demand" do
+      for {name, starter} <- [
+            erl_signal_server: {:hologram_kernel, :start_erl_signal_server, 1},
+            kernel_sup: {:hologram_kernel, :start_kernel_sup, 1}
+          ] do
+        call_graph = start()
+        ir = %IR.AtomType{value: name}
 
-      build(call_graph, ir, :vertex_1)
-      assert edges(call_graph) == []
+        build(call_graph, ir, :vertex_1)
+        assert edges(call_graph) == []
 
-      pausable_call_graph = %{call_graph | pausable_execution?: true}
+        pausable_call_graph = %{call_graph | pausable_execution?: true}
 
-      assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
-      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start, 1}}]
+        assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
+        assert edges(call_graph) == [{:vertex_1, starter}]
+      end
     end
 
     test "atom type IR, which as an alias of a non-existing module", %{
@@ -5590,7 +5640,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {8, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {9, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -5606,7 +5656,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {8, %{modules: modules}} =
+      {9, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5621,7 +5671,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> start()
       |> dump(dump_path)
 
-      {8, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
+      {9, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5636,7 +5686,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {8, %{erlang_infos: erlang_infos}} =
+      {9, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5656,7 +5706,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {8, _state} =
+      assert {9, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()

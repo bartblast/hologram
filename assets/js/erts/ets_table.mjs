@@ -301,6 +301,24 @@ export default class EtsTable {
     return size + MemorySize.estimate(terms);
   }
 
+  // Returns a new JS array of the objects of an ordered_set whose keys are in a range, in key order.
+  // Both callbacks take a key. isBelow must hold for a run of keys at the start of the table, the ones
+  // below the range, and isAbove for a run at its end, the ones above it. The runs can overlap, which
+  // leaves nothing in the range. Only the chunks between the two ends are copied.
+  objectsInRange(isBelow, isAbove) {
+    const start = this.#findPlace(isBelow);
+    const end = this.#findPlace((key) => !isAbove(key));
+
+    return this.chunks
+      .slice(start.chunkIndex, end.chunkIndex + 1)
+      .flatMap((chunk, i) =>
+        chunk.slice(
+          i === 0 ? start.index : 0,
+          start.chunkIndex + i === end.chunkIndex ? end.index : chunk.length,
+        ),
+      );
+  }
+
   // Works as next, but for the last key before the given one. As on the BEAM, only an ordered_set
   // can be walked backwards, and the other types give the next key.
   prev(key) {
@@ -442,22 +460,38 @@ export default class EtsTable {
     return this.type === "set" ? [entry] : entry.slice();
   }
 
-  // Returns where the object with the given key is, or where it would go. A key above all the stored
-  // ones goes at the end of the last chunk. In an empty table there's no chunk at chunkIndex 0.
+  // Returns where the object with the given key is, or where it would go, as #findPlace gives it.
   #findOrdered(key) {
+    const {chunkIndex, index} = this.#findPlace(
+      (other) => Interpreter.compareTerms(other, key) < 0,
+    );
+
+    const object = this.chunks[chunkIndex]?.[index];
+
+    const isFound =
+      object !== undefined &&
+      Interpreter.compareTerms(this.keyOf(object), key) === 0;
+
+    return {chunkIndex, index, isFound};
+  }
+
+  // Returns the place of the first object of an ordered_set whose key isn't below, by the given
+  // predicate on a key, which must hold for a run of keys at the start of the table. When all keys are
+  // below, it's the end of the last chunk. In an empty table there's no chunk at chunkIndex 0.
+  #findPlace(isBelow) {
     const chunkIndex = Math.min(
-      this.#lowerBound(this.chunks, key, (chunk) => chunk[chunk.length - 1]),
+      this.#lowerBound(
+        this.chunks,
+        isBelow,
+        (chunk) => chunk[chunk.length - 1],
+      ),
       Math.max(this.chunks.length - 1, 0),
     );
 
     const chunk = this.chunks[chunkIndex] ?? [];
-    const index = this.#lowerBound(chunk, key, (object) => object);
+    const index = this.#lowerBound(chunk, isBelow, (object) => object);
 
-    const isFound =
-      index < chunk.length &&
-      Interpreter.compareTerms(this.keyOf(chunk[index]), key) === 0;
-
-    return {chunkIndex, index, isFound};
+    return {chunkIndex, index};
   }
 
   // Takes a [key, value] pair of the HashMap, or null.
@@ -530,17 +564,17 @@ export default class EtsTable {
     }
   }
 
-  // Returns the index of the first item whose object has a key that isn't below the given one, or
-  // the number of items when there is none. The items must be sorted by the keys of their objects.
-  #lowerBound(items, key, objectOf) {
+  // Returns the index of the first item whose object has a key that isn't below, by the given predicate
+  // on a key, or the number of items when there is none. The items must be sorted by the keys of their
+  // objects.
+  #lowerBound(items, isBelow, objectOf) {
     let low = 0;
     let high = items.length;
 
     while (low < high) {
       const middle = (low + high) >>> 1;
-      const middleKey = this.keyOf(objectOf(items[middle]));
 
-      if (Interpreter.compareTerms(middleKey, key) < 0) {
+      if (isBelow(this.keyOf(objectOf(items[middle])))) {
         low = middle + 1;
       } else {
         high = middle;

@@ -1884,6 +1884,48 @@ describe("Erlang", () => {
     });
   });
 
+  // The accepted options and their errors are covered by the term_to_binary/2 tests.
+  describe("_external_term_options/1", () => {
+    const externalTermOptions = Erlang["_external_term_options/1"];
+
+    it("no options", () => {
+      assert.deepStrictEqual(externalTermOptions(Type.list()), {
+        level: 0,
+        minorVersion: 2,
+        deterministic: false,
+        local: false,
+      });
+    });
+
+    it("all kinds of options", () => {
+      const opts = Type.list([
+        Type.atom("compressed"),
+        Type.tuple([Type.atom("minor_version"), integer1]),
+        Type.atom("deterministic"),
+      ]);
+
+      assert.deepStrictEqual(externalTermOptions(opts), {
+        level: 6,
+        minorVersion: 1,
+        deterministic: true,
+        local: false,
+      });
+    });
+
+    it("gives null for invalid options", () => {
+      const badLevel = Type.tuple([Type.atom("compressed"), Type.integer(10)]);
+
+      for (const opts of [
+        Type.atom("compressed"),
+        Type.list([Type.atom("bad")]),
+        Type.list([badLevel, Type.atom("compressed")]),
+        Type.list([Type.atom("local"), Type.atom("deterministic")]),
+      ]) {
+        assert.isNull(externalTermOptions(opts));
+      }
+    });
+  });
+
   describe("_local_term_hash/1", () => {
     const localTermHash = Erlang["_local_term_hash/1"];
     const seed = ERTS.localTermHashSeed;
@@ -2089,6 +2131,53 @@ describe("Erlang", () => {
       ]);
 
       assert.isNull(parseDatetime(term, 1600));
+    });
+  });
+
+  describe("_text_to_float/1", () => {
+    const textToFloat = Erlang["_text_to_float/1"];
+
+    const bytes = (text) => new TextEncoder().encode(text);
+
+    it("converts text with a point", () => {
+      assertBoxedStrictEqual(textToFloat(bytes("-1.5e3")), Type.float(-1500.0));
+    });
+
+    it("converts text with a comma", () => {
+      assertBoxedStrictEqual(textToFloat(bytes("1,5")), Type.float(1.5));
+    });
+
+    it("ignores the bytes after the first NUL, which don't have to be valid UTF-8", () => {
+      const input = Uint8Array.from([...bytes("1.5"), 0, 255, 0]);
+
+      assertBoxedStrictEqual(textToFloat(input), Type.float(1.5));
+    });
+
+    it("gives null for text that isn't a float", () => {
+      for (const text of [
+        "",
+        "1",
+        "1.",
+        ".5",
+        "1e3",
+        " 1.5",
+        "1.5,2",
+        "1.5x",
+      ]) {
+        assert.isNull(textToFloat(bytes(text)));
+      }
+    });
+
+    it("gives null for bytes that aren't valid UTF-8", () => {
+      assert.isNull(textToFloat(Uint8Array.from([...bytes("1.5"), 255])));
+    });
+
+    it("gives null for text that starts with a byte order mark", () => {
+      assert.isNull(textToFloat(bytes("\uFEFF1.5")));
+    });
+
+    it("gives null for text too large for a float", () => {
+      assert.isNull(textToFloat(bytes("1.5e400")));
     });
   });
 
@@ -5918,6 +6007,44 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.bitstring("全息图"));
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("é"), unicode),
+        Type.bitstring("é"),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("ł"), unicode),
+        Type.bitstring("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom(""), latin1),
+        Bitstring.fromBytes([]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("abc"), latin1),
+        Bitstring.fromBytes([97, 98, 99]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("é"), latin1),
+        Bitstring.fromBytes([233]),
+      );
+
+      assert.deepStrictEqual(
+        testedFun(Type.atom("\u0080ÿ"), latin1),
+        Bitstring.fromBytes([128, 255]),
+      );
+    });
+
     it("raises ArgumentError if the first arg is not an atom", () => {
       assertBoxedError(
         () => testedFun(Type.integer(123), encoding),
@@ -5926,12 +6053,51 @@ describe("Erlang", () => {
       );
     });
 
-    // TODO: remove this test when other encodings are implemented
-    it("raises ArgumentError if the second arg is not equal to :utf8", () => {
-      assert.throw(
-        () => testedFun(atom, Type.atom("latin1")),
-        HologramInterpreterError,
-        "encodings other than utf8 are not yet implemented in Hologram",
+    it("raises ArgumentError if the first arg is not an atom and the encoding is latin1", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(123), Type.atom("latin1")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the atom has a character above 255 and the encoding is latin1", () => {
+      for (const name of ["ł", "ał", "😀"]) {
+        assertBoxedError(
+          () => testedFun(Type.atom(name), Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "contains a character not expressible in latin1",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () => testedFun(Type.atom("ł"), invalidEncoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "is an invalid encoding option"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both args are invalid", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(123), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "is an invalid encoding option"],
+        ]),
       );
     });
 
@@ -6650,6 +6816,44 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("a\uFFFD"));
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("é"), unicode),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("ł"), unicode),
+        Type.atom("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring(""), latin1),
+        Type.atom(""),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Type.bitstring("ł"), latin1),
+        Type.atom("\u00C5\u0082"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Bitstring.fromBytes([233]), latin1),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_atom(Bitstring.fromBytes([128, 255]), latin1),
+        Type.atom("\u0080ÿ"),
+      );
+    });
+
     it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
       assertBoxedError(
         () => binary_to_atom(Type.bitstring([1, 0, 1]), encoding),
@@ -6669,6 +6873,7 @@ describe("Erlang", () => {
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
       const invalidBytes = [
         [0xff],
+        [0xe9],
         [0xc0, 0x80],
         [0xed, 0xa0, 0x80],
         [0x61, 0xc3],
@@ -6775,6 +6980,71 @@ describe("Erlang", () => {
       );
     });
 
+    it("converts a binary with 255 latin1 characters", () => {
+      const binary = Bitstring.fromBytes(new Array(255).fill(233));
+      const result = binary_to_atom(binary, Type.atom("latin1"));
+
+      assert.deepStrictEqual(result, Type.atom("é".repeat(255)));
+    });
+
+    it("raises SystemLimitError if the binary has 256 latin1 characters", () => {
+      const binary = Bitstring.fromBytes(new Array(256).fill(233));
+
+      assertBoxedError(
+        () => binary_to_atom(binary, Type.atom("latin1")),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a binary and the encoding is latin1", () => {
+      for (const term of [Type.integer(1), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => binary_to_atom(term, Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode", () => {
+      assertBoxedError(
+        () => binary_to_atom(Bitstring.fromBytes([233]), Type.atom("unicode")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () => binary_to_atom(Bitstring.fromBytes([233]), invalidEncoding),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            2,
+            "not one of the atoms: latin1, utf8, or unicode",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_atom(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not one of the atoms: latin1, utf8, or unicode"],
+        ]),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -6807,9 +7077,48 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("unicode encoding", () => {
+      const unicode = Type.atom("unicode");
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring("é"), unicode),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring("ł"), unicode),
+        Type.atom("ł"),
+      );
+    });
+
+    it("latin1 encoding", () => {
+      const latin1 = Type.atom("latin1");
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring(""), latin1),
+        Type.atom(""),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Type.bitstring("ł"), latin1),
+        Type.atom("\u00C5\u0082"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Bitstring.fromBytes([233]), latin1),
+        Type.atom("é"),
+      );
+
+      assert.deepStrictEqual(
+        binary_to_existing_atom(Bitstring.fromBytes([128, 255]), latin1),
+        Type.atom("\u0080ÿ"),
+      );
+    });
+
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
       const invalidBytes = [
         [0xff],
+        [0xe9],
         [0xc0, 0x80],
         [0xed, 0xa0, 0x80],
         [0x61, 0xc3],
@@ -6830,6 +7139,72 @@ describe("Erlang", () => {
           binary_to_existing_atom(Type.bitstring("a".repeat(256)), encoding),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument has 256 latin1 characters", () => {
+      const binary = Bitstring.fromBytes(new Array(256).fill(233));
+
+      assertBoxedError(
+        () => binary_to_existing_atom(binary, Type.atom("latin1")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a binary and the encoding is latin1", () => {
+      for (const term of [Type.integer(1), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => binary_to_existing_atom(term, Type.atom("latin1")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a binary"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode", () => {
+      assertBoxedError(
+        () =>
+          binary_to_existing_atom(
+            Bitstring.fromBytes([233]),
+            Type.atom("unicode"),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("raises ArgumentError if the encoding is invalid", () => {
+      const encodings = [
+        Type.atom("abc"),
+        Type.bitstring("utf8"),
+        Type.integer(1),
+      ];
+
+      for (const invalidEncoding of encodings) {
+        assertBoxedError(
+          () =>
+            binary_to_existing_atom(
+              Bitstring.fromBytes([233]),
+              invalidEncoding,
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            2,
+            "not one of the atoms: latin1, utf8, or unicode",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_existing_atom(Type.integer(1), Type.atom("abc")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "not one of the atoms: latin1, utf8, or unicode"],
+        ]),
       );
     });
 
@@ -7181,6 +7556,103 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
     });
 
+    it("with trailing NUL", () => {
+      const input = Type.bitstring("1.5e3\0");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with text after a NUL", () => {
+      const input = Type.bitstring("1.5\0x");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with invalid UTF-8 after a NUL", () => {
+      const input = Bitstring.fromBytes([49, 46, 53, 0, 255]);
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    // Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    it("with leading NUL", () => {
+      const input = Bitstring.fromBytes([0, 49, 46, 53]);
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    it("with a NUL inside the float", () => {
+      const input = Bitstring.fromBytes([49, 0, 46, 53]);
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with comma as the decimal point", () => {
+      const input = Type.bitstring("1,5");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with comma as the decimal point and an exponent", () => {
+      const input = Type.bitstring("1,5e3");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with comma as the decimal point in a negative float", () => {
+      const input = Type.bitstring("-1,5");
+      const result = binary_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a dot after a comma", () => {
+      const input = Type.bitstring("1,5.2");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a comma after a dot", () => {
+      const input = Type.bitstring("1.5,2");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: the decimal part can't be empty.
+    it("with no digits after a comma", () => {
+      const input = Type.bitstring("1,");
+
+      assertBoxedError(
+        () => binary_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -7269,6 +7741,285 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("binary_to_list", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
+  describe("binary_to_list/3", () => {
+    const binary_to_list = Erlang["binary_to_list/3"];
+
+    it("converts a whole binary", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(1),
+        Type.integer(3),
+      );
+      const expected = Type.list([
+        Type.integer(97),
+        Type.integer(98),
+        Type.integer(99),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts a single byte in the middle", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(2),
+        Type.integer(2),
+      );
+      const expected = Type.list([Type.integer(98)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts the bytes up to the end of the binary", () => {
+      const result = binary_to_list(
+        Type.bitstring("abc"),
+        Type.integer(2),
+        Type.integer(3),
+      );
+      const expected = Type.list([Type.integer(98), Type.integer(99)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("converts a bytes-based binary", () => {
+      const result = binary_to_list(
+        Bitstring.fromBytes([1, 2, 255, 4]),
+        Type.integer(2),
+        Type.integer(3),
+      );
+      const expected = Type.list([Type.integer(2), Type.integer(255)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("splits a multi-byte character", () => {
+      const result = binary_to_list(
+        Type.bitstring("ał"),
+        Type.integer(2),
+        Type.integer(2),
+      );
+      const expected = Type.list([Type.integer(197)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises ArgumentError if the first argument is not a bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.atom("abc"), Type.integer(1), Type.integer(1)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring([1, 0, 1]),
+            Type.integer(1),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the start is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.atom("a"),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the start is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(0),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the start is a negative big integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(-(2n ** 70n)),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the start is greater than the stop", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(3),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start is a big integer greater than the stop", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(2n ** 70n),
+            Type.integer(2),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start is past the end of the binary and the stop is at the end", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(4),
+            Type.integer(3),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "start position greater than stop position"),
+      );
+    });
+
+    it("raises ArgumentError if the start and the stop are past the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(4),
+            Type.integer(5),
+          ),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "out of range"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the stop is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.float(2.0),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.integer(0),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is past the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(2),
+            Type.integer(4),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the stop is a big integer", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(
+            Type.bitstring("abc"),
+            Type.integer(1),
+            Type.integer(2n ** 70n),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the binary is empty and the stop is zero", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.bitstring(""), Type.integer(1), Type.integer(0)),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the binary is empty and the stop is one", () => {
+      assertBoxedError(
+        () =>
+          binary_to_list(Type.bitstring(""), Type.integer(1), Type.integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [2, "out of range"],
+          [3, "out of range"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if all the arguments are invalid", () => {
+      assertBoxedError(
+        () => binary_to_list(Type.atom("abc"), Type.integer(0), Type.atom("b")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a binary"],
+          [2, "out of range"],
+          [3, "not an integer"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.bitstring("abc"), Type.atom("a"), Type.integer(2)];
+      let caught;
+
+      try {
+        binary_to_list(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("binary_to_list", Type.list(args)),
       ]);
     });
   });
@@ -8301,6 +9052,14 @@ describe("Erlang", () => {
 
         it("accepts 01.5", () => {
           assertBoxedStrictEqual(decodeText("01.5"), Type.float(1.5));
+        });
+
+        it("accepts 1,5", () => {
+          assertBoxedStrictEqual(decodeText("1,5"), Type.float(1.5));
+        });
+
+        it("accepts -1,5e3", () => {
+          assertBoxedStrictEqual(decodeText("-1,5e3"), Type.float(-1500.0));
         });
 
         it("ignores everything after the first NUL", () => {
@@ -10980,6 +11739,201 @@ describe("Erlang", () => {
           () => binary_to_term(binary),
           "ArgumentError",
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [Bitstring.fromBytes([1])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args))],
+        );
+      });
+    });
+  });
+
+  describe("binary_to_term/2", () => {
+    // The decoding itself is covered by the binary_to_term/1 tests.
+
+    const binary_to_term = Erlang["binary_to_term/2"];
+
+    const safe = Type.atom("safe");
+    const used = Type.atom("used");
+
+    const decode = (bytes, opts) =>
+      binary_to_term(Bitstring.fromBytes(bytes), Type.list(opts));
+
+    const assertUsed = (bytes, term, usedBytes) => {
+      assertBoxedStrictEqual(
+        decode(bytes, [used]),
+        Type.tuple([term, Type.integer(usedBytes)]),
+      );
+    };
+
+    const assertError = (args, message) => {
+      assertBoxedError(() => binary_to_term(...args), "ArgumentError", message);
+    };
+
+    // <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
+    const compressed = [
+      131, 80, 0, 0, 0, 5, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0,
+      126,
+    ];
+
+    it("no options", () => {
+      assertBoxedStrictEqual(decode([131, 97, 42, 99], []), Type.integer(42));
+    });
+
+    describe("used", () => {
+      it("plain term", () => {
+        assertUsed([131, 97, 42], Type.integer(42), 3);
+      });
+
+      it("nested term", () => {
+        // :erlang.term_to_binary({1, "ab"})
+        assertUsed(
+          [131, 104, 2, 97, 1, 109, 0, 0, 0, 2, 97, 98],
+          Type.tuple([Type.integer(1), Type.bitstring("ab")]),
+          12,
+        );
+      });
+
+      it("doesn't count the bytes after the term", () => {
+        assertUsed([131, 97, 42, 99, 99, 99], Type.integer(42), 3);
+      });
+
+      it("compressed term", () => {
+        // <<97, 1>> compressed with :zlib.compress/1
+        assertUsed(
+          [131, 80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99],
+          Type.integer(1),
+          16,
+        );
+      });
+
+      it("doesn't count the bytes after the compressed data", () => {
+        assertUsed(
+          [
+            131, 80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, 122,
+            122,
+          ],
+          Type.integer(1),
+          16,
+        );
+      });
+
+      it("counts the whole compressed data when it has bytes after the term", () => {
+        assertUsed([...compressed, 122, 122], Type.integer(1), 19);
+      });
+
+      it("repeated", () => {
+        assertBoxedStrictEqual(
+          decode([131, 97, 42], [used, used]),
+          Type.tuple([Type.integer(42), Type.integer(3)]),
+        );
+      });
+    });
+
+    describe("safe", () => {
+      it("alone", () => {
+        assertBoxedStrictEqual(decode([131, 97, 42], [safe]), Type.integer(42));
+      });
+
+      it("with used", () => {
+        assertBoxedStrictEqual(
+          decode([131, 97, 42], [safe, used]),
+          Type.tuple([Type.integer(42), Type.integer(3)]),
+        );
+      });
+    });
+
+    describe("errors", () => {
+      const valid = Bitstring.fromBytes([131, 97, 42]);
+
+      it("options not a list", () => {
+        assertError([valid, used], buildArgumentErrorMsg(2, "not a list"));
+      });
+
+      it("options not a proper list", () => {
+        assertError(
+          [valid, Type.improperList([used, atomA])],
+          buildArgumentErrorMsg(2, "not a proper list"),
+        );
+      });
+
+      it("invalid option", () => {
+        for (const opt of [
+          Type.tuple([used, Type.boolean(true)]),
+          Type.atom("unsafe"),
+        ]) {
+          assertError(
+            [valid, Type.list([opt])],
+            buildArgumentErrorMsg(2, "invalid option in list"),
+          );
+        }
+      });
+
+      it("checks the options before the binary's content", () => {
+        assertError(
+          [Bitstring.fromBytes([1]), Type.list([atomA])],
+          buildArgumentErrorMsg(2, "invalid option in list"),
+        );
+      });
+
+      it("invalid option next to a non-binary", () => {
+        assertError(
+          [atomA, Type.list([atomA])],
+          "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
+        );
+      });
+
+      it("not a binary", () => {
+        for (const term of [atomA, Bitstring.fromBits([1, 0, 1])]) {
+          assertError(
+            [term, Type.list([used])],
+            buildArgumentErrorMsg(1, "not a binary"),
+          );
+        }
+      });
+
+      it("invalid content", () => {
+        for (const bytes of [[], [1], [131], [131, 80, 0, 0, 0, 2, 1]]) {
+          assertError(
+            [Bitstring.fromBytes(bytes), Type.list([used])],
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+      });
+
+      it("invalid content with safe", () => {
+        assertError(
+          [Bitstring.fromBytes([1]), Type.list([safe])],
+          buildArgumentErrorMsg(
+            1,
+            "invalid or unsafe external representation of a term",
+          ),
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [Bitstring.fromBytes([1]), Type.list([used])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args))],
+        );
+      });
+
+      it("error frame carries the cause for invalid options", () => {
+        const args = [Bitstring.fromBytes([1]), Type.list([atomA])];
+
+        assert.deepStrictEqual(
+          catchError(() => binary_to_term(...args)).stacktrace,
+          [ertsErrorFrame("binary_to_term", Type.list(args), "badopt")],
         );
       });
     });
@@ -15105,6 +16059,109 @@ describe("Erlang", () => {
     });
   });
 
+  describe("external_size/1", () => {
+    // The encoding itself is covered by the _encode_external_term/2 tests.
+
+    const external_size = Erlang["external_size/1"];
+
+    it("small term", () => {
+      assertBoxedStrictEqual(external_size(integer1), Type.integer(3));
+    });
+
+    it("nested term", () => {
+      const term = Type.tuple([
+        Type.float(1.5),
+        Type.bitstring("a".repeat(200)),
+      ]);
+
+      assertBoxedStrictEqual(external_size(term), Type.integer(217));
+    });
+  });
+
+  describe("external_size/2", () => {
+    const external_size = Erlang["external_size/2"];
+
+    const compressed = Type.atom("compressed");
+    const local = Type.atom("local");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.integer(value)]);
+
+    const term = Type.tuple([Type.float(1.5), Type.bitstring("a".repeat(200))]);
+
+    const assertSize = (opts, expected) =>
+      assertBoxedStrictEqual(
+        external_size(term, Type.list(opts)),
+        Type.integer(expected),
+      );
+
+    it("no options", () => {
+      assertSize([], 217);
+    });
+
+    it("compressed doesn't change the size", () => {
+      assertSize([compressed], 217);
+      assertSize([option("compressed", 9)], 217);
+    });
+
+    it("compressed with minor_version 0", () => {
+      assertSize([compressed, option("minor_version", 0)], 240);
+    });
+
+    it("deterministic", () => {
+      assertSize([Type.atom("deterministic")], 217);
+    });
+
+    it("local", () => {
+      assertSize([local], 222);
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => external_size(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["deterministic with local", [Type.atom("deterministic"), local]],
+        ["minor version above 2", [option("minor_version", 3)]],
+        ["compression level above 9", [option("compressed", 10)]],
+        ["compression level below 0", [option("compressed", -1)]],
+        [
+          "a tuple of another size",
+          [Type.tuple([Type.atom("minor_version"), integer1, integer2])],
+        ],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [integer1, Type.list([Type.atom("bad")])];
+
+        assert.deepStrictEqual(
+          catchError(() => external_size(...args)).stacktrace,
+          [ertsErrorFrame("external_size", Type.list(args))],
+        );
+      });
+    });
+  });
+
   describe("float/1", () => {
     const float = Erlang["float/1"];
 
@@ -19024,6 +20081,110 @@ describe("Erlang", () => {
     });
   });
 
+  describe("iolist_to_iovec/1", () => {
+    const iolist_to_iovec = Erlang["iolist_to_iovec/1"];
+
+    const nonBinary = Type.bitstring([
+      Type.bitstringSegment(Type.integer(1), {
+        type: "integer",
+        size: Type.integer(1),
+      }),
+    ]);
+
+    const assertNotIodata = (term) => {
+      assertBoxedError(
+        () => iolist_to_iovec(term),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    };
+
+    it("nested iolist", () => {
+      const iolist = Type.improperList([
+        Type.integer(1),
+        Type.list([
+          Type.bitstring("ab"),
+          Type.list([Type.integer(2), Type.bitstring("c")]),
+        ]),
+        Type.bitstring("d"),
+      ]);
+
+      assertBoxedStrictEqual(
+        iolist_to_iovec(iolist),
+        Type.list([Bitstring.fromBytes([1, 97, 98, 2, 99, 100])]),
+      );
+    });
+
+    it("binary", () => {
+      const binary = Type.bitstring("abc");
+
+      assertBoxedStrictEqual(iolist_to_iovec(binary), Type.list([binary]));
+    });
+
+    it("empty binary", () => {
+      assertBoxedStrictEqual(iolist_to_iovec(Type.bitstring("")), Type.list());
+    });
+
+    it("empty list", () => {
+      assertBoxedStrictEqual(iolist_to_iovec(Type.list()), Type.list());
+    });
+
+    it("list with only empty items", () => {
+      const iolist = Type.list([Type.list(), Type.bitstring("")]);
+
+      assertBoxedStrictEqual(iolist_to_iovec(iolist), Type.list());
+    });
+
+    it("raises ArgumentError for an atom", () => {
+      assertNotIodata(Type.atom("abc"));
+    });
+
+    it("raises ArgumentError for an integer", () => {
+      assertNotIodata(Type.integer(123));
+    });
+
+    it("raises ArgumentError for a non-binary bitstring", () => {
+      assertNotIodata(nonBinary);
+    });
+
+    it("raises ArgumentError for a nested non-binary bitstring", () => {
+      assertNotIodata(Type.list([nonBinary]));
+    });
+
+    it("raises ArgumentError for an integer above 255", () => {
+      assertNotIodata(Type.list([Type.integer(256)]));
+    });
+
+    it("raises ArgumentError for an integer improper tail", () => {
+      assertNotIodata(Type.improperList([Type.integer(1), Type.integer(2)]));
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = Type.list([Type.atom("abc")]);
+
+      assert.deepStrictEqual(
+        catchError(() => iolist_to_iovec(Type.atom("abc"))).stacktrace,
+        [ertsErrorFrame("iolist_to_iovec", args)],
+      );
+    });
+
+    describe("client-only behaviour", () => {
+      it("passes on a JavaScript failure", () => {
+        const failure = new RangeError("Array buffer allocation failed");
+        const stub = sinon.stub(Bitstring, "concat").throws(failure);
+
+        try {
+          assert.strictEqual(
+            catchError(() => iolist_to_iovec(Type.list([Type.integer(1)]))),
+            failure,
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+    });
+  });
+
   describe("is_alive/0", () => {
     it("returns false", () => {
       assertBoxedFalse(Erlang["is_alive/0"]());
@@ -21500,6 +22661,180 @@ describe("Erlang", () => {
       const result = list_to_float(input);
 
       assert.deepStrictEqual(result, Type.float(1.7976931348623157e308));
+    });
+
+    it("with trailing NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(101),
+        Type.integer(51),
+        Type.integer(0),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with text after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(120),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with the highest byte after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(255),
+      ]);
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    // Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    it("with leading NUL", () => {
+      const input = Type.list([
+        Type.integer(0),
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    it("with a NUL inside the float", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(0),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    it("with a code above 255 after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(256),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    it("with a negative code after a NUL", () => {
+      const input = Type.list([
+        Type.integer(49),
+        Type.integer(46),
+        Type.integer(53),
+        Type.integer(0),
+        Type.integer(-1),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with a code that wraps around to a digit in 16 bits", () => {
+      const input = Type.list([
+        Type.integer(65585),
+        Type.integer(46),
+        Type.integer(53),
+      ]);
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    it("with comma as the decimal point", () => {
+      const input = Type.charlist("1,5");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1.5));
+    });
+
+    it("with comma as the decimal point and an exponent", () => {
+      const input = Type.charlist("1,5e3");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(1500.0));
+    });
+
+    it("with comma as the decimal point in a negative float", () => {
+      const input = Type.charlist("-1,5");
+      const result = list_to_float(input);
+
+      assert.deepStrictEqual(result, Type.float(-1.5));
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a dot after a comma", () => {
+      const input = Type.charlist("1,5.2");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: only one decimal point is taken.
+    it("with a comma after a dot", () => {
+      const input = Type.charlist("1.5,2");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
+    });
+
+    // Boundary check, passes without the comma fix: the decimal part can't be empty.
+    it("with no digits after a comma", () => {
+      const input = Type.charlist("1,");
+
+      assertBoxedError(
+        () => list_to_float(input),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a textual representation of a float"),
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -36042,6 +37377,18 @@ describe("Erlang", () => {
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 
+    it("returns the build type", () => {
+      const result = system_info(Type.atom("build_type"));
+
+      assert.deepEqual(result, Type.atom("opt"));
+    });
+
+    it("returns the context reductions", () => {
+      const result = system_info(Type.atom("context_reductions"));
+
+      assert.deepEqual(result, Type.integer(4000));
+    });
+
     it("returns the endian", () => {
       const result = system_info(Type.atom("endian"));
 
@@ -36745,6 +38092,126 @@ describe("Erlang", () => {
         assert.deepStrictEqual(caught.stacktrace, [
           ertsErrorFrame("term_to_binary", Type.list([integer1, opts])),
         ]);
+      });
+    });
+  });
+
+  describe("term_to_iovec/1", () => {
+    const term_to_iovec = Erlang["term_to_iovec/1"];
+
+    it("small term", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(integer1),
+        Type.list([Bitstring.fromBytes([131, 97, 1])]),
+      );
+    });
+
+    it("joins to the bytes of term_to_binary/1 for a term with a large binary", () => {
+      const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
+
+      assertBoxedStrictEqual(
+        Erlang["iolist_to_binary/1"](term_to_iovec(term)),
+        Erlang["term_to_binary/1"](term),
+      );
+    });
+
+    // The BEAM gives several binaries here.
+    // Client-only
+    it("gives one binary for a term with a large binary", () => {
+      const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
+
+      assertBoxedStrictEqual(
+        term_to_iovec(term),
+        Type.list([Erlang["term_to_binary/1"](term)]),
+      );
+    });
+  });
+
+  describe("term_to_iovec/2", () => {
+    // The options themselves are covered by the term_to_binary/2 tests.
+
+    const term_to_iovec = Erlang["term_to_iovec/2"];
+
+    const compressed = Type.atom("compressed");
+    const local = Type.atom("local");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.integer(value)]);
+
+    const assertSameBytes = (term, opts) =>
+      assertBoxedStrictEqual(
+        term_to_iovec(term, Type.list(opts)),
+        Type.list([Erlang["term_to_binary/2"](term, Type.list(opts))]),
+      );
+
+    it("no options", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(integer1, Type.list()),
+        Type.list([Bitstring.fromBytes([131, 97, 1])]),
+      );
+    });
+
+    it("minor_version", () => {
+      assertBoxedStrictEqual(
+        term_to_iovec(Type.atom("é"), Type.list([option("minor_version", 1)])),
+        Type.list([Bitstring.fromBytes([131, 100, 0, 1, 233])]),
+      );
+    });
+
+    it("compressed", () => {
+      const term = Type.bitstring("a".repeat(200));
+      const result = term_to_iovec(term, Type.list([compressed]));
+
+      assert.equal(Bitstring.toBytes(Type.listToArray(result)[0])[1], 80);
+      assertSameBytes(term, [compressed]);
+    });
+
+    it("local", () => {
+      assertSameBytes(Type.tuple([ERTS.INIT_PID, integer1]), [local]);
+    });
+
+    describe("error handling", () => {
+      const assertBadOptions = (opts, message) =>
+        assertBoxedError(
+          () => term_to_iovec(integer1, opts),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, message),
+        );
+
+      for (const [name, opts] of [
+        ["unknown atom", [Type.atom("bad")]],
+        ["deterministic with local", [Type.atom("deterministic"), local]],
+        ["minor version above 2", [option("minor_version", 3)]],
+        ["compression level above 9", [option("compressed", 10)]],
+        ["compression level below 0", [option("compressed", -1)]],
+        [
+          "a tuple of another size",
+          [Type.tuple([Type.atom("minor_version"), integer1, integer2])],
+        ],
+      ]) {
+        it(`raises ArgumentError on ${name}`, () => {
+          assertBadOptions(Type.list(opts), "invalid option in list");
+        });
+      }
+
+      it("raises ArgumentError if the options are not a list", () => {
+        assertBadOptions(compressed, "not a list");
+      });
+
+      it("raises ArgumentError if the options are an improper list", () => {
+        assertBadOptions(
+          Type.improperList([compressed, local]),
+          "not a proper list",
+        );
+      });
+
+      it("error frame carries args and error_info", () => {
+        const args = [integer1, Type.list([Type.atom("bad")])];
+
+        assert.deepStrictEqual(
+          catchError(() => term_to_iovec(...args)).stacktrace,
+          [ertsErrorFrame("term_to_iovec", Type.list(args))],
+        );
       });
     });
   });

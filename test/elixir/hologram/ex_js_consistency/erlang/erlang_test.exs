@@ -2853,10 +2853,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.atom_to_binary(:全息图, :utf8) == "全息图"
     end
 
+    test "unicode encoding" do
+      assert :erlang.atom_to_binary(:é, :unicode) == "é"
+      assert :erlang.atom_to_binary(:ł, :unicode) == "ł"
+    end
+
+    test "latin1 encoding" do
+      assert :erlang.atom_to_binary(:"", :latin1) == ""
+      assert :erlang.atom_to_binary(:abc, :latin1) == "abc"
+      assert :erlang.atom_to_binary(:é, :latin1) == <<233>>
+      assert :erlang.atom_to_binary(:"\u0080ÿ", :latin1) == <<128, 255>>
+    end
+
     test "raises ArgumentError if the first arg is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
                    {:erlang, :atom_to_binary, [123, :utf8]}
+    end
+
+    test "raises ArgumentError if the first arg is not an atom and the encoding is latin1" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :atom_to_binary, [123, :latin1]}
+    end
+
+    test "raises ArgumentError if the atom has a character above 255 and the encoding is latin1" do
+      for atom <- [:ł, :ał, :"😀"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "contains a character not expressible in latin1"
+                     ),
+                     {:erlang, :atom_to_binary, [atom, :latin1]}
+      end
+    end
+
+    test "raises ArgumentError if the encoding is invalid" do
+      for encoding <- [:abc, "utf8", 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "is an invalid encoding option"),
+                     {:erlang, :atom_to_binary, [:ł, encoding]}
+      end
+    end
+
+    test "raises ArgumentError if both args are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "is an invalid encoding option"}
+                   ]),
+                   {:erlang, :atom_to_binary, [123, :abc]}
     end
 
     test "error frame carries args and error_info" do
@@ -3221,6 +3267,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Atom.to_charlist(result) == [65_279, ?a]
     end
 
+    test "unicode encoding" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("é", :unicode) == :é
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("ł", :unicode) == :ł
+    end
+
+    test "latin1 encoding" do
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("", :latin1) == :""
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom("ł", :latin1) == :"\u00C5\u0082"
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom(<<233>>, :latin1) == :é
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      assert :erlang.binary_to_atom(<<128, 255>>, :latin1) == :"\u0080ÿ"
+    end
+
     test "raises ArgumentError if the first argument is a non-binary bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -3234,7 +3302,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "raises ArgumentError if the first argument is not valid UTF-8" do
-      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+      for binary <- [<<255>>, <<233>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid UTF8 encoding"),
                      {:erlang, :binary_to_atom, [binary, :utf8]}
@@ -3319,6 +3387,57 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_atom, [binary, :utf8]}
     end
 
+    test "converts a binary with 255 latin1 characters" do
+      binary = :binary.copy(<<233>>, 255)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      result = :erlang.binary_to_atom(binary, :latin1)
+
+      assert Atom.to_string(result) == String.duplicate("é", 255)
+    end
+
+    test "raises SystemLimitError if the binary has 256 latin1 characters" do
+      binary = :binary.copy(<<233>>, 256)
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :binary_to_atom, [binary, :latin1]}
+    end
+
+    test "raises ArgumentError if the first argument is not a binary and the encoding is latin1" do
+      for term <- [1, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a binary"),
+                     {:erlang, :binary_to_atom, [term, :latin1]}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_atom, [<<233>>, :unicode]}
+    end
+
+    test "raises ArgumentError if the encoding is invalid" do
+      for encoding <- [:abc, "utf8", 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       2,
+                       "not one of the atoms: latin1, utf8, or unicode"
+                     ),
+                     {:erlang, :binary_to_atom, [<<233>>, encoding]}
+      end
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "not one of the atoms: latin1, utf8, or unicode"}
+                   ]),
+                   {:erlang, :binary_to_atom, [1, :abc]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(1)
 
@@ -3337,10 +3456,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   # The client version works exactly the same as binary_to_atom/2.
-  # The tests cover only the errors both versions raise.
+  # The tests cover only atoms that exist on the server and the errors both versions raise.
   describe "binary_to_existing_atom/2" do
+    test "unicode encoding" do
+      assert :erlang.binary_to_existing_atom("é", :unicode) == :é
+      assert :erlang.binary_to_existing_atom("ł", :unicode) == :ł
+    end
+
+    test "latin1 encoding" do
+      assert :erlang.binary_to_existing_atom("", :latin1) == :""
+      assert :erlang.binary_to_existing_atom("ł", :latin1) == :"\u00C5\u0082"
+      assert :erlang.binary_to_existing_atom(<<233>>, :latin1) == :é
+      assert :erlang.binary_to_existing_atom(<<128, 255>>, :latin1) == :"\u0080ÿ"
+    end
+
     test "raises ArgumentError if the first argument is not valid UTF-8" do
-      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+      for binary <- [<<255>>, <<233>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid UTF8 encoding"),
                      {:erlang, :binary_to_existing_atom, [binary, :utf8]}
@@ -3353,6 +3484,48 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an already existing atom"),
                    {:erlang, :binary_to_existing_atom, [binary, :utf8]}
+    end
+
+    test "raises ArgumentError if the first argument has 256 latin1 characters" do
+      binary = :binary.copy(<<233>>, 256)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an already existing atom"),
+                   {:erlang, :binary_to_existing_atom, [binary, :latin1]}
+    end
+
+    test "raises ArgumentError if the first argument is not a binary and the encoding is latin1" do
+      for term <- [1, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a binary"),
+                     {:erlang, :binary_to_existing_atom, [term, :latin1]}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not valid UTF-8 and the encoding is unicode" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid UTF8 encoding"),
+                   {:erlang, :binary_to_existing_atom, [<<233>>, :unicode]}
+    end
+
+    test "raises ArgumentError if the encoding is invalid" do
+      for encoding <- [:abc, "utf8", 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       2,
+                       "not one of the atoms: latin1, utf8, or unicode"
+                     ),
+                     {:erlang, :binary_to_existing_atom, [<<233>>, encoding]}
+      end
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "not one of the atoms: latin1, utf8, or unicode"}
+                   ]),
+                   {:erlang, :binary_to_existing_atom, [1, :abc]}
     end
 
     test "error frame carries args and error_info" do
@@ -3563,6 +3736,65 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_float("1.7976931348623158e308") == 1.797_693_134_862_315_7e308
     end
 
+    test "with trailing NUL" do
+      assert :erlang.binary_to_float("1.5e3\0") == 1500.0
+    end
+
+    test "with text after a NUL" do
+      assert :erlang.binary_to_float("1.5\0x") == 1.5
+    end
+
+    test "with invalid UTF-8 after a NUL" do
+      assert :erlang.binary_to_float(<<"1.5", 0, 255>>) == 1.5
+    end
+
+    # Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    test "with leading NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, [<<0, "1.5">>]}
+    end
+
+    # Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    test "with a NUL inside the float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, [<<"1", 0, ".5">>]}
+    end
+
+    test "with comma as the decimal point" do
+      assert :erlang.binary_to_float("1,5") == 1.5
+    end
+
+    test "with comma as the decimal point and an exponent" do
+      assert :erlang.binary_to_float("1,5e3") == 1500.0
+    end
+
+    test "with comma as the decimal point in a negative float" do
+      assert :erlang.binary_to_float("-1,5") == -1.5
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a dot after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1,5.2"]}
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a comma after a dot" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1.5,2"]}
+    end
+
+    # Boundary check, passes without the comma fix: the decimal part can't be empty.
+    test "with no digits after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :binary_to_float, ["1,"]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -3619,6 +3851,141 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame ==
                {:erlang, :binary_to_list, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "binary_to_list/3" do
+    test "converts a whole binary" do
+      assert :erlang.binary_to_list("abc", 1, 3) == [97, 98, 99]
+    end
+
+    test "converts a single byte in the middle" do
+      assert :erlang.binary_to_list("abc", 2, 2) == [98]
+    end
+
+    test "converts the bytes up to the end of the binary" do
+      assert :erlang.binary_to_list("abc", 2, 3) == [98, 99]
+    end
+
+    test "converts a bytes-based binary" do
+      assert :erlang.binary_to_list(<<1, 2, 255, 4>>, 2, 3) == [2, 255]
+    end
+
+    test "splits a multi-byte character" do
+      assert :erlang.binary_to_list("ał", 2, 2) == [197]
+    end
+
+    test "raises ArgumentError if the first argument is not a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_to_list, [:abc, 1, 1]}
+    end
+
+    test "raises ArgumentError if the first argument is a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_to_list, [<<5::size(3)>>, 1, 1]}
+    end
+
+    test "raises ArgumentError if the start is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an integer"),
+                   {:erlang, :binary_to_list, ["abc", :a, 2]}
+    end
+
+    test "raises ArgumentError if the start is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 0, 2]}
+    end
+
+    test "raises ArgumentError if the start is a negative big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", -Integer.pow(2, 70), 2]}
+    end
+
+    test "raises ArgumentError if the start is greater than the stop" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "start position greater than stop position"),
+                   {:erlang, :binary_to_list, ["abc", 3, 2]}
+    end
+
+    test "raises ArgumentError if the start is a big integer greater than the stop" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "start position greater than stop position"),
+                   {:erlang, :binary_to_list, ["abc", Integer.pow(2, 70), 2]}
+    end
+
+    test "raises ArgumentError if the start is past the end of the binary and the stop is at the end" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "start position greater than stop position"),
+                   {:erlang, :binary_to_list, ["abc", 4, 3]}
+    end
+
+    test "raises ArgumentError if the start and the stop are past the end of the binary" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "out of range"}, {3, "out of range"}]),
+                   {:erlang, :binary_to_list, ["abc", 4, 5]}
+    end
+
+    test "raises ArgumentError if the stop is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not an integer"),
+                   {:erlang, :binary_to_list, ["abc", 1, 2.0]}
+    end
+
+    test "raises ArgumentError if the stop is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 1, 0]}
+    end
+
+    test "raises ArgumentError if the stop is past the end of the binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 2, 4]}
+    end
+
+    test "raises ArgumentError if the stop is a big integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["abc", 1, Integer.pow(2, 70)]}
+    end
+
+    test "raises ArgumentError if the binary is empty and the stop is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :binary_to_list, ["", 1, 0]}
+    end
+
+    test "raises ArgumentError if the binary is empty and the stop is one" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{2, "out of range"}, {3, "out of range"}]),
+                   {:erlang, :binary_to_list, ["", 1, 1]}
+    end
+
+    test "raises ArgumentError if all the arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a binary"},
+                     {2, "out of range"},
+                     {3, "not an integer"}
+                   ]),
+                   {:erlang, :binary_to_list, [:abc, 0, :b]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.binary_to_list("abc", arg, 2)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :binary_to_list, ["abc", :a, 2], @erts_info}
     end
   end
 
@@ -4211,6 +4578,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       padded = String.pad_trailing("01.5", 31, <<0>>)
 
       assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text 1,5" do
+      padded = String.pad_trailing("1,5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "decodes FLOAT_EXT text -1,5e3" do
+      padded = String.pad_trailing("-1,5e3", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -1500.0
     end
 
     test "raises ArgumentError for FLOAT_EXT text \"1\"" do
@@ -5500,6 +5879,161 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.binary_to_term(<<1>>)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_term, [<<1>>], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "binary_to_term/2" do
+    # The decoding itself is covered by the binary_to_term/1 tests.
+
+    test "no options" do
+      assert :erlang.binary_to_term(<<131, 97, 42, 99>>, []) == 42
+    end
+
+    # === used ===
+
+    test "used, plain term" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:used]) == {42, 3}
+    end
+
+    test "used, nested term" do
+      binary = :erlang.term_to_binary({1, "ab"})
+
+      assert :erlang.binary_to_term(binary, [:used]) == {{1, "ab"}, 12}
+    end
+
+    test "used doesn't count the bytes after the term" do
+      assert :erlang.binary_to_term(<<131, 97, 42, 99, 99, 99>>, [:used]) == {42, 3}
+    end
+
+    test "used, compressed term" do
+      # <<97, 1>> compressed with :zlib.compress/1
+      binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99>>
+
+      assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
+    end
+
+    test "used doesn't count the bytes after the compressed data" do
+      binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, "zz">>
+
+      assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
+    end
+
+    test "used counts the whole compressed data when it has bytes after the term" do
+      # <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
+      binary = <<131, 80, 5::32, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0, 126, "zz">>
+
+      assert :erlang.binary_to_term(binary, [:used]) == {1, 19}
+    end
+
+    test "used, repeated" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:used, :used]) == {42, 3}
+    end
+
+    # === safe ===
+
+    test "safe, alone" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe]) == 42
+    end
+
+    test "safe, with used" do
+      assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe, :used]) == {42, 3}
+    end
+
+    # === errors ===
+
+    test "raises ArgumentError if the options aren't a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :binary_to_term, [<<131, 97, 42>>, :used]}
+    end
+
+    test "raises ArgumentError if the options aren't a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :binary_to_term, [<<131, 97, 42>>, [:used | :a]]}
+    end
+
+    test "raises ArgumentError for an invalid option" do
+      for opt <- [{:used, true}, :unsafe] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :binary_to_term, [<<131, 97, 42>>, [opt]]}
+      end
+    end
+
+    test "checks the options before the binary's content" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :binary_to_term, [<<1>>, [:a]]}
+    end
+
+    test "raises ArgumentError for an invalid option next to a non-binary" do
+      assert_error ArgumentError,
+                   "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
+                   {:erlang, :binary_to_term, [:a, [:a]]}
+    end
+
+    test "raises ArgumentError if the first argument is not a binary" do
+      for term <- [:a, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a binary"),
+                     {:erlang, :binary_to_term, [term, [:used]]}
+      end
+    end
+
+    test "raises ArgumentError for invalid content" do
+      for binary <- [<<>>, <<1>>, <<131>>, <<131, 80, 2::32, 1>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid external representation of a term"),
+                     {:erlang, :binary_to_term, [binary, [:used]]}
+      end
+    end
+
+    test "raises ArgumentError for invalid content with safe" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "invalid or unsafe external representation of a term"
+                   ),
+                   {:erlang, :binary_to_term, [<<1>>, [:safe]]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.binary_to_term(<<1>>, [:used])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_term, [<<1>>, [:used]],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the cause for invalid options" do
+      top_frame =
+        try do
+          :erlang.binary_to_term(<<1>>, [:a])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_term, [<<1>>, [:a]],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
     end
   end
 
@@ -8212,6 +8746,83 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "external_size/1" do
+    test "small term" do
+      assert :erlang.external_size(1) == 3
+    end
+
+    test "nested term" do
+      assert :erlang.external_size({1.5, String.duplicate("a", 200)}) == 217
+    end
+  end
+
+  describe "external_size/2" do
+    setup do
+      [term: {1.5, String.duplicate("a", 200)}]
+    end
+
+    test "no options", %{term: term} do
+      assert :erlang.external_size(term, []) == 217
+    end
+
+    test "compressed doesn't change the size", %{term: term} do
+      assert :erlang.external_size(term, [:compressed]) == 217
+      assert :erlang.external_size(term, compressed: 9) == 217
+    end
+
+    test "compressed with minor_version 0", %{term: term} do
+      assert :erlang.external_size(term, [:compressed, {:minor_version, 0}]) == 240
+    end
+
+    test "deterministic", %{term: term} do
+      assert :erlang.external_size(term, [:deterministic]) == 217
+    end
+
+    test "local", %{term: term} do
+      assert :erlang.external_size(term, [:local]) == 222
+    end
+
+    test "raises ArgumentError on an invalid option" do
+      for opts <- [
+            [:bad],
+            [:deterministic, :local],
+            [minor_version: 3],
+            [compressed: 10],
+            [compressed: -1],
+            [{:minor_version, 1, 2}]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :external_size, [1, opts]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :external_size, [1, :compressed]}
+    end
+
+    test "raises ArgumentError if the options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :external_size, [1, [:compressed | :local]]}
+    end
+
+    test "error frame carries args and error_info" do
+      opts = wrap_term([:bad])
+
+      top_frame =
+        try do
+          :erlang.external_size(1, opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :external_size, [1, [:bad]], @erts_info}
+    end
+  end
+
   describe "float/1" do
     test "converts integer to float" do
       assert :erlang.float(1) == 1.0
@@ -10481,6 +11092,84 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "iolist_to_iovec/1" do
+    test "nested iolist" do
+      assert :erlang.iolist_to_iovec([1, ["ab", [2, "c"]] | "d"]) == [<<1, "ab", 2, "cd">>]
+    end
+
+    test "binary" do
+      assert :erlang.iolist_to_iovec("abc") == ["abc"]
+    end
+
+    test "empty binary" do
+      assert :erlang.iolist_to_iovec("") == []
+    end
+
+    test "empty list" do
+      assert :erlang.iolist_to_iovec([]) == []
+    end
+
+    test "list with only empty items" do
+      assert :erlang.iolist_to_iovec([[], ""]) == []
+    end
+
+    test "raises ArgumentError for an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [:abc]}
+    end
+
+    test "raises ArgumentError for an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [123]}
+    end
+
+    test "raises ArgumentError for a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [<<1::1>>]}
+    end
+
+    test "raises ArgumentError for a nested non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   {:erlang, :iolist_to_iovec, [[<<1::1>>]]}
+    end
+
+    # Called directly here and in the next test, because when the BEAM calls the function through
+    # apply/3 with a name known only at runtime, the error for a list names the internal
+    # erts_internal:iolist_to_iovec_continue/1 and has no details.
+    test "raises ArgumentError for an integer above 255" do
+      iolist = wrap_term([256])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :erlang.iolist_to_iovec(iolist) end
+    end
+
+    test "raises ArgumentError for an integer improper tail" do
+      iolist = wrap_term([1 | 2])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :erlang.iolist_to_iovec(iolist) end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.iolist_to_iovec(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :iolist_to_iovec, [:abc], @erts_info}
+    end
+  end
+
   describe "is_alive/0" do
     test "returns false" do
       assert :erlang.is_alive() == false
@@ -12021,6 +12710,85 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # Boundary check, passes without the overflow fix: the text just below overflow gives the max float.
     test "float that rounds to the max float" do
       assert :erlang.list_to_float(~c"1.7976931348623158e308") == 1.797_693_134_862_315_7e308
+    end
+
+    test "with trailing NUL" do
+      assert :erlang.list_to_float([49, 46, 53, 101, 51, 0]) == 1500.0
+    end
+
+    test "with text after a NUL" do
+      assert :erlang.list_to_float([49, 46, 53, 0, 120]) == 1.5
+    end
+
+    test "with the highest byte after a NUL" do
+      assert :erlang.list_to_float([49, 46, 53, 0, 255]) == 1.5
+    end
+
+    # Boundary check, passes without the NUL fix: a leading NUL leaves no text to read.
+    test "with leading NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[0, 49, 46, 53]]}
+    end
+
+    # Boundary check, passes without the NUL fix: the text after the NUL isn't joined to the text before it.
+    test "with a NUL inside the float" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[49, 0, 46, 53]]}
+    end
+
+    # Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    test "with a code above 255 after a NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[49, 46, 53, 0, 256]]}
+    end
+
+    # Boundary check, passes without the NUL fix: the codes after the NUL are checked too.
+    test "with a negative code after a NUL" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[49, 46, 53, 0, -1]]}
+    end
+
+    test "with a code that wraps around to a digit in 16 bits" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [[65_585, 46, 53]]}
+    end
+
+    test "with comma as the decimal point" do
+      assert :erlang.list_to_float(~c"1,5") == 1.5
+    end
+
+    test "with comma as the decimal point and an exponent" do
+      assert :erlang.list_to_float(~c"1,5e3") == 1500.0
+    end
+
+    test "with comma as the decimal point in a negative float" do
+      assert :erlang.list_to_float(~c"-1,5") == -1.5
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a dot after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1,5.2"]}
+    end
+
+    # Boundary check, passes without the comma fix: only one decimal point is taken.
+    test "with a comma after a dot" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1.5,2"]}
+    end
+
+    # Boundary check, passes without the comma fix: the decimal part can't be empty.
+    test "with no digits after a comma" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a textual representation of a float"),
+                   {:erlang, :list_to_float, [~c"1,"]}
     end
 
     test "error frame carries args and error_info" do
@@ -20423,6 +21191,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_info/1" do
+    test "returns the build type" do
+      assert :erlang.system_info(:build_type) == :opt
+    end
+
+    test "returns the context reductions" do
+      assert :erlang.system_info(:context_reductions) == 4000
+    end
+
     test "returns the endian" do
       assert :erlang.system_info(:endian) == :little
     end
@@ -20716,6 +21492,98 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a proper list"),
                    {:erlang, :term_to_binary, [1, [:compressed | :local]]}
+    end
+  end
+
+  # The BEAM may give several binaries, the client always gives one, so only the joined bytes of
+  # larger terms are compared.
+  describe "term_to_iovec/1" do
+    test "small term" do
+      assert :erlang.term_to_iovec(1) == [<<131, 97, 1>>]
+    end
+
+    test "joins to the bytes of term_to_binary/1 for a term with a large binary" do
+      term = {1, String.duplicate("a", 200)}
+
+      result =
+        term
+        |> :erlang.term_to_iovec()
+        |> IO.iodata_to_binary()
+
+      assert result == :erlang.term_to_binary(term)
+    end
+  end
+
+  describe "term_to_iovec/2" do
+    test "no options" do
+      assert :erlang.term_to_iovec(1, []) == [<<131, 97, 1>>]
+    end
+
+    test "minor_version" do
+      assert :erlang.term_to_iovec(:é, minor_version: 1) == [<<131, 100, 1::16, 233>>]
+    end
+
+    test "compressed" do
+      term = String.duplicate("a", 200)
+
+      result =
+        term
+        |> :erlang.term_to_iovec([:compressed])
+        |> IO.iodata_to_binary()
+
+      assert <<131, 80, _rest::binary>> = result
+      assert result == :erlang.term_to_binary(term, [:compressed])
+    end
+
+    test "local" do
+      term = {self(), 1}
+
+      result =
+        term
+        |> :erlang.term_to_iovec([:local])
+        |> IO.iodata_to_binary()
+
+      assert result == :erlang.term_to_binary(term, [:local])
+    end
+
+    test "raises ArgumentError on an invalid option" do
+      for opts <- [
+            [:bad],
+            [:deterministic, :local],
+            [minor_version: 3],
+            [compressed: 10],
+            [compressed: -1],
+            [{:minor_version, 1, 2}]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :term_to_iovec, [1, opts]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :term_to_iovec, [1, :compressed]}
+    end
+
+    test "raises ArgumentError if the options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :term_to_iovec, [1, [:compressed | :local]]}
+    end
+
+    test "error frame carries args and error_info" do
+      opts = wrap_term([:bad])
+
+      top_frame =
+        try do
+          :erlang.term_to_iovec(1, opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :term_to_iovec, [1, [:bad]], @erts_info}
     end
   end
 

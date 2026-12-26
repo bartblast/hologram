@@ -10,6 +10,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -5354,7 +5355,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       Code.ensure_loaded!(CompiledErlang)
 
-      assert count_calls({CompiledErlang, :info, 2}, fn -> run(opts) end) == 0
+      # The edited page's own info is the one built.
+      assert count_calls({CompiledErlang, :info, 3}, fn -> run(opts) end) == 1
       assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
     end
 
@@ -7156,7 +7158,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # A private function, so it's there only as compiled code, never as a hand port.
       assert {:maps, :fold_1, 4} in runtime.mfas
 
-      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
+      server_modules = [:gen, :gen_event, :gen_server, :hologram_kernel, :logger, :supervisor]
 
       # Module23 is the page that starts a server.
       other_mfas_by_page = Map.delete(mfas_by_page, Module23)
@@ -7166,6 +7168,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
 
         assert {bundle, server_mfas} == {bundle, []}
+
+        # Not in the list, since the module's other functions need no server.
+        refute {:elixir_config, :handle_call, 3} in mfas
       end
     end
 
@@ -8903,6 +8908,63 @@ defmodule Mix.Tasks.Compile.HologramTest do
       redefine_token_default("other-default")
 
       assert count_built_bundles(fn -> run(opts) end) == num_pages + num_chunks
+    end
+
+    test "a new VM rebuilds the pages reaching a module when an entity type it names gets another default",
+         %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+
+      # The type's own code changes too, as in the test above.
+      num_pages = count_pages_reaching(Module1) + count_pages_reaching(Module12)
+      num_chunks = 1
+
+      write_struct_builder_beam(Module12)
+      run(opts)
+
+      Cache.reset()
+      redefine_token_default("other-default")
+
+      assert count_built_bundles(fn -> assert run(opts) == :ok end) == num_pages + num_chunks
+    end
+
+    test "builds the info of the edited module only", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      run(opts)
+
+      erlang_info_plt = cache_state().call_graph.erlang_info_plt
+      digest = PLT.get!(erlang_info_plt, @erlang_module).digest
+
+      write_erlang_beam("run(X) -> erlang:hd(X).")
+      Code.ensure_loaded!(CompiledErlang)
+
+      assert count_calls({CompiledErlang, :info, 3}, fn -> run(opts) end) == 1
+
+      # The one info built was the edited module's.
+      new_erlang_info_plt = cache_state().call_graph.erlang_info_plt
+      assert PLT.get!(new_erlang_info_plt, @erlang_module).digest != digest
+    end
+
+    test "searches a module for the types it names only when its info is built", %{opts: opts} do
+      list_named_types = {ServerOnlyDefaults, :list_named_types, 1}
+
+      # Each of them searches the module's debug info.
+      searches = [list_named_types, {ServerOnlyDefaults, :list_hidden, 1}]
+
+      Code.ensure_loaded!(ServerOnlyDefaults)
+
+      assert count_calls(searches, fn -> assert run(opts) == :ok end) == 0
+
+      Cache.reset()
+      assert count_calls(searches, fn -> assert run(opts) == :noop end) == 0
+
+      # A new VM that compiles takes the types from the call graph dump.
+      Cache.reset()
+      fake_recompile()
+      assert count_calls(searches, fn -> assert run(opts) == :ok end) == 0
+
+      fake_erlang_edit(cache_state().call_graph, :lists)
+      assert count_calls(list_named_types, fn -> assert run(opts) == :ok end) > 0
     end
 
     test "puts the compiled functions of a module in the pages that reach it", %{opts: opts} do

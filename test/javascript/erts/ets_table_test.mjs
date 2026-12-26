@@ -4,6 +4,7 @@ import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1250,6 +1251,104 @@ describe("EtsTable", () => {
         table.allObjects(),
         ascending.map((number) => tuple([integer(number)])),
       );
+    });
+
+    describe("objectsInRange()", () => {
+      // The objects with keys from low to high, both included.
+      function rangeOf(table, low, high) {
+        return table.objectsInRange(
+          (key) => Interpreter.compareTerms(key, float(low)) < 0,
+          (key) => Interpreter.compareTerms(key, float(high)) > 0,
+        );
+      }
+
+      function assertRange(low, high, numbers) {
+        assert.deepStrictEqual(
+          rangeOf(buildNumbersTable(ascending), low, high),
+          numbers.map((number) => tuple([integer(number)])),
+        );
+      }
+
+      // The first numbers of the second and the third chunk.
+      const [edge1, edge2] = buildNumbersTable(ascending)
+        .chunks.slice(1, 3)
+        .map(([object]) => Type.integerToNumber(Type.tupleGet(object, 0)));
+
+      it("empty table", () => {
+        assert.deepStrictEqual(rangeOf(buildTable("ordered_set"), 0, 1), []);
+      });
+
+      it("everything", () => {
+        assertRange(0, count - 1, ascending);
+        assertRange(-1, count, ascending);
+      });
+
+      it("nothing", () => {
+        assertRange(-2, -1, []);
+        assertRange(count, count + 1, []);
+        assertRange(1.2, 1.8, []);
+        assertRange(edge1 - 0.8, edge1 - 0.2, []);
+      });
+
+      it("one object", () => {
+        for (const number of [0, 1, edge1 - 1, edge1, count - 1]) {
+          assertRange(number, number, [number]);
+        }
+      });
+
+      it("inside one chunk", () => {
+        assertRange(1, 3, [1, 2, 3]);
+        assertRange(edge1 + 0.5, edge1 + 2.5, [edge1 + 1, edge1 + 2]);
+      });
+
+      it("over several chunks", () => {
+        assertRange(1, edge1, ascending.slice(1, edge1 + 1));
+        assertRange(1, edge2 + 1, ascending.slice(1, edge2 + 2));
+      });
+
+      it("starting or ending at a chunk's edge", () => {
+        assertRange(1, edge1 - 1, ascending.slice(1, edge1));
+        assertRange(edge1, edge2 - 1, ascending.slice(edge1, edge2));
+        assertRange(edge1, count - 1, ascending.slice(edge1));
+      });
+
+      it("a start after the end", () => {
+        assertRange(3, 1, []);
+        assertRange(edge1 + 1, edge1 - 2, []);
+        assertRange(edge2 + 1, 1, []);
+        assertRange(count, -1, []);
+      });
+
+      it("doesn't go through all keys", () => {
+        const table = buildNumbersTable(ascending);
+        let callCount = 0;
+
+        const isBelow = (key) => {
+          ++callCount;
+          return Interpreter.compareTerms(key, integer(edge1)) < 0;
+        };
+
+        const isAbove = (key) => {
+          ++callCount;
+          return Interpreter.compareTerms(key, integer(edge1)) > 0;
+        };
+
+        assert.strictEqual(table.objectsInRange(isBelow, isAbove).length, 1);
+        assert.isBelow(callCount, 50);
+      });
+
+      it("returns an array that later changes to the table and to it don't affect", () => {
+        const table = buildNumbersTable([0, 1, 2]);
+        const expected = [tuple([integer(0)]), tuple([integer(1)])];
+
+        const result = rangeOf(table, 0, 1);
+        table.delete(integer(0));
+        table.insert(tuple([float(0.5)]));
+        assert.deepStrictEqual(result, expected);
+
+        rangeOf(table, 0, 1).push(tuple([c]));
+        assert.strictEqual(rangeOf(table, 0, 1).length, 2);
+      });
     });
 
     it("looks up many keys in key order, with 1.0 the same key as 1", () => {

@@ -721,6 +721,74 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang binary_to_list/3: not a binary, a start out of range and a stop that is not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.atom("abc"), Type.integer(0), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_list/3: start greater than stop", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(3), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("start position greater than stop position"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_list/3: start and stop past the end", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(4), Type.integer(5)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_list/3: stop past the end", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(1), Type.integer(4)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("out of range")]]),
+      );
+    });
+
     it("erlang binary_to_term: bad content", () => {
       const stacktrace = erlangStacktrace(
         "binary_to_term",
@@ -751,6 +819,129 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang binary_to_term/2: bad content", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([Type.bitstring("abc"), Type.list([Type.atom("used")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("invalid external representation of a term"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_term/2: bad content with the safe option", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.list([Type.atom("used"), Type.atom("safe")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "invalid or unsafe external representation of a term",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_term/2: not a binary", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([Type.integer(1), Type.list([Type.atom("safe")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang binary_to_term/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([Type.bitstring("abc"), Type.list([Type.atom("bad")])]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang binary_to_term/2: bad option next to a non-binary", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([Type.integer(1), Type.list([Type.atom("bad")])]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang binary_to_term/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([Type.bitstring("abc"), Type.atom("used")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang binary_to_term/2: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_to_term",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.improperList([Type.atom("used"), Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
       );
     });
 
@@ -1838,6 +2029,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang external_size/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "external_size",
+        Type.list([Type.integer(1), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang external_size/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "external_size",
+        Type.list([Type.integer(1), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang external_size/2: improper options", () => {
+      const stacktrace = erlangStacktrace(
+        "external_size",
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
     it("erlang is_function/2: non-integer arity", () => {
       const stacktrace = erlangStacktrace(
         "is_function",
@@ -2666,6 +2902,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
     it("erlang iolist_to_binary: not an iodata term", () => {
       const stacktrace = erlangStacktrace(
         "iolist_to_binary",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("erlang iolist_to_iovec: not an iodata term", () => {
+      const stacktrace = erlangStacktrace(
+        "iolist_to_iovec",
         Type.list([Type.atom("a")]),
       );
 
@@ -6345,6 +6595,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
     it("erlang term_to_binary/2: improper options", () => {
       const stacktrace = erlangStacktrace(
         "term_to_binary",
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang term_to_iovec/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_iovec",
+        Type.list([Type.integer(1), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang term_to_iovec/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_iovec",
+        Type.list([Type.integer(1), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang term_to_iovec/2: improper options", () => {
+      const stacktrace = erlangStacktrace(
+        "term_to_iovec",
         Type.list([
           Type.integer(1),
           Type.improperList([Type.atom("a"), Type.atom("b")]),

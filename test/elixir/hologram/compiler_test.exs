@@ -13368,7 +13368,7 @@ defmodule Hologram.CompilerTest do
 
       for {module, digest} <- [
             {:lists, "edited"},
-            {:maps, CompiledErlang.digest(:maps, @erlang_js_dir)},
+            {:maps, CompiledErlang.digest(:maps, [], @erlang_js_dir)},
             {:sets, :missing},
             {missing_module, :missing},
             {removed_module, "my_digest"}
@@ -13681,10 +13681,14 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_erlang_digests/1" do
-    test "gives the digest in each entry" do
-      plt = PLT.start(items: [module_1: %{digest: "my_digest"}, module_2: %{digest: :missing}])
+    test "gives the digest and the named types in each entry" do
+      entry_1 = %{digest: "my_digest", named_types: [Module1]}
+      entry_2 = %{digest: :missing, named_types: []}
 
-      assert list_erlang_digests(plt) == %{module_1: "my_digest", module_2: :missing}
+      plt =
+        PLT.start(items: [module_1: Map.put(entry_1, :records?, false), module_2: entry_2])
+
+      assert list_erlang_digests(plt) == %{module_1: entry_1, module_2: entry_2}
     end
   end
 
@@ -15048,6 +15052,27 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.get!(erlang_info_plt, module) == CompiledErlang.info(module, @erlang_js_dir)
       assert list_changed_erlang_modules(call_graph) == []
+    end
+
+    @tag :tmp_dir
+    test "raises for an Elixir module without debug info", %{tmp_dir: tmp_dir} do
+      module = :compiler_test_patch_erlang_modules_no_debug_info
+
+      [{^module, binary}] =
+        Code.compile_string("defmodule #{inspect(module)} do\n  def run, do: 1\nend")
+
+      :code.delete(module)
+      :code.purge(module)
+
+      {:ok, {^module, stripped_binary}} = :beam_lib.strip(binary)
+      write_beam(stripped_binary, module, tmp_dir)
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(module)} has no debug info/, fn ->
+        patch_erlang_modules!(call_graph, PLT.start(), [module])
+      end
     end
 
     test "builds the missing IR of a BEAM-built Elixir module and its dynamic calls" do

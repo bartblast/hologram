@@ -2601,19 +2601,14 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
-  entry any more (see `CompiledErlang.digest/3`), sorted: the edited ones, the ones whose BEAM file
-  is gone, and the ones that have one now and had none.
+  entry any more (see `CompiledErlang.list_changed/2`), sorted: the edited ones, the ones whose BEAM
+  file is gone, and the ones that have one now and had none.
   """
   @spec list_changed_erlang_modules(CallGraph.t()) :: [module]
   def list_changed_erlang_modules(call_graph) do
-    old_digests = list_erlang_digests(call_graph.erlang_info_plt)
-
-    old_digests
-    |> Map.keys()
-    |> CompiledErlang.digests(call_graph.erlang_js_dir)
-    |> Enum.reject(fn {module, digest} -> old_digests[module] == digest end)
-    |> Enum.map(fn {module, _digest} -> module end)
-    |> Enum.sort()
+    call_graph.erlang_info_plt
+    |> list_erlang_digests()
+    |> CompiledErlang.list_changed(call_graph.erlang_js_dir)
   end
 
   @doc """
@@ -2649,13 +2644,16 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the digest in each entry of the given Erlang info PLT, by module.
+  Returns the digest in each entry of the given Erlang info PLT, by module, with the types the module
+  names, which `CompiledErlang.list_changed/2` needs to work out the digest again.
   """
-  @spec list_erlang_digests(PLT.t()) :: %{module => binary | :missing}
+  @spec list_erlang_digests(PLT.t()) :: %{
+          module => %{digest: binary | :missing, named_types: [module]}
+        }
   def list_erlang_digests(erlang_info_plt) do
     erlang_info_plt
     |> PLT.get_all()
-    |> Map.new(fn {module, info} -> {module, info.digest} end)
+    |> Map.new(fn {module, info} -> {module, Map.take(info, [:digest, :named_types])} end)
   end
 
   @doc """
