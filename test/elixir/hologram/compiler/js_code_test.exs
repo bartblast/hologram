@@ -419,7 +419,7 @@ defmodule Hologram.Compiler.JsCodeTest do
       Application.put_env(:hologram, :client_stacktraces, true)
 
       assert encode_module_metadata_registration([Hologram.Reflection], nil) ==
-               ~s/ERTS.registerModuleMetadata({"Hologram.Reflection": {app: "hologram", file: "lib\/hologram\/reflection.ex"}});/
+               ~s/ERTS.registerModuleMetadata({"Hologram.Reflection": {app: "hologram"}});/
     end
 
     test "registers nothing when client stacktraces are disabled" do
@@ -428,50 +428,50 @@ defmodule Hologram.Compiler.JsCodeTest do
       assert encode_module_metadata_registration([Hologram.Reflection], nil) == ""
     end
 
-    test "registers nothing for a module that can't be loaded" do
+    test "registers nothing for a module of no application" do
       Application.put_env(:hologram, :client_stacktraces, true)
 
       assert encode_module_metadata_registration([Aaa.Bbb], nil) == ""
     end
 
-    test "renders a module from the map without reading the module" do
+    test "renders a module from the map without asking the VM" do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      module_metadata = %{Aaa.Bbb => %{app: :my_app, file: "lib/aaa/bbb.ex"}}
+      module_metadata = %{Aaa.Bbb => %{app: :my_app}}
 
       assert encode_module_metadata_registration([Aaa.Bbb], module_metadata) ==
-               ~s/ERTS.registerModuleMetadata({"Aaa.Bbb": {app: "my_app", file: "lib\/aaa\/bbb.ex"}});/
+               ~s/ERTS.registerModuleMetadata({"Aaa.Bbb": {app: "my_app"}});/
     end
 
-    test "reads a module absent from the map from the loaded module" do
+    test "asks the VM about a module absent from the map" do
       Application.put_env(:hologram, :client_stacktraces, true)
 
       assert encode_module_metadata_registration([Hologram.Reflection], %{}) ==
                encode_module_metadata_registration([Hologram.Reflection], nil)
     end
 
-    test "omits an application the map does not know" do
+    test "leaves out a module whose application the map does not know" do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      module_metadata = %{Aaa.Bbb => %{app: nil, file: "x.ex"}}
+      module_metadata = %{Aaa.Bbb => %{app: nil}, Ccc.Ddd => %{app: :my_app}}
 
-      assert encode_module_metadata_registration([Aaa.Bbb], module_metadata) ==
-               ~s/ERTS.registerModuleMetadata({"Aaa.Bbb": {file: "x.ex"}});/
+      assert encode_module_metadata_registration([Aaa.Bbb, Ccc.Ddd], module_metadata) ==
+               ~s/ERTS.registerModuleMetadata({"Ccc.Ddd": {app: "my_app"}});/
     end
 
     test "escapes the module name" do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      module_metadata = %{:"Elixir.Aaa\"Bbb\\Ccc" => %{app: nil, file: "x.ex"}}
+      module_metadata = %{:"Elixir.Aaa\"Bbb\\Ccc" => %{app: :my_app}}
 
       assert encode_module_metadata_registration([:"Elixir.Aaa\"Bbb\\Ccc"], module_metadata) ==
-               ~S'ERTS.registerModuleMetadata({"Aaa\"Bbb\\Ccc": {file: "x.ex"}});'
+               ~S'ERTS.registerModuleMetadata({"Aaa\"Bbb\\Ccc": {app: "my_app"}});'
     end
 
     test "registers nothing when client stacktraces are disabled, whatever the map holds" do
       Application.put_env(:hologram, :client_stacktraces, false)
 
-      module_metadata = %{Aaa.Bbb => %{app: :my_app, file: "lib/aaa/bbb.ex"}}
+      module_metadata = %{Aaa.Bbb => %{app: :my_app}}
 
       assert encode_module_metadata_registration([Aaa.Bbb], module_metadata) == ""
     end

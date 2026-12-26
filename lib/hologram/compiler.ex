@@ -1226,20 +1226,17 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the stack trace metadata of every module the given module info PLT holds a source path
-  for: its application and its source file relative to the root of the code that compiled it, the
-  form `Hologram.Compiler.JsCode.encode_module_metadata_registration/2` renders. Computed once
-  per compile, so the bundles look each module up instead of asking the VM about it per bundle.
+  Returns the stack trace metadata of every module in the given module info PLT: its application,
+  `nil` when no loaded application lists the module. It's the form
+  `Hologram.Compiler.JsCode.encode_module_metadata_registration/2` renders. Computed once per
+  compile, so the bundles look each module up instead of asking the VM about it per bundle.
   """
-  @spec build_module_metadata(PLT.t()) :: %{module => %{app: atom | nil, file: String.t()}}
+  @spec build_module_metadata(PLT.t()) :: %{module => %{app: atom | nil}}
   def build_module_metadata(module_info_plt) do
     apps = Reflection.list_module_applications()
-    root_dir = Reflection.root_dir()
 
-    for {module, %{source_path: source_path}} when is_binary(source_path) <-
-          PLT.get_all(module_info_plt),
-        into: %{} do
-      {module, %{app: apps[module], file: Reflection.relative_source_path(source_path, root_dir)}}
+    for module <- PLT.keys(module_info_plt), into: %{} do
+      {module, %{app: apps[module]}}
     end
   end
 
@@ -3389,23 +3386,15 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the kept module metadata (see `build_module_metadata/1`) brought in line with the module
   digests diff: the entries of the removed and edited modules dropped, the entries of the added and
-  edited modules built from the module info PLT, as `build_module_metadata/1` builds them. An entry
-  depends on its module's beam alone, since the application tables it names do not move within a VM.
+  edited modules built as `build_module_metadata/1` builds them. The other entries hold, since the
+  application tables they come from do not move within a VM.
   """
-  @spec patch_module_metadata(%{module => map}, map, PLT.t()) :: %{module => map}
-  def patch_module_metadata(module_metadata, module_digests_diff, module_info_plt) do
-    root_dir = Reflection.root_dir()
-
+  @spec patch_module_metadata(%{module => map}, map) :: %{module => map}
+  def patch_module_metadata(module_metadata, module_digests_diff) do
     rebuilt_entries =
       for module <- module_digests_diff.added_modules ++ module_digests_diff.edited_modules,
-          {:ok, %{source_path: source_path}} when is_binary(source_path) <-
-            [PLT.get(module_info_plt, module)],
           into: %{} do
-        {module,
-         %{
-           app: module_application(module),
-           file: Reflection.relative_source_path(source_path, root_dir)
-         }}
+        {module, %{app: module_application(module)}}
       end
 
     module_metadata

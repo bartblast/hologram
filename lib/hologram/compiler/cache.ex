@@ -41,7 +41,7 @@ defmodule Hologram.Compiler.Cache do
   # bundle inputs it was written with, which include the digests of Hologram's own modules, so the
   # compile task forgets those parts of a compile state another Hologram build wrote before it reads
   # them (see keep_bundle_inputs/2 there).
-  @dump_version 1
+  @dump_version 2
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -71,7 +71,7 @@ defmodule Hologram.Compiler.Cache do
           data_layer: data_layer_state | nil,
           encoding_inputs: encoding_inputs | nil,
           js_input_paths: MapSet.t(String.t()),
-          module_metadata: %{module => %{app: atom | nil, file: String.t()}} | nil,
+          module_metadata: %{module => %{app: atom | nil}} | nil,
           pages: %{module => page_state},
           pending_pages: MapSet.t(module),
           runtime: runtime_state | nil,
@@ -150,7 +150,7 @@ defmodule Hologram.Compiler.Cache do
           ir_plt: PLT.t(),
           js_input_paths: MapSet.t(String.t()),
           module_info_plt: PLT.t(),
-          module_metadata: %{module => %{app: atom | nil, file: String.t()}} | nil,
+          module_metadata: %{module => %{app: atom | nil}} | nil,
           page_mfas_plt: PLT.t(),
           pages_plt: PLT.t(),
           pending_pages: MapSet.t(module),
@@ -557,7 +557,7 @@ defmodule Hologram.Compiler.Cache do
   builds it, so that a compile builds again only the entries of the modules its edit touched. nil
   when client stack traces are off, since the bundles register no metadata then.
   """
-  @spec put_module_metadata(%{module => %{app: atom | nil, file: String.t()}} | nil) :: :ok
+  @spec put_module_metadata(%{module => %{app: atom | nil}} | nil) :: :ok
   def put_module_metadata(module_metadata) do
     GenServer.call(server(), {:put_module_metadata, module_metadata})
   end

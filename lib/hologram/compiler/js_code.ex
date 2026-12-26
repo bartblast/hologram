@@ -170,29 +170,29 @@ defmodule Hologram.Compiler.JsCode do
   Generates the ERTS registration statement carrying the metadata of the given modules.
 
   Each bundle registers the modules it defines, so a stacktrace frame can name the application a
-  module belongs to and the source file it was compiled from. The metadata of a module held by the
-  given map (see `Hologram.Compiler.build_module_metadata/1`) is taken from it; any other module's
-  is read from the loaded module, and the map may be nil. Returns an empty string when client
-  stacktraces are disabled, or when none of the modules has metadata to register.
+  module belongs to. The metadata of a module held by the given map (see
+  `Hologram.Compiler.build_module_metadata/1`) is taken from it; the VM is asked for any other
+  module's, and the map may be nil. Returns an empty string when client stacktraces are disabled, or
+  when none of the modules has metadata to register.
 
   ## Examples
 
-      iex> encode_module_metadata_registration([Aaa.Bbb], %{Aaa.Bbb => %{app: :my_app, file: "lib/aaa/bbb.ex"}})
-      "ERTS.registerModuleMetadata({\"Aaa.Bbb\": {app: \"my_app\", file: \"lib/aaa/bbb.ex\"}});"
+      iex> encode_module_metadata_registration([Aaa.Bbb], %{Aaa.Bbb => %{app: :my_app}})
+      "ERTS.registerModuleMetadata({\"Aaa.Bbb\": {app: \"my_app\"}});"
   """
   @spec encode_module_metadata_registration(
           list(module),
-          %{module => %{app: atom | nil, file: String.t() | nil}} | nil
+          %{module => %{app: atom | nil}} | nil
         ) :: String.t()
   def encode_module_metadata_registration(modules, module_metadata) do
     entries =
       if Hologram.client_stacktraces?() do
         modules
         |> Enum.sort()
-        |> Enum.map(fn module -> {module, encode_module_metadata(module, module_metadata)} end)
-        |> Enum.reject(fn {_module, metadata} -> metadata == "{}" end)
-        |> Enum.map_join(", ", fn {module, metadata} ->
-          "#{encode_as_string(Reflection.module_name(module), true)}: #{metadata}"
+        |> Enum.map(fn module -> {module, module_application(module, module_metadata)} end)
+        |> Enum.reject(fn {_module, app} -> is_nil(app) end)
+        |> Enum.map_join(", ", fn {module, app} ->
+          "#{encode_as_string(Reflection.module_name(module), true)}: {app: #{encode_as_string(app, true)}}"
         end)
       else
         ""
@@ -282,28 +282,6 @@ defmodule Hologram.Compiler.JsCode do
 
   defp capitalize_ascii(segment), do: segment
 
-  # Module-level frame metadata: the module's source file (relative to its
-  # source root) and the app that owns it, so client frames render the same
-  # "(app vsn) file:line" prefix as server frames - the version comes from
-  # ERTS.appVersions, keyed by the app named here.
-  # Nil values are omitted rather than encoded as null.
-  defp encode_module_metadata(module, module_metadata) do
-    entries =
-      case module_metadata do
-        %{^module => %{app: app, file: file}} -> [app: app, file: file]
-        _no_precomputed_metadata -> loaded_module_metadata(module)
-      end
-
-    fields =
-      entries
-      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-      |> Enum.map_join(", ", fn {key, value} ->
-        "#{key}: #{encode_as_string(value, true)}"
-      end)
-
-    "{#{fields}}"
-  end
-
   defp escapable_chars_pattern do
     case :persistent_term.get(@escapable_chars_pattern_key, nil) do
       nil ->
@@ -360,11 +338,12 @@ defmodule Hologram.Compiler.JsCode do
     |> IO.iodata_to_binary()
   end
 
-  defp loaded_module_metadata(module) do
-    if Code.ensure_loaded?(module) do
-      [app: Application.get_application(module), file: Reflection.relative_source_path(module)]
-    else
-      []
+  # The application that owns the module, so client frames render the same "(app vsn)" prefix as
+  # server frames - the version comes from ERTS.appVersions, keyed by the application named here.
+  defp module_application(module, module_metadata) do
+    case module_metadata do
+      %{^module => %{app: app}} -> app
+      _no_precomputed_metadata -> Application.get_application(module)
     end
   end
 

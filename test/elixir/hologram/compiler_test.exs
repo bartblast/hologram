@@ -5962,7 +5962,7 @@ defmodule Hologram.CompilerTest do
       on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      module_metadata = %{Module18 => %{app: :my_app, file: "lib/my_file.ex"}}
+      module_metadata = %{Module18 => %{app: :my_app}}
 
       result =
         render.([{Module18, :my_fun, 0}], [Module18], module_metadata: module_metadata)
@@ -5974,7 +5974,7 @@ defmodule Hologram.CompilerTest do
       assert result =~ ~s/Interpreter.registerJsBindings({"#{module_name}": {"alias_1a": $1}});/
 
       assert result =~
-               ~s/ERTS.registerModuleMetadata({"#{module_name}": {app: "my_app", file: "lib\/my_file.ex"}});/
+               ~s/ERTS.registerModuleMetadata({"#{module_name}": {app: "my_app"}});/
     end
 
     # The definitions a page script leaves for the runtime, to run in a script that has the runtime's
@@ -7356,29 +7356,19 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_module_metadata/1" do
-    test "maps each module with a source path to its application and relative source file" do
-      module_info_plt =
-        PLT.put(PLT.start(), [
-          {Hologram.Reflection, %{source_path: Reflection.source_path(Hologram.Reflection)}},
-          {Enum, %{source_path: Reflection.source_path(Enum)}}
-        ])
+    test "maps each module to its application" do
+      module_info_plt = PLT.put(PLT.start(), [{Hologram.Reflection, %{}}, {Enum, %{}}])
 
       assert build_module_metadata(module_info_plt) == %{
-               Enum => %{app: :elixir, file: "lib/enum.ex"},
-               Hologram.Reflection => %{app: :hologram, file: "lib/hologram/reflection.ex"}
+               Enum => %{app: :elixir},
+               Hologram.Reflection => %{app: :hologram}
              }
     end
 
-    test "leaves out a module without a source path" do
-      module_info_plt = PLT.put(PLT.start(), Aaa.Bbb, %{source_path: nil})
-
-      assert build_module_metadata(module_info_plt) == %{}
-    end
-
     test "gives nil for the application of a module no loaded application lists" do
-      module_info_plt = PLT.put(PLT.start(), Aaa.Bbb, %{source_path: "/elsewhere/aaa/bbb.ex"})
+      module_info_plt = PLT.put(PLT.start(), Aaa.Bbb, %{})
 
-      assert build_module_metadata(module_info_plt) == %{Aaa.Bbb => %{app: nil, file: "bbb.ex"}}
+      assert build_module_metadata(module_info_plt) == %{Aaa.Bbb => %{app: nil}}
     end
   end
 
@@ -8228,7 +8218,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/ERTS.registerModuleMetadata({"Access": {app: "elixir", file: "lib\/access.ex"/
+               ~s/ERTS.registerModuleMetadata({"Access": {app: "elixir"}/
              )
     end
 
@@ -15102,27 +15092,17 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "patch_module_metadata/3" do
+  describe "patch_module_metadata/2" do
     setup do
-      module_info_plt =
-        PLT.put(PLT.start(), [
-          {Enum, %{source_path: Reflection.source_path(Enum)}},
-          {Hologram.Compiler, %{source_path: Reflection.source_path(Hologram.Compiler)}},
-          {Hologram.Reflection, %{source_path: Reflection.source_path(Hologram.Reflection)}}
-        ])
-
-      [
-        empty_diff: %{added_modules: [], edited_modules: [], removed_modules: []},
-        module_info_plt: module_info_plt
-      ]
+      [empty_diff: %{added_modules: [], edited_modules: [], removed_modules: []}]
     end
 
     test "drops the entries of removed and edited modules and builds the entries of added and edited ones",
-         %{empty_diff: diff, module_info_plt: module_info_plt} do
+         %{empty_diff: diff} do
       module_metadata = %{
-        Aaa.Bbb => %{app: nil, file: "bbb.ex"},
-        Enum => %{app: :elixir, file: "lib/enum.ex"},
-        Hologram.Reflection => %{app: :stale, file: "stale.ex"}
+        Aaa.Bbb => %{app: nil},
+        Enum => %{app: :elixir},
+        Hologram.Reflection => %{app: :stale}
       }
 
       diff = %{
@@ -15132,51 +15112,32 @@ defmodule Hologram.CompilerTest do
           removed_modules: [Aaa.Bbb]
       }
 
-      assert patch_module_metadata(module_metadata, diff, module_info_plt) == %{
-               Enum => %{app: :elixir, file: "lib/enum.ex"},
-               Hologram.Compiler => %{app: :hologram, file: "lib/hologram/compiler.ex"},
-               Hologram.Reflection => %{app: :hologram, file: "lib/hologram/reflection.ex"}
+      assert patch_module_metadata(module_metadata, diff) == %{
+               Enum => %{app: :elixir},
+               Hologram.Compiler => %{app: :hologram},
+               Hologram.Reflection => %{app: :hologram}
              }
     end
 
-    test "a patched map equals a rebuilt one", %{
-      empty_diff: diff,
-      module_info_plt: module_info_plt
-    } do
-      rebuilt_metadata = build_module_metadata(module_info_plt)
-      stale_metadata = Map.put(rebuilt_metadata, Hologram.Reflection, %{app: nil, file: "a.ex"})
-      diff = %{diff | edited_modules: [Hologram.Reflection]}
+    test "an empty diff changes nothing", %{empty_diff: diff} do
+      module_metadata = %{Enum => %{app: :stale}}
 
-      assert patch_module_metadata(stale_metadata, diff, module_info_plt) == rebuilt_metadata
-    end
-
-    test "an empty diff changes nothing", %{empty_diff: diff, module_info_plt: module_info_plt} do
-      module_metadata = %{Enum => %{app: :stale, file: "stale.ex"}}
-
-      assert patch_module_metadata(module_metadata, diff, module_info_plt) == module_metadata
+      assert patch_module_metadata(module_metadata, diff) == module_metadata
     end
 
     test "names the application the full build names", %{empty_diff: diff} do
-      # Every 25th module of the loaded applications, with a made-up source path: only the
-      # application is compared.
+      # Every 25th module of the loaded applications, and one that none of them lists.
       modules =
         Reflection.list_module_applications()
         |> Map.keys()
         |> Enum.sort()
         |> Enum.take_every(25)
+        |> then(&[Aaa.Bbb | &1])
 
-      module_info_plt = PLT.put(PLT.start(), Enum.map(modules, &{&1, %{source_path: "/x/y.ex"}}))
+      module_info_plt = PLT.put(PLT.start(), Enum.map(modules, &{&1, %{}}))
       diff = %{diff | added_modules: modules}
 
-      assert patch_module_metadata(%{}, diff, module_info_plt) ==
-               build_module_metadata(module_info_plt)
-    end
-
-    test "an added module without a source path gets no entry", %{empty_diff: diff} do
-      module_info_plt = PLT.put(PLT.start(), Aaa.Bbb, %{source_path: nil})
-      diff = %{diff | added_modules: [Aaa.Bbb]}
-
-      assert patch_module_metadata(%{}, diff, module_info_plt) == %{}
+      assert patch_module_metadata(%{}, diff) == build_module_metadata(module_info_plt)
     end
   end
 

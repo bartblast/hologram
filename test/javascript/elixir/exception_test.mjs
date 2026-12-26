@@ -76,7 +76,7 @@ describe("Elixir_Exception", () => {
     // told which application owns it, whereas the server can only be shown a
     // module that really belongs to one. The shape being pinned is the same.
     it("names the application a module was compiled into", () => {
-      ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
+      ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
       ERTS.appVersions = {my_app: "1.2.3"};
 
       const result = render(
@@ -93,7 +93,7 @@ describe("Elixir_Exception", () => {
     });
 
     it("names an application carrying no version by its name alone", () => {
-      ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
+      ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
 
       const result = render(
         frame(Type.alias("MyModule"), "my_fun", Type.integer(1), [

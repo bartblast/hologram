@@ -24,7 +24,7 @@ describe("Erlang_Application", () => {
 
     before(() => {
       ERTS.registerModuleMetadata({
-        MyModuleWithMetadata: {app: "my_app", file: "lib/my_module.ex"},
+        MyModuleWithMetadata: {app: "my_app"},
       });
 
       defineFunctionFixture(

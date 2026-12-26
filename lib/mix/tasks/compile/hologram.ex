@@ -938,8 +938,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The stack trace metadata of every module, which the bundles look up instead of asking the
       # VM about each module once per bundle. Built only when client stack traces are on, since the
-      # bundles register no metadata otherwise. Kept between compiles and patched with the diff, since
-      # an entry moves only with its module's beam.
+      # bundles register no metadata otherwise. Kept between compiles and patched with the diff.
       module_metadata =
         build_module_metadata(cache.module_metadata, module_digests_diff, new_module_info_plt)
 
@@ -1376,7 +1375,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         Compiler.build_module_metadata(module_info_plt)
 
       true ->
-        Compiler.patch_module_metadata(kept_metadata, module_digests_diff, module_info_plt)
+        Compiler.patch_module_metadata(kept_metadata, module_digests_diff)
     end
   end
 

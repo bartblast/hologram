@@ -147,10 +147,10 @@ export default class ERTS {
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();
 
-  // Where each module's code lives, keyed by module name - the application that
-  // owns it and its source file, which stacktrace frames render. Filled per
-  // bundle, so the runtime and each page contribute their own modules, and left
-  // empty when client stacktraces are disabled.
+  // The application that owns each module, keyed by module name, which
+  // stacktrace frames render. Filled per bundle, so the runtime and each page
+  // contribute their own modules, and left empty when client stacktraces are
+  // disabled.
   static moduleMetadata = {};
 
   static nodeTable = NodeTable;
