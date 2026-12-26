@@ -3454,10 +3454,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  # The client version works exactly the same as binary_to_atom/2.
-  # The tests cover only atoms that exist on the server and the errors both versions raise.
   describe "binary_to_existing_atom/2" do
+    test "returns an atom that exists" do
+      assert :erlang.binary_to_existing_atom("abc", :utf8) == :abc
+    end
+
+    test "raises ArgumentError if the atom doesn't exist, and doesn't make it" do
+      # No atom has the name of a new reference.
+      name = inspect(make_ref())
+
+      for encoding <- [:latin1, :unicode, :utf8, :utf8] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an already existing atom"),
+                     {:erlang, :binary_to_existing_atom, [name, encoding]}
+      end
+    end
+
     test "unicode encoding" do
       assert :erlang.binary_to_existing_atom("é", :unicode) == :é
       assert :erlang.binary_to_existing_atom("ł", :unicode) == :ł
@@ -12480,9 +12492,50 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  # The client version works exactly the same as list_to_atom/1.
   describe "list_to_existing_atom/1" do
+    test "returns an atom that exists" do
+      assert :erlang.list_to_existing_atom(~c"abc") == :abc
+    end
+
+    test "raises ArgumentError if the atom doesn't exist, and doesn't make it" do
+      # No atom has the name of a new reference.
+      list = :erlang.ref_to_list(make_ref())
+
+      for _attempt <- 1..2 do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an already existing atom"),
+                     {:erlang, :list_to_existing_atom, [list]}
+      end
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_existing_atom, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a proper list"),
+                   {:erlang, :list_to_existing_atom, [[?a | ?b]]}
+    end
+
+    test "error frame carries args and error_info" do
+      # No atom has the name of a new reference.
+      list = :erlang.ref_to_list(make_ref())
+
+      top_frame =
+        try do
+          :erlang.list_to_existing_atom(list)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :list_to_existing_atom, [list],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+
     test "raises ArgumentError if list contains a surrogate code point" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a list of characters"),

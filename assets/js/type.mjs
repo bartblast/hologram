@@ -438,6 +438,12 @@ export default class Type {
     return Type.struct(aliasStr, data);
   }
 
+  // Returns the atom with the given name, or null when the table has none. Unlike atom(), it never
+  // makes one.
+  static existingAtom(name) {
+    return ATOMS.get(name) ?? null;
+  }
+
   static float(value) {
     return new Float(value);
   }

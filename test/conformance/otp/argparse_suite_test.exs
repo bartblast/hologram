@@ -4,8 +4,8 @@ defmodule Hologram.Conformance.OTP.ArgparseSuiteTest do
   test "argparse_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "argparse_SUITE"}, tmp_dir,
       failing: [
-        {"expects an atom that doesn't exist to be refused, which the client doesn't do yet (#2571)",
-         [:parser_error, :parser_error_usage, :type_validators]},
+        {"expects the atom K to exist, which the BEAM makes when it scans Erlang source, " <>
+           "and which nothing on the client names", [:invalid_arguments]},
         {"expects the program to be named erl, and the client's is named hologram",
          [:usage_args_ordering, :usage_required_args]}
       ]

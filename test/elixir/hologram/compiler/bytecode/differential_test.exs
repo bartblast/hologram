@@ -252,8 +252,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     known =
       Map.merge(known_time_units, %{
-        # the client makes the atoms that don't exist yet
-        {:binary_to_existing_atom, 1} => "#2571",
         # the BEAM looks only at the low byte of an element, the client at the whole integer
         {:list_to_integer, 1} => "by design",
         # the BEAM looks only at the low byte of an element, the client at the whole integer
@@ -266,7 +264,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         only: [
           atom_to_binary: 1,
           binary_to_atom: 1,
-          binary_to_existing_atom: 1,
           binary_to_integer: 1,
           binary_to_integer: 2,
           convert_time_unit: 3,
@@ -279,12 +276,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         known: known
       )
 
-    # Only missing atoms, clock units and elements above a byte are known to differ.
+    # Only clock units and elements above a byte are known to differ.
     assert Enum.all?(run.known, fn
-             {{:binary_to_existing_atom, [binary]}, beam_result, js_result} ->
-               beam_result == {:error, :error, :badarg} and match?({:ok, _atom}, js_result) and
-                 Atom.to_string(elem(js_result, 1)) == binary
-
              {{:convert_time_unit, [_time, from, to]}, beam_result, js_result} ->
                (from in @clock_units or to in @clock_units) and
                  match?({:ok, _integer}, beam_result) and match?({:ok, _integer}, js_result)
@@ -293,6 +286,21 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
                match?({:ok, _integer}, beam_result) and js_result == {:error, :error, :badarg} and
                  Enum.any?(list, &(&1 > 0xFF))
            end)
+  end
+
+  # Only the args listed here run, since whether an atom with a generated name exists depends on what
+  # ran in this VM.
+  test ":erlang.binary_to_existing_atom/1", %{tmp_dir: tmp_dir} do
+    # No atom has the name of a new reference.
+    missing_name = inspect(make_ref())
+
+    binaries = ["ok", missing_name, String.duplicate("a", 256), <<1::3>>, :abc | invalid_utf8()]
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{{:binary_to_existing_atom, 1} => Enum.map(binaries, &[&1])},
+      calls: 0,
+      only: [binary_to_existing_atom: 1]
+    )
   end
 
   test ":binary", %{tmp_dir: tmp_dir} do
@@ -966,8 +974,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Generated args are never a list of atoms and binaries, so no generated call returns a value.
-  # The client's binary_to_existing_atom/2 makes a missing atom instead of raising, so no part list
-  # here makes a new one.
   defp elixir_aliases_args do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
@@ -975,13 +981,19 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     longest_name_parts = [String.duplicate("A", 248)]
     too_long_name_parts = [String.duplicate("A", 249)]
 
+    # The modules that the part lists give. The client makes the args of all calls first, so it has
+    # these atoms whichever call runs first, and no atom has the name they make together.
+    modules = [Elixir, Foo, Foo.Bar, :"Elixir.Foo.bar", String.Tokenizer]
+
     common_args = Enum.map([too_long_name_parts | parts], &[&1])
 
     %{
       {:concat, 1} => [[longest_name_parts] | common_args],
-      {:safe_concat, 1} => common_args
+      {:safe_concat, 1} => [[modules] | common_args]
     }
   end
+
+  defp invalid_utf8, do: [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
 
   # Drawn patterns rarely match the drawn subject, and drawn options are rarely valid for it.
   defp binary_args do
@@ -1108,29 +1120,20 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       for {binary, base} <- integers,
           do: {if(is_binary(binary), do: :binary.bin_to_list(binary), else: binary), base}
 
-    invalid_utf8 = [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
-
-    too_long_name = String.duplicate("a", 256)
-
     long_binaries = [
       String.duplicate("a", 255),
-      too_long_name,
+      String.duplicate("a", 256),
       String.duplicate("a", 255) <> <<0xFF>>,
       :binary.copy(<<0xFF>>, 1_021)
     ]
 
     atom_binaries =
       ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++
-        long_binaries ++ invalid_utf8
-
-    # No atom has the name of a new reference, so the first one always differs, for the :known entry.
-    existing_atom_binaries =
-      [inspect(make_ref()), "Elixir.Kernel", too_long_name, <<1::3>>, :abc] ++ invalid_utf8
+        long_binaries ++ invalid_utf8()
 
     %{
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
       {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
-      {:binary_to_existing_atom, 1} => Enum.map(existing_atom_binaries, &[&1]),
       {:binary_to_integer, 1} =>
         for({binary, _base} <- [{<<5::3>>, 10} | integers], do: [binary]),
       {:binary_to_integer, 2} =>

@@ -66,6 +66,65 @@ const Erlang = {
   // End _atom_hash/1
   // Deps: []
 
+  // Reads the name of the atom that the binary holds. Returns {name}, a JS string, or {error}, the
+  // reason to raise: "badarg" or "system_limit". The callers raise, since the error holds their own
+  // name.
+  // Start _binary_atom_text/2
+  "_binary_atom_text/2": (binary, encoding) => {
+    if (!Type.isBinary(binary)) {
+      return {error: "badarg"};
+    }
+
+    switch (Type.atomText(encoding)) {
+      case "latin1": {
+        // Each byte is one character
+        if (Bitstring.byteCount(binary) > 255) {
+          return {error: "system_limit"};
+        }
+
+        // TextDecoder("latin1") is windows-1252, which remaps 0x80-0x9F.
+        const chars = Array.from(Bitstring.toBytes(binary), (byte) =>
+          String.fromCharCode(byte),
+        );
+
+        return {name: chars.join("")};
+      }
+
+      case "unicode":
+      case "utf8": {
+        const text = Bitstring.toText(binary);
+
+        if (text === false) {
+          // The BEAM refuses a binary over 1020 bytes (255 characters of 4 bytes) without reading
+          // it, and stops reading a shorter one after 255 characters when any byte follows them.
+          if (Bitstring.byteCount(binary) > 1020) {
+            return {error: "system_limit"};
+          }
+
+          const firstRun = Bitstring.toUtf8Runs(binary)[0];
+
+          if (
+            typeof firstRun === "string" &&
+            Array.from(firstRun).length >= 255
+          ) {
+            return {error: "system_limit"};
+          }
+
+          return {error: "badarg"};
+        }
+
+        return Type.isAtomTextTooLong(text)
+          ? {error: "system_limit"}
+          : {name: text};
+      }
+
+      default:
+        return {error: "badarg"};
+    }
+  },
+  // End _binary_atom_text/2
+  // Deps: []
+
   // Returns the given part of the binary, or null when the arguments are invalid. The callers raise,
   // since the error holds their own arguments.
   // Start _binary_part/3
@@ -710,6 +769,44 @@ const Erlang = {
   // End _encode_external_term/2
   // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
+  // Returns the atom with the given name, a JS string, or JS null when the client has none. An atom
+  // exists on the client once it's in the atom table, or when it's an enum value of the data model the
+  // client has, which holds only the types it can use.
+  // Start _existing_atom/1
+  "_existing_atom/1": (name) => {
+    const atom = Type.existingAtom(name);
+
+    if (atom !== null) {
+      return atom;
+    }
+
+    // The model has a module's name without the prefix, which a label starting with an uppercase
+    // letter always stands for (see Model.boxEnumValue()).
+    const isAlias = name.startsWith("Elixir.");
+    const label = isAlias ? name.slice(7) : name;
+
+    if (/^[A-Z]/.test(label) !== isAlias) {
+      return null;
+    }
+
+    const isEnumValue = Object.values(
+      globalThis.Hologram.sync?.model ?? {},
+    ).some(
+      ({derived, enumValues}) =>
+        Object.values(enumValues ?? {}).some((values) =>
+          values.includes(label),
+        ) ||
+        // Only a derived field of the enum type has values.
+        Object.values(derived ?? {}).some(({values}) =>
+          values?.includes(label),
+        ),
+    );
+
+    return isEnumValue ? Type.atom(name) : null;
+  },
+  // End _existing_atom/1
+  // Deps: []
+
   // Sends an exit signal for the public function with the given name (a JS string). options is a boxed
   // list, or JS null for exit/2 and exit_signal/2. The client has no distribution and no live ports,
   // so a signal to a PID of another node or to a port goes nowhere, as one to a process that has ended
@@ -1081,6 +1178,47 @@ const Erlang = {
     return Type.boolean(true);
   },
   // End _link/2
+  // Deps: []
+
+  // Reads the name of the atom that the list of code points holds. Returns {name}, a JS string, or
+  // {error}, the reason to raise: "badarg" or "system_limit". The callers raise, since the error holds
+  // their own name.
+  // Start _list_atom_text/1
+  "_list_atom_text/1": (codePoints) => {
+    if (!Type.isList(codePoints)) {
+      return {error: "badarg"};
+    }
+
+    const isProper = Type.isProperList(codePoints);
+    const headCount = Type.listLength(codePoints) - (isProper ? 0 : 1);
+    const codePointNumbers = [];
+
+    for (const item of Type.listItems(codePoints)) {
+      // What's left is the tail of an improper list
+      if (codePointNumbers.length === headCount) {
+        break;
+      }
+
+      // The BEAM raises at the 256th item, whatever it is
+      if (codePointNumbers.length === 255) {
+        return {error: "system_limit"};
+      }
+
+      if (
+        !Type.isInteger(item) ||
+        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
+      ) {
+        return {error: "badarg"};
+      }
+
+      codePointNumbers.push(Type.integerToNumber(item));
+    }
+
+    return isProper
+      ? {name: String.fromCodePoint(...codePointNumbers)}
+      : {error: "badarg"};
+  },
+  // End _list_atom_text/1
   // Deps: []
 
   // Returns the 32-bit hash, as a number, that the local external term format stores in front of
@@ -3456,99 +3594,38 @@ const Erlang = {
 
   // Start binary_to_atom/2
   "binary_to_atom/2": (binary, encoding) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "erlang", "binary_to_atom", [
+    const {name, error} = Erlang["_binary_atom_text/2"](binary, encoding);
+
+    if (error !== undefined) {
+      Interpreter.raiseBifError(error, "erlang", "binary_to_atom", [
         binary,
         encoding,
       ]);
-    };
-
-    const raiseSystemLimit = () => {
-      Interpreter.raiseBifError("system_limit", "erlang", "binary_to_atom", [
-        binary,
-        encoding,
-      ]);
-    };
-
-    if (!Type.isBinary(binary)) {
-      raiseBadarg();
     }
 
-    switch (Type.atomText(encoding)) {
-      case "latin1": {
-        // Each byte is one character
-        if (Bitstring.byteCount(binary) > 255) {
-          raiseSystemLimit();
-        }
-
-        // TextDecoder("latin1") is windows-1252, which remaps 0x80-0x9F.
-        const chars = Array.from(Bitstring.toBytes(binary), (byte) =>
-          String.fromCharCode(byte),
-        );
-
-        return Type.atom(chars.join(""));
-      }
-
-      case "unicode":
-      case "utf8": {
-        const text = Bitstring.toText(binary);
-
-        if (text === false) {
-          // The BEAM refuses a binary over 1020 bytes (255 characters of 4 bytes) without reading
-          // it, and stops reading a shorter one after 255 characters when any byte follows them.
-          if (Bitstring.byteCount(binary) > 1020) {
-            raiseSystemLimit();
-          }
-
-          const firstRun = Bitstring.toUtf8Runs(binary)[0];
-
-          if (
-            typeof firstRun === "string" &&
-            Array.from(firstRun).length >= 255
-          ) {
-            raiseSystemLimit();
-          }
-
-          raiseBadarg();
-        }
-
-        if (Type.isAtomTextTooLong(text)) {
-          raiseSystemLimit();
-        }
-
-        return Type.atom(text);
-      }
-
-      default:
-        raiseBadarg();
-    }
+    return Type.atom(name);
   },
   // End binary_to_atom/2
-  // Deps: []
+  // Deps: [:erlang._binary_atom_text/2]
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as binary_to_atom/2.
   // Start binary_to_existing_atom/2
   "binary_to_existing_atom/2": (binary, encoding) => {
-    try {
-      return Erlang["binary_to_atom/2"](binary, encoding);
-    } catch (error) {
-      if (HologramBoxedError.isError(error)) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError(
-          "badarg",
-          "erlang",
-          "binary_to_existing_atom",
-          [binary, encoding],
-        );
-      }
+    const {name, error} = Erlang["_binary_atom_text/2"](binary, encoding);
 
-      throw error;
+    const atom = error === undefined ? Erlang["_existing_atom/1"](name) : null;
+
+    if (atom === null) {
+      // The BEAM raises badarg for a name over the limit too, since no atom can have it.
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_existing_atom", [
+        binary,
+        encoding,
+      ]);
     }
+
+    return atom;
   },
   // End binary_to_existing_atom/2
-  // Deps: [:erlang.binary_to_atom/2]
+  // Deps: [:erlang._binary_atom_text/2, :erlang._existing_atom/1]
 
   // Start binary_to_float/1
   "binary_to_float/1": (binary) => {
@@ -6463,53 +6540,16 @@ const Erlang = {
 
   // Start list_to_atom/1
   "list_to_atom/1": (codePoints) => {
-    const raiseBadarg = () => {
-      Interpreter.raiseBifError("badarg", "erlang", "list_to_atom", [
-        codePoints,
-      ]);
-    };
+    const {name, error} = Erlang["_list_atom_text/1"](codePoints);
 
-    if (!Type.isList(codePoints)) {
-      raiseBadarg();
+    if (error !== undefined) {
+      Interpreter.raiseBifError(error, "erlang", "list_to_atom", [codePoints]);
     }
 
-    const isProper = Type.isProperList(codePoints);
-    const headCount = Type.listLength(codePoints) - (isProper ? 0 : 1);
-    const codePointNumbers = [];
-
-    for (const item of Type.listItems(codePoints)) {
-      // What's left is the tail of an improper list
-      if (codePointNumbers.length === headCount) {
-        break;
-      }
-
-      // The BEAM raises at the 256th item, whatever it is
-      if (codePointNumbers.length === 255) {
-        Interpreter.raiseBifError("system_limit", "erlang", "list_to_atom", [
-          codePoints,
-        ]);
-      }
-
-      if (
-        !Type.isInteger(item) ||
-        !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
-      ) {
-        raiseBadarg();
-      }
-
-      codePointNumbers.push(Type.integerToNumber(item));
-    }
-
-    if (!isProper) {
-      raiseBadarg();
-    }
-
-    const text = String.fromCodePoint(...codePointNumbers);
-
-    return Type.atom(text);
+    return Type.atom(name);
   },
   // End list_to_atom/1
-  // Deps: []
+  // Deps: [:erlang._list_atom_text/1]
 
   // Start list_to_binary/1
   "list_to_binary/1": (ioList) => {
@@ -6539,26 +6579,23 @@ const Erlang = {
   // End list_to_bitstring/1
   // Deps: [:erlang._iolist_chunks/2]
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as list_to_atom/1.
   // Start list_to_existing_atom/1
   "list_to_existing_atom/1": (codePoints) => {
-    try {
-      return Erlang["list_to_atom/1"](codePoints);
-    } catch (error) {
-      if (HologramBoxedError.isError(error)) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "list_to_existing_atom", [
-          codePoints,
-        ]);
-      }
+    const {name, error} = Erlang["_list_atom_text/1"](codePoints);
 
-      throw error;
+    const atom = error === undefined ? Erlang["_existing_atom/1"](name) : null;
+
+    if (atom === null) {
+      // The BEAM raises badarg for a name over the limit too, since no atom can have it.
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_existing_atom", [
+        codePoints,
+      ]);
     }
+
+    return atom;
   },
   // End list_to_existing_atom/1
-  // Deps: [:erlang.list_to_atom/1]
+  // Deps: [:erlang._existing_atom/1, :erlang._list_atom_text/1]
 
   // Start list_to_float/1
   "list_to_float/1": (list) => {

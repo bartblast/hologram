@@ -1634,6 +1634,17 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  it("existingAtom()", () => {
+    const name = freshAtomName();
+
+    assert.isNull(Type.existingAtom(name));
+    assert.isNull(Type.existingAtom(name));
+
+    const atom = Type.atom(name);
+
+    assert.strictEqual(Type.existingAtom(name), atom);
+  });
+
   describe("float()", () => {
     it("returns a float term", () => {
       const result = Type.float(1.23);
