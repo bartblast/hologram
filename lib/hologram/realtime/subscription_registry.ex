@@ -216,8 +216,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   Each withheld binding is kept with the system time in milliseconds it went silent:
   the time of this attach, or `asked_at` for one handed over. One the prior entry
-  already withheld, or had an unheard time for (see `register_connection/2`), keeps its
-  earlier time. A binding of `user_id` that was withheld delivers again, so the caller
+  already withheld, or had an unheard time for (see `register_connection/2`), keeps that
+  time. A binding of `user_id` that was withheld delivers again, so the caller
   drops the ones revoked since that time first (see `drop_revoked/2`): this process
   doesn't look at tombstones.
 
@@ -664,9 +664,10 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
         {Map.new(validated_bindings), nil, given_switch_number}
       end
 
-    # One that was withheld or unheard before this attach keeps its earlier time, since a revocation
-    # since then was missed as well. One handed over counts from when the new stream asked for it,
-    # as the old one may not have acted on a revocation it got after the ask.
+    # One that was withheld or unheard before this attach keeps its time, since a revocation since
+    # then was missed as well, and one before then is older than the binding. Any other that was
+    # handed over counts from when the new stream asked for it, as the old one may not have acted on
+    # a revocation it got after the ask.
     prior_times = if prior, do: unwatched_times(prior), else: %{}
     now = System.system_time(:millisecond)
     withheld_from = if prior, do: Map.get(prior, :asked_at, now), else: now
@@ -674,7 +675,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     withheld =
       bindings
       |> other_users_keys(user_id)
-      |> Map.new(&{&1, min(Map.get(prior_times, &1, withheld_from), withheld_from)})
+      |> Map.new(&{&1, Map.get(prior_times, &1, withheld_from)})
 
     sse_ref = Process.monitor(sse_pid)
 

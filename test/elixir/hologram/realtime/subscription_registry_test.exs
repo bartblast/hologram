@@ -916,7 +916,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert unheard_of("test-instance-id") == %{}
     end
 
-    test "withholds an unheard binding handed over from the earlier of its time and the ask" do
+    test "keeps the time of an unheard binding handed over, made before or after the ask" do
       handed_over = %{
         asked_at: 1_000,
         bindings: %{{:room_a, "page"} => "old-user", {:room_b, "page"} => "old-user"},
@@ -930,7 +930,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert withheld_of("test-instance-id") == %{
                {:room_a, "page"} => 999,
-               {:room_b, "page"} => 1_000
+               {:room_b, "page"} => 1_001
              }
     end
 
