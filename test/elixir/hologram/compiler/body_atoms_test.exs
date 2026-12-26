@@ -410,6 +410,21 @@ defmodule Hologram.Compiler.BodyAtomsTest do
       assert list_literals(js) == ["Elixir.Aaa.Bbb", "a", "b"]
     end
 
+    test "gives the module names passed to the helpers that make aliases" do
+      for helper <- [
+            "Type.struct",
+            "Type.errorStruct",
+            "Interpreter.raiseError",
+            "Interpreter.raiseFunctionClauseError",
+            "Interpreter.#raiseFieldBearingError",
+            "$.#exceptionStruct"
+          ] do
+        assert list_literals(~s/#{helper}("Aaa.Bbb", "Ccc", ["Ddd"]);/) == ["Elixir.Aaa.Bbb"]
+        assert list_literals(~s/#{helper}(\n  "Aaa.Bbb",\n  "Ccc",\n);/) == ["Elixir.Aaa.Bbb"]
+        assert list_literals(~s/#{helper}(name, "Ccc");/) == []
+      end
+    end
+
     test "leaves out the other strings, and the names made when the code runs" do
       js = ~s/Type.bitstring("a"); Type.atom(name); throw new Error("b");/
 

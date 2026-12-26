@@ -36,13 +36,11 @@ defmodule Hologram.Compiler.Cache do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Tracer
 
-  # Bumped when the compile state's shape changes: a dump of another version is not loaded. A field
-  # added to a part forget_bundles/0 forgets (the runtime state, the chunk state, the page states,
-  # the template modules and refs, the encoding inputs, the data layer state) needs no bump: the compile state holds the
-  # bundle inputs it was written with, which include the digests of Hologram's own modules, so the
-  # compile task forgets those parts of a compile state another Hologram build wrote before it reads
-  # them (see keep_bundle_inputs/2 there).
-  @dump_version 1
+  # Bumped when the compile state's shape changes, the shape of the parts forget_bundles/0 forgets
+  # included: a dump of another version is not loaded. The bundle inputs, which the compile state
+  # holds, don't cover an upgrade of Hologram: a VM still running the old code can compile after the
+  # new code was built, and then keeps the digests of the new modules with parts of the old shape.
+  @dump_version 2
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/5), by signature, the modules

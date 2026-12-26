@@ -19,6 +19,12 @@ defmodule Hologram.Compiler.BodyAtoms do
 
   @type_class ~S/(?<![\w$])\$?Type[._]/
 
+  # The helpers of the runtime's own JS that make the alias of the module named by their first arg.
+  # Interpreter.raiseFunctionClauseError() makes it when the stacktrace is boxed.
+  @alias_helper "(?:#{@type_class}(?:errorStruct|struct)" <>
+                  "|#{@interpreter}(?:raiseError|raiseFunctionClauseError|#raiseFieldBearingError)" <>
+                  "|(?<![\\w$])\\$\\.#exceptionStruct)"
+
   @missing_module "#{@interpreter}missingModule\\(\\s*"
 
   # A module's global, plain or in the forms Hologram.Compiler.Encoder.encode_module_ref/2 and
@@ -64,13 +70,17 @@ defmodule Hologram.Compiler.BodyAtoms do
 
   @doc """
   Returns the sorted texts of the atoms that the given JS makes with literal `Type.atom("...")` and
-  `Type.alias("...")` calls, wherever they are. For the runtime's own JS files, whose other strings
-  are mostly not atoms.
+  `Type.alias("...")` calls, wherever they are, and with the helpers that take a module's name as
+  their first arg, like `Type.struct("...", data)`. For the runtime's own JS files, whose other
+  strings are mostly not atoms.
   """
   @spec list_literals(String.t()) :: [String.t()]
   def list_literals(js) do
+    helper_aliases = strings("#{@alias_helper}\\(\\s*(#{@string})", js)
+
     js
     |> atoms_and_aliases()
+    |> Enum.concat(Enum.map(helper_aliases, &"Elixir.#{&1}"))
     |> Enum.uniq()
     |> Enum.sort()
   end

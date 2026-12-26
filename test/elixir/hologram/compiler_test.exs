@@ -13600,6 +13600,16 @@ defmodule Hologram.CompilerTest do
                ["in_entry", "in_file", "in_nested", "shared"]
     end
 
+    test "lists the modules that Hologram's own JS names in its helpers' calls", %{
+      entry_file_path: entry_file_path
+    } do
+      names = list_runtime_body_atoms(entry_file_path, @js_dir)
+
+      for name <- ["Elixir.CompileError", "Elixir.Enum", "Elixir.Hologram.File"] do
+        assert name in names
+      end
+    end
+
     test "leaves out the ports and the files that aren't JS", %{
       entry_file_path: entry_file_path,
       js_dir: js_dir,
