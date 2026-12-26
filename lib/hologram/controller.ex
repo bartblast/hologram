@@ -625,20 +625,20 @@ defmodule Hologram.Controller do
   end
 
   defp handle_validated_write_request(conn) do
-    %{body_params: body_params} = conn
-
-    ownership =
-      instance_ownership(conn, body_params["instance_id"], body_params["instance_token"])
+    instance_id = conn.body_params["instance_id"]
+    instance_token = conn.body_params["instance_token"]
+    ownership = registered_instance_ownership(conn, instance_id)
 
     cond do
+      not InstanceToken.valid?(instance_token, instance_id) ->
+        Logger.warning("write request instance token check failed")
+        answer_write_conflict(conn)
+
       ownership == :foreign ->
         forbid(conn, "instance_id cross-check failed")
 
       ownership == :user_changed or not batch_of_session_user?(conn) ->
-        conn
-        |> Plug.Conn.put_status(409)
-        |> Controller.text("Conflict")
-        |> Plug.Conn.halt()
+        answer_write_conflict(conn)
 
       not replica_identity_verified?(conn) ->
         forbid(conn, "replica identity check failed")
@@ -1195,10 +1195,10 @@ defmodule Hologram.Controller do
   sends the batch again later. The 503 comes once the body is read and the wait for the data model is
   over, so a slow upload delays it, and it takes precedence over the CSRF check and those body errors.
 
-  Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
-  the batch was made for the session's user and that its replica id is one the session presenting
-  it was given, applies the batch on behalf of the session, and answers with what became of it as
-  JSON.
+  Checks the CSRF token and the instance as a command request does, except that a batch without the
+  token of its instance is answered 409, checks that the batch was made for the session's user and
+  that its replica id is one the session presenting it was given, applies the batch on behalf of
+  the session, and answers with what became of it as JSON.
 
   ## Parameters
 
@@ -1521,11 +1521,18 @@ defmodule Hologram.Controller do
     %{replicaId: replica_id, seq: seq}
   end
 
+  # For a refusal that isn't about the client's replica id and token, since a 403 makes the client
+  # replace the two. The batch stays pending in the client.
+  defp answer_write_conflict(conn) do
+    conn
+    |> Plug.Conn.put_status(409)
+    |> Controller.text("Conflict")
+    |> Plug.Conn.halt()
+  end
+
   # A batch applies as the session's user, and a tab that hasn't heard of a login yet can still send
   # what the previous user wrote. A visitor's replica token keeps verifying after they sign in, so
-  # the token can't catch this. This and a stream that hasn't recorded the login answer 409 rather
-  # than 403, since a 403 makes the client replace its replica id and token, and neither of these
-  # two is about them.
+  # the token can't catch this.
   defp batch_of_session_user?(conn) do
     session_actor_key =
       conn

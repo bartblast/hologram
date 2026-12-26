@@ -295,7 +295,8 @@ defmodule Hologram.ControllerWriteTest do
       refute String.starts_with?(tag, "none.")
     end
 
-    test "returns 403 without the token of the instance and applies nothing" do
+    # A 403 here would make the client replace its pair, which isn't what's wrong.
+    test "answers a conflict without the token of the instance and applies nothing" do
       for token <- [nil, "", @instance_id, InstanceToken.issue("other-instance-id")] do
         replica_id = UUID.uuid4()
 
@@ -304,9 +305,11 @@ defmodule Hologram.ControllerWriteTest do
           |> envelope(replica_id: replica_id)
           |> Map.put("instance_token", token)
 
-        {conn, _log} = with_log(fn -> post_batch(raw) end)
+        {conn, log} = with_log(fn -> post_batch(raw) end)
 
-        assert conn.status == 403
+        assert conn.halted == true
+        assert conn.status == 409
+        assert log =~ "write request instance token check failed"
         assert oplog_actor_ids(replica_id) == []
       end
     end
