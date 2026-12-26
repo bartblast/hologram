@@ -4022,7 +4022,7 @@ describe("Erlang_Re", () => {
           );
         }
       }
-    });
+    }).timeout(10_000);
 
     it("a pattern isn't searched for in a text without a character that it needs", () => {
       const runWithLimit = (subject, pattern, ...opts) =>

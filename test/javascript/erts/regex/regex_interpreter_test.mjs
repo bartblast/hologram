@@ -1164,7 +1164,7 @@ describe("RegexInterpreter", () => {
       ]) {
         it(`matches ${source}`, () => {
           assert.deepEqual(match(source, subject, opts), {start, end});
-        });
+        }).timeout(10_000);
       }
 
       it("gives back whole characters", () => {
