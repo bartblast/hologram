@@ -4575,6 +4575,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "decodes a map of more than 32 pairs with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=34, the first two keys are NEWER_REFERENCE_EXT (90) of node a@host,
+      # Creation=1, ID words [5] and [5, 0], the other ones the integers from 0 to 31
+      ref_bytes_1 = <<90, 1::16, 119, 6, "a@host", 1::32, 5::32>>
+      ref_bytes_2 = <<90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+      integer_pairs = for i <- 0..31, into: <<>>, do: <<97, i, 97, i>>
+
+      binary =
+        <<131, 116, 34::32, ref_bytes_1::binary, 97, 1, ref_bytes_2::binary, 97, 2,
+          integer_pairs::binary>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert map_size(result) == 34
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_1::binary>>)] == 1
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_2::binary>>)] == 2
+    end
+
     test "raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys" do
       # MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
       pairs = for i <- 0..33, into: <<>>, do: <<97, rem(i, 33), 97, i>>
