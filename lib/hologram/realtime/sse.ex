@@ -568,6 +568,15 @@ defmodule Hologram.Realtime.SSE do
         instance_id = conn.query_params["instance_id"]
         drop_keys_and_emit(conn, instance_id, keys)
 
+      # The keys left out of the attach because they were removed while this stream opened (see
+      # split_removed_bindings/3). The client counts on them, so it's told. Not of one that is bound
+      # by now, by the stream this one took over from or by a message handled since, whose receipt the
+      # client has to keep.
+      {:emit_removed_while_opening, keys} ->
+        conn = Plug.Conn.fetch_query_params(conn)
+
+        emit_sub_receipt_drops(conn, unbound_keys(conn.query_params["instance_id"], keys))
+
       :heartbeat ->
         case Plug.Conn.chunk(conn, encode_heartbeat_envelope()) do
           {:ok, conn} ->
@@ -966,7 +975,7 @@ defmodule Hologram.Realtime.SSE do
     claimed = claimed_identity(conn)
 
     case Handshake.redeem(handshake_id, server_wait_ms) do
-      {:ok, validated_bindings, ^claimed} ->
+      {:ok, validated_bindings, ^claimed, checked_at} ->
         configure_backpressure_safety_net()
 
         heartbeat_interval_ms =
@@ -993,16 +1002,28 @@ defmodule Hologram.Realtime.SSE do
         # exist. Anything published in the meantime waits in the mailbox and is applied
         # once the pump starts, by which point the attach has folded in the handshake's
         # own bindings.
-        {conn, sync_session} =
+        listening_conn =
           conn
           |> maybe_subscribe_to_live_reload()
           |> maybe_delay_subscribe()
           |> subscribe_to_announce_topics()
           |> maybe_delay_attach()
-          |> attach_validated_subscriptions(validated_bindings)
+
+        # A removal published before the topics were joined is in no mailbox, so it's looked up,
+        # which has to come after the joining.
+        {kept_bindings, removed_keys} =
+          split_removed_bindings(validated_bindings, claimed, checked_at)
+
+        {conn, sync_session} =
+          listening_conn
+          |> attach_validated_subscriptions(kept_bindings)
           |> prepare()
           |> watch_client(adapter)
           |> start_syncing(user_id)
+
+        # Sent this late so that it's handled after everything queued while the stream opened. A switch
+        # or a grant among that can bind a removed key again, with a receipt the client has to keep.
+        if removed_keys != [], do: send(self(), {:emit_removed_while_opening, removed_keys})
 
         message_pump(conn, session_id, user_id, [
           {:sync_session, sync_session} | message_pump_opts
@@ -1011,7 +1032,7 @@ defmodule Hologram.Realtime.SSE do
       :error ->
         reject_4xx(conn, "Handshake redemption failed")
 
-      {:ok, _bindings, _stashed} ->
+      {:ok, _bindings, _stashed, _checked_at} ->
         reject_4xx(conn, "Handshake identity mismatch")
     end
   end
@@ -1562,6 +1583,30 @@ defmodule Hologram.Realtime.SSE do
     {conn, session}
   end
 
+  # Splits the handshake's bindings into the ones to attach and the keys of the ones removed since the
+  # handshake began to check their receipts. The handshake judged the removals it had heard of before
+  # that itself.
+  #
+  # The plain tombstones count here, unlike in switch_subscriptions/6: what the handshake checked is
+  # for the page the tab shows, so a command's delete is about it too. A removal of the user counts
+  # for a binding authorized with no user as well, as the drop it asks for does once the stream listens.
+  defp split_removed_bindings(
+         validated_bindings,
+         {instance_id, session_id, user_id},
+         checked_at
+       ) do
+    identities = own_identities(instance_id, session_id, user_id)
+
+    {removed, kept} =
+      Enum.split_with(validated_bindings, fn {sub_key, _authorizing_user_id} ->
+        removed_at = Tombstone.newest(sub_key, identities)
+
+        removed_at != nil and removed_at >= checked_at
+      end)
+
+    {kept, Enum.map(removed, fn {sub_key, _authorizing_user_id} -> sub_key end)}
+  end
+
   # The session is linked, and it watches the stream as well, so it goes when the connection does -
   # a link alone takes nothing down over HTTP/2, where the stream's process ends normally (see
   # `Hologram.Sync.Outbox`). What a client holds is only worth keeping while there is a client to
@@ -1725,13 +1770,10 @@ defmodule Hologram.Realtime.SSE do
         own_last_grant_id(conn, last_grant)
       )
 
-    bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
-
-    unbound_removed_keys =
-      for {sub_key, _valid_from} <- removed, not is_map_key(bindings, sub_key), do: sub_key
+    removed_keys = Enum.map(removed, fn {sub_key, _valid_from} -> sub_key end)
 
     # A removed key granted to another user before the switch is among the refused ones too.
-    dropped_keys = Enum.uniq(refused_keys ++ unbound_removed_keys)
+    dropped_keys = Enum.uniq(refused_keys ++ unbound_keys(instance_id, removed_keys))
 
     emit_sub_receipt_drops(conn, dropped_keys)
   end
@@ -1761,6 +1803,12 @@ defmodule Hologram.Realtime.SSE do
       %{data_model_digest: data_model_digest} -> data_model_digest == History.client_digest()
       _no_greeting -> true
     end
+  end
+
+  defp unbound_keys(instance_id, sub_keys) do
+    bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
+
+    Enum.reject(sub_keys, &is_map_key(bindings, &1))
   end
 
   defp warn_unowned do

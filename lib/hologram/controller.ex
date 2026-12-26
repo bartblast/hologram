@@ -759,11 +759,15 @@ defmodule Hologram.Controller do
 
     %{instance_id: instance_id, receipts: receipts} = payload
 
+    # Read before the receipts are checked, since the stream works out from it which removals the
+    # check could have missed (see Handshake.redeem/2).
+    checked_at = System.system_time(:millisecond)
+
     {validated_bindings, refreshed_receipts} =
       verify_and_refresh_receipts(receipts, instance_id, session_id, current_user_id)
 
     handshake_id = UUID.uuid4()
-    expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+    expires_at = checked_at + Handshake.stash_ttl_ms()
 
     Handshake.insert(
       handshake_id,

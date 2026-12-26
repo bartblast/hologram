@@ -67,7 +67,7 @@ defmodule Hologram.Realtime.HandshakeTest do
   end
 
   describe "redeem/2" do
-    test "returns the stashed entry's bindings and identity immediately on ETS hit" do
+    test "returns the stashed entry's bindings, identity and check time immediately on ETS hit" do
       future = System.system_time(:millisecond) + 60_000
 
       insert(
@@ -79,7 +79,7 @@ defmodule Hologram.Realtime.HandshakeTest do
 
       assert redeem("stashed-handshake-id", 1_000) ==
                {:ok, [{{:room_a, "page"}, "test-user-id"}],
-                {"test-instance-id", "test-session-id", "test-user-id"}}
+                {"test-instance-id", "test-session-id", "test-user-id"}, future - stash_ttl_ms()}
     end
 
     test "returns :error and deletes the entry when it is already expired" do
@@ -112,16 +112,18 @@ defmodule Hologram.Realtime.HandshakeTest do
 
       wait_for_waiter("late-handshake-id")
 
+      future = System.system_time(:millisecond) + 60_000
+
       insert(
         "late-handshake-id",
         [{{:room_a, "page"}, "test-user-id"}],
         {"test-instance-id", "test-session-id", "test-user-id"},
-        System.system_time(:millisecond) + 60_000
+        future
       )
 
       assert Task.await(task) ==
                {:ok, [{{:room_a, "page"}, "test-user-id"}],
-                {"test-instance-id", "test-session-id", "test-user-id"}}
+                {"test-instance-id", "test-session-id", "test-user-id"}, future - stash_ttl_ms()}
     end
 
     # Without this the async sync would regress the guarantee the blocking one gave by
@@ -144,7 +146,7 @@ defmodule Hologram.Realtime.HandshakeTest do
 
       assert Task.await(task) ==
                {:ok, [{{:room_a, "page"}, "test-user-id"}],
-                {"peer-instance-id", "peer-session-id", "peer-user-id"}}
+                {"peer-instance-id", "peer-session-id", "peer-user-id"}, future - stash_ttl_ms()}
     end
 
     test "resolves a pending waiter when a peer gossip insert arrives" do
@@ -163,7 +165,7 @@ defmodule Hologram.Realtime.HandshakeTest do
 
       assert Task.await(task) ==
                {:ok, [{{:room_a, "page"}, "test-user-id"}],
-                {"peer-instance-id", "peer-session-id", "peer-user-id"}}
+                {"peer-instance-id", "peer-session-id", "peer-user-id"}, future - stash_ttl_ms()}
     end
   end
 

@@ -250,6 +250,41 @@ defmodule Hologram.Realtime.SSETest do
     end)
   end
 
+  # Opens a stream whose handshake checked its receipts at the given time, lets it handle what is in
+  # its mailbox and closes it. Returns the bindings it had by then, and what it wrote.
+  defp open_stream(bindings, {instance_id, session_id, user_id} = identity, checked_at) do
+    handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+    expires_at = checked_at + Handshake.stash_ttl_ms()
+
+    Handshake.insert(handshake_id, bindings, identity, expires_at)
+
+    session = %{hologram_session_id: session_id, hologram_user_id: user_id}
+
+    conn =
+      :get
+      |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+      |> Plug.Test.init_test_session(session)
+
+    task = Task.async(fn -> stream(conn, server_wait_ms: 200) end)
+
+    wait_until(fn ->
+      match?(
+        [{^instance_id, %{sse_pid: pid}}] when pid == task.pid,
+        :ets.lookup(SubscriptionRegistry.ets_table_name(), instance_id)
+      )
+    end)
+
+    stream_bindings = SubscriptionRegistry.bindings_of(instance_id)
+
+    # Closed only once the pump runs, since the stream sends itself what it has to tell the client just
+    # before that.
+    wait_until_pump_idle(task.pid)
+
+    send(task.pid, {:close, :superseded})
+
+    {stream_bindings, Task.await(task).resp_body}
+  end
+
   defp stream_with_identities(stash_identity, claimed_identity) do
     handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
 
@@ -273,6 +308,16 @@ defmodule Hologram.Realtime.SSETest do
     |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
     |> Plug.Test.init_test_session(session)
     |> stream(server_wait_ms: 50)
+  end
+
+  # Waits until the stream has handled everything in its mailbox and waits for more.
+  defp wait_until_pump_idle(pid) do
+    wait_until(fn ->
+      Process.info(pid, [:current_function, :message_queue_len]) == [
+        current_function: {Hologram.Realtime.SSE, :process_message, 4},
+        message_queue_len: 0
+      ]
+    end)
   end
 
   describe "encode_action_envelope/2" do
@@ -1812,6 +1857,34 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
+  describe "process_message/4 on {:emit_removed_while_opening, ...}" do
+    test "tells the client of the keys that aren't bound" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [{{:b, "page"}, nil}])
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), {:emit_removed_while_opening, [{:a, "page"}, {:b, "page"}]})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      id = last_event_id(updated_conn.resp_body)
+
+      assert updated_conn.resp_body == encode_drop_sub_receipts_envelope(id, [{:a, "page"}])
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{{:b, "page"} => nil}
+    end
+
+    test "writes nothing when all the keys are bound" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [{{:a, "page"}, nil}])
+
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+      send(self(), {:emit_removed_while_opening, [{:a, "page"}]})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil)
+      assert updated_conn.resp_body == conn.resp_body
+    end
+  end
+
   describe "process_message/4 on :heartbeat" do
     test "writes a heartbeat event" do
       conn = prepared_test_conn()
@@ -3308,6 +3381,185 @@ defmodule Hologram.Realtime.SSETest do
       wait_until(fn ->
         SubscriptionRegistry.bindings_of(instance_id) == %{{:room_a, "page"} => "test-user-id"}
       end)
+    end
+
+    test "leaves out the subscriptions removed since the handshake checked them" do
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      user_id = "test-user-#{:erlang.unique_integer([:positive])}"
+
+      Enum.each(
+        [
+          fn instance_id -> Realtime.unsubscribe({:instance, instance_id}, :room_a, "page") end,
+          fn _instance_id -> Realtime.unsubscribe({:session, session_id}, :room_a, "page") end,
+          fn _instance_id -> Realtime.unsubscribe({:user, user_id}, :room_a, "page") end,
+          fn instance_id -> Realtime.unsubscribe_all({:instance, instance_id}, :room_a) end,
+          fn _instance_id -> Realtime.unsubscribe_all({:session, session_id}, :room_a) end,
+          fn _instance_id -> Realtime.unsubscribe_all({:user, user_id}, :room_a) end
+        ],
+        fn remove ->
+          instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+          checked_at = System.system_time(:millisecond)
+
+          remove.(instance_id)
+
+          {bindings, resp_body} =
+            open_stream(
+              [{{:room_a, "page"}, user_id}, {{:room_b, "page"}, user_id}],
+              {instance_id, session_id, user_id},
+              checked_at
+            )
+
+          assert bindings == %{{:room_b, "page"} => user_id}
+
+          id = last_event_id(resp_body)
+          assert resp_body == encode_drop_sub_receipts_envelope(id, [{:room_a, "page"}])
+
+          :ets.delete_all_objects(Tombstone.ets_table_name())
+        end
+      )
+    end
+
+    test "leaves out a subscription a command deleted since the handshake checked it" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      checked_at = System.system_time(:millisecond)
+
+      Tombstone.insert({{:instance, instance_id}, :room_a, "page"}, checked_at)
+
+      {bindings, resp_body} =
+        open_stream(
+          [{{:room_a, "page"}, nil}],
+          {instance_id, "test-session-id", nil},
+          checked_at
+        )
+
+      assert bindings == %{}
+      assert resp_body =~ "event: drop_sub_receipts"
+    end
+
+    test "leaves out a subscription authorized with no user when the stream's user was removed" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      checked_at = System.system_time(:millisecond)
+
+      Realtime.unsubscribe_all({:user, "test-user-id"}, :room_a)
+
+      {bindings, _resp_body} =
+        open_stream(
+          [{{:room_a, "page"}, nil}],
+          {instance_id, "test-session-id", "test-user-id"},
+          checked_at
+        )
+
+      assert bindings == %{}
+    end
+
+    test "attaches a subscription removed before the handshake checked it" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      checked_at = System.system_time(:millisecond)
+
+      Tombstone.insert({{:user, "test-user-id"}, :room_a}, checked_at - 1)
+
+      {bindings, resp_body} =
+        open_stream(
+          [{{:room_a, "page"}, "test-user-id"}],
+          {instance_id, "test-session-id", "test-user-id"},
+          checked_at
+        )
+
+      assert bindings == %{{:room_a, "page"} => "test-user-id"}
+      assert resp_body == ""
+    end
+
+    test "keeps a removed subscription the stream it takes over from holds" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      checked_at = System.system_time(:millisecond)
+      sub_key = {:room_a, "page"}
+
+      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [{sub_key, nil}])
+      Tombstone.insert({{:instance, instance_id}, :room_a}, checked_at)
+
+      {bindings, resp_body} =
+        open_stream([{sub_key, nil}], {instance_id, "test-session-id", nil}, checked_at)
+
+      assert bindings == %{sub_key => nil}
+      assert resp_body == ""
+    end
+
+    test "leaves out a subscription removed just before the stream listens for removals" do
+      Application.put_env(:hologram, :__sse_test_seams_enabled__, true)
+      on_exit(fn -> Application.delete_env(:hologram, :__sse_test_seams_enabled__) end)
+
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      session_id = "test-session-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+
+      Handshake.insert(
+        handshake_id,
+        [{{:room_a, "page"}, nil}],
+        {instance_id, session_id, nil},
+        expires_at
+      )
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: session_id})
+        # Long enough for the removal below to land inside the delay.
+        |> Plug.Test.put_req_cookie(subscribe_delay_cookie(), "1000")
+
+      pid = spawn(fn -> stream(conn, server_wait_ms: 200) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      wait_until(fn -> live_reload_subscriber?(pid) end)
+
+      Realtime.unsubscribe_all({:session, session_id}, :room_a)
+      refute subscriber?(Realtime.session_announce_topic(session_id), pid)
+
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) != nil end, 3_000)
+
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
+    test "doesn't tell the client of a removed key that a switch queued while the stream opened binds" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+      checked_at = System.system_time(:millisecond)
+      sub_key = {:room_a, "page"}
+
+      Handshake.insert(
+        handshake_id,
+        [{sub_key, nil}],
+        {instance_id, "test-session-id", nil},
+        checked_at + Handshake.stash_ttl_ms()
+      )
+
+      Tombstone.insert({{:instance, instance_id}, :room_a}, checked_at)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/?instance_id=#{instance_id}&handshake_id=#{handshake_id}")
+        |> Plug.Test.init_test_session(%{hologram_session_id: "test-session-id"})
+
+      # Holds the stream at its attach, which comes after it looked the removals up.
+      registry_pid = Process.whereis(SubscriptionRegistry)
+      :sys.suspend(registry_pid)
+
+      task = Task.async(fn -> stream(conn, server_wait_ms: 200) end)
+
+      wait_until(fn ->
+        Process.info(registry_pid, :message_queue_len) == {:message_queue_len, 1}
+      end)
+
+      send(task.pid, {:replace_subscriptions, [{sub_key, checked_at + 1}], nil, 20, nil})
+      :sys.resume(registry_pid)
+
+      wait_until(fn -> SubscriptionRegistry.bindings_of(instance_id) == %{sub_key => nil} end)
+
+      wait_until_pump_idle(task.pid)
+
+      send(task.pid, {:close, :superseded})
+
+      refute Task.await(task).resp_body =~ "event: drop_sub_receipts"
     end
 
     test "holds the announce subscriptions back for the subscribe delay" do

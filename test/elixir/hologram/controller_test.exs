@@ -8419,6 +8419,27 @@ defmodule Hologram.ControllerTest do
              ] = :ets.lookup(Handshake.ets_table_name(), handshake_id)
     end
 
+    test "stashes the time the check of the receipts began" do
+      # Many receipts, so that checking them takes longer than the clock's millisecond.
+      receipt_token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+
+      conn =
+        post_handshake(
+          "test-instance-id",
+          %{hologram_session_id: "test-session-id", hologram_user_id: "test-user-id"},
+          List.duplicate(receipt_token, 1_000)
+        )
+
+      {:ok, %{"handshakeId" => handshake_id}} = Jason.decode(conn.resp_body)
+      {:ok, _bindings, _identity, checked_at} = Handshake.redeem(handshake_id, 50)
+
+      # Each receipt is signed again right after its own check.
+      [first_refreshed_token] = Regex.run(~r/SFMyNTY\.[^"]+/, conn.resp_body)
+      {:ok, %Receipt{created_at: first_checked_at}} = Receipt.verify(first_refreshed_token)
+
+      assert checked_at <= first_checked_at
+    end
+
     test "collects the binding from a receipt with a valid signature" do
       receipt_token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
 
