@@ -6,7 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -139,9 +139,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
       name_js =
         name
         |> Atom.to_string()
-        |> Encoder.encode_as_string()
+        |> JsCode.encode_as_string()
 
-      class = Encoder.encode_as_class_name(module)
+      class = JsCode.encode_as_class_name(module)
 
       "(...args) => Interpreter.waitingFunction(#{class}, #{name_js}, #{arity})(...args)"
     end
@@ -165,9 +165,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     if Map.has_key?(context.functions, {name, arity}) do
       {Context.local_function(context, mfa), Context.put_call(context, {:local, {name, arity}})}
     else
-      key = Encoder.encode_as_string("#{name}/#{arity}")
+      key = JsCode.encode_as_string("#{name}/#{arity}")
 
-      {"(...args) => #{Encoder.encode_as_class_name(module)}[#{key}](...args)",
+      {"(...args) => #{JsCode.encode_as_class_name(module)}[#{key}](...args)",
        Context.put_call(context, mfa)}
     end
   end

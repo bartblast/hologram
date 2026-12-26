@@ -14,14 +14,15 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.ClauseHeadEncoder
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
   alias Hologram.Compiler.UnicodeLiterals
@@ -1227,7 +1228,7 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the stack trace metadata of every module the given module info PLT holds a source path
   for: its application and its source file relative to the root of the code that compiled it, the
-  form `Hologram.Compiler.Encoder.encode_module_metadata_registration/2` renders. Computed once
+  form `Hologram.Compiler.JsCode.encode_module_metadata_registration/2` renders. Computed once
   per compile, so the bundles look each module up instead of asking the VM about it per bundle.
   """
   @spec build_module_metadata(PLT.t()) :: %{module => %{app: atom | nil, file: String.t()}}
@@ -7553,7 +7554,7 @@ defmodule Hologram.Compiler do
     module_def
     |> IR.aggregate_module_funs()
     |> Enum.map(fn {{name, arity}, {visibility, clauses}} ->
-      Encoder.encode_elixir_function_clause_heads(
+      ClauseHeadEncoder.encode_elixir_function_clause_heads(
         module_name,
         name,
         arity,
@@ -7675,7 +7676,7 @@ defmodule Hologram.Compiler do
     |> filter_elixir_mfas(ir_plt)
     |> Enum.map(fn {module, _function, _arity} -> module end)
     |> Enum.uniq()
-    |> Encoder.encode_module_metadata_registration(module_metadata)
+    |> JsCode.encode_module_metadata_registration(module_metadata)
   end
 
   # A port that calls callbacks has an async version too, which waiting code calls, so it's
@@ -7684,11 +7685,11 @@ defmodule Hologram.Compiler do
     async_ported_mfas = MapSet.new(CallGraph.async_ported_erlang_mfas())
 
     TaskUtils.map_concurrently(mfas, fn {module, function, arity} = mfa ->
-      function_def = Encoder.encode_erlang_function(module, function, arity, erlang_js_dir)
+      function_def = JsCode.encode_erlang_function(module, function, arity, erlang_js_dir)
 
       if MapSet.member?(async_ported_mfas, mfa) do
         async_function_def =
-          Encoder.encode_async_erlang_function(module, function, arity, erlang_js_dir)
+          JsCode.encode_async_erlang_function(module, function, arity, erlang_js_dir)
 
         function_def <> "\n\n" <> async_function_def
       else
@@ -7891,7 +7892,7 @@ defmodule Hologram.Compiler do
           |> Enum.sort()
           |> Enum.map_join(", ", fn {as, alias} -> ~s'"#{as}": #{alias}' end)
 
-        "#{Encoder.encode_as_string(module_name)}: {#{entries}}"
+        "#{JsCode.encode_as_string(module_name)}: {#{entries}}"
       end)
 
     ~s'Interpreter.registerJsBindings({#{modules_arg}});'

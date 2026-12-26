@@ -16,7 +16,7 @@ defmodule Hologram.Compiler.Bytecode.SharedNames do
 
   @doc """
   Replaces the calls to static methods of the runtime classes and to `Number.isSafeInteger` in the
-  given compiled JS, and the module references `Hologram.Compiler.Encoder.encode_module_ref/2` makes,
+  given compiled JS, and the module references `Hologram.Compiler.JsCode.encode_module_ref/2` makes,
   with short names. Returns the new JS and the names it needs declared (see `declarations_js/1`).
   """
   @spec extract(String.t()) :: {String.t(), MapSet.t(name)}

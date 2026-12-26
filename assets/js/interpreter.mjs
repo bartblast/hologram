@@ -506,7 +506,7 @@ export default class Interpreter {
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call anonymous function section).
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call function capture section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
+  // each time Hologram.Compiler.Bytecode's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
     if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
@@ -763,7 +763,7 @@ export default class Interpreter {
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call local function section).
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call remote function section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
+  // each time Hologram.Compiler.Bytecode's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
     const functionNameStr = Type.atomToString(functionName);
     const argsArray = Type.listToArray(args);
@@ -809,7 +809,7 @@ export default class Interpreter {
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncCase().
   // case() has no unit tests in interpreter_test.mjs, only feature tests in test/features/test/control_flow/case_test.exs
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
+  // each time Hologram.Compiler.Bytecode's implementation changes.
   static case(condition, clauses, context) {
     return Interpreter.#evaluateMatchingClause(
       condition,
@@ -988,7 +988,7 @@ export default class Interpreter {
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncCond().
   // cond() has no unit tests in interpreter_test.mjs, only feature tests in test/features/test/control_flow/cond_test.exs
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
-  // each time Hologram.Compiler.Encoder's implementation changes.
+  // each time Hologram.Compiler.Bytecode's implementation changes.
   static cond(clauses, context) {
     for (const clause of clauses) {
       const contextClone = Interpreter.cloneContext(context);
@@ -1918,7 +1918,7 @@ export default class Interpreter {
     return Type.atomToString(alias).slice(7);
   }
 
-  // Based on: Hologram.Compiler.Encoder.encode_as_class_name/1
+  // Based on: Hologram.Compiler.JsCode.encode_as_class_name/1
   // Gives every module a distinct name that is a valid JS identifier, the same one the server
   // computes.
   static moduleJsName(alias) {
@@ -3718,7 +3718,7 @@ export default class Interpreter {
     };
   }
 
-  // The atom text of a capture's module as the encoder and the runtime store
+  // The atom text of a capture's module as the compiler and the runtime store
   // it: an Erlang module with a leading colon, an Elixir one without its
   // "Elixir." prefix.
   static #capturedModuleAtomText(capturedModule) {

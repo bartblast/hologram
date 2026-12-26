@@ -8,8 +8,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.FixedOptions
+  alias Hologram.Compiler.JsCode
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
@@ -677,13 +677,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # "<module>.erl" in its stacktraces.
   defp encode_location(%Context{module: module}, {file, line}) do
     file_text = if file == [], do: "#{module}.erl", else: List.to_string(file)
-    {Encoder.encode_as_string(file_text), Integer.to_string(line)}
+    {JsCode.encode_as_string(file_text), Integer.to_string(line)}
   end
 
   defp encode_name(name) do
     name
     |> Atom.to_string()
-    |> Encoder.encode_as_string()
+    |> JsCode.encode_as_string()
   end
 
   # Only external funs are BEAM literals: Constant.encode/1 raises for a local one.

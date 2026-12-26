@@ -17,9 +17,9 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
@@ -5008,8 +5008,8 @@ defmodule Hologram.CompilerTest do
       result =
         build_chunk_js(mfas, ir_plt, @mfa_sets, erlang_info_plt: erlang_info_plt, js_dir: @js_dir)
 
-      function_def = Encoder.encode_erlang_function(:lists, :map, 2, @erlang_js_dir)
-      async_function_def = Encoder.encode_async_erlang_function(:lists, :map, 2, @erlang_js_dir)
+      function_def = JsCode.encode_erlang_function(:lists, :map, 2, @erlang_js_dir)
+      async_function_def = JsCode.encode_async_erlang_function(:lists, :map, 2, @erlang_js_dir)
 
       assert String.contains?(result, function_def <> "\n\n" <> async_function_def)
     end
@@ -5158,7 +5158,7 @@ defmodule Hologram.CompilerTest do
     test "renders a hand-ported function as the port", %{ir_plt: ir_plt, render: render} do
       result = render.([{:lists, :reverse, 2}], [:lists], ir_plt)
 
-      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
+      assert result =~ JsCode.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
       assert erlang_iifes(result) == []
     end
 
@@ -5227,8 +5227,8 @@ defmodule Hologram.CompilerTest do
       mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :load_nif, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
-      port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
-      stub_js = Encoder.encode_erlang_function(:erlang, :load_nif, 2, @erlang_js_dir)
+      port_js = JsCode.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
+      stub_js = JsCode.encode_erlang_function(:erlang, :load_nif, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
       # One line per runtime class and module, after the ports.
@@ -6068,7 +6068,7 @@ defmodule Hologram.CompilerTest do
         assert defined_pausable_functions(js, protocol) == ["#{function}/#{arity}"]
         assert defined_erlang_functions(js, protocol) == []
 
-        class_name = Encoder.encode_as_class_name(protocol)
+        class_name = JsCode.encode_as_class_name(protocol)
         assert js =~ ~s/return #{class_name}["impl_for!\/1"].entry;/
       end
     end

@@ -10,7 +10,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.GuardChecks
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.CallGraph
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
 
   # Registers are JS locals of the function, so a frame needs no setup, and no GC accounting is
   # kept.
@@ -443,7 +443,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   defp general_bif(context, name, args_js) do
     arity = length(args_js)
-    key = Encoder.encode_as_string("#{name}/#{arity}")
+    key = JsCode.encode_as_string("#{name}/#{arity}")
 
     {"Erlang[#{key}](#{Enum.join(args_js, ", ")})",
      Context.put_call(context, {:erlang, name, arity})}
@@ -582,19 +582,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
 
   # No bundle defines a server-only function (see CallGraph.server_only_mfas/0), so a call to one
-  # raises an error that names the function making it, as in the encoder. The raise is synchronous, so
-  # waiting code has nothing to await. Only the call is recorded, as for any other function: the
-  # constant would record the module as one the code names, which would add an edge to the call graph.
+  # raises an error that names the function making it. The raise is synchronous, so waiting code has
+  # nothing to await. Only the call is recorded, as for any other function: the constant would record
+  # the module as one the code names, which would add an edge to the call graph.
   defp external_target(context, module, name, arity)
        when {module, name, arity} in @server_only_mfas do
     {module_js, constant_context} = Context.constant(context, module)
     {args, args_context} = args(%{constant_context | calls: context.calls}, arity)
-    name_js = Encoder.encode_as_string("#{name}")
+    name_js = JsCode.encode_as_string("#{name}")
 
     caller_js =
       context
       |> caller_text()
-      |> Encoder.encode_as_string()
+      |> JsCode.encode_as_string()
 
     {"Interpreter.raiseServerOnlyCallError(#{module_js}, #{name_js}, [#{args}], #{caller_js})",
      put_external_call(args_context, {module, name, arity})}
@@ -608,8 +608,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     call =
       case context.mode do
         :waiting ->
-          class = Encoder.encode_module_ref(module, context.module)
-          Encoder.encode_waiting_remote_call(class, mfa, args, context.async_mfas)
+          class = JsCode.encode_module_ref(module, context.module)
+          JsCode.encode_waiting_remote_call(class, mfa, args, context.async_mfas)
 
         _plain_or_pausable ->
           "#{external_function(context, module, name, arity)}(#{args})"
@@ -634,8 +634,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp external_args(context, {_module, _name, arity}), do: args(context, arity)
 
   defp external_function(context, module, name, arity) do
-    class = Encoder.encode_module_ref(module, context.module)
-    "#{class}[#{Encoder.encode_as_string("#{name}/#{arity}")}]"
+    class = JsCode.encode_module_ref(module, context.module)
+    "#{class}[#{JsCode.encode_as_string("#{name}/#{arity}")}]"
   end
 
   # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction

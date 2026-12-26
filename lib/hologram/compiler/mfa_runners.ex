@@ -7,7 +7,7 @@ defmodule Hologram.Compiler.MFARunners do
   # since a call on node() runs on the client. Some run it in the calling process, like timer:tc/3,
   # others in a new process, when a time is up or when the process wakes up.
   #
-  # :erlang.apply/3 is left out: the encoder replaces its calls, and erlc turns one with everything
+  # :erlang.apply/3 is left out: the compiler replaces its calls, and erlc turns one with everything
   # written out into a call of the function. The Elixir compiler inlines the functions of Kernel,
   # Node and Process below to the ones of :erlang, so only calls from Erlang modules name them.
 

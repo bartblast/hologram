@@ -104,7 +104,7 @@ defmodule Hologram.Template.Renderer do
   #
   # A value can also go on with a "<" of the template's own text - see write_code_children/2.
   #
-  # Hologram.Compiler.Encoder escapes a shorter set for the same reason: it writes the quotes
+  # Hologram.Compiler.JsCode escapes a shorter set for the same reason: it writes the quotes
   # around its literal itself, so only one kind of quote can close it and "$" opens nothing. Here
   # the template author writes the quotes, so every kind has to be covered.
   #
@@ -390,8 +390,8 @@ defmodule Hologram.Template.Renderer do
 
   The tree is a render the server already performed: it holds only elements, text, comments and
   the doctype, with every expression resolved. That is a closed vocabulary with no Elixir
-  semantics in it, so it needs neither `Hologram.Compiler.Encoder` nor the boxed terms that
-  encoder produces - a nested array says the same thing, and the client gets it already parsed
+  semantics in it, so it needs neither `Hologram.Compiler.Bytecode.Constant` nor the boxed
+  terms it writes - a nested array says the same thing, and the client gets it already parsed
   out of the response body.
 
   A node's shape is what tells the client what it is, so nothing carries a constructor name it

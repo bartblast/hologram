@@ -2163,7 +2163,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, my_fun_1, {:erlang, :is_binary, 1})
       assert has_edge?(call_graph, my_fun_2, {:erlang, :>, 2})
 
-      # The encoder writes it as a JavaScript operator.
+      # ClauseHeadEncoder writes it as a JavaScript operator.
       refute has_edge?(call_graph, my_fun_1, {:erlang, :orelse, 2})
     end
 

@@ -2,7 +2,6 @@ defmodule Hologram.Runtime.SerializerTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Runtime.Serializer
 
-  alias Hologram.Compiler.Encoder
   alias Hologram.Entity
   alias Hologram.Runtime.Deserializer
   alias Hologram.Test.Fixtures.Entity.Module15
@@ -55,6 +54,82 @@ defmodule Hologram.Runtime.SerializerTest do
   end
 
   defp sort_map_entries(value), do: value
+
+  describe "parse_reference_binary/1" do
+    test "NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT (tag 119)" do
+      binary = <<131, 90, 3::16, 119, 13::8, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
+
+      assert parse_reference_binary(binary) == {"nonode@nohost", 0, [1, 2, 3]}
+    end
+
+    test "the binary a reference serializes to" do
+      reference = ref("0.1.2.3")
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
+
+      assert parse_reference_binary(binary) == {"nonode@nohost", 0, [3, 2, 1]}
+    end
+
+    test "reference of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      reference =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 118, byte_size(node)::16, node::binary, 7::32, 1::32, 2::32, 3::32>>
+        )
+
+      binary = :erlang.term_to_binary(reference, minor_version: 2)
+
+      assert parse_reference_binary(binary) == {node, 7, [1, 2, 3]}
+    end
+  end
+
+  describe "pid_fields/1" do
+    test "local PID" do
+      assert pid_fields(pid("0.11.222")) == [11, 222, 0]
+    end
+
+    test "PID of another node" do
+      pid =
+        :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 11::32, 222::32, 3_000_000_000::32>>)
+
+      assert pid_fields(pid) == [11, 222, 3_000_000_000]
+    end
+
+    test "PID of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      pid =
+        :erlang.binary_to_term(
+          <<131, 88, 118, byte_size(node)::16, node::binary, 11::32, 222::32, 3::32>>
+        )
+
+      assert pid_fields(pid) == [11, 222, 3]
+    end
+  end
+
+  describe "port_fields/1" do
+    test "local port" do
+      assert port_fields(port("0.11")) == [11, 0]
+    end
+
+    test "port of another node with a 64-bit id" do
+      port =
+        :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5_000_000_000::64, 7::32>>)
+
+      assert port_fields(port) == [5_000_000_000, 7]
+    end
+
+    test "port of a node whose name is over 255 bytes" do
+      node = String.duplicate("ą", 200) <> "@host"
+
+      port =
+        :erlang.binary_to_term(
+          <<131, 120, 118, byte_size(node)::16, node::binary, 11::64, 7::32>>
+        )
+
+      assert port_fields(port) == [11, 7]
+    end
+  end
 
   describe "serialize/1" do
     test "a term the format can carry" do
@@ -243,7 +318,7 @@ defmodule Hologram.Runtime.SerializerTest do
       {node_str, creation, id_words} =
         re_pattern_ref
         |> :erlang.term_to_binary(minor_version: 2)
-        |> Encoder.parse_reference_binary()
+        |> parse_reference_binary()
 
       serialized_re_pattern_ref = %{
         "t" => "r",

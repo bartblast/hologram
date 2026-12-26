@@ -16,7 +16,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
@@ -1038,7 +1038,7 @@ defmodule Hologram.Test.BytecodeRunner do
     {:arity, arity} = Function.info(fun, :arity)
     outcomes_js = term_js(MadeFun.outcomes(fun))
 
-    ~s/#{Encoder.encode_as_class_name(MadeFun)}["build\/2"](#{Constant.encode(arity)}, #{outcomes_js})/
+    ~s/#{JsCode.encode_as_class_name(MadeFun)}["build\/2"](#{Constant.encode(arity)}, #{outcomes_js})/
   end
 
   defp container_js(term) when is_tuple(term) do

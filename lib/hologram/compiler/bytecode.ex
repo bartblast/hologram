@@ -163,7 +163,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.OtpTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.Encoder
+  alias Hologram.Compiler.JsCode
 
   @families [
     Instructions.Moves,
@@ -195,7 +195,7 @@ defmodule Hologram.Compiler.Bytecode do
     * `:async_mfas` - the build's async set, the functions that wait for what they call (default:
       none). A function of the module in it is compiled in waiting mode as its only version: an
       async JS function that awaits the functions of the set it calls, the waiting versions of
-      other functions (see `Hologram.Compiler.Encoder.encode_waiting_remote_call/4`), funs and
+      other functions (see `Hologram.Compiler.JsCode.encode_waiting_remote_call/4`), funs and
       apply. Outside waiting mode, apply raises when the function it calls returns a promise.
     * `:copy_mfas` - the functions the bundle holds a waiting version of besides their plain one,
       from the build's copy set (default: none). Each function of the output in it and not in the
@@ -1052,6 +1052,6 @@ defmodule Hologram.Compiler.Bytecode do
   defp encode_atom(atom) do
     atom
     |> Atom.to_string()
-    |> Encoder.encode_as_string()
+    |> JsCode.encode_as_string()
   end
 end

@@ -4124,7 +4124,7 @@ defmodule Hologram.Compiler.CallGraph do
   # The Erlang MFAs compiled from a BEAM file, by the given Erlang info PLT (see
   # CompiledErlang.compiled?/2), read once before a walk rather than per visited vertex, which would
   # copy the module's whole info out of the PLT each time.
-  # The :erlang module is left out: Encoder.encode_waiting_remote_call/4 calls its functions the
+  # The :erlang module is left out: JsCode.encode_waiting_remote_call/4 calls its functions the
   # plain way (rule 4), so a compiled :erlang function in the async or copy set would be awaited or
   # get a waiting copy that no caller reaches.
   defp list_compiled_erlang_mfas(nil), do: MapSet.new()
@@ -4317,8 +4317,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The functions of named modules the given IR calls remotely, with repeats. :erlang.andalso/2 and
-  # :erlang.orelse/2 aren't listed, since they are operators, which the
-  # encoder writes with JavaScript's own.
+  # :erlang.orelse/2 aren't listed, since they are operators, which
+  # ClauseHeadEncoder writes with JavaScript's own.
   defp list_remote_calls(%IR.RemoteFunctionCall{
          module: %IR.AtomType{value: :erlang},
          function: function,

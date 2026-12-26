@@ -3751,7 +3751,7 @@ describe("Interpreter", () => {
 
   // Only frame tracking is unit-tested here - clause dispatch behavior is
   // covered by feature and consistency tests, because its unit tests would
-  // need updating each time Hologram.Compiler.Encoder's implementation
+  // need updating each time Hologram.Compiler.Bytecode's implementation
   // changes.
   describe("callAnonymousFunction() frame tracking", () => {
     const context = contextFixture({module: "Aaa.Bbb"});
