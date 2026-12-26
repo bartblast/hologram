@@ -17,7 +17,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
-  An Elixir module can be compiled the same way. Its hand-written functions are the ones in
+  Elixir modules are compiled the same way. Their hand-written functions are the ones in
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0` (see `info/3`).
 
   The functions are compiled from the module's BEAM with the defaults and the validation options of

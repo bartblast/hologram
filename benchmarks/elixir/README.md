@@ -83,12 +83,9 @@ build_module_metadata/1        372.80        2.68 ms    ±10.54%        2.55 ms 
 ```
 
 
-### ✅ compiler » build_page_js_5
+### compiler » build_page_js_4
 
-```
-Name                      ips        average  deviation         median         99th %
-build_page_js/5        233.59        4.28 ms    ±12.15%        4.30 ms        5.32 ms
-```
+No result yet, run `benchmarks/elixir/compiler/build_page_js_4/run.exs`.
 
 
 ### ✅ compiler » build_sync_constants_3
@@ -219,20 +216,14 @@ server_callback_analysis_by_templatable/3        8.67 K      115.31 μs   ±132.
 ```
 
 
-### ✅ compiler » create_page_entry_files_6
+### compiler » create_page_entry_files_5
 
-```
-Name                                ips        average  deviation         median         99th %
-create_page_entry_files/6          5.01      199.73 ms     ±5.64%      199.33 ms      219.27 ms
-```
+No result yet, run `benchmarks/elixir/compiler/create_page_entry_files_5/run.exs`.
 
 
-### ✅ compiler » create_runtime_entry_file_6
+### compiler » create_runtime_entry_file_5
 
-```
-Name                                  ips        average  deviation         median         99th %
-create_runtime_entry_file/6          7.44      134.38 ms    ±13.61%      127.08 ms      220.30 ms
-```
+No result yet, run `benchmarks/elixir/compiler/create_runtime_entry_file_5/run.exs`.
 
 
 ### ✅ compiler » diff_module_info_plts_2
@@ -265,14 +256,6 @@ no module changes                         681.88 - 2.25x slower +0.81 ms
 3 added, 3 removed, 3 edited              677.59 - 2.26x slower +0.82 ms
 1 module removed                          664.84 - 2.31x slower +0.85 ms
 100% modules edited                       663.85 - 2.31x slower +0.85 ms
-```
-
-
-### ✅ compiler » encode_reachable_functions_5
-
-```
-Name                                   ips        average  deviation         median         99th %
-encode_reachable_functions/5         50.59       19.77 ms     ±6.44%       19.53 ms       24.89 ms
 ```
 
 

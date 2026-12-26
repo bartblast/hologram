@@ -177,16 +177,13 @@ defmodule Hologram.Compiler.CacheTest do
       assert PLT.get(ir_plt, Module1) == {:ok, :ir_1}
     end
 
-    test "keeps the encode PLT and the encoding inputs" do
-      %{encode_plt: encode_plt} = get()
-      PLT.put(encode_plt, {Module1, :fun_1, 0}, "js")
+    test "keeps the encoding inputs" do
       encoding_inputs = %{async_mfas: MapSet.new(), client_stacktraces?: true}
       put_encoding_inputs(encoding_inputs)
 
       clear_module_infos()
 
-      assert %{encode_plt: ^encode_plt, encoding_inputs: ^encoding_inputs} = get()
-      assert PLT.get(encode_plt, {Module1, :fun_1, 0}) == {:ok, "js"}
+      assert %{encoding_inputs: ^encoding_inputs} = get()
     end
 
     test "keeps the module metadata" do
@@ -515,20 +512,16 @@ defmodule Hologram.Compiler.CacheTest do
   end
 
   describe "forget_bundles/0" do
-    test "empties the page states, the MFA lists and the encode PLT, and keeps their processes" do
-      %{encode_plt: encode_plt, page_mfas_plt: page_mfas_plt, pages_plt: pages_plt} = get()
+    test "empties the page states and the MFA lists, and keeps their processes" do
+      %{page_mfas_plt: page_mfas_plt, pages_plt: pages_plt} = get()
       put_page(Module1, %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new()}, [])
-      PLT.put(encode_plt, {Module1, :fun_1, 0}, "js")
 
       assert forget_bundles() == :ok
 
-      assert %{encode_plt: ^encode_plt, page_mfas_plt: ^page_mfas_plt, pages_plt: ^pages_plt} =
-               get()
+      assert %{page_mfas_plt: ^page_mfas_plt, pages_plt: ^pages_plt} = get()
 
-      assert Process.alive?(encode_plt.pid)
       assert Process.alive?(page_mfas_plt.pid)
       assert Process.alive?(pages_plt.pid)
-      assert PLT.keys(encode_plt) == []
       assert PLT.keys(page_mfas_plt) == []
       assert PLT.keys(pages_plt) == []
     end
@@ -631,7 +624,6 @@ defmodule Hologram.Compiler.CacheTest do
                data_layer: nil,
                dumped_at: nil,
                editable_modules: nil,
-               encode_plt: %PLT{} = encode_plt,
                encoding_inputs: nil,
                erlang_info_plt: %PLT{} = erlang_info_plt,
                ir_plt: %PLT{} = ir_plt,
@@ -649,7 +641,6 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert CallGraph.vertices(call_graph) == []
       assert call_graph.erlang_info_plt == erlang_info_plt
-      assert PLT.keys(encode_plt) == []
       assert PLT.keys(erlang_info_plt) == []
       assert PLT.keys(ir_plt) == []
       assert PLT.keys(module_info_plt) == []
@@ -660,7 +651,6 @@ defmodule Hologram.Compiler.CacheTest do
     test "returns the same call graph and PLTs on every call" do
       %{
         call_graph: call_graph,
-        encode_plt: encode_plt,
         erlang_info_plt: erlang_info_plt,
         ir_plt: ir_plt,
         module_info_plt: module_info_plt,
@@ -670,7 +660,6 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert %{
                call_graph: ^call_graph,
-               encode_plt: ^encode_plt,
                erlang_info_plt: ^erlang_info_plt,
                ir_plt: ^ir_plt,
                module_info_plt: ^module_info_plt,
@@ -1107,19 +1096,11 @@ defmodule Hologram.Compiler.CacheTest do
       assert CallGraph.vertices(new_call_graph) == []
     end
 
-    test "stops the kept encode PLT and starts an empty one, and forgets the encoding inputs" do
-      old_encode_plt = get().encode_plt
-      PLT.put(old_encode_plt, {Module1, :fun_1, 0}, "js")
+    test "forgets the encoding inputs" do
       put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
 
       assert reset() == :ok
-
-      %{encode_plt: new_encode_plt, encoding_inputs: encoding_inputs} = get()
-
-      refute Process.alive?(old_encode_plt.pid)
-      assert new_encode_plt.table_ref != old_encode_plt.table_ref
-      assert PLT.keys(new_encode_plt) == []
-      assert encoding_inputs == nil
+      assert get().encoding_inputs == nil
     end
 
     test "stops the kept Erlang info PLT and starts an empty one, which the new call graph holds" do
@@ -1231,7 +1212,6 @@ defmodule Hologram.Compiler.CacheTest do
   test "terminate/2" do
     %{
       call_graph: call_graph,
-      encode_plt: encode_plt,
       ir_plt: ir_plt,
       module_info_plt: module_info_plt,
       page_mfas_plt: page_mfas_plt,
@@ -1241,7 +1221,6 @@ defmodule Hologram.Compiler.CacheTest do
     GenServer.stop(Cache)
 
     refute Process.alive?(call_graph.pid)
-    refute Process.alive?(encode_plt.pid)
     refute Process.alive?(ir_plt.pid)
     refute Process.alive?(module_info_plt.pid)
     refute Process.alive?(page_mfas_plt.pid)

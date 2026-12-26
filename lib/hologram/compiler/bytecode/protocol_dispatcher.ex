@@ -2,22 +2,20 @@ defmodule Hologram.Compiler.Bytecode.ProtocolDispatcher do
   @moduledoc """
   Prunes the dispatcher of a consolidated protocol's BEAM: drops the implementations for built-in
   types that a bundle doesn't ship, so the code compiled from it to JS (see
-  `Hologram.Compiler.Bytecode`) names none of them. The bytecode counterpart of the protocol
-  dispatcher prune in `Hologram.Compiler.prune_module_def/4`, with the same clause rule, so both
-  compilers keep the same implementations.
+  `Hologram.Compiler.Bytecode`) names none of them.
 
   A clause of `impl_for/1` or `struct_impl_for/1` is dropped when its body is a single atom naming
   one of the given implementations. The clauses that call `struct_impl_for/1` or give a struct's
   implementation always stay. Dropping the `Any` catch-all makes a value no kept clause matches
-  raise `FunctionClauseError`, like the IR prune does.
+  raise `FunctionClauseError`.
 
   The module is pruned on its Erlang abstract forms, read from the BEAM's debug info and compiled
   back to a BEAM binary in memory, not on its instructions: the Erlang compiler inlines
   `struct_impl_for/1` into `impl_for/1`, as a select_val and a chain of type tests whose layout is
   the compiler's own. The inlining is turned off in the pruned module, and the clauses get the
   location of their function in place of the 0 consolidation gives them, so a value no kept clause
-  matches raises in `impl_for/1` or `struct_impl_for/1`, as with the IR prune, not in a function the
-  compiler names `-inlined-impl_for/1-`.
+  matches raises in `impl_for/1` or `struct_impl_for/1`, not in a function the compiler names
+  `-inlined-impl_for/1-`.
   """
 
   alias Hologram.Compiler.Bytecode.ErlangForms

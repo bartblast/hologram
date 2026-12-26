@@ -343,7 +343,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       }
 
       js =
-        Compiler.build_page_js([@execute_request], PLT.start(), PLT.start(), mfa_sets,
+        Compiler.build_page_js([@execute_request], PLT.start(), mfa_sets,
           erlang_info_plt: plt,
           js_dir: Path.dirname(@erlang_js_dir)
         )

@@ -6,12 +6,10 @@ alias Hologram.Reflection
 
 Benchee.run(
   %{
-    "create_runtime_entry_file/6" => fn {runtime_mfas, ir_plt, encode_plt, mfa_sets, app_versions,
-                                         opts} ->
+    "create_runtime_entry_file/5" => fn {runtime_mfas, ir_plt, mfa_sets, app_versions, opts} ->
       Compiler.create_runtime_entry_file(
         runtime_mfas,
         ir_plt,
-        encode_plt,
         mfa_sets,
         app_versions,
         opts
@@ -34,29 +32,30 @@ Benchee.run(
     app_versions = Compiler.build_app_versions(call_graph)
 
     opts = [
+      compiled_erlang_plt: PLT.start(),
       erlang_info_plt: call_graph.erlang_info_plt,
       js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
       module_info_plt: module_info_plt,
       module_metadata: Compiler.build_module_metadata(module_info_plt),
       subsystems: [:data_layer],
       tmp_dir:
-        Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "create_runtime_entry_file_6"])
+        Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "create_runtime_entry_file_5"])
     ]
 
-    {runtime_mfas, ir_plt, PLT.start(), mfa_sets, app_versions, opts}
+    {runtime_mfas, ir_plt, mfa_sets, app_versions, opts}
   end,
-  before_each: fn {runtime_mfas, ir_plt, encode_plt, mfa_sets, app_versions, opts} ->
+  before_each: fn {runtime_mfas, ir_plt, mfa_sets, app_versions, opts} ->
     FileUtils.recreate_dir(opts[:tmp_dir])
 
-    # Every iteration starts from an empty encode PLT, the way a compile does.
-    PLT.reset(encode_plt)
+    # Every iteration compiles the BEAM files anew, the way a compile does.
+    PLT.reset(opts[:compiled_erlang_plt])
 
-    {runtime_mfas, ir_plt, encode_plt, mfa_sets, app_versions, opts}
+    {runtime_mfas, ir_plt, mfa_sets, app_versions, opts}
   end,
   formatters: [
     Benchee.Formatters.Console,
     {Benchee.Formatters.Markdown,
-     description: "Hologram.Compiler.create_runtime_entry_file/6",
+     description: "Hologram.Compiler.create_runtime_entry_file/5",
      file: Path.join(__DIR__, "README.md")}
   ],
   time: 10
