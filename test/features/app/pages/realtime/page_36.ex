@@ -9,7 +9,7 @@ defmodule HologramFeatureTests.Realtime.Page36 do
 
   state :received, :string
 
-  # Tells the test that the page has subscribed. The sleep stands in for a slow read, so that the
+  # Tells the test that the page has subscribed, then waits until the test lets it go on, so that the
   # test can remove the subscription to the first channel while the request runs.
   def init(_params, component, server) do
     new_server =
@@ -17,8 +17,14 @@ defmodule HologramFeatureTests.Realtime.Page36 do
       |> put_subscription({:room, 41})
       |> put_subscription({:room, 42})
 
-    PubSub.broadcast(Hologram.PubSub, "page_36", {:page_36_subscribed, server.instance_id})
-    Process.sleep(3_000)
+    message = {:page_36_subscribed, server.instance_id, self()}
+    PubSub.broadcast(Hologram.PubSub, "page_36", message)
+
+    receive do
+      :continue_page_36 -> :ok
+    after
+      10_000 -> raise "the test didn't let page 36 go on"
+    end
 
     {put_state(component, :received, "none"), new_server}
   end
@@ -30,7 +36,8 @@ defmodule HologramFeatureTests.Realtime.Page36 do
     """
   end
 
+  # Keeps the earlier messages, so that one that shouldn't have come can't be hidden by the next.
   def action(:show, params, component) do
-    put_state(component, :received, params[:message])
+    put_state(component, :received, component.state.received <> ", " <> params[:message])
   end
 end
