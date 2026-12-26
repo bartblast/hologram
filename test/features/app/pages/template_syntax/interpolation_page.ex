@@ -8,13 +8,20 @@ defmodule HologramFeatureTests.TemplateSyntax.InterpolationPage do
   layout HologramFeatureTests.Components.DefaultLayout
 
   state :big_float, :float
+  state :drive, :string
   state :float, :float
   state :number, :integer
   state :round_float, :float
 
-  # The numbers come from state rather than literals, so the template can't fold them into static text.
+  # The values come from state rather than literals, so the template can't fold them into static text.
   def init(_params, component, _server) do
-    put_state(component, float: 1.0, round_float: 1000.0, big_float: 1.0e16, number: 7)
+    put_state(component,
+      float: 1.0,
+      round_float: 1000.0,
+      big_float: 1.0e16,
+      number: 7,
+      drive: "C"
+    )
   end
 
   def template do
@@ -38,6 +45,12 @@ defmodule HologramFeatureTests.TemplateSyntax.InterpolationPage do
     <div id="dollar_attribute"><span title="Price: ${@number}">price</span></div>
 
     <div id="hash_prop"><Component1 my_prop="No. #{@number}" /></div>
+
+    <span id="backslash_text">{@drive <> ":\\"}abc</span>
+
+    <span id="backslash_attribute" data-value={@drive <> ":\\"}>x</span>
+
+    <span id="backslash_block">{%if @drive <> ":\\" == "C:\\"}xyz{/if}</span>
     """
   end
 end
