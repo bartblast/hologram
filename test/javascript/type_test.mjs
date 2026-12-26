@@ -5177,6 +5177,27 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  it("visitMapNodes()", () => {
+    const map = Type.map(
+      Array.from({length: 33}, (_item, i) => [
+        Type.integer(i),
+        Type.integer(i * 10),
+      ]),
+    );
+
+    const nodes = [];
+    const entries = [];
+
+    Type.visitMapNodes(
+      map,
+      (node) => nodes.push(node) > 0,
+      (_leaf, key, value) => entries.push([key, value]),
+    );
+
+    assert.strictEqual(nodes[0], map.data.root);
+    assert.deepStrictEqual(entries, Type.mapEntries(map));
+  });
+
   // IMPORTANT!
   // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/type_test.exs
   // Always update both together.

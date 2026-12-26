@@ -540,6 +540,14 @@ export default class HashMap {
     return HashMap.#walkAll(map, (_key, value) => value);
   }
 
+  // Walks the trie in iteration order. visitNode(node, slotCount) gets each TrieNode and
+  // CollisionNode, the root first, and what is below a node is skipped when it returns false.
+  // visitLeaf(leaf, key, value) gets each leaf. A collision node has no leaves of its own, so each
+  // of its keys comes with the node itself as the leaf.
+  static visitNodes(map, visitNode, visitLeaf) {
+    HashMap.#visitNodesFrom(map.root, visitNode, visitLeaf);
+  }
+
   // Returns null when the node has no slot for the nibble.
   static #slotForNibble(node, nibble) {
     const bit = 1 << nibble;
@@ -552,6 +560,31 @@ export default class HashMap {
   // The index in a node's dense slots of the slot for the given bit.
   static #slotIndex(bitmap, bit) {
     return HashMap.#bitCount(bitmap & (bit - 1));
+  }
+
+  static #visitNodesFrom(node, visitNode, visitLeaf) {
+    if (node instanceof CollisionNode) {
+      if (visitNode(node, node.keys.length)) {
+        for (let i = 0; i < node.keys.length; ++i) {
+          visitLeaf(node, node.keys[i], node.values[i]);
+        }
+      }
+
+      return;
+    }
+
+    if (!visitNode(node, node.slots.length)) {
+      return;
+    }
+
+    for (const slot of node.slots) {
+      if (slot instanceof Leaf) {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        visitLeaf(slot, slot.key, slot.value);
+      } else {
+        HashMap.#visitNodesFrom(slot, visitNode, visitLeaf);
+      }
+    }
   }
 
   // Stores pick(key, value) for each key under the node at result[index] on,

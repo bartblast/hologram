@@ -467,6 +467,21 @@ describe("PersistentMap", () => {
     });
   });
 
+  it("visitNodes()", () => {
+    const map = fromIntegers(33);
+    const nodes = [];
+    const entries = [];
+
+    PersistentMap.visitNodes(
+      map,
+      (node) => nodes.push(node) > 0,
+      (_leaf, key, value) => entries.push([key, value]),
+    );
+
+    assert.strictEqual(nodes[0], map.root);
+    assert.deepStrictEqual(entries, PersistentMap.entries(map));
+  });
+
   // IMPORTANT!
   // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/persistent_map_test.exs
   // Always update both together.

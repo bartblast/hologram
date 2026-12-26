@@ -1075,4 +1075,119 @@ describe("HashMap", () => {
       );
     });
   });
+
+  describe("visitNodes()", () => {
+    const visited = (map, isEntered = () => true) => {
+      const nodes = [];
+      const leaves = [];
+
+      HashMap.visitNodes(
+        map,
+        (node, slotCount) => {
+          nodes.push([node, slotCount]);
+          return isEntered(node);
+        },
+        (leaf, key, value) => leaves.push([leaf, key, value]),
+      );
+
+      return {nodes, leaves};
+    };
+
+    it("gives only the root for the empty trie", () => {
+      const {nodes, leaves} = visited(HashMap.EMPTY);
+
+      assert.deepStrictEqual(nodes, [[HashMap.EMPTY.root, 0]]);
+      assert.deepStrictEqual(leaves, []);
+    });
+
+    it("gives each node with its slot count, and each leaf", () => {
+      const map = fromHashes([
+        [integer(1), 0x21],
+        [integer(2), 0x31],
+        [integer(3), 0x2],
+      ]);
+
+      const root = map.root;
+      const [child, leaf3] = root.slots;
+      const [leaf1, leaf2] = child.slots;
+
+      const {nodes, leaves} = visited(map);
+
+      assert.equal(nodes.length, 2);
+      assert.strictEqual(nodes[0][0], root);
+      assert.equal(nodes[0][1], 2);
+      assert.strictEqual(nodes[1][0], child);
+      assert.equal(nodes[1][1], 2);
+
+      assert.equal(leaves.length, 3);
+      assert.strictEqual(leaves[0][0], leaf1);
+      assert.strictEqual(leaves[1][0], leaf2);
+      assert.strictEqual(leaves[2][0], leaf3);
+
+      assert.deepStrictEqual(
+        leaves.map(([_leaf, key, value]) => [key, value]),
+        HashMap.entries(map),
+      );
+    });
+
+    it("gives the keys of a collision node with the node as their leaf", () => {
+      const map = fromHashes([
+        [integer(1), 0x5],
+        [integer(2), 0x5],
+        [integer(3), 0x5],
+      ]);
+
+      const {slot: collisionNode} = slotAt(map, 0x5);
+      const {nodes, leaves} = visited(map);
+
+      assert.instanceOf(collisionNode, CollisionNode);
+
+      // The root, 7 more trie nodes and the collision node
+      assert.equal(nodes.length, 9);
+      assert.strictEqual(nodes[8][0], collisionNode);
+      assert.equal(nodes[8][1], 3);
+
+      assert.equal(leaves.length, 3);
+
+      for (const [leaf] of leaves) {
+        assert.strictEqual(leaf, collisionNode);
+      }
+
+      assert.deepStrictEqual(
+        leaves.map(([_leaf, key, value]) => [key, value]),
+        HashMap.entries(map),
+      );
+    });
+
+    it("skips what is below a trie node when visitNode returns false", () => {
+      const map = fromHashes([
+        [integer(1), 0x21],
+        [integer(2), 0x31],
+        [integer(3), 0x2],
+      ]);
+
+      const {nodes, leaves} = visited(map, (node) => node === map.root);
+
+      assert.equal(nodes.length, 2);
+      assert.deepStrictEqual(
+        leaves.map(([_leaf, key]) => key),
+        [integer(3)],
+      );
+    });
+
+    it("skips the keys of a collision node when visitNode returns false", () => {
+      const map = fromHashes([
+        [integer(1), 0x5],
+        [integer(2), 0x5],
+      ]);
+
+      const {nodes, leaves} = visited(
+        map,
+        (node) => !(node instanceof CollisionNode),
+      );
+
+      assert.equal(nodes.length, 9);
+      assert.deepStrictEqual(leaves, []);
+    });
+  });
 });
