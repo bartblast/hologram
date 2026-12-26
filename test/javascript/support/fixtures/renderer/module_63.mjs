@@ -2,7 +2,7 @@
 
 "use strict";
 
-import {defineFunctionFixture} from "../../helpers.mjs";
+import {clauseFunFixture, defineFunctionFixture} from "../../helpers.mjs";
 
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
@@ -80,7 +80,7 @@ export function defineModule63Fixture() {
         params: (_context) => [],
         guards: [],
         body: (context) => {
-          globalThis.Hologram.return = Type.anonymousFunction(
+          globalThis.Hologram.return = clauseFunFixture(
             1,
             [
               {

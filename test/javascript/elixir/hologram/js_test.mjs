@@ -4,6 +4,7 @@ import {
   DEEP_NESTING,
   assert,
   assertBoxedError,
+  clauseFunFixture,
   deepTermFixture,
   defineRuntimeGlobals,
   registerWebApis,
@@ -400,7 +401,7 @@ describe("unbox()", () => {
       const context = Interpreter.buildContext({module: "UnboxTestModule"});
 
       // fn x -> x end (identity function)
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -424,7 +425,7 @@ describe("unbox()", () => {
       const context = Interpreter.buildContext({module: "UnboxTestModule"});
 
       // fn a, b -> {a, b} end
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         2,
         [
           {
@@ -450,7 +451,7 @@ describe("unbox()", () => {
       const context = Interpreter.buildContext({module: "UnboxTestModule"});
 
       // fn x -> x end (arity 1, like a callback passed to Array.map)
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -474,7 +475,7 @@ describe("unbox()", () => {
       const context = Interpreter.buildContext({module: "UnboxTestModule"});
 
       // fn x -> x == %Hologram.JS.NativeValue{type: :number, value: :nan} end
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -1965,7 +1966,7 @@ describe("Elixir_Hologram_JS", () => {
     const callerModule = Type.alias("ErrorReportTestModule");
 
     // fn -> raise ArgumentError, "my message" end
-    const raisingFun = Type.anonymousFunction(
+    const raisingFun = clauseFunFixture(
       0,
       [
         {

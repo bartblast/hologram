@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   buildFunctionClauseErrorMsg,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
@@ -89,7 +90,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       ]);
 
     const inspectPrettyPrinter = () =>
-      Type.anonymousFunction(
+      clauseFunFixture(
         1,
         [
           {
@@ -5619,7 +5620,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
     it("erlang spawn_link/2: a fun", () => {
       const stacktrace = erlangStacktrace(
         "spawn_link",
-        Type.list([Type.integer(1), Type.anonymousFunction(0, [], {})]),
+        Type.list([Type.integer(1), clauseFunFixture(0, [], contextFixture())]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -5763,7 +5764,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       const stacktrace = erlangStacktrace(
         "spawn_opt",
         Type.list([
-          Type.anonymousFunction(0, [], {}),
+          clauseFunFixture(0, [], contextFixture()),
           Type.list([Type.atom("bad")]),
         ]),
         "badopt",
@@ -5912,7 +5913,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       const stacktrace = erlangStacktrace(
         "spawn_request",
         Type.list([
-          Type.anonymousFunction(0, [], {}),
+          clauseFunFixture(0, [], contextFixture()),
           Type.list([Type.atom("bad")]),
         ]),
         "badopt",
@@ -5929,7 +5930,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
     it("erlang spawn_request/2: a fun and no cause", () => {
       const stacktrace = erlangStacktrace(
         "spawn_request",
-        Type.list([Type.anonymousFunction(0, [], {}), Type.list()]),
+        Type.list([clauseFunFixture(0, [], contextFixture()), Type.list()]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -5940,7 +5941,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
     it("erlang spawn_request/2: bad node", () => {
       const stacktrace = erlangStacktrace(
         "spawn_request",
-        Type.list([Type.integer(1), Type.anonymousFunction(0, [], {})]),
+        Type.list([Type.integer(1), clauseFunFixture(0, [], contextFixture())]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -5984,7 +5985,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
         "spawn_request",
         Type.list([
           Type.integer(1),
-          Type.anonymousFunction(0, [], {}),
+          clauseFunFixture(0, [], contextFixture()),
           Type.list([Type.atom("bad")]),
         ]),
         "badopt",
@@ -6006,7 +6007,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
         "spawn_request",
         Type.list([
           Type.atom("n"),
-          Type.anonymousFunction(0, [], {}),
+          clauseFunFixture(0, [], contextFixture()),
           Type.improperList([Type.atom("link"), Type.atom("bad")]),
         ]),
         "badopt",
@@ -6025,7 +6026,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
         "spawn_request",
         Type.list([
           Type.integer(1),
-          Type.anonymousFunction(0, [], {}),
+          clauseFunFixture(0, [], contextFixture()),
           Type.list([Type.atom("bad")]),
         ]),
       );

@@ -2,6 +2,7 @@
 
 import {
   assert,
+  clauseFunFixture,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
@@ -2724,11 +2725,7 @@ describe("Type", () => {
 
   describe("isAnonymousFunction()", () => {
     it("returns true if the term is an anonymous function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assert.isTrue(Type.isAnonymousFunction(term));
     });
@@ -5057,11 +5054,7 @@ describe("Type", () => {
 
   describe("typeOf()", () => {
     it("anonymous function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assert.equal(Type.typeOf(term), "anonymous_function");
     });

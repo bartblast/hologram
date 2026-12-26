@@ -12,6 +12,7 @@ import {
   assertCallbackCantWaitError,
   assertPortOnceInTrace,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -3002,8 +3003,8 @@ describe("Erlang", () => {
     });
 
     it("long lists, compound items", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
-      const fun2 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
+      const fun2 = clauseFunFixture(0, [], contextFixture());
       const mapA1 = Type.map([[Type.atom("a"), Type.integer(1)]]);
       const mapA2 = Type.map([[Type.atom("a"), Type.integer(2)]]);
       const nestedList = Type.list([Type.list([Type.integer(1)])]);
@@ -3640,20 +3641,20 @@ describe("Erlang", () => {
     });
 
     it("atom < function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(atomA, fun1));
     });
 
     it("reference < function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
     it("local function < capture (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
@@ -4105,28 +4106,28 @@ describe("Erlang", () => {
 
     it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
-        [Type.anonymousFunction(0, [], contextFixture()), integer1],
-        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+        [clauseFunFixture(0, [], contextFixture()), integer1],
+        [clauseFunFixture(0, [], contextFixture()), integer2],
       ]);
 
       assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("atom =< function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(atomA, fun1));
     });
 
     it("reference =< function (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(reference, fun1));
     });
 
     it("local function =< capture (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
@@ -4473,20 +4474,20 @@ describe("Erlang", () => {
     });
 
     it("function > atom (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(fun1, atomA));
     });
 
     it("function > reference (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
     it("capture > local function (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
@@ -4686,28 +4687,28 @@ describe("Erlang", () => {
 
     it("equal tuples holding a map with function keys", () => {
       const map = Type.map([
-        [Type.anonymousFunction(0, [], contextFixture()), integer1],
-        [Type.anonymousFunction(0, [], contextFixture()), integer2],
+        [clauseFunFixture(0, [], contextFixture()), integer1],
+        [clauseFunFixture(0, [], contextFixture()), integer2],
       ]);
 
       assertBoxedTrue(testedFun(Type.tuple([map]), Type.tuple([map])));
     });
 
     it("function >= atom (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
 
       assertBoxedTrue(testedFun(fun1, atomA));
     });
 
     it("function >= reference (always)", () => {
-      const fun1 = Type.anonymousFunction(0, [], contextFixture());
+      const fun1 = clauseFunFixture(0, [], contextFixture());
       const reference = Type.reference("my_node@my_host", 1, [3, 2, 1]);
 
       assertBoxedTrue(testedFun(fun1, reference));
     });
 
     it("capture >= local function (always)", () => {
-      const closure = Type.anonymousFunction(0, [], contextFixture());
+      const closure = clauseFunFixture(0, [], contextFixture());
 
       const capture = Type.functionCapture(
         ":lists",
@@ -5092,7 +5093,7 @@ describe("Erlang", () => {
   describe("apply/2", () => {
     const apply = Erlang["apply/2"];
 
-    const funNoArgs = Type.anonymousFunction(
+    const funNoArgs = clauseFunFixture(
       0,
       [
         {
@@ -5104,7 +5105,7 @@ describe("Erlang", () => {
       contextFixture(),
     );
 
-    const funSingleArg = Type.anonymousFunction(
+    const funSingleArg = clauseFunFixture(
       1,
       [
         {
@@ -5116,7 +5117,7 @@ describe("Erlang", () => {
       contextFixture(),
     );
 
-    const funMultipleArgs = Type.anonymousFunction(
+    const funMultipleArgs = clauseFunFixture(
       2,
       [
         {
@@ -5686,7 +5687,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError if the first argument is a map with an anonymous function under the function name", () => {
-      const anonFun = Type.anonymousFunction(
+      const anonFun = clauseFunFixture(
         0,
         [
           {
@@ -17029,7 +17030,7 @@ describe("Erlang", () => {
     });
 
     it("local function, invalid item raises ArgumentError", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -17118,7 +17119,7 @@ describe("Erlang", () => {
     it("local function", () => {
       const name = "-test fun_info_mfa/1 local function/1-fun-0-";
 
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         2,
         [],
         contextFixture({
@@ -18998,11 +18999,7 @@ describe("Erlang", () => {
     const is_function = Erlang["is_function/1"];
 
     it("function", () => {
-      const term = Type.anonymousFunction(
-        "dummyArity",
-        "dummyClauses",
-        "dummyContext",
-      );
+      const term = clauseFunFixture(1, [], contextFixture());
 
       assertBoxedTrue(is_function(term));
     });
@@ -19016,19 +19013,19 @@ describe("Erlang", () => {
     const is_function = Erlang["is_function/2"];
 
     it("function with the given arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedTrue(is_function(term, Type.integer(3)));
     });
 
     it("function with a different arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedFalse(is_function(term, Type.integer(4)));
     });
 
     it("returns false for an integer arity above 255", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedFalse(is_function(term, Type.integer(300)));
     });
@@ -19038,7 +19035,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is an atom", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.atom("a")),
@@ -19048,7 +19045,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is a float equal to the function's arity", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.float(3.0)),
@@ -19058,7 +19055,7 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError when the arity is negative", () => {
-      const term = Type.anonymousFunction(3, "dummyClauses", "dummyContext");
+      const term = clauseFunFixture(3, [], contextFixture());
 
       assertBoxedError(
         () => is_function(term, Type.integer(-1)),
@@ -31866,7 +31863,7 @@ describe("Erlang", () => {
     });
 
     it("preserves a fun stacktrace entry", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       const stacktrace = Type.list([
         Type.tuple([fun, Type.integer(0), Type.list()]),

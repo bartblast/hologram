@@ -2,6 +2,7 @@
 
 import {
   assert,
+  clauseFunFixture,
   contextFixture,
   defineFunctionFixture,
   defineRuntimeGlobals,
@@ -408,7 +409,7 @@ describe("ActionLock", () => {
 
     // A callback whose body waits, as a closure in waiting code does, and answers at once.
     const callback = (paramNames, body) =>
-      Type.anonymousFunction(
+      clauseFunFixture(
         paramNames.length,
         [
           {

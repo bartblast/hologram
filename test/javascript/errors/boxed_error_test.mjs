@@ -3,6 +3,7 @@
 import {
   assert,
   boxedErrorMessage,
+  clauseFunFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -318,7 +319,7 @@ describe("HologramBoxedError", () => {
     // These reasons were raised as structs before, which rescue caught even while a message was
     // being derived, as Exception.message/1 does around a message/1 that raises.
     describe("raw reason rescued while deriving", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [],
         Interpreter.buildContext({module: "MyModule"}),

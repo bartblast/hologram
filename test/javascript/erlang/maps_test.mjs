@@ -8,6 +8,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadMapErrorMsg,
@@ -521,7 +522,7 @@ describe("Erlang_Maps", () => {
   });
 
   describe("map/2", () => {
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       2,
       [
         {
@@ -661,7 +662,7 @@ describe("Erlang_Maps", () => {
     });
 
     it("raises ArgumentError if the first argument is an anonymous function with arity different than 2", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -691,7 +692,7 @@ describe("Erlang_Maps", () => {
     });
 
     it("error frame carries args and error_info", () => {
-      const validFun = Type.anonymousFunction(2, [], contextFixture());
+      const validFun = clauseFunFixture(2, [], contextFixture());
 
       let caught;
 
@@ -708,7 +709,7 @@ describe("Erlang_Maps", () => {
 
     it("lists all invalid arguments in the message", () => {
       assertBoxedError(
-        () => map(Type.anonymousFunction(1, [], contextFixture()), atomB),
+        () => map(clauseFunFixture(1, [], contextFixture()), atomB),
         "ArgumentError",
         "errors were found at the given arguments:\n\n  * 1st argument: not a fun that takes two arguments\n  * 2nd argument: not a map or an iterator\n",
       );

@@ -12,6 +12,7 @@ import {
   buildCantWaitErrorMsg,
   buildMatchErrorMsg,
   buildUndefinedFunctionErrorMsg,
+  clauseFunFixture,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
@@ -2362,7 +2363,7 @@ describe("Interpreter", () => {
     const waitingClauses = clauses(async (context) => context.vars.x);
 
     it("returns what a callback that doesn't wait returns", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         clauses((context) => context.vars.x),
         context,
@@ -2376,7 +2377,7 @@ describe("Interpreter", () => {
     });
 
     it("raises for a callback that waits, naming the function it was defined in", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         waitingClauses,
         context,
@@ -2394,7 +2395,7 @@ describe("Interpreter", () => {
     });
 
     it("raises for a callback that waits, defined outside of any function", () => {
-      const fun = Type.anonymousFunction(1, waitingClauses, context);
+      const fun = clauseFunFixture(1, waitingClauses, context);
 
       assertBoxedError(
         () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
@@ -2465,7 +2466,7 @@ describe("Interpreter", () => {
     });
 
     it("names the caller when given", () => {
-      const fun = Type.anonymousFunction(1, waitingClauses, context);
+      const fun = clauseFunFixture(1, waitingClauses, context);
 
       assertBoxedError(
         () =>
@@ -2502,7 +2503,7 @@ describe("Interpreter", () => {
         delete globalThis.Elixir_Aaa_Bbb;
       });
 
-      const callback = () => Type.anonymousFunction(1, waitingClauses, context);
+      const callback = () => clauseFunFixture(1, waitingClauses, context);
 
       const expectedMessage = buildCantWaitErrorMsg(
         "the anonymous function in Aaa.Bbb",
@@ -2545,7 +2546,7 @@ describe("Interpreter", () => {
       process.on("unhandledRejection", onUnhandledRejection);
 
       try {
-        const fun = Type.anonymousFunction(
+        const fun = clauseFunFixture(
           1,
           clauses(async (_context) => {
             await waitForEventLoop();
@@ -3180,7 +3181,7 @@ describe("Interpreter", () => {
 
       it("function > atom", () => {
         const result = Interpreter.compareTerms(
-          Type.anonymousFunction(0, [], contextFixture()),
+          clauseFunFixture(0, [], contextFixture()),
           Type.atom("abc"),
         );
 
@@ -3189,7 +3190,7 @@ describe("Interpreter", () => {
 
       it("function > reference", () => {
         const result = Interpreter.compareTerms(
-          Type.anonymousFunction(0, [], contextFixture()),
+          clauseFunFixture(0, [], contextFixture()),
           Type.reference("my_node@my_host", 1, [3, 2, 1]),
         );
 
@@ -3199,7 +3200,7 @@ describe("Interpreter", () => {
       it("port > function", () => {
         const result = Interpreter.compareTerms(
           Type.port("my_node@my_host", [11, 0]),
-          Type.anonymousFunction(0, [], contextFixture()),
+          clauseFunFixture(0, [], contextFixture()),
         );
 
         assert.equal(result, 1);
@@ -3251,7 +3252,7 @@ describe("Interpreter", () => {
       });
 
       it("the same local function", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const fun = clauseFunFixture(0, [], contextFixture());
         const result = Interpreter.compareTerms(fun, fun);
 
         assert.equal(result, 0);
@@ -3640,8 +3641,8 @@ describe("Interpreter", () => {
       it("size decides before function keys", () => {
         const result = Interpreter.compareTerms(
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -3661,8 +3662,8 @@ describe("Interpreter", () => {
             [Type.atom("c"), Type.integer(3)],
           ]),
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
         );
 
@@ -3671,8 +3672,8 @@ describe("Interpreter", () => {
 
       it("the same map with function keys", () => {
         const map = Type.map([
-          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+          [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
         ]);
 
         const result = Interpreter.compareTerms(map, map);
@@ -3681,8 +3682,8 @@ describe("Interpreter", () => {
       });
 
       it("equal maps with function keys", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -3705,8 +3706,8 @@ describe("Interpreter", () => {
             [Type.atom("b"), Type.integer(2)],
           ]),
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
         );
 
@@ -3716,8 +3717,8 @@ describe("Interpreter", () => {
       it("a key of a lower type decides before function keys, reversed", () => {
         const result = Interpreter.compareTerms(
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -3729,8 +3730,8 @@ describe("Interpreter", () => {
       });
 
       it("values of a lower type key decide before function keys", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -3751,8 +3752,8 @@ describe("Interpreter", () => {
       it("keys of a lower type that only one map has decide", () => {
         const result = Interpreter.compareTerms(
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
           ]),
           Type.map([
             [Type.tuple([Type.atom("a")]), Type.integer(1)],
@@ -3764,8 +3765,8 @@ describe("Interpreter", () => {
       });
 
       it("values decide under function keys", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -3870,8 +3871,8 @@ describe("Interpreter", () => {
       });
 
       it("function keys decide in order", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -8346,14 +8347,14 @@ describe("Interpreter", () => {
 
     // fun == fun
     it("returns true for a boxed local function compared to itself", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       assert.isTrue(Interpreter.isEqual(fun, fun));
     });
 
     // {fun} == {fun}
     it("returns true for boxed tuples holding the same local function", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
       const left = Type.tuple([fun]);
       const right = Type.tuple([fun]);
 
@@ -8362,7 +8363,7 @@ describe("Interpreter", () => {
 
     // %{a: fun} == %{a: fun}
     it("returns true for boxed maps whose value is the same local function", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
       const left = Type.map([[Type.atom("a"), fun]]);
       const right = Type.map([[Type.atom("a"), fun]]);
 
@@ -9107,19 +9108,19 @@ describe("Interpreter", () => {
       });
 
       it("the same local function", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const fun = clauseFunFixture(3, dummyClauses, context);
 
         assert.isTrue(isStrictlyEqual(fun, fun));
       });
 
       it("the same local function inside a tuple", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const fun = clauseFunFixture(3, dummyClauses, context);
 
         assert.isTrue(isStrictlyEqual(Type.tuple([fun]), Type.tuple([fun])));
       });
 
       it("the same local function as a map value", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const fun = clauseFunFixture(3, dummyClauses, context);
         const map1 = Type.map([[Type.atom("a"), fun]]);
         const map2 = Type.map([[Type.atom("a"), fun]]);
 
@@ -13174,7 +13175,7 @@ describe("Interpreter", () => {
         delete expectedVars.__matched__;
 
         // fn 2 = _placeholder -> :ok end
-        const fun = Type.anonymousFunction(
+        const fun = clauseFunFixture(
           1,
           [
             {
@@ -15362,7 +15363,7 @@ describe("Interpreter", () => {
 
   describe("raiseBadArityError()", () => {
     const buildFun = (arity) =>
-      Type.anonymousFunction(arity, [], contextFixture(), "-my_fun/1-fun-0-");
+      clauseFunFixture(arity, [], contextFixture(), "-my_fun/1-fun-0-");
 
     it("called with no args", () => {
       const fun = buildFun(1);

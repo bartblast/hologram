@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedErrorAsync,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
   registerWebApis,
@@ -1070,7 +1071,7 @@ describe("ActionRunner", () => {
           let callbackWrote, task;
 
           const callback = () =>
-            Type.anonymousFunction(
+            clauseFunFixture(
               0,
               [
                 {
@@ -1178,7 +1179,7 @@ describe("ActionRunner", () => {
             },
           });
 
-          const waiting = Type.anonymousFunction(
+          const waiting = clauseFunFixture(
             0,
             [
               {

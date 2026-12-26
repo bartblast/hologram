@@ -2,7 +2,11 @@
 
 import {putAction, putState} from "../../../helpers.mjs";
 
-import {defineFunctionFixture} from "../../../helpers.mjs";
+import {
+  clauseFunFixture,
+  contextFixture,
+  defineFunctionFixture,
+} from "../../../helpers.mjs";
 
 import Type from "../../../../../../assets/js/type.mjs";
 
@@ -88,7 +92,7 @@ export function defineClientOnlyModule4Fixture() {
         params: (_context) => [],
         guards: [],
         body: (_context) => {
-          return Type.anonymousFunction(
+          return clauseFunFixture(
             1,
             [
               {
@@ -111,7 +115,7 @@ export function defineClientOnlyModule4Fixture() {
                 },
               },
             ],
-            {vars: {}},
+            contextFixture(),
           );
         },
       },

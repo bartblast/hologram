@@ -1,6 +1,10 @@
 "use strict";
 
-import {defineFunctionFixture} from "../../../helpers.mjs";
+import {
+  clauseFunFixture,
+  contextFixture,
+  defineFunctionFixture,
+} from "../../../helpers.mjs";
 
 import Type from "../../../../../../assets/js/type.mjs";
 
@@ -78,7 +82,7 @@ export function defineClientOnlyModule7Fixture() {
         params: (_context) => [],
         guards: [],
         body: (_context) => {
-          return Type.anonymousFunction(
+          return clauseFunFixture(
             1,
             [
               {
@@ -89,7 +93,7 @@ export function defineClientOnlyModule7Fixture() {
                 },
               },
             ],
-            {vars: {}},
+            contextFixture(),
           );
         },
       },

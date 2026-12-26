@@ -344,7 +344,7 @@ export function assertRegexParseError(source, message, position, opts = {}) {
 // An anonymous function whose body waits without setting a timer, for tests
 // that check code which can't wait raises and so never waits for the fun.
 export function waitingFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {
@@ -366,7 +366,7 @@ export function waitingFunFixture(paramNames, body) {
 // port that doesn't wait for each callback before the next one gets the order
 // wrong. Each call logs its start and end to calls.
 export function asyncFunFixture(paramNames, body, calls = []) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {
@@ -497,6 +497,41 @@ export async function catchAsync(callable) {
   }
 
   return null;
+}
+
+// Each fun clauseFunFixture() makes gets an index of its own, so no two of them are equal.
+let clauseFunCount = 0;
+
+// Builds an anonymous function that runs the first of the given clauses whose params and guards
+// match the args. The clauses get a copy of the given context for each call. The name is what the
+// compiler gives the fun, like "-my_fun/0-fun-0-".
+export function clauseFunFixture(arity, clauses, context, name = null) {
+  const lambda = (...args) => {
+    const match = matchClause(clauses, args, () =>
+      Interpreter.buildContext({...context, vars: {...context.vars}}),
+    );
+
+    if (match !== null) {
+      return match.clause.body(match.context);
+    }
+
+    Interpreter.raiseFunctionClauseError(
+      Interpreter.moduleExName(context.module),
+      name,
+      arity,
+      args,
+    );
+  };
+
+  return Type.compiledFunction(
+    context.module,
+    name,
+    arity,
+    clauseFunCount++,
+    0,
+    [],
+    lambda,
+  );
 }
 
 // Undoes IdentityTracker.init(), so that a test that started the tracker leaves no period behind
@@ -656,20 +691,12 @@ export function defineFunctionFixture(
   clauses,
 ) {
   const fun = (...args) => {
-    for (const clause of clauses) {
-      const context = Interpreter.buildContext({module: moduleExName});
-      const pattern = Type.list(clause.params(context));
+    const match = matchClause(clauses, args, () =>
+      Interpreter.buildContext({module: moduleExName}),
+    );
 
-      if (Interpreter.isMatched(pattern, Type.list(args), context)) {
-        Interpreter.updateVarsToMatchedValues(context);
-
-        if (
-          clause.guards.length === 0 ||
-          clause.guards.some((guard) => Type.isTrue(guard(context)))
-        ) {
-          return clause.body(context);
-        }
-      }
+    if (match !== null) {
+      return match.clause.body(match.context);
     }
 
     Interpreter.raiseFunctionClauseError(
@@ -816,6 +843,28 @@ export function installOpfs({holdCommits = false} = {}) {
   return opfs;
 }
 
+// Returns the first of the given clauses whose params and guards match the args, with the context
+// they bound the variables in, or null when none matches. Each clause gets a context of its own.
+function matchClause(clauses, args, buildContext) {
+  for (const clause of clauses) {
+    const context = buildContext();
+    const pattern = Type.list(clause.params(context));
+
+    if (Interpreter.isMatched(pattern, Type.list(args), context)) {
+      Interpreter.updateVarsToMatchedValues(context);
+
+      if (
+        clause.guards.length === 0 ||
+        clause.guards.some((guard) => Type.isTrue(guard(context)))
+      ) {
+        return {clause, context};
+      }
+    }
+  }
+
+  return null;
+}
+
 // The given query with the given relationship included, its sub-term narrowed by the given function
 // over the plain term - a sub-term built directly, as an executor may receive one, which an include
 // written in a query never builds.
@@ -955,7 +1004,7 @@ export function snapshotKeyOf(historyId) {
 }
 
 export function syncFunFixture(paramNames, body) {
-  return Type.anonymousFunction(
+  return clauseFunFixture(
     paramNames.length,
     [
       {

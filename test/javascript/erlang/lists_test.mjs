@@ -8,6 +8,7 @@ import {
   assertBoxedTrue,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildCaseClauseErrorMsg,
@@ -46,7 +47,7 @@ const emptyList = Type.list();
 const float2 = Type.float(2.0);
 const float3 = Type.float(3.0);
 
-const funArity2 = Type.anonymousFunction(
+const funArity2 = clauseFunFixture(
   2,
   [
     {
@@ -124,7 +125,7 @@ describe("Erlang_Lists", () => {
   describe("filter/2", () => {
     const filter = Erlang_Lists["filter/2"];
 
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       1,
       [
         {
@@ -201,7 +202,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("filter fun doesn't return a boolean", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -349,7 +350,7 @@ describe("Erlang_Lists", () => {
   describe("flatmap/2", () => {
     const flatmap = Erlang_Lists["flatmap/2"];
 
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       1,
       [
         {
@@ -397,7 +398,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("returns empty list when mapper returns empty lists", () => {
-      const emptyFun = Type.anonymousFunction(
+      const emptyFun = clauseFunFixture(
         1,
         [
           {
@@ -418,7 +419,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("flattens only one level", () => {
-      const nestedFun = Type.anonymousFunction(
+      const nestedFun = clauseFunFixture(
         1,
         [
           {
@@ -496,7 +497,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("raises ArgumentError if the mapper does not return a proper list", () => {
-      const badFun = Type.anonymousFunction(
+      const badFun = clauseFunFixture(
         1,
         [
           {
@@ -568,7 +569,7 @@ describe("Erlang_Lists", () => {
 
       try {
         flatmap(
-          Type.anonymousFunction(
+          clauseFunFixture(
             1,
             [
               {
@@ -1117,7 +1118,7 @@ describe("Erlang_Lists", () => {
   describe("foldr/3", () => {
     const foldr = Erlang_Lists["foldr/3"];
 
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       2,
       [
         {
@@ -1178,7 +1179,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 2", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         [
           {
@@ -2866,7 +2867,7 @@ describe("Erlang_Lists", () => {
   });
 
   describe("map/2", () => {
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       1,
       [
         {
@@ -2998,7 +2999,7 @@ describe("Erlang_Lists", () => {
   describe("map@async/2", () => {
     const map = Erlang_Lists["map@async/2"];
 
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       1,
       [
         {
@@ -3014,7 +3015,7 @@ describe("Erlang_Lists", () => {
 
     // Resolves each callback later the earlier its element is in the list, so
     // a map that runs the callbacks at once would finish them out of order.
-    const asyncFun = Type.anonymousFunction(
+    const asyncFun = clauseFunFixture(
       1,
       [
         {
@@ -3183,7 +3184,7 @@ describe("Erlang_Lists", () => {
   });
 
   describe("mapfoldl/3", () => {
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       2,
       [
         {
@@ -3245,7 +3246,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("raises FunctionClauseError if the first argument is an anonymous function with arity different than 2", () => {
-      const funArity1 = Type.anonymousFunction(
+      const funArity1 = clauseFunFixture(
         1,
         [
           {
@@ -3307,7 +3308,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("raises MatchError if the anonymous function does not return a 2-element tuple", () => {
-      const invalidFun = Type.anonymousFunction(
+      const invalidFun = clauseFunFixture(
         2,
         [
           {
@@ -3806,7 +3807,7 @@ describe("Erlang_Lists", () => {
   describe("sort/2", () => {
     const sort = Erlang_Lists["sort/2"];
 
-    const fun = Type.anonymousFunction(
+    const fun = clauseFunFixture(
       2,
       [
         {
@@ -3875,7 +3876,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("sorts list in reverse order", () => {
-      const reverseFun = Type.anonymousFunction(
+      const reverseFun = clauseFunFixture(
         2,
         [
           {
@@ -3952,7 +3953,7 @@ describe("Erlang_Lists", () => {
     });
 
     it("raises BadArityError if the first argument is a function with wrong arity", () => {
-      const wrongArityFun = Type.anonymousFunction(
+      const wrongArityFun = clauseFunFixture(
         1,
         [
           {
@@ -4184,7 +4185,7 @@ describe("Erlang_Lists", () => {
       let running = 0;
       let mostRunning = 0;
 
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         2,
         [
           {

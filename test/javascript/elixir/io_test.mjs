@@ -4,6 +4,7 @@ import {
   assertCallbackCantWaitError,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
   sinon,
@@ -523,7 +524,7 @@ describe("Elixir_IO", () => {
     const warn_once = Elixir_IO["warn_once/3"];
 
     it("evaluates message function and warns", () => {
-      const messageFun = Type.anonymousFunction(
+      const messageFun = clauseFunFixture(
         0,
         [
           {
@@ -532,7 +533,7 @@ describe("Elixir_IO", () => {
             body: () => Type.bitstring("my warning"),
           },
         ],
-        {},
+        contextFixture(),
       );
 
       const result = warn_once(
@@ -547,7 +548,7 @@ describe("Elixir_IO", () => {
 
     // Client-only: on the BEAM it would take the name from the test VM's own device.
     it("goes to :io.put_chars/2 once another process has the name standard_error", () => {
-      const messageFun = Type.anonymousFunction(
+      const messageFun = clauseFunFixture(
         0,
         [
           {
@@ -577,7 +578,7 @@ describe("Elixir_IO", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the message function waits", () => {
-      const messageFun = Type.anonymousFunction(
+      const messageFun = clauseFunFixture(
         0,
         [
           {

@@ -5,6 +5,7 @@ import {
   assert,
   assertBoxedError,
   buildCantWaitErrorMsg,
+  clauseFunFixture,
   contextFixture,
   deepTermFixture,
   defineFunctionFixture,
@@ -97,7 +98,7 @@ describe("Renderer derived fields", () => {
 
   // A function as transpiled app code, boxed the way a capture in __derived__/0 is.
   const fun = (arity, body) =>
-    Type.anonymousFunction(
+    clauseFunFixture(
       arity,
       [
         {
@@ -167,7 +168,7 @@ describe("Renderer derived fields", () => {
         params: (_context) => [],
         guards: [],
         body: (moduleContext) =>
-          Type.anonymousFunction(
+          clauseFunFixture(
             1,
             [
               {
@@ -3817,7 +3818,7 @@ describe("Renderer derived fields", () => {
             params: (_context) => [],
             guards: [],
             body: async (moduleContext) =>
-              Type.anonymousFunction(
+              clauseFunFixture(
                 1,
                 [
                   {

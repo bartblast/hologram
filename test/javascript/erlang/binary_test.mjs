@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
@@ -3985,7 +3986,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello world");
         const pattern = Bitstring.fromText("world");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4014,7 +4015,7 @@ describe("Erlang_Binary", () => {
         const pattern = Bitstring.fromText("ab");
         let callCount = 0;
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4247,7 +4248,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4272,7 +4273,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           2,
           [
             {
@@ -4300,7 +4301,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("z");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           2,
           [
             {
@@ -4328,7 +4329,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           0,
           [
             {
@@ -4353,7 +4354,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4379,7 +4380,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4404,7 +4405,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4429,7 +4430,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -5349,7 +5350,7 @@ describe("Erlang_Binary", () => {
       const pattern = Type.bitstring("b");
       const options = Type.list();
 
-      const replacement = Type.anonymousFunction(
+      const replacement = clauseFunFixture(
         1,
         [
           {

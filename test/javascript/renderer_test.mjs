@@ -7,6 +7,7 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   buildKeyErrorMsg,
+  clauseFunFixture,
   componentRegistryEntryFixture,
   contextFixture,
   defineRuntimeGlobals,
@@ -19869,7 +19870,7 @@ describe("Renderer", () => {
     it("anonymous function", () => {
       const clauses = ["dummy_clause_1", "dummy_clause_2"];
       const context = contextFixture();
-      const term = Type.anonymousFunction(2, clauses, context);
+      const term = clauseFunFixture(2, clauses, context);
       const result = toText(term);
 
       assert.equal(result, dummyStringCharsProtocolResult);
@@ -20134,7 +20135,7 @@ describe("Renderer", () => {
         contextFixture(),
       );
 
-      const closure = Type.anonymousFunction(1, [], contextFixture());
+      const closure = clauseFunFixture(1, [], contextFixture());
 
       const state = Type.map([
         [capture, Type.integer(1)],
@@ -20145,7 +20146,7 @@ describe("Renderer", () => {
         () =>
           Renderer.validateDeclaredState(state, componentProxy, "action :x"),
         "Hologram.StateError",
-        `state key #Function<${closure.uniq}.${closure.uniq}/1 in MyModule> isn't an atom, but action :x put it in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9" - state is declared with atom names`,
+        `state key #Function<${closure.index}.${closure.oldUniq}/1 in MyModule> isn't an atom, but action :x put it in "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module9" - state is declared with atom names`,
       );
     });
   });

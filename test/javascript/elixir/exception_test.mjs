@@ -2,6 +2,7 @@
 
 import {
   assert,
+  clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
@@ -255,7 +256,7 @@ describe("Elixir_Exception", () => {
 
     // A frame can name an anonymous function rather than a module and a name.
     it("names a frame carrying a function in place of a module and a name", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       const result = render(
         Type.tuple([

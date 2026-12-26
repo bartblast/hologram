@@ -93,8 +93,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
   test "a JS-built fun comes back as its inspect text", %{tmp_dir: tmp_dir} do
     binary = compile_erlang(@identity_source)
-    context_js = ~s/Interpreter.buildContext({module: Type.alias("MyModule")})/
-    fun_js = "Type.anonymousFunction(1, [], #{context_js})"
+    fun_js = ~s/Type.compiledFunction(Type.alias("MyModule"), null, 1, 0, 0, [], () => null)/
 
     assert [{:ok, {:js_term, :anonymous_function, text}}] =
              run_js(binary, [{:id, [{:js, fun_js}]}], tmp_dir)
