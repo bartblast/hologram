@@ -3383,6 +3383,12 @@ const Erlang_Ets = {
   // End lookup_element/4
   // Deps: [:ets._lookup_element/1]
 
+  // Start match/1
+  "match/1": (continuation) =>
+    Erlang_Ets["_select_continue/2"]("match", continuation),
+  // End match/1
+  // Deps: [:ets._select_continue/2]
+
   // Start match/2
   "match/2": (tableId, pattern) => {
     const spec = Type.list([
@@ -3397,6 +3403,28 @@ const Erlang_Ets = {
   // End match/2
   // Deps: [:ets._select/4]
 
+  // Start match/3
+  "match/3": (tableId, pattern, limit) => {
+    const spec = Type.list([
+      Type.tuple([pattern, Type.list(), Type.list([Type.atom("$$")])]),
+    ]);
+
+    return Erlang_Ets["_select_limit/4"](
+      "match",
+      [tableId, pattern, limit],
+      spec,
+      false,
+    );
+  },
+  // End match/3
+  // Deps: [:ets._select_limit/4]
+
+  // Start match_object/1
+  "match_object/1": (continuation) =>
+    Erlang_Ets["_select_continue/2"]("match_object", continuation),
+  // End match_object/1
+  // Deps: [:ets._select_continue/2]
+
   // Start match_object/2
   "match_object/2": (tableId, pattern) => {
     const spec = Type.list([
@@ -3410,6 +3438,22 @@ const Erlang_Ets = {
   },
   // End match_object/2
   // Deps: [:ets._select/4]
+
+  // Start match_object/3
+  "match_object/3": (tableId, pattern, limit) => {
+    const spec = Type.list([
+      Type.tuple([pattern, Type.list(), Type.list([Type.atom("$_")])]),
+    ]);
+
+    return Erlang_Ets["_select_limit/4"](
+      "match_object",
+      [tableId, pattern, limit],
+      spec,
+      false,
+    );
+  },
+  // End match_object/3
+  // Deps: [:ets._select_limit/4]
 
   // Start match_spec_compile/1
   "match_spec_compile/1": (spec) => {
@@ -3979,6 +4023,12 @@ const Erlang_Ets = {
   // End select_replace/2
   // Deps: [:ets._ms_keeps_key/2, :ets._select/4]
 
+  // Start select_reverse/1
+  "select_reverse/1": (continuation) =>
+    Erlang_Ets["_select_continue/2"]("select_reverse", continuation),
+  // End select_reverse/1
+  // Deps: [:ets._select_continue/2]
+
   // Start select_reverse/2
   "select_reverse/2": (tableId, spec) => {
     const {table, results} = Erlang_Ets["_select/4"](
@@ -3996,6 +4046,17 @@ const Erlang_Ets = {
   },
   // End select_reverse/2
   // Deps: [:ets._select/4]
+
+  // Start select_reverse/3
+  "select_reverse/3": (tableId, spec, limit) =>
+    Erlang_Ets["_select_limit/4"](
+      "select_reverse",
+      [tableId, spec, limit],
+      spec,
+      true,
+    ),
+  // End select_reverse/3
+  // Deps: [:ets._select_limit/4]
 
   // Start setopts/2
   "setopts/2": (tableId, optionOrOptions) => {

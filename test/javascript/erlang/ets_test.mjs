@@ -52,7 +52,11 @@ describe("Erlang_Ets", () => {
   const ets_lookup_element_3 = Erlang_Ets["lookup_element/3"];
   const ets_lookup_element_4 = Erlang_Ets["lookup_element/4"];
   const ets_match = Erlang_Ets["match/2"];
+  const ets_match_1 = Erlang_Ets["match/1"];
+  const ets_match_3 = Erlang_Ets["match/3"];
   const ets_match_object = Erlang_Ets["match_object/2"];
+  const ets_match_object_1 = Erlang_Ets["match_object/1"];
+  const ets_match_object_3 = Erlang_Ets["match_object/3"];
   const ets_match_spec_compile = Erlang_Ets["match_spec_compile/1"];
   const ets_match_spec_run_r = Erlang_Ets["match_spec_run_r/3"];
   const ets_member = Erlang_Ets["member/2"];
@@ -66,6 +70,8 @@ describe("Erlang_Ets", () => {
   const ets_select_count = Erlang_Ets["select_count/2"];
   const ets_select_replace = Erlang_Ets["select_replace/2"];
   const ets_select_reverse = Erlang_Ets["select_reverse/2"];
+  const ets_select_reverse_1 = Erlang_Ets["select_reverse/1"];
+  const ets_select_reverse_3 = Erlang_Ets["select_reverse/3"];
   const ets_setopts = Erlang_Ets["setopts/2"];
   const ets_slot = Erlang_Ets["slot/2"];
   const ets_take = Erlang_Ets["take/2"];
@@ -3139,6 +3145,259 @@ describe("Erlang_Ets", () => {
           args,
           "_lookup_element",
           1,
+        );
+      }
+    });
+  });
+
+  describe("match/1, match/3, match_object/1 and match_object/3", () => {
+    const any = atom("_");
+    const k = atom("k");
+    const nil = Type.list();
+    const one = integer(1);
+    const two = integer(2);
+    const three = integer(3);
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+    const zero = integer(0);
+
+    const functions = [
+      [ets_match_3, ets_match_1],
+      [ets_match_object_3, ets_match_object_1],
+    ];
+
+    const objects = [tuple([b, two]), tuple([three, b]), tuple([a, one])];
+
+    const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
+
+    // The batches of a match with a limit, as arrays, given the function for the later ones and the
+    // result of the first call.
+    function batches(continueFun, result) {
+      const all = [];
+
+      while (result !== endOfTable) {
+        const [batch, continuation] = result;
+
+        all.push(Type.listToArray(batch));
+        result = continueFun(continuation);
+      }
+
+      return all;
+    }
+
+    it("goes through the whole table", () => {
+      const pattern = tuple([var2, var1]);
+
+      const vars = [
+        [b, three],
+        [one, a],
+        [two, b],
+      ].map((items) => Type.list(items));
+
+      const sortedObjects = [
+        tuple([three, b]),
+        tuple([a, one]),
+        tuple([b, two]),
+      ];
+
+      for (const type of TABLE_TYPES) {
+        for (const [limit, sizes] of [
+          [1, [1, 1, 1]],
+          [2, [2, 1]],
+          [3, [3]],
+          [4, [3]],
+        ]) {
+          const table = newTableWith(type, objects);
+
+          for (const [[fun, continueFun], expected] of [
+            [functions[0], vars],
+            [functions[1], sortedObjects],
+          ]) {
+            const result = batches(
+              continueFun,
+              fun(table, pattern, integer(limit)),
+            );
+
+            assert.deepStrictEqual(
+              result.map((batch) => batch.length),
+              sizes,
+            );
+
+            if (type === "ordered_set") {
+              assert.deepStrictEqual(result.flat(), expected);
+            } else {
+              assert.deepStrictEqual(sort(result.flat()), sort(expected));
+            }
+          }
+        }
+      }
+    });
+
+    it("the continuations of an ordered set", () => {
+      const table = newTableWith("ordered_set", objects);
+      const pattern = tuple([any, var1]);
+
+      for (const [[fun, continueFun], batch1, batch2] of [
+        [functions[0], [Type.list([b])], [Type.list([one])]],
+        [functions[1], [tuple([three, b])], [tuple([a, one])]],
+      ]) {
+        const result1 = fun(table, pattern, one);
+        const result2 = continueFun(result1[1]);
+
+        assertBatch(result1, batch1, [
+          table,
+          three,
+          nil,
+          one,
+          null,
+          nil,
+          zero,
+          zero,
+        ]);
+
+        assertBatch(result2, batch2, [
+          table,
+          a,
+          nil,
+          one,
+          null,
+          nil,
+          zero,
+          zero,
+        ]);
+      }
+    });
+
+    it("the continuations of several objects with the bound key", () => {
+      const stored = Array.from({length: 5}, (_item, i) =>
+        tuple([k, integer(i + 1)]),
+      );
+
+      const vars = stored.map((object) => Type.list([object[1]]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTableWith(type, [...stored, tuple([a, one])]);
+
+        for (const [[fun, continueFun], [m1, m2, m3, m4, m5]] of [
+          [functions[0], vars],
+          [functions[1], stored],
+        ]) {
+          const result1 = fun(table, tuple([k, var1]), two);
+          const result2 = continueFun(result1[1]);
+
+          assertBatch(
+            result1,
+            [m4, m5],
+            [table, integer(-1), two, null, Type.list([m1, m2, m3]), three],
+          );
+
+          assertBatch(
+            result2,
+            [m2, m3],
+            [table, integer(-1), two, null, Type.list([m1]), one],
+          );
+
+          assert.deepStrictEqual(
+            continueFun(result2[1]),
+            tuple([Type.list([m1]), endOfTable]),
+          );
+        }
+      }
+    });
+
+    it("nothing matches", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const pattern of [
+          tuple([any, integer(4)]),
+          tuple([a, two]),
+          tuple([]),
+          nil,
+        ]) {
+          for (const [fun] of functions) {
+            assert.strictEqual(fun(table, pattern, one), endOfTable);
+          }
+        }
+      }
+    });
+
+    it("the end of the table", () => {
+      for (const [, continueFun] of functions) {
+        assert.strictEqual(continueFun(endOfTable), endOfTable);
+      }
+    });
+
+    it("raises ArgumentError if a map key in the pattern is a variable", () => {
+      const pattern = tuple([any, Type.map([[var1, one]])]);
+
+      for (const type of TABLE_TYPES) {
+        for (const [fun] of functions) {
+          assertBoxedError(
+            () => fun(newTableWith(type, objects), pattern, one),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      for (const [fun] of functions) {
+        assertBoxedError(
+          () => fun(tableName, any, one),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier does not refer to an existing ETS table",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError for a bad limit", () => {
+      for (const type of TABLE_TYPES) {
+        for (const [fun] of functions) {
+          assertBoxedError(
+            () => fun(newTableWith(type, objects), any, zero),
+            "ArgumentError",
+            buildArgumentErrorMsg(3, "out of range"),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError for a term that isn't a continuation", () => {
+      for (const [, continueFun] of functions) {
+        for (const term of [a, tuple([newTable()])]) {
+          assertBoxedError(
+            () => continueFun(term),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "invalid continuation"),
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      for (const name of ["match", "match_object"]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          name,
+          [a],
+          "_select_continue",
+          2,
+        );
+
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          name,
+          [tableName, any, one],
+          "_select_limit",
+          4,
         );
       }
     });
@@ -8067,6 +8326,415 @@ describe("Erlang_Ets", () => {
         "select_replace",
         [newTable(), Type.list([clause(any, wholeObject, [badGuard])])],
         "_select",
+        4,
+      );
+    });
+  });
+
+  describe("select_reverse/1 and select_reverse/3", () => {
+    const any = atom("_");
+    const c = atom("c");
+    const k = atom("k");
+    const nil = Type.list();
+    const one = integer(1);
+    const two = integer(2);
+    const three = integer(3);
+    const var1 = atom("$1");
+    const zero = integer(0);
+
+    const objectA = tuple([a, one]);
+    const objectB = tuple([b, two]);
+    const objectC = tuple([c, three]);
+    const objects = [objectB, objectC, objectA];
+
+    // The batches of a select with a limit, as arrays, given the result of its first call.
+    function batches(result) {
+      const all = [];
+
+      while (result !== endOfTable) {
+        const [batch, continuation] = result;
+
+        all.push(Type.listToArray(batch));
+        result = ets_select_reverse_1(continuation);
+      }
+
+      return all;
+    }
+
+    function integers(numbers) {
+      return numbers.map((number) => integer(number));
+    }
+
+    // A match spec that gives $1 for the head.
+    function numberSpec(head) {
+      return Type.list([tuple([head, Type.list(), Type.list([var1])])]);
+    }
+
+    it("goes through an ordered set from the last key to the first", () => {
+      const table = newTableWith(
+        "ordered_set",
+        integers([3, 1, 7, 5, 2, 6, 4]).map((number) => tuple([number])),
+      );
+
+      for (const [limit, expected] of [
+        [1, [[7], [6], [5], [4], [3], [2], [1]]],
+        [2, [[7, 6], [5, 4], [3, 2], [1]]],
+        [3, [[7, 6, 5], [4, 3, 2], [1]]],
+        [7, [[7, 6, 5, 4, 3, 2, 1]]],
+        [8, [[7, 6, 5, 4, 3, 2, 1]]],
+      ]) {
+        assert.deepStrictEqual(
+          batches(
+            ets_select_reverse_3(
+              table,
+              numberSpec(tuple([var1])),
+              integer(limit),
+            ),
+          ),
+          expected.map((batch) => integers(batch)),
+        );
+      }
+    });
+
+    it("goes through a large ordered set", () => {
+      const numbers = Array.from({length: 3000}, (_item, i) => i + 1);
+
+      const table = newTableWith(
+        "ordered_set",
+        numbers.map((number) => tuple([integer(number), integer(number % 3)])),
+      );
+
+      const result = batches(
+        ets_select_reverse_3(
+          table,
+          numberSpec(tuple([var1, zero])),
+          integer(700),
+        ),
+      );
+
+      assert.deepStrictEqual(
+        result.map((batch) => batch.length),
+        [700, 300],
+      );
+
+      assert.deepStrictEqual(
+        result.flat(),
+        integers(numbers.filter((number) => number % 3 === 0).toReversed()),
+      );
+    });
+
+    it("the continuations of an ordered set", () => {
+      const table = newTableWith("ordered_set", objects);
+      const boundHeads = [tuple([c, any]), tuple([a, any])];
+
+      for (const [heads, batch1, lastKey1, batch2, lastKey2, end] of [
+        [[any], [objectC], c, [objectB], b, nil],
+        [boundHeads, [objectC], c, [objectA], a, a],
+      ]) {
+        const result1 = ets_select_reverse_3(table, specFor(heads), one);
+        const result2 = ets_select_reverse_1(result1[1]);
+
+        assertBatch(result1, batch1, [
+          table,
+          lastKey1,
+          end,
+          one,
+          null,
+          nil,
+          one,
+          zero,
+        ]);
+
+        assertBatch(result2, batch2, [
+          table,
+          lastKey2,
+          end,
+          one,
+          null,
+          nil,
+          one,
+          zero,
+        ]);
+      }
+    });
+
+    it("a key given in part in an ordered set", () => {
+      const keyed = (name, number) =>
+        tuple([tuple([atom(name), integer(number)]), a]);
+
+      const userKey = tuple([atom("user"), any]);
+
+      const table = newTableWith("ordered_set", [
+        keyed("item", 1),
+        ...[1, 2, 3, 4, 5].map((number) => keyed("user", number)),
+        keyed("zone", 1),
+      ]);
+
+      const spec = numberSpec(tuple([tuple([atom("user"), var1]), any]));
+
+      for (const [limit, expected] of [
+        [1, [[5], [4], [3], [2], [1]]],
+        [2, [[5, 4], [3, 2], [1]]],
+        [5, [[5, 4, 3, 2, 1]]],
+      ]) {
+        assert.deepStrictEqual(
+          batches(ets_select_reverse_3(table, spec, integer(limit))),
+          expected.map((batch) => integers(batch)),
+        );
+      }
+
+      assertBatch(
+        ets_select_reverse_3(table, specFor([tuple([userKey, any])]), two),
+        [keyed("user", 5), keyed("user", 4)],
+        [
+          table,
+          tuple([atom("user"), integer(4)]),
+          userKey,
+          two,
+          null,
+          nil,
+          one,
+          zero,
+        ],
+      );
+    });
+
+    // The key is above the upper end of the range, but only past the wildcard that is their tail.
+    it("a stored key with a wildcard as a list tail in an ordered set", () => {
+      const key = tuple([Type.improperList([one, any]), three]);
+      const upperEnd = tuple([Type.improperList([float(1.0), any]), one]);
+      const table = newTableWith("ordered_set", [tuple([key, a])]);
+
+      assert.strictEqual(
+        ets_select_reverse_3(
+          table,
+          specFor([tuple([upperEnd, any]), tuple([key, any])]),
+          one,
+        ),
+        endOfTable,
+      );
+    });
+
+    it("a bound key", () => {
+      for (const type of TABLE_TYPES) {
+        assert.deepStrictEqual(
+          ets_select_reverse_3(
+            newTableWith(type, objects),
+            specFor([tuple([b, any])]),
+            one,
+          ),
+          tuple([Type.list([objectB]), endOfTable]),
+        );
+      }
+    });
+
+    it("no results", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const spec of [
+          nil,
+          specFor([tuple([any, integer(4)])]),
+          specFor([tuple([])]),
+        ]) {
+          assert.strictEqual(
+            ets_select_reverse_3(table, spec, one),
+            endOfTable,
+          );
+        }
+
+        assert.strictEqual(
+          ets_select_reverse_3(newTable([atom(type)]), specFor([any]), one),
+          endOfTable,
+        );
+      }
+    });
+
+    it("an ordered set that changes between the calls", () => {
+      const table = newTableWith(
+        "ordered_set",
+        integers([2, 4, 6, 8, 10]).map((number) => tuple([number])),
+      );
+
+      const [batch1, continuation1] = ets_select_reverse_3(
+        table,
+        numberSpec(tuple([var1])),
+        two,
+      );
+
+      assert.deepStrictEqual(batch1, Type.list(integers([10, 8])));
+
+      // The last key and the next one go, and there are new keys on both sides of the last one.
+      ets_delete_2(table, integer(8));
+      ets_delete_2(table, integer(6));
+
+      ets_insert(
+        table,
+        Type.list(integers([5, 7, 9]).map((number) => tuple([number]))),
+      );
+
+      const [batch2, continuation2] = ets_select_reverse_1(continuation1);
+      assert.deepStrictEqual(batch2, Type.list(integers([7, 5])));
+
+      const [batch3] = ets_select_reverse_1(continuation2);
+      assert.deepStrictEqual(batch3, Type.list(integers([4, 2])));
+    });
+
+    it("the direction comes from the continuation", () => {
+      const table = newTableWith(
+        "ordered_set",
+        integers([1, 2, 3, 4]).map((number) => tuple([number])),
+      );
+
+      const spec = numberSpec(tuple([var1]));
+      const [, forward] = ets_select_3(table, spec, two);
+      const [, backward] = ets_select_reverse_3(table, spec, two);
+
+      for (const fun of [
+        ets_match_1,
+        ets_match_object_1,
+        ets_select_1,
+        ets_select_reverse_1,
+      ]) {
+        assert.deepStrictEqual(fun(forward)[0], Type.list(integers([3, 4])));
+        assert.deepStrictEqual(fun(backward)[0], Type.list(integers([2, 1])));
+      }
+    });
+
+    it("gives the same as select/3 in the other types", () => {
+      const stored = [1, 2, 3, 4, 5].flatMap((number) => [
+        tuple([k, integer(number)]),
+        tuple([integer(number), a]),
+      ]);
+
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        for (const head of [any, tuple([k, any])]) {
+          for (const limit of [1, 2, 3, 20]) {
+            const table = newTableWith(type, stored);
+            const spec = specFor([head]);
+
+            let result = ets_select_3(table, spec, integer(limit));
+            let reverse = ets_select_reverse_3(table, spec, integer(limit));
+
+            while (result !== endOfTable && result[1] !== endOfTable) {
+              assertBatch(
+                reverse,
+                Type.listToArray(result[0]),
+                result[1].with(3, null),
+              );
+
+              result = ets_select_1(result[1]);
+              reverse = ets_select_reverse_1(reverse[1]);
+            }
+
+            assert.deepStrictEqual(reverse, result);
+          }
+        }
+      }
+    });
+
+    it("the end of the table", () => {
+      assert.strictEqual(ets_select_reverse_1(endOfTable), endOfTable);
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      assertBoxedError(
+        () => ets_select_reverse_3(tableName, specFor([any]), one),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+    });
+
+    it("raises ArgumentError for a bad limit", () => {
+      for (const type of TABLE_TYPES) {
+        assertBoxedError(
+          () =>
+            ets_select_reverse_3(
+              newTableWith(type, objects),
+              specFor([any]),
+              zero,
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "out of range"),
+        );
+      }
+    });
+
+    it("raises ArgumentError for a bad match spec", () => {
+      for (const type of TABLE_TYPES) {
+        assertBoxedError(
+          () => ets_select_reverse_3(newTableWith(type, objects), a, one),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a valid match specification"),
+        );
+      }
+    });
+
+    it("raises ArgumentError for a term that isn't a continuation", () => {
+      for (const term of [a, tuple([newTable()])]) {
+        assertBoxedError(
+          () => ets_select_reverse_1(term),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid continuation"),
+        );
+      }
+    });
+
+    // Client-only
+    it("reads an ordered set only as far as it needs to", () => {
+      const table = newTableWith(
+        "ordered_set",
+        ["item", "user", "zone"].flatMap((name) =>
+          Array.from({length: 10}, (_item, i) =>
+            tuple([tuple([atom(name), integer(i)]), a]),
+          ),
+        ),
+      );
+
+      const etsTable = ERTS.etsTables.find(table, "read");
+      let readCount = 0;
+
+      etsTable.objectsBefore = function* (isBelow) {
+        for (const object of EtsTable.prototype.objectsBefore.call(
+          etsTable,
+          isBelow,
+        )) {
+          ++readCount;
+          yield object;
+        }
+      };
+
+      const spec = specFor([tuple([tuple([atom("user"), any]), any])]);
+
+      ets_select_reverse_3(table, spec, three);
+      assert.strictEqual(readCount, 3);
+
+      // The first object past the end of the range stops the walk.
+      readCount = 0;
+      ets_select_reverse_3(table, spec, integer(100));
+      assert.strictEqual(readCount, 11);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "select_reverse",
+        [a],
+        "_select_continue",
+        2,
+      );
+
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "select_reverse",
+        [tableName, nil, one],
+        "_select_limit",
         4,
       );
     });
