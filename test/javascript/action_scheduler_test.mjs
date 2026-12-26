@@ -131,7 +131,13 @@ describe("ActionScheduler", () => {
       ActionScheduler.enqueue(action1, 0);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action1, epoch: 0, actorKeyChanges: 0, isPushed: false},
+        {
+          action: action1,
+          epoch: 0,
+          actorKeyChanges: 0,
+          isPushed: false,
+          onRun: null,
+        },
       ]);
 
       PageRender.isRendering = false;
@@ -179,7 +185,13 @@ describe("ActionScheduler", () => {
       ActionScheduler.enqueueAfterDelay(action, 3);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action, epoch: 3, actorKeyChanges: 0, isPushed: false},
+        {
+          action: action,
+          epoch: 3,
+          actorKeyChanges: 0,
+          isPushed: false,
+          onRun: null,
+        },
       ]);
       sinon.assert.notCalled(scheduleActionStub);
     });
@@ -238,6 +250,7 @@ describe("ActionScheduler", () => {
           epoch: 3,
           actorKeyChanges: 0,
           isPushed: false,
+          onRun: null,
         },
         {
           action: Type.actionStruct({
@@ -248,6 +261,7 @@ describe("ActionScheduler", () => {
           epoch: 3,
           actorKeyChanges: 0,
           isPushed: false,
+          onRun: null,
         },
       ]);
 
@@ -293,12 +307,14 @@ describe("ActionScheduler", () => {
           epoch: PageEpochs.registryEpoch,
           actorKeyChanges: 0,
           isPushed: false,
+          onRun: null,
         },
         {
           action: action2,
           epoch: PageEpochs.registryEpoch,
           actorKeyChanges: 0,
           isPushed: false,
+          onRun: null,
         },
       ]);
     });
@@ -329,6 +345,7 @@ describe("ActionScheduler", () => {
             epoch: PageEpochs.registryEpoch,
             actorKeyChanges: 0,
             isPushed: false,
+            onRun: null,
           },
         ]);
       } finally {
@@ -837,6 +854,7 @@ describe("ActionScheduler", () => {
           3,
           0,
           true,
+          null,
         );
       } finally {
         Hologram.dataLayer = null;
@@ -859,6 +877,7 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
+        null,
       );
     });
 
@@ -873,6 +892,7 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
+        null,
       );
       assert.deepStrictEqual(chunkScripts(), []);
     });
@@ -898,6 +918,7 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
+        null,
       );
     });
 
@@ -913,6 +934,7 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
+        null,
       );
     });
 
@@ -927,6 +949,7 @@ describe("ActionScheduler", () => {
         7,
         0,
         true,
+        null,
       );
     });
 
@@ -944,6 +967,26 @@ describe("ActionScheduler", () => {
         7,
         0,
         true,
+        null,
+      );
+    });
+
+    // A broadcast authorized by nobody is for whoever is logged in once its chunks are in.
+    it("schedules an action for any user, with its callback, once its chunks have loaded", async () => {
+      const onRun = () => {};
+
+      ActionScheduler.schedulePushed(action, ["AAAAAAAA"], 3, null, onRun);
+
+      announce("AAAAAAAA");
+      await flushPromises();
+
+      sinon.assert.calledOnceWithExactly(
+        scheduleActionStub,
+        action,
+        3,
+        null,
+        true,
+        onRun,
       );
     });
 

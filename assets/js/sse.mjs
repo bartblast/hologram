@@ -14,6 +14,7 @@ import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageUser from "./page_user.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
@@ -133,8 +134,10 @@ export default class Sse {
   // The callers of reattach() still waiting to hear whether a stream opened (see reattach).
   static #openWaiters = [];
 
-  // The components each of the latest broadcasts ran for, by the broadcast's id, oldest first. The
-  // stream being replaced and the one replacing it can both deliver a broadcast, and it must run
+  // The components each of the latest broadcasts was scheduled for, by the broadcast's id, oldest
+  // first, each with {actorKeyChanges, epoch, hasRun}: the count of changes of the logged-in user it
+  // was scheduled under (null for any user), the page it was scheduled on, and whether it has run.
+  // The stream being replaced and the one replacing it can both deliver a broadcast, and it must run
   // once per component. It's kept across streams, since the second copy can come late.
   static #ranBroadcasts = new Map();
 
@@ -907,13 +910,18 @@ export default class Sse {
     }
   }
 
-  // Marks the broadcast as run for the component, and answers whether it was the first time. A
-  // component that wasn't mounted isn't marked, since nothing ran for it.
-  static #markBroadcastRun(id, cid) {
+  // Marks the broadcast as scheduled for the component, and returns the mark, or null when an
+  // earlier copy has run or still can. One scheduled on a page left before it ran never runs, nor
+  // does one scheduled for a user who changed before it ran, so its copy may. A component that wasn't
+  // mounted isn't marked, since nothing ran for it.
+  //
+  // A copy is still refused when the earlier one never runs because its chunk failed to load. That
+  // takes a failed download in the moment both streams deliver.
+  static #markBroadcast(id, cid, actorKeyChanges) {
     let ranCids = $.#ranBroadcasts.get(id);
 
     if (!ranCids) {
-      ranCids = new Set();
+      ranCids = new Map();
       $.#ranBroadcasts.set(id, ranCids);
 
       // Counts broadcasts, not components, so one sent to many components can't push itself out.
@@ -924,11 +932,30 @@ export default class Sse {
 
     const cidKey = Type.encodeMapKey(cid);
 
-    if (ranCids.has(cidKey)) return false;
+    const earlierMark = ranCids.get(cidKey);
 
-    ranCids.add(cidKey);
+    if (
+      earlierMark &&
+      (earlierMark.hasRun ||
+        (!PageEpochs.isLeft(earlierMark.epoch) &&
+          PageUser.isCurrent(
+            earlierMark.epoch,
+            earlierMark.actorKeyChanges,
+            true,
+          )))
+    ) {
+      return null;
+    }
 
-    return true;
+    const mark = {
+      actorKeyChanges,
+      epoch: PageEpochs.componentsEpoch,
+      hasRun: false,
+    };
+
+    ranCids.set(cidKey, mark);
+
+    return mark;
   }
 
   // Runs a broadcast the given stream delivered. A retired stream may not have heard that the user
@@ -983,13 +1010,23 @@ export default class Sse {
 
   // Runs the broadcast for each mounted component it names, except those it already ran for. One
   // from a node on an earlier release has no id to tell a second copy by, so it always runs.
-  static #runBroadcast({chunks, data, id = null}) {
+  //
+  // One authorized by nobody runs whoever is logged in by then, and one with an owner only for the
+  // user it arrived for (see ActionScheduler.schedulePushed). An earlier release names no owner, so
+  // its broadcasts are taken as having one.
+  static #runBroadcast({chunks, data, id = null, owner}) {
     const envelope = Deserializer.deserialize(data);
     const [actionName, params, cidsList] = envelope.data;
 
+    const actorKeyChanges = owner === null ? null : PageUser.actorKeyChanges();
+
     for (const cid of cidsList.data) {
       if (!ComponentRegistry.isCidRegistered(cid)) continue;
-      if (id !== null && !$.#markBroadcastRun(id, cid)) continue;
+
+      const mark =
+        id === null ? null : $.#markBroadcast(id, cid, actorKeyChanges);
+
+      if (id !== null && mark === null) continue;
 
       const action = Type.actionStruct({
         name: actionName,
@@ -997,7 +1034,13 @@ export default class Sse {
         target: cid,
       });
 
-      ActionScheduler.schedulePushed(action, chunks);
+      ActionScheduler.schedulePushed(
+        action,
+        chunks,
+        PageEpochs.componentsEpoch,
+        actorKeyChanges,
+        mark && (() => (mark.hasRun = true)),
+      );
     }
   }
 

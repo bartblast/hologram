@@ -9,6 +9,8 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -25,9 +27,12 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SubscriptionReceiptRegistry from "../../assets/js/subscription_receipt_registry.mjs";
@@ -3772,6 +3777,9 @@ describe("Sse", () => {
         [
           Type.actionStruct({name: actionName, params: params, target: chat}),
           ["AAAAAAAA", "BBBBBBBB"],
+          PageEpochs.componentsEpoch,
+          0,
+          null,
         ],
         [
           Type.actionStruct({
@@ -3780,6 +3788,9 @@ describe("Sse", () => {
             target: sidebar,
           }),
           ["AAAAAAAA", "BBBBBBBB"],
+          PageEpochs.componentsEpoch,
+          0,
+          null,
         ],
       ]);
     });
@@ -3813,6 +3824,9 @@ describe("Sse", () => {
         scheduleStub,
         Type.actionStruct({name: actionName, params: params, target: chat}),
         [],
+        PageEpochs.componentsEpoch,
+        0,
+        null,
       );
     });
 
@@ -3836,6 +3850,181 @@ describe("Sse", () => {
       });
 
       sinon.assert.notCalled(scheduleStub);
+    });
+
+    describe("one that waits when the logged-in user changes", () => {
+      const chat = Type.bitstring("chat");
+
+      let actorKeyChanges, executeStub, originalEntries;
+
+      const deliver = (fields) => {
+        const envelope = Type.tuple([
+          Type.atom("my_action"),
+          Type.map(),
+          Type.list([chat]),
+        ]);
+
+        Sse.eventSource.listeners.broadcast({
+          data: JSON.stringify({
+            chunks: [],
+            data: serializedValue(envelope),
+            ...fields,
+          }),
+        });
+      };
+
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+      const loadChunk = () => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "AAAAAAAA"},
+        ];
+
+        ScriptRegistry.defineLoaded({});
+      };
+
+      beforeEach(async () => {
+        initComponentRegistryEntry(chat);
+        stubHandshakeResponse();
+        await Sse.connect();
+
+        actorKeyChanges = 1;
+
+        sinon
+          .stub(PageUser, "actorKeyChanges")
+          .callsFake(() => actorKeyChanges);
+
+        sinon.stub(PageCode, "requestChunks");
+        sinon.stub(console, "warn");
+        executeStub = sinon.stub(ActionRunner, "execute");
+
+        originalEntries = ActionQueue.entries;
+        ActionQueue.entries = [];
+      });
+
+      afterEach(() => {
+        PageRender.isRendering = false;
+        ActionQueue.entries = originalEntries;
+        ScriptRegistry.statuses.clear();
+        ScriptRegistry.waiters = [];
+        delete globalThis.Hologram.pendingScripts;
+      });
+
+      // A login and a logout both move the count of changes, so one stands for either.
+      const waits = [
+        {
+          name: "for a chunk",
+          fields: {chunks: ["AAAAAAAA"]},
+          end: loadChunk,
+        },
+        {
+          name: "on the action queue",
+          fields: {},
+          start: () => (PageRender.isRendering = true),
+          end: () => {
+            PageRender.isRendering = false;
+            ActionRunner.run();
+          },
+        },
+      ];
+
+      for (const {name, fields, start, end} of waits) {
+        it(`runs one authorized by nobody that waits ${name}`, async () => {
+          start?.();
+          deliver({...fields, id: `anonymous ${name}`, owner: null});
+          await flush();
+
+          actorKeyChanges = 2;
+          end();
+          await flush();
+
+          sinon.assert.calledOnce(executeStub);
+          assert.strictEqual(executeStub.firstCall.args[2], 2);
+        });
+
+        it(`drops one with an owner, or with none named, that waits ${name}`, async () => {
+          start?.();
+          deliver({...fields, id: `owned ${name}`, owner: "user-1"});
+          deliver({...fields, id: `unnamed ${name}`});
+          await flush();
+
+          actorKeyChanges = 2;
+          end();
+          await flush();
+
+          sinon.assert.notCalled(executeStub);
+        });
+
+        it(`runs a copy of one with an owner that was dropped as it waited ${name}`, async () => {
+          const identity = {id: `dropped copy ${name}`, owner: "user-1"};
+
+          start?.();
+          deliver({...fields, ...identity});
+          await flush();
+
+          actorKeyChanges = 2;
+          end();
+          deliver({chunks: [], ...identity});
+          await flush();
+
+          sinon.assert.calledOnce(executeStub);
+        });
+
+        it(`drops one authorized by nobody whose page is left while it waits ${name}`, async () => {
+          start?.();
+          deliver({...fields, id: `left ${name}`, owner: null});
+          await flush();
+
+          sinon.stub(PageEpochs, "isLeft").returns(true);
+          end();
+          await flush();
+
+          sinon.assert.notCalled(executeStub);
+        });
+      }
+    });
+
+    it("doesn't run a copy that comes on a later page than the one it ran on", async () => {
+      const chat = Type.bitstring("chat");
+
+      initComponentRegistryEntry(chat);
+      stubHandshakeResponse();
+      await Sse.connect();
+
+      const executeStub = sinon.stub(ActionRunner, "execute");
+
+      const deliverAndWait = () => {
+        Sse.eventSource.listeners.broadcast({
+          data: JSON.stringify({
+            chunks: [],
+            data: serializedValue(
+              Type.tuple([
+                Type.atom("my_action"),
+                Type.map(),
+                Type.list([chat]),
+              ]),
+            ),
+            id: "ran-on-earlier-page",
+            owner: null,
+          }),
+        });
+
+        return new Promise((resolve) => setTimeout(resolve, 5));
+      };
+
+      await deliverAndWait();
+
+      const {componentsEpoch, domEpoch, registryEpoch} = PageEpochs;
+      PageEpochs.componentsEpoch = componentsEpoch + 1;
+      PageEpochs.domEpoch = domEpoch + 1;
+      PageEpochs.registryEpoch = registryEpoch + 1;
+
+      try {
+        await deliverAndWait();
+        sinon.assert.calledOnce(executeStub);
+      } finally {
+        Object.assign(PageEpochs, {componentsEpoch, domEpoch, registryEpoch});
+      }
     });
 
     // The ids are unique to each test, since the client remembers them for as long as the page lives.
@@ -3943,6 +4132,27 @@ describe("Sse", () => {
         deliver(cids, {id: "many-cids"});
 
         assert.deepStrictEqual(ranTargets(), cids);
+      });
+
+      it("runs a copy once the page was left before the earlier one ran", () => {
+        deliver([chat], {id: "left-page"});
+
+        sinon.stub(PageEpochs, "isLeft").returns(true);
+        deliver([chat], {id: "left-page"});
+
+        assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("doesn't run a copy once the earlier one ran, on a later page either", () => {
+        deliver([chat], {id: "ran-then-left"});
+
+        const onRun = scheduleStub.firstCall.args[4];
+        onRun();
+
+        sinon.stub(PageEpochs, "isLeft").returns(true);
+        deliver([chat], {id: "ran-then-left"});
+
+        assert.deepStrictEqual(ranTargets(), [chat]);
       });
 
       it("forgets the oldest broadcast past the limit", () => {

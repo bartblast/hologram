@@ -1791,6 +1791,7 @@ describe("Hologram", () => {
                   epoch: PageEpochs.registryEpoch,
                   actorKeyChanges: 0,
                   isPushed: true,
+                  onRun: null,
                 },
               ]);
             } finally {

@@ -78,11 +78,12 @@ export default class PageUser {
   // that page's transition (see #mountedChange) - however many times the count moved on the way,
   // since all the page's scripts dispatched then was for the page's user. A pushed action was sent
   // for the user the tab followed when it arrived, not for the page, so it counts only when no user
-  // change happened since.
+  // change happened since. An action with a null count is for whoever is logged in (see
+  // ActionScheduler.schedulePushed).
   static isCurrent(epoch, actorKeyChanges, isPushed = false) {
     const current = $.actorKeyChanges();
 
-    if (actorKeyChanges === current) {
+    if (actorKeyChanges === null || actorKeyChanges === current) {
       return true;
     }
 

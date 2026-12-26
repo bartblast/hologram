@@ -189,8 +189,8 @@ export default class ActionRunner {
   // An action stamped with a page that has been left, or whose navigation failed before it could
   // mount, is dropped when the walk reaches it - nothing can answer for it any more. So is an action
   // that was waiting while someone logged in or out: what it reads, the user it acts as and its
-  // render would be the new user's. The warning is the trace a button that appears to do nothing
-  // leaves behind.
+  // render would be the new user's. Not one that any user may run, though. The warning is the trace
+  // a button that appears to do nothing leaves behind.
   //
   // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
@@ -213,7 +213,7 @@ export default class ActionRunner {
       let index = 0;
 
       while (index < ActionQueue.entries.length) {
-        const {action, epoch, actorKeyChanges, isPushed} =
+        const {action, epoch, actorKeyChanges, isPushed, onRun} =
           ActionQueue.entries[index];
 
         // Dropped whatever the page is doing: a stale entry has nothing to wait for.
@@ -266,7 +266,15 @@ export default class ActionRunner {
         let result;
 
         try {
-          result = $.execute(action, epoch, actorKeyChanges);
+          onRun?.();
+
+          // An action any user may run acts as the one logged in now. From here on it's that user's,
+          // like the next action and the command it brings.
+          result = $.execute(
+            action,
+            epoch,
+            actorKeyChanges ?? PageUser.actorKeyChanges(),
+          );
         } catch (error) {
           firstError ??= error;
           continue;

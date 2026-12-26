@@ -54,8 +54,9 @@ export default class ActionScheduler {
     epoch = PageEpochs.registryEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
     isPushed = false,
+    onRun = null,
   ) {
-    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
+    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed, onRun);
     ActionRunner.run();
   }
 
@@ -158,6 +159,7 @@ export default class ActionScheduler {
     epoch = PageEpochs.registryEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
     isPushed = false,
+    onRun = null,
   ) {
     const delay = Erlang_Maps["get/3"](
       Type.atom("delay"),
@@ -166,7 +168,7 @@ export default class ActionScheduler {
     );
 
     setTimeout(() => {
-      $.enqueue(action, epoch, actorKeyChanges, isPushed);
+      $.enqueue(action, epoch, actorKeyChanges, isPushed, onRun);
     }, Number(delay.value));
   }
 
@@ -198,22 +200,28 @@ export default class ActionScheduler {
   // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
   // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
   // page's own scripts dispatched (see PageUser.isCurrent).
+  //
+  // A broadcast on a subscription that nobody in particular authorized is for whoever is logged in,
+  // so it comes with a null count, and a change of user doesn't drop it. A navigation still does.
+  //
+  // The callback, when one is given, is called as the action starts, and never for one dropped.
   // Deps: [:maps.get/2]
   static schedulePushed(
     action,
     chunkDigests,
     epoch = PageEpochs.componentsEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
+    onRun = null,
   ) {
     PageCode.requestChunks(chunkDigests);
 
     if (ScriptRegistry.isLoaded(chunkDigests)) {
-      $.schedule(action, epoch, actorKeyChanges, true);
+      $.schedule(action, epoch, actorKeyChanges, true, onRun);
       return;
     }
 
     ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.schedule(action, epoch, actorKeyChanges, true),
+      () => $.schedule(action, epoch, actorKeyChanges, true, onRun),
       (digest) => {
         console.warn(
           "Hologram: dropped a pushed action whose chunk failed to load:",

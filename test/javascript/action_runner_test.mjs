@@ -1775,6 +1775,7 @@ describe("ActionRunner", () => {
             epoch: 7,
             actorKeyChanges: 0,
             isPushed: false,
+            onRun: null,
           },
         ]);
       });
@@ -2372,7 +2373,13 @@ describe("ActionRunner", () => {
       ]);
 
       assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action2, epoch: 0, actorKeyChanges: 0, isPushed: false},
+        {
+          action: action2,
+          epoch: 0,
+          actorKeyChanges: 0,
+          isPushed: false,
+          onRun: null,
+        },
       ]);
     });
 
@@ -2570,6 +2577,34 @@ describe("ActionRunner", () => {
 
         sinon.assert.notCalled(executeActionStub);
         assertDroppedForUserChange(delayedAction);
+      });
+
+      it("runs a pushed action for any user, as the user logged in now", () => {
+        PageRender.isRendering = true;
+        ActionScheduler.enqueue(action1, 0, null, true);
+        actorKeyChanges = 1;
+        PageRender.isRendering = false;
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 1);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("calls back for an action that runs, and not for one it drops", () => {
+        const onRun1 = sinon.stub();
+        const onRun2 = sinon.stub();
+
+        PageRender.isRendering = true;
+        ActionScheduler.enqueue(action1, 0, 0, true, onRun1);
+        ActionScheduler.enqueue(action2, 0, null, true, onRun2);
+        actorKeyChanges = 1;
+        PageRender.isRendering = false;
+
+        ActionRunner.run();
+
+        sinon.assert.notCalled(onRun1);
+        sinon.assert.calledOnce(onRun2);
       });
 
       // The first page saying who the client is isn't a change of user, so what a page script
