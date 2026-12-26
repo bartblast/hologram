@@ -3317,6 +3317,58 @@ describe("PageMount", () => {
         assert.deepStrictEqual(seenStates, [stateWith("late")]);
       });
 
+      it("have an action that waited for them run on the restored page, on the state they bring", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        recordState("my_action");
+        ActionScheduler.enqueue(actionNamed("my_action"));
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+        assert.deepStrictEqual(ran, ["awaiting_action on PageA"]);
+
+        await action.resolve(resultWith("late"));
+
+        assert.deepStrictEqual(ran, [
+          "awaiting_action on PageA",
+          "my_action on PageA",
+        ]);
+
+        assert.deepStrictEqual(seenStates, [stateWith("late")]);
+        assert.deepStrictEqual(pageState(), stateWith("my_action"));
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("have the actions that waited for them run in their order when they settle before Back", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+
+        for (const name of ["action_1", "action_2", "action_3"]) {
+          recordState(name);
+          ActionScheduler.enqueue(actionNamed(name));
+        }
+
+        await mountPage("PageB");
+        await action.resolve(resultWith("late"));
+        assert.deepStrictEqual(ran, ["awaiting_action on PageA"]);
+
+        await goToAndRender(historyId);
+
+        assert.deepStrictEqual(ran, [
+          "awaiting_action on PageA",
+          "action_1 on PageA",
+          "action_2 on PageA",
+          "action_3 on PageA",
+        ]);
+
+        assert.deepStrictEqual(seenStates, [
+          stateWith("late"),
+          stateWith("action_1"),
+          stateWith("action_2"),
+        ]);
+
+        sinon.assert.notCalled(warnStub);
+      });
+
       it("release their component when they raise while the page is away", async () => {
         const historyId = await mountPage("PageA");
         const state = pageState();

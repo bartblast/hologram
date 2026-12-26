@@ -213,6 +213,9 @@ export default class ActionRunner {
   // the list was put on the queue by another timer too, and has run or been dropped already, so it's
   // passed over.
   //
+  // An action that has to wait for its component goes on that list too, as a scheduled action that is
+  // due, so that it isn't lost when its page is left meanwhile.
+  //
   // One action is no reason to drop the rest: a single focusout flushes every pending slot on the
   // element at once, so a run of several is the ordinary case, and they have nothing to do with one
   // another. Every one is delivered and the first error is raised once the walk is over - the same
@@ -242,8 +245,10 @@ export default class ActionRunner {
       let index = 0;
 
       while (index < ActionQueue.entries.length) {
+        const queueEntry = ActionQueue.entries[index];
+
         const {action, epoch, actorKeyChanges, isPushed, pendingEntry} =
-          ActionQueue.entries[index];
+          queueEntry;
 
         if (pendingEntry !== null && !PendingActions.has(epoch, pendingEntry)) {
           ActionQueue.removeAt(index);
@@ -288,6 +293,14 @@ export default class ActionRunner {
         );
 
         if (blockedTargets.has(targetKey)) {
+          queueEntry.pendingEntry ??= PendingActions.add(
+            epoch,
+            action,
+            actorKeyChanges,
+            0,
+            isPushed,
+          );
+
           index++;
           continue;
         }

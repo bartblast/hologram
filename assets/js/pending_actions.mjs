@@ -1,8 +1,10 @@
 "use strict";
 
 // The scheduled actions each page still waits for (see ActionScheduler.schedule), by the page's
-// epoch. A page restored from history gets a new epoch, but takes over the list its snapshot saved,
-// so what it was waiting for when it was left still runs once it's back.
+// epoch, and the actions that wait for their component's asynchronous one (see ActionRunner.run),
+// which count as scheduled with no delay. A page restored from history gets a new epoch, but takes
+// over the list its snapshot saved, so what it was waiting for when it was left still runs once it's
+// back.
 //
 // An entry holds the action, how many times the logged-in user had changed when it was scheduled, or
 // when its page was last saved or restored (see stamp), the wall-clock time its delay runs out at,

@@ -2471,9 +2471,58 @@ describe("ActionRunner", () => {
           epoch: 0,
           actorKeyChanges: 0,
           isPushed: false,
-          pendingEntry: null,
+          pendingEntry: PendingActions.list(0)[0],
         },
       ]);
+    });
+
+    it("runs an action that waited for its component once when the page stays", async () => {
+      executeActionStub.onFirstCall().returns(pendingPromise());
+
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
+
+      // Passed over once more, which adds no second entry.
+      ActionRunner.run();
+
+      assert.deepStrictEqual(PendingActions.list(0), [
+        {action: action2, actorKeyChanges: 0, dueAt: 0, isPushed: false},
+      ]);
+
+      pendingSettles[0]();
+      await clock.tickAsync(0);
+      ActionRunner.run();
+
+      assert.deepStrictEqual(
+        executeActionStub.getCalls().map((call) => call.args[0]),
+        [action1, action2],
+      );
+
+      assert.deepStrictEqual(PendingActions.list(0), []);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("drops an action that waited for its component with a warning when its page has been left and no snapshot holds the list", () => {
+      executeActionStub.onFirstCall().returns(pendingPromise());
+
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+
+      ActionRunner.run();
+
+      sinon.assert.calledOnce(executeActionStub);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action dispatched on a page that has been left:",
+        ":action_2",
+      );
+
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.deepStrictEqual(PendingActions.list(0), []);
     });
 
     // A later entry never overtakes an earlier one for the same component, whatever held the
