@@ -3374,6 +3374,225 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "select/1" do
+    # The batches of a select with a limit, given the result of its first call.
+    defp batches(:"$end_of_table"), do: []
+    defp batches({batch, continuation}), do: [batch | batches(:ets.select(continuation))]
+
+    test "goes through the whole table" do
+      objects = for number <- 1..7, do: {number, :a}
+
+      for type <- @table_types, limit <- 1..3 do
+        result =
+          type
+          |> new_table_with(objects)
+          |> :ets.select(spec_for([:_]), limit)
+          |> batches()
+
+        expected = Enum.chunk_every(objects, limit)
+        assert Enum.map(result, &length/1) === Enum.map(expected, &length/1)
+
+        assert result
+               |> Enum.concat()
+               |> Enum.sort() === objects
+
+        if type == :ordered_set, do: assert(result === expected)
+      end
+    end
+
+    test "goes through a large table" do
+      objects = for number <- 1..3000, do: {number, rem(number, 3)}
+
+      for type <- @table_types, limit <- [1, 700] do
+        result =
+          type
+          |> new_table_with(objects)
+          |> :ets.select(spec_for([{:_, 0}]), limit)
+          |> batches()
+
+        {full_batches, [last_batch]} = Enum.split(result, -1)
+
+        assert Enum.all?(full_batches, &(length(&1) === limit))
+        assert length(last_batch) in 1..limit
+
+        assert result
+               |> Enum.concat()
+               |> Enum.sort() === Enum.filter(objects, &(elem(&1, 1) == 0))
+      end
+    end
+
+    test "goes through several keys with several objects each" do
+      objects = for key <- 1..3, number <- 1..4, do: {key, number}
+
+      for type <- [:bag, :duplicate_bag],
+          heads <- [[:_], [{1, :_}, {2, :_}, {3, :_}]],
+          limit <- 1..5 do
+        result =
+          type
+          |> new_table_with(objects)
+          |> :ets.select(spec_for(heads), limit)
+          |> batches()
+
+        expected = Enum.chunk_every(objects, limit)
+        assert Enum.map(result, &length/1) === Enum.map(expected, &length/1)
+
+        assert result
+               |> Enum.concat()
+               |> Enum.sort() === objects
+      end
+    end
+
+    test "the order of several objects with one key" do
+      objects = for number <- 1..7, do: {:k, number}
+
+      for type <- [:bag, :duplicate_bag],
+          head <- [{:_, :"$1"}, {:k, :"$1"}],
+          {limit, expected} <- [
+            {1, [[7], [6], [1], [5], [2], [4], [3]]},
+            {2, [[6, 7], [4, 5], [2, 1], [3]]},
+            {3, [[5, 6, 7], [2, 3, 4], [1]]},
+            {7, [[1, 2, 3, 4, 5, 6, 7]]}
+          ] do
+        table = new_table_with(type, objects)
+
+        assert batches(:ets.select(table, [{head, [], [:"$1"]}], limit)) === expected
+      end
+    end
+
+    test "the next continuation of an ordered set" do
+      name = :hologram_ets_test_select_1
+      :ets.new(name, [:ordered_set, :named_table])
+      :ets.insert(name, @objects)
+      spec = spec_for([{:a, :_}, {:b, :_}, {:c, :_}])
+
+      # The table stays as it was given.
+      for table <- [name, :ets.whereis(name)] do
+        {_batch, continuation1} = :ets.select(table, spec, 1)
+        {_batch, continuation2} = result2 = :ets.select(continuation1)
+        {_batch, continuation3} = result3 = :ets.select(continuation2)
+
+        assert_batch(result2, [{:b, 2}], {table, :b, :c, 1, :spec, [], 0, 0})
+        # A full batch has a continuation also at the end of the table.
+        assert_batch(result3, [{:c, 3}], {table, :c, :c, 1, :spec, [], 0, 0})
+
+        assert elem(continuation2, 4) === elem(continuation1, 4)
+        assert :ets.select(continuation3) === :"$end_of_table"
+      end
+    end
+
+    test "the next continuation of the other types" do
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table_with(type, for(number <- 1..5, do: {:k, number}))
+
+        {_batch, continuation1} = :ets.select(table, spec_for([{:k, :_}]), 2)
+        {_batch, continuation2} = result2 = :ets.select(continuation1)
+
+        assert_batch(result2, [{:k, 2}, {:k, 3}], {table, -1, 2, :spec, [{:k, 1}], 1})
+        assert elem(continuation2, 3) === elem(continuation1, 3)
+        assert :ets.select(continuation2) === {[{:k, 1}], :"$end_of_table"}
+      end
+    end
+
+    test "a continuation can be used again" do
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        {_batch, continuation} = :ets.select(table, spec_for([:_]), 1)
+
+        assert :ets.select(continuation) === :ets.select(continuation)
+      end
+    end
+
+    test "an ordered set that changes between the calls" do
+      table = new_table_with(:ordered_set, for(number <- 2..12//2, do: {number}))
+      spec = [{{:"$1"}, [], [:"$1"]}]
+
+      assert {[2, 4], continuation1} = :ets.select(table, spec, 2)
+
+      # The last key and the next one go, and there are new keys on both sides of the last one.
+      :ets.delete(table, 4)
+      :ets.delete(table, 6)
+      :ets.insert(table, [{1}, {3}, {5}])
+
+      assert {[5, 8], continuation2} = :ets.select(continuation1)
+
+      # A key that is == to the last one isn't after it.
+      :ets.delete(table, 8)
+      :ets.insert(table, [{8.0}, {13}])
+
+      assert {[10, 12], continuation3} = :ets.select(continuation2)
+      assert :ets.select(continuation3) === {[13], :"$end_of_table"}
+
+      :ets.delete_all_objects(table)
+      assert :ets.select(continuation3) === :"$end_of_table"
+    end
+
+    test "keys given in part in an ordered set" do
+      keys = [{:item, 1}, {:user, 1}, {:user, 2}, {:user, 3}, {:user, 4}, {:user, 5}, {:zone, 1}]
+      table = new_table_with(:ordered_set, for(key <- keys, do: {key, :a}))
+      spec = [{{{:user, :"$1"}, :_}, [], [:"$1"]}]
+
+      assert batches(:ets.select(table, spec, 1)) === [[1], [2], [3], [4], [5]]
+      assert batches(:ets.select(table, spec, 2)) === [[1, 2], [3, 4], [5]]
+      assert batches(:ets.select(table, spec, 5)) === [[1, 2, 3, 4, 5]]
+
+      two_heads = [
+        {{{:zone, :_}, :_}, [], [:zone]},
+        {{{:item, :_}, :_}, [], [:item]}
+      ]
+
+      assert batches(:ets.select(table, two_heads, 1)) === [[:item], [:zone]]
+    end
+
+    test "the end of the table" do
+      assert :ets.select(:"$end_of_table") === :"$end_of_table"
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      message = build_argument_error_msg(1, "invalid continuation")
+
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        {_batch, continuation} = :ets.select(table, spec_for([:_]), 1)
+
+        {_pid, private_table} = run_in_process(fn -> new_table([type, :private]) end)
+
+        for table_id <- [private_table, @table_name, make_ref(), 1] do
+          assert_error ArgumentError,
+                       message,
+                       {:ets, :select, [put_elem(continuation, 0, table_id)]}
+        end
+
+        :ets.delete(table)
+        assert_error ArgumentError, message, {:ets, :select, [continuation]}
+      end
+    end
+
+    test "raises ArgumentError for a term that isn't a continuation" do
+      message = build_argument_error_msg(1, "invalid continuation")
+
+      for term <- [:a, 1, [], "abc", make_ref(), {}, {:a}, {new_table()}] do
+        assert_error ArgumentError, message, {:ets, :select, [term]}
+      end
+    end
+
+    test "raises ArgumentError if the match spec isn't a live compiled one" do
+      message = build_argument_error_msg(1, "invalid continuation")
+
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        spec_index = if type == :ordered_set, do: 4, else: 3
+
+        {_batch, continuation} = :ets.select(table, spec_for([:_]), 1)
+
+        for spec <- [make_ref(), spec_for([:_]), :a] do
+          assert_error ArgumentError,
+                       message,
+                       {:ets, :select, [put_elem(continuation, spec_index, spec)]}
+        end
+      end
+    end
+  end
+
   describe "select/2, select_count/2 and select_reverse/2" do
     # Checks select_count/2 and select_reverse/2 against the result of select/2.
     defp assert_count_and_reverse(type, table, spec, result) do

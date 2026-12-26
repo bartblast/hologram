@@ -61,6 +61,7 @@ describe("Erlang_Ets", () => {
   const ets_rename = Erlang_Ets["rename/2"];
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
   const ets_select = Erlang_Ets["select/2"];
+  const ets_select_1 = Erlang_Ets["select/1"];
   const ets_select_3 = Erlang_Ets["select/3"];
   const ets_select_count = Erlang_Ets["select_count/2"];
   const ets_select_replace = Erlang_Ets["select_replace/2"];
@@ -106,6 +107,21 @@ describe("Erlang_Ets", () => {
     ]);
   }
 
+  // Checks a batch and the continuation after it, given as an array with null for its compiled
+  // match spec.
+  function assertBatch(result, batch, continuation) {
+    const [givenBatch, givenContinuation] = result;
+    const specIndex = continuation.indexOf(null);
+
+    assertBoxedTrue(ets_is_compiled_ms(givenContinuation[specIndex]));
+    assert.deepStrictEqual(givenBatch, Type.list(batch));
+
+    assert.deepStrictEqual(
+      givenContinuation.with(specIndex, null),
+      continuation,
+    );
+  }
+
   // Checks what's in the table, in any order.
   function assertLeft(table, expected) {
     const spec = Type.list([
@@ -118,6 +134,13 @@ describe("Erlang_Ets", () => {
     assert.deepStrictEqual(
       ets_info_2(table, atom("size")),
       integer(expected.length),
+    );
+  }
+
+  // A match spec that gives the whole object for each of the heads.
+  function specFor(heads) {
+    return Type.list(
+      heads.map((head) => tuple([head, Type.list(), Type.list([atom("$_")])])),
     );
   }
 
@@ -4635,6 +4658,425 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  describe("select/1", () => {
+    const any = atom("_");
+    const c = atom("c");
+    const k = atom("k");
+    const one = integer(1);
+    const two = integer(2);
+    const three = integer(3);
+    const var1 = atom("$1");
+    const zero = integer(0);
+
+    const objects = [tuple([b, two]), tuple([c, three]), tuple([a, one])];
+    const message = buildArgumentErrorMsg(1, "invalid continuation");
+
+    const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
+
+    // The integers from 1 to the count, each given to the function.
+    function numbered(count, fun) {
+      return Array.from({length: count}, (_item, i) => fun(integer(i + 1)));
+    }
+
+    // The batches of a select with a limit, as arrays, given the result of its first call.
+    function batches(result) {
+      const all = [];
+
+      while (result !== endOfTable) {
+        const [batch, continuation] = result;
+
+        all.push(Type.listToArray(batch));
+        result = ets_select_1(continuation);
+      }
+
+      return all;
+    }
+
+    function chunkEvery(items, size) {
+      const chunks = [];
+
+      for (let i = 0; i < items.length; i += size) {
+        chunks.push(items.slice(i, i + size));
+      }
+
+      return chunks;
+    }
+
+    const lengths = (arrays) => arrays.map((array) => array.length);
+
+    // A match spec that gives $1 for the head.
+    function numberSpec(head) {
+      return Type.list([tuple([head, Type.list(), Type.list([var1])])]);
+    }
+
+    function withElement(continuation, index, term) {
+      return tuple(continuation.with(index, term));
+    }
+
+    it("goes through the whole table", () => {
+      const stored = numbered(7, (number) => tuple([number, a]));
+
+      for (const type of TABLE_TYPES) {
+        for (const limit of [1, 2, 3]) {
+          const table = newTableWith(type, stored);
+
+          const result = batches(
+            ets_select_3(table, specFor([any]), integer(limit)),
+          );
+
+          const expected = chunkEvery(stored, limit);
+
+          assert.deepStrictEqual(lengths(result), lengths(expected));
+          assert.deepStrictEqual(sort(result.flat()), stored);
+
+          if (type === "ordered_set") {
+            assert.deepStrictEqual(result, expected);
+          }
+        }
+      }
+    });
+
+    it("goes through a large table", () => {
+      const stored = numbered(3000, (number) =>
+        tuple([number, integer(number % 3)]),
+      );
+
+      const expected = stored.filter((object) => object[1] === zero);
+
+      for (const type of TABLE_TYPES) {
+        for (const limit of [1, 700]) {
+          const table = newTableWith(type, stored);
+
+          const result = batches(
+            ets_select_3(table, specFor([tuple([any, zero])]), integer(limit)),
+          );
+
+          assert.deepStrictEqual(
+            lengths(result),
+            lengths(chunkEvery(expected, limit)),
+          );
+
+          assert.deepStrictEqual(sort(result.flat()), expected);
+        }
+      }
+    });
+
+    it("goes through several keys with several objects each", () => {
+      const stored = [one, two, three].flatMap((key) =>
+        numbered(4, (number) => tuple([key, number])),
+      );
+
+      const boundHeads = [one, two, three].map((key) => tuple([key, any]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        for (const heads of [[any], boundHeads]) {
+          for (const limit of [1, 2, 3, 4, 5]) {
+            const table = newTableWith(type, stored);
+
+            const result = batches(
+              ets_select_3(table, specFor(heads), integer(limit)),
+            );
+
+            assert.deepStrictEqual(
+              lengths(result),
+              lengths(chunkEvery(stored, limit)),
+            );
+
+            assert.deepStrictEqual(sort(result.flat()), stored);
+          }
+        }
+      }
+    });
+
+    it("the order of several objects with one key", () => {
+      const stored = numbered(7, (number) => tuple([k, number]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        for (const head of [tuple([any, var1]), tuple([k, var1])]) {
+          for (const [limit, expected] of [
+            [1, [[7], [6], [1], [5], [2], [4], [3]]],
+            [2, [[6, 7], [4, 5], [2, 1], [3]]],
+            [3, [[5, 6, 7], [2, 3, 4], [1]]],
+            [7, [[1, 2, 3, 4, 5, 6, 7]]],
+          ]) {
+            const table = newTableWith(type, stored);
+
+            assert.deepStrictEqual(
+              batches(ets_select_3(table, numberSpec(head), integer(limit))),
+              expected.map((batch) => batch.map((number) => integer(number))),
+            );
+          }
+        }
+      }
+    });
+
+    it("the next continuation of an ordered set", () => {
+      const name = atom("hologram_ets_test_select_1");
+      const nil = Type.list();
+      const spec = specFor([a, b, c].map((key) => tuple([key, any])));
+
+      ets_new(name, Type.list([atom("ordered_set"), namedTable]));
+      ets_insert(name, Type.list(objects));
+
+      // The table stays as it was given.
+      for (const table of [name, ets_whereis(name)]) {
+        const continuation1 = ets_select_3(table, spec, one)[1];
+        const result2 = ets_select_1(continuation1);
+        const result3 = ets_select_1(result2[1]);
+
+        assertBatch(
+          result2,
+          [tuple([b, two])],
+          [table, b, c, one, null, nil, zero, zero],
+        );
+
+        // A full batch has a continuation also at the end of the table.
+        assertBatch(
+          result3,
+          [tuple([c, three])],
+          [table, c, c, one, null, nil, zero, zero],
+        );
+
+        assert.strictEqual(result2[1][4], continuation1[4]);
+        assert.strictEqual(ets_select_1(result3[1]), endOfTable);
+      }
+    });
+
+    it("the next continuation of the other types", () => {
+      const stored = numbered(5, (number) => tuple([k, number]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTableWith(type, stored);
+        const spec = specFor([tuple([k, any])]);
+
+        const continuation1 = ets_select_3(table, spec, two)[1];
+        const result2 = ets_select_1(continuation1);
+
+        assertBatch(result2, stored.slice(1, 3), [
+          table,
+          integer(-1),
+          two,
+          null,
+          Type.list(stored.slice(0, 1)),
+          one,
+        ]);
+
+        assert.strictEqual(result2[1][3], continuation1[3]);
+
+        assert.deepStrictEqual(
+          ets_select_1(result2[1]),
+          tuple([Type.list(stored.slice(0, 1)), endOfTable]),
+        );
+      }
+    });
+
+    it("a continuation can be used again", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        const continuation = ets_select_3(table, specFor([any]), one)[1];
+
+        assert.deepStrictEqual(
+          ets_select_1(continuation),
+          ets_select_1(continuation),
+        );
+      }
+    });
+
+    it("an ordered set that changes between the calls", () => {
+      const insertKeys = (table, keys) =>
+        ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      const assertNumbers = (batch, numbers) =>
+        assert.deepStrictEqual(
+          batch,
+          Type.list(numbers.map((number) => integer(number))),
+        );
+
+      const table = newTable([atom("ordered_set")]);
+      insertKeys(
+        table,
+        numbered(6, (number) => integer(2 * number)),
+      );
+
+      const [batch1, continuation1] = ets_select_3(
+        table,
+        numberSpec(tuple([var1])),
+        two,
+      );
+
+      assertNumbers(batch1, [2, 4]);
+
+      // The last key and the next one go, and there are new keys on both sides of the last one.
+      ets_delete_2(table, integer(4));
+      ets_delete_2(table, integer(6));
+      insertKeys(table, [one, three, integer(5)]);
+
+      const [batch2, continuation2] = ets_select_1(continuation1);
+      assertNumbers(batch2, [5, 8]);
+
+      // A key that is == to the last one isn't after it.
+      ets_delete_2(table, integer(8));
+      insertKeys(table, [float(8.0), integer(13)]);
+
+      const [batch3, continuation3] = ets_select_1(continuation2);
+      assertNumbers(batch3, [10, 12]);
+
+      assert.deepStrictEqual(
+        ets_select_1(continuation3),
+        tuple([Type.list([integer(13)]), endOfTable]),
+      );
+
+      ets_internal_delete_all(table, atom("undefined"));
+      assert.strictEqual(ets_select_1(continuation3), endOfTable);
+    });
+
+    it("keys given in part in an ordered set", () => {
+      const item = atom("item");
+      const user = atom("user");
+      const zone = atom("zone");
+      const keyed = (name, number) => tuple([tuple([name, number]), a]);
+
+      const table = newTableWith("ordered_set", [
+        keyed(item, one),
+        ...numbered(5, (number) => keyed(user, number)),
+        keyed(zone, one),
+      ]);
+
+      const spec = numberSpec(tuple([tuple([user, var1]), any]));
+      const users = numbered(5, (number) => number);
+
+      for (const limit of [1, 2, 5]) {
+        assert.deepStrictEqual(
+          batches(ets_select_3(table, spec, integer(limit))),
+          chunkEvery(users, limit),
+        );
+      }
+
+      const twoHeads = Type.list(
+        [zone, item].map((name) =>
+          tuple([
+            tuple([tuple([name, any]), any]),
+            Type.list(),
+            Type.list([name]),
+          ]),
+        ),
+      );
+
+      assert.deepStrictEqual(batches(ets_select_3(table, twoHeads, one)), [
+        [item],
+        [zone],
+      ]);
+    });
+
+    it("the end of the table", () => {
+      assert.strictEqual(ets_select_1(endOfTable), endOfTable);
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        const continuation = ets_select_3(table, specFor([any]), one)[1];
+
+        const {result: privateTable} = runInProcess(() =>
+          newTable([atom(type), atom("private")]),
+        );
+
+        for (const tableId of [
+          privateTable,
+          tableName,
+          ERTS.uniqueReference(),
+          one,
+        ]) {
+          assertBoxedError(
+            () => ets_select_1(withElement(continuation, 0, tableId)),
+            "ArgumentError",
+            message,
+          );
+        }
+
+        ets_delete_1(table);
+
+        assertBoxedError(
+          () => ets_select_1(continuation),
+          "ArgumentError",
+          message,
+        );
+      }
+    });
+
+    it("raises ArgumentError for a term that isn't a continuation", () => {
+      for (const term of [
+        a,
+        one,
+        Type.list(),
+        Type.bitstring("abc"),
+        ERTS.uniqueReference(),
+        tuple([]),
+        tuple([a]),
+        tuple([newTable()]),
+      ]) {
+        assertBoxedError(() => ets_select_1(term), "ArgumentError", message);
+      }
+    });
+
+    it("raises ArgumentError if the match spec isn't a live compiled one", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        const specIndex = type === "ordered_set" ? 4 : 3;
+        const continuation = ets_select_3(table, specFor([any]), one)[1];
+
+        for (const spec of [ERTS.uniqueReference(), specFor([any]), a]) {
+          assertBoxedError(
+            () => ets_select_1(withElement(continuation, specIndex, spec)),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("reads only the slots it needs", () => {
+      const table = newTableWith(
+        "set",
+        numbered(2000, (number) => tuple([number])),
+      );
+
+      const etsTable = ERTS.etsTables.find(table, "read");
+      const slotSize = etsTable.slot(0).length;
+      const slotIndexes = [];
+
+      etsTable.slot = (index) => {
+        slotIndexes.push(index);
+        return EtsTable.prototype.slot.call(etsTable, index);
+      };
+
+      let result = ets_select_3(table, specFor([any]), one);
+
+      // The rest of the first slot is given before the next slot is read.
+      for (let i = 1; i < slotSize; ++i) {
+        result = ets_select_1(result[1]);
+      }
+
+      assert.deepStrictEqual(slotIndexes, [0]);
+
+      ets_select_1(result[1]);
+      assert.deepStrictEqual(slotIndexes, [0, 1]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "select",
+        [a],
+        "_select_continue",
+        2,
+      );
+    });
+  });
+
   describe("select/2, select_count/2 and select_reverse/2", () => {
     const any = atom("_");
     const exit = atom("EXIT");
@@ -5346,21 +5788,6 @@ describe("Erlang_Ets", () => {
 
     const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
 
-    // Checks a batch and the continuation after it, given as an array with null for its compiled
-    // match spec.
-    function assertBatch(result, batch, continuation) {
-      const [givenBatch, givenContinuation] = result;
-      const specIndex = continuation.indexOf(null);
-
-      assertBoxedTrue(ets_is_compiled_ms(givenContinuation[specIndex]));
-      assert.deepStrictEqual(givenBatch, Type.list(batch));
-
-      assert.deepStrictEqual(
-        givenContinuation.with(specIndex, null),
-        continuation,
-      );
-    }
-
     // A clause with one body expression.
     function clause(head, body = atom("$_"), guards = []) {
       return tuple([head, Type.list(guards), Type.list([body])]);
@@ -5379,11 +5806,6 @@ describe("Erlang_Ets", () => {
     // The result of a call that reaches the end of the table with a batch.
     function lastBatch(batch) {
       return tuple([Type.list(batch), endOfTable]);
-    }
-
-    // A spec that gives the whole object for each of the heads.
-    function specFor(heads) {
-      return Type.list(heads.map((head) => clause(head)));
     }
 
     it("a limit under, equal to and over the number of matches", () => {
