@@ -57,6 +57,13 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     |> Enum.take_while(&(&1 != :"$end_of_table"))
   end
 
+  # The batches of a call with a limit, given its function's name and its result.
+  defp batches_with(_fun, :"$end_of_table"), do: []
+
+  defp batches_with(fun, {batch, continuation}) do
+    [batch | batches_with(fun, apply(:ets, fun, [continuation]))]
+  end
+
   # The PID of a process that has ended.
   defp dead_pid do
     {pid, _result} = run_in_process(fn -> nil end)
@@ -2307,6 +2314,115 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "match/1, match/3, match_object/1 and match_object/3" do
+    # The client-only test has no counterpart here:
+    # "is in the trace once, above its caller"
+
+    test "goes through the whole table" do
+      for type <- @table_types,
+          {limit, sizes} <- [{1, [1, 1, 1]}, {2, [2, 1]}, {3, [3]}, {4, [3]}],
+          {fun, expected} <- [
+            match: [[:b, 3], [1, :a], [2, :b]],
+            match_object: [{3, :b}, {:a, 1}, {:b, 2}]
+          ] do
+        table = new_table_with(type, [{:b, 2}, {3, :b}, {:a, 1}])
+        result = batches_with(fun, apply(:ets, fun, [table, {:"$2", :"$1"}, limit]))
+
+        assert Enum.map(result, &length/1) === sizes
+
+        if type == :ordered_set do
+          assert Enum.concat(result) === expected
+        else
+          assert result
+                 |> Enum.concat()
+                 |> Enum.sort() === Enum.sort(expected)
+        end
+      end
+    end
+
+    test "the continuations of an ordered set" do
+      table = new_table_with(:ordered_set, [{:b, 2}, {3, :b}, {:a, 1}])
+
+      for {fun, batch1, batch2} <- [
+            {:match, [[:b]], [[1]]},
+            {:match_object, [{3, :b}], [{:a, 1}]}
+          ] do
+        {_batch, continuation1} = result1 = apply(:ets, fun, [table, {:_, :"$1"}, 1])
+        result2 = apply(:ets, fun, [continuation1])
+
+        assert_batch(result1, batch1, {table, 3, [], 1, :spec, [], 0, 0})
+        assert_batch(result2, batch2, {table, :a, [], 1, :spec, [], 0, 0})
+      end
+    end
+
+    test "the continuations of several objects with the bound key" do
+      objects = for number <- 1..5, do: {:k, number}
+
+      for type <- [:bag, :duplicate_bag],
+          {fun, [m1, m2, m3, m4, m5]} <- [match: Enum.map(1..5, &[&1]), match_object: objects] do
+        table = new_table_with(type, [{:a, 1} | objects])
+
+        {_batch, continuation1} = result1 = apply(:ets, fun, [table, {:k, :"$1"}, 2])
+        {_batch, continuation2} = result2 = apply(:ets, fun, [continuation1])
+
+        assert_batch(result1, [m4, m5], {table, -1, 2, :spec, [m1, m2, m3], 3})
+        assert_batch(result2, [m2, m3], {table, -1, 2, :spec, [m1], 1})
+        assert apply(:ets, fun, [continuation2]) === {[m1], :"$end_of_table"}
+      end
+    end
+
+    test "nothing matches" do
+      for type <- @table_types,
+          pattern <- [{:_, 4}, {:a, 2}, {}, []],
+          fun <- [:match, :match_object] do
+        table = new_table_with(type, @objects)
+
+        assert apply(:ets, fun, [table, pattern, 1]) === :"$end_of_table"
+      end
+    end
+
+    test "the end of the table" do
+      assert :ets.match(:"$end_of_table") === :"$end_of_table"
+      assert :ets.match_object(:"$end_of_table") === :"$end_of_table"
+    end
+
+    test "raises ArgumentError if a map key in the pattern is a variable" do
+      for type <- @table_types, fun <- [:match, :match_object] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, fun, [new_table_with(type, @objects), {:_, %{:"$1" => 1}}, 1]}
+      end
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      message =
+        build_argument_error_msg(
+          1,
+          "the table identifier does not refer to an existing ETS table"
+        )
+
+      for fun <- [:match, :match_object] do
+        assert_error ArgumentError, message, {:ets, fun, [@table_name, :_, 1]}
+      end
+    end
+
+    test "raises ArgumentError for a bad limit" do
+      for type <- @table_types, fun <- [:match, :match_object] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "out of range"),
+                     {:ets, fun, [new_table_with(type, @objects), :_, 0]}
+      end
+    end
+
+    test "raises ArgumentError for a term that isn't a continuation" do
+      for fun <- [:match, :match_object], term <- [:a, {new_table()}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid continuation"),
+                     {:ets, fun, [term]}
+      end
+    end
+  end
+
   describe "match/2 and match_object/2" do
     # The client-only test has no counterpart here:
     # "is in the trace once, above its caller"
@@ -3374,6 +3490,753 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "select/1" do
+    # The batches of a select with a limit, given the result of its first call.
+    defp batches(:"$end_of_table"), do: []
+    defp batches({batch, continuation}), do: [batch | batches(:ets.select(continuation))]
+
+    test "goes through the whole table" do
+      objects = for number <- 1..7, do: {number, :a}
+
+      for type <- @table_types, limit <- 1..3 do
+        result =
+          type
+          |> new_table_with(objects)
+          |> :ets.select(spec_for([:_]), limit)
+          |> batches()
+
+        expected = Enum.chunk_every(objects, limit)
+        assert Enum.map(result, &length/1) === Enum.map(expected, &length/1)
+
+        assert result
+               |> Enum.concat()
+               |> Enum.sort() === objects
+
+        if type == :ordered_set, do: assert(result === expected)
+      end
+    end
+
+    test "goes through a large table" do
+      objects = for number <- 1..3000, do: {number, rem(number, 3)}
+
+      for type <- @table_types, limit <- [1, 700] do
+        result =
+          type
+          |> new_table_with(objects)
+          |> :ets.select(spec_for([{:_, 0}]), limit)
+          |> batches()
+
+        {full_batches, [last_batch]} = Enum.split(result, -1)
+
+        assert Enum.all?(full_batches, &(length(&1) === limit))
+        assert length(last_batch) in 1..limit
+
+        assert result
+               |> Enum.concat()
+               |> Enum.sort() === Enum.filter(objects, &(elem(&1, 1) == 0))
+      end
+    end
+
+    test "goes through several keys with several objects each" do
+      objects = for key <- 1..3, number <- 1..4, do: {key, number}
+
+      for type <- [:bag, :duplicate_bag],
+          heads <- [[:_], [{1, :_}, {2, :_}, {3, :_}]],
+          limit <- 1..5 do
+        result =
+          type
+          |> new_table_with(objects)
+          |> :ets.select(spec_for(heads), limit)
+          |> batches()
+
+        expected = Enum.chunk_every(objects, limit)
+        assert Enum.map(result, &length/1) === Enum.map(expected, &length/1)
+
+        assert result
+               |> Enum.concat()
+               |> Enum.sort() === objects
+      end
+    end
+
+    test "the order of several objects with one key" do
+      objects = for number <- 1..7, do: {:k, number}
+
+      for type <- [:bag, :duplicate_bag],
+          head <- [{:_, :"$1"}, {:k, :"$1"}],
+          {limit, expected} <- [
+            {1, [[7], [6], [1], [5], [2], [4], [3]]},
+            {2, [[6, 7], [4, 5], [2, 1], [3]]},
+            {3, [[5, 6, 7], [2, 3, 4], [1]]},
+            {7, [[1, 2, 3, 4, 5, 6, 7]]}
+          ] do
+        table = new_table_with(type, objects)
+
+        assert batches(:ets.select(table, [{head, [], [:"$1"]}], limit)) === expected
+      end
+    end
+
+    test "the next continuation of an ordered set" do
+      name = :hologram_ets_test_select_1
+      :ets.new(name, [:ordered_set, :named_table])
+      :ets.insert(name, @objects)
+      spec = spec_for([{:a, :_}, {:b, :_}, {:c, :_}])
+
+      # The table stays as it was given.
+      for table <- [name, :ets.whereis(name)] do
+        {_batch, continuation1} = :ets.select(table, spec, 1)
+        {_batch, continuation2} = result2 = :ets.select(continuation1)
+        {_batch, continuation3} = result3 = :ets.select(continuation2)
+
+        assert_batch(result2, [{:b, 2}], {table, :b, :c, 1, :spec, [], 0, 0})
+        # A full batch has a continuation also at the end of the table.
+        assert_batch(result3, [{:c, 3}], {table, :c, :c, 1, :spec, [], 0, 0})
+
+        assert elem(continuation2, 4) === elem(continuation1, 4)
+        assert :ets.select(continuation3) === :"$end_of_table"
+      end
+    end
+
+    test "the next continuation of the other types" do
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table_with(type, for(number <- 1..5, do: {:k, number}))
+
+        {_batch, continuation1} = :ets.select(table, spec_for([{:k, :_}]), 2)
+        {_batch, continuation2} = result2 = :ets.select(continuation1)
+
+        assert_batch(result2, [{:k, 2}, {:k, 3}], {table, -1, 2, :spec, [{:k, 1}], 1})
+        assert elem(continuation2, 3) === elem(continuation1, 3)
+        assert :ets.select(continuation2) === {[{:k, 1}], :"$end_of_table"}
+      end
+    end
+
+    test "a continuation can be used again" do
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        {_batch, continuation} = :ets.select(table, spec_for([:_]), 1)
+
+        assert :ets.select(continuation) === :ets.select(continuation)
+      end
+    end
+
+    test "an ordered set that changes between the calls" do
+      table = new_table_with(:ordered_set, for(number <- 2..12//2, do: {number}))
+      spec = [{{:"$1"}, [], [:"$1"]}]
+
+      assert {[2, 4], continuation1} = :ets.select(table, spec, 2)
+
+      # The last key and the next one go, and there are new keys on both sides of the last one.
+      :ets.delete(table, 4)
+      :ets.delete(table, 6)
+      :ets.insert(table, [{1}, {3}, {5}])
+
+      assert {[5, 8], continuation2} = :ets.select(continuation1)
+
+      # A key that is == to the last one isn't after it.
+      :ets.delete(table, 8)
+      :ets.insert(table, [{8.0}, {13}])
+
+      assert {[10, 12], continuation3} = :ets.select(continuation2)
+      assert :ets.select(continuation3) === {[13], :"$end_of_table"}
+
+      :ets.delete_all_objects(table)
+      assert :ets.select(continuation3) === :"$end_of_table"
+    end
+
+    test "keys given in part in an ordered set" do
+      keys = [{:item, 1}, {:user, 1}, {:user, 2}, {:user, 3}, {:user, 4}, {:user, 5}, {:zone, 1}]
+      table = new_table_with(:ordered_set, for(key <- keys, do: {key, :a}))
+      spec = [{{{:user, :"$1"}, :_}, [], [:"$1"]}]
+
+      assert batches(:ets.select(table, spec, 1)) === [[1], [2], [3], [4], [5]]
+      assert batches(:ets.select(table, spec, 2)) === [[1, 2], [3, 4], [5]]
+      assert batches(:ets.select(table, spec, 5)) === [[1, 2, 3, 4, 5]]
+
+      two_heads = [
+        {{{:zone, :_}, :_}, [], [:zone]},
+        {{{:item, :_}, :_}, [], [:item]}
+      ]
+
+      assert batches(:ets.select(table, two_heads, 1)) === [[:item], [:zone]]
+    end
+
+    test "the end of the table" do
+      assert :ets.select(:"$end_of_table") === :"$end_of_table"
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      message = build_argument_error_msg(1, "invalid continuation")
+
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        {_batch, continuation} = :ets.select(table, spec_for([:_]), 1)
+
+        {_pid, private_table} = run_in_process(fn -> new_table([type, :private]) end)
+
+        for table_id <- [private_table, @table_name, make_ref(), 1] do
+          assert_error ArgumentError,
+                       message,
+                       {:ets, :select, [put_elem(continuation, 0, table_id)]}
+        end
+
+        :ets.delete(table)
+        assert_error ArgumentError, message, {:ets, :select, [continuation]}
+      end
+    end
+
+    test "raises ArgumentError for a term that isn't a continuation" do
+      message = build_argument_error_msg(1, "invalid continuation")
+
+      for term <- [:a, 1, [], "abc", make_ref(), {}, {:a}, {new_table()}] do
+        assert_error ArgumentError, message, {:ets, :select, [term]}
+      end
+    end
+
+    test "raises ArgumentError if the match spec isn't a live compiled one" do
+      message = build_argument_error_msg(1, "invalid continuation")
+
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        spec_index = if type == :ordered_set, do: 4, else: 3
+
+        {_batch, continuation} = :ets.select(table, spec_for([:_]), 1)
+
+        for spec <- [make_ref(), spec_for([:_]), :a] do
+          assert_error ArgumentError,
+                       message,
+                       {:ets, :select, [put_elem(continuation, spec_index, spec)]}
+        end
+      end
+    end
+  end
+
+  describe "select/1 with a hand-made continuation of an ordered set" do
+    # The smallest and the largest small integer.
+    @max_small 2 ** 59 - 1
+    @min_small -(2 ** 59)
+
+    # A continuation that goes on after the key, or before it for a reverse one, with the given
+    # elements changed.
+    defp ordered_continuation(table, last_key, limit, changes \\ []) do
+      elements =
+        Keyword.merge(
+          [end: [], spec: number_spec(), accum: [], reverse: 0, got: 0],
+          changes
+        )
+
+      {table, last_key, elements[:end], limit, elements[:spec], elements[:accum],
+       elements[:reverse], elements[:got]}
+    end
+
+    # A compiled match spec that gives the first element of the objects.
+    defp number_spec, do: :ets.match_spec_compile([{{:"$1"}, [], [:"$1"]}])
+
+    # An ordered set with the keys from 1 to the count.
+    defp numbered_table(count) do
+      new_table_with(:ordered_set, for(number <- 1..count, do: {number}))
+    end
+
+    # The batch after a continuation of ordered_continuation/4.
+    defp select_ordered(table, last_key, limit, changes \\ []) do
+      table
+      |> ordered_continuation(last_key, limit, changes)
+      |> :ets.select()
+    end
+
+    test "goes on after the last key" do
+      table = numbered_table(6)
+      spec = number_spec()
+
+      for {last_key, batch, next_key} <- [
+            {2, [3, 4], 4},
+            {2.5, [3, 4], 4},
+            {2.0, [3, 4], 4},
+            {-1, [1, 2], 2}
+          ] do
+        # The end isn't looked at in a walk this short, and it's carried over.
+        for range_end <- [[], 3, 1, :a, {1, :_}] do
+          continuation = ordered_continuation(table, last_key, 2, end: range_end, spec: spec)
+          expected = {batch, put_elem(continuation, 1, next_key)}
+
+          assert :ets.select(continuation) === expected
+        end
+      end
+
+      assert select_ordered(table, 5, 2) === {[6], :"$end_of_table"}
+      assert select_ordered(table, 6, 2) === :"$end_of_table"
+      assert select_ordered(table, :a, 2) === :"$end_of_table"
+    end
+
+    test "goes on before the last key in reverse" do
+      table = numbered_table(6)
+      spec = number_spec()
+
+      # Any integer but 0 is for the reverse, and it's carried over.
+      for reverse <- [1, 2, -1, @max_small, @min_small],
+          {last_key, batch, next_key} <- [
+            {4, [3, 2], 2},
+            {3.5, [3, 2], 2},
+            {4.0, [3, 2], 2},
+            {:a, [6, 5], 5}
+          ],
+          range_end <- [[], 3, 5] do
+        continuation =
+          ordered_continuation(table, last_key, 2, end: range_end, spec: spec, reverse: reverse)
+
+        expected = {batch, put_elem(continuation, 1, next_key)}
+
+        assert :ets.select(continuation) === expected
+      end
+
+      assert select_ordered(table, 2, 2, reverse: 1) ===
+               {[1], :"$end_of_table"}
+
+      assert select_ordered(table, 1, 2, reverse: 1) === :"$end_of_table"
+    end
+
+    test "goes the other way to the end of the table with the limit 0" do
+      table = numbered_table(6)
+
+      for {last_key, changes, expected} <- [
+            {2, [], [1]},
+            {4, [], [1, 2, 3]},
+            {1, [], []},
+            {2, [reverse: 1], [6, 5, 4, 3]},
+            {2, [reverse: -1], [6, 5, 4, 3]},
+            {6, [reverse: 1], []},
+            {4, [end: 2], [1, 2, 3]},
+            {4, [accum: [:x, :y], got: 2], [1, 2, 3, :x, :y]},
+            {4, [got: -3], [1, 2, 3]},
+            {1, [accum: [:x], got: 1], [:x]},
+            {1, [accum: [:x | :y], got: 1], [:x | :y]},
+            {4, [accum: [:x | :y], got: 1], [1, 2, 3, :x | :y]}
+          ] do
+        assert select_ordered(table, last_key, 0, changes) === expected
+      end
+    end
+
+    test "goes on with the results and the count it's given" do
+      table = numbered_table(6)
+
+      for {limit, changes, batch, last_key} <- [
+            {2, [accum: [:x], got: 1], [:x, 3], 3},
+            {3, [accum: [:x], got: 0], [:x, 3, 4, 5], 5},
+            {3, [accum: [], got: 1], [3, 4], 4},
+            {2, [got: -1], [3, 4, 5], 5},
+            # The count never equals the limit, so nothing stops the walk.
+            {2, [accum: [:x, :y], got: 2], [:y, :x, 3, 4, 5, 6], 6},
+            {2, [got: @max_small - 10], [3, 4, 5, 6], 6},
+            {-1, [], [3, 4, 5, 6], 6},
+            {@min_small, [], [3, 4, 5, 6], 6},
+            # A count under a negative limit can still reach it.
+            {-1, [got: -3], [3, 4], 4}
+          ] do
+        continuation = ordered_continuation(table, 2, limit, changes)
+
+        expected_continuation =
+          continuation
+          |> put_elem(1, last_key)
+          |> put_elem(5, [])
+          |> put_elem(7, 0)
+
+        assert :ets.select(continuation) === {batch, expected_continuation}
+      end
+    end
+
+    test "counts exactly when both the limit and the count are big" do
+      table = numbered_table(5)
+
+      for {limit, got, last_key} <- [
+            {@max_small, @max_small - 3, 3},
+            {2 ** 53 + 2, 2 ** 53, 2},
+            {@min_small + 3, @min_small, 3},
+            # The count is at the limit already, so nothing stops the walk.
+            {@max_small, @max_small, 5}
+          ] do
+        continuation = ordered_continuation(table, 0, limit, got: got)
+
+        expected_continuation =
+          continuation
+          |> put_elem(1, last_key)
+          |> put_elem(7, 0)
+
+        assert :ets.select(continuation) ===
+                 {Enum.to_list(1..last_key), expected_continuation}
+      end
+    end
+
+    test "nothing is left with the results and the count it's given" do
+      table = numbered_table(6)
+
+      for {limit, changes, expected} <- [
+            {2, [accum: [:x], got: 1], {[:x], :"$end_of_table"}},
+            {2, [accum: [:x, :y], got: 2], {[:y, :x], :"$end_of_table"}},
+            {2, [got: 1], {[], :"$end_of_table"}},
+            {2, [got: -1], {[], :"$end_of_table"}},
+            {-1, [], :"$end_of_table"},
+            # The results are lost when the count is 0.
+            {2, [accum: [:x]], :"$end_of_table"},
+            {2, [accum: [:x | :y]], :"$end_of_table"}
+          ] do
+        assert select_ordered(table, 6, limit, changes) === expected
+      end
+    end
+
+    test "looks at the end only after each 1,000 objects" do
+      table = numbered_table(3000)
+
+      for {last_key, limit, changes, numbers} <- [
+            {500, 5000, [end: 1000], 501..1500},
+            {500, 5000, [end: 1499], 501..1500},
+            {500, 5000, [end: 1500], 501..2500},
+            {500, 5000, [end: 1501], 501..2500},
+            {500, 5000, [end: 2499], 501..2500},
+            {500, 5000, [end: 2500], 501..3000},
+            {500, 5000, [], 501..3000},
+            {500, -1, [end: 1000], 501..1500},
+            {2500, 5000, [end: 2000, reverse: 1], 2499..1500//-1},
+            {2500, 5000, [end: 1501, reverse: 1], 2499..1500//-1},
+            {2500, 5000, [end: 1500, reverse: 1], 2499..500//-1},
+            {2500, 5000, [end: 501, reverse: 1], 2499..500//-1},
+            {2500, 5000, [end: 500, reverse: 1], 2499..1//-1}
+          ] do
+        assert select_ordered(table, last_key, limit, changes) ===
+                 {Enum.to_list(numbers), :"$end_of_table"}
+      end
+    end
+
+    test "looks at the end after each 1,000 objects with the limit 0" do
+      table = numbered_table(3000)
+
+      for {last_key, changes, numbers} <- [
+            {2500, [end: 2000], 1500..2499},
+            {2500, [end: 1501], 1500..2499},
+            {2500, [end: 1500], 500..2499},
+            {2500, [end: 500], 1..2499},
+            {2500, [], 1..2499},
+            {500, [end: 1000, reverse: 1], 1500..501//-1},
+            {500, [end: 1499, reverse: 1], 1500..501//-1},
+            {500, [end: 1500, reverse: 1], 2500..501//-1},
+            {500, [end: 2500, reverse: 1], 3000..501//-1}
+          ] do
+        assert select_ordered(table, last_key, 0, changes) ===
+                 Enum.to_list(numbers)
+      end
+    end
+
+    test "counts the objects that don't match toward the 1,000" do
+      table = numbered_table(3000)
+      spec = :ets.match_spec_compile([{{1500}, [], [1500]}, {{1501}, [], [1501]}])
+
+      # The one at the pause is still in the batch, the next one isn't.
+      assert select_ordered(table, 500, 5, end: 1000, spec: spec) ===
+               {[1500], :"$end_of_table"}
+
+      assert select_ordered(table, 499, 5, end: 1000, spec: spec) ===
+               :"$end_of_table"
+
+      assert select_ordered(table, 499, 5, spec: spec) ===
+               {[1500, 1501], :"$end_of_table"}
+    end
+
+    test "doesn't look at the end when the limit is reached at the 1,000th object" do
+      table = numbered_table(3000)
+      continuation = ordered_continuation(table, 500, 1000, end: 1000)
+
+      assert :ets.select(continuation) ===
+               {Enum.to_list(501..1500), put_elem(continuation, 1, 1500)}
+    end
+
+    test "has no continuation when the table ends at a 1,000th object" do
+      for {count, has_continuation?} <- [
+            {999, true},
+            {1000, false},
+            {1001, true},
+            {2000, false}
+          ],
+          # Nothing stops the walk in both cases.
+          {limit, got} <- [{-1, 0}, {3, 5}] do
+        table = numbered_table(count + 2)
+
+        for {last_key, reverse, numbers, final_key} <- [
+              {2, 0, 3..(count + 2), count + 2},
+              {count + 1, 1, count..1//-1, 1}
+            ] do
+          # Going back from count + 1 there are count keys left.
+          continuation = ordered_continuation(table, last_key, limit, reverse: reverse, got: got)
+
+          expected_continuation =
+            if has_continuation? do
+              continuation
+              |> put_elem(1, final_key)
+              |> put_elem(7, 0)
+            else
+              :"$end_of_table"
+            end
+
+          assert :ets.select(continuation) === {Enum.to_list(numbers), expected_continuation}
+        end
+      end
+    end
+
+    test "raises ArgumentError if an element is wrong" do
+      message = build_argument_error_msg(1, "invalid continuation")
+      table = numbered_table(6)
+      continuation = ordered_continuation(table, 2, 2)
+
+      not_small = [:a, 1.0, [], @max_small + 1, @min_small - 1]
+
+      wrong_elements =
+        for(index <- [3, 6, 7], term <- not_small, do: {index, term}) ++
+          for term <- [:a, 0, {}, "abc"], do: {5, term}
+
+      for {index, term} <- wrong_elements do
+        assert_error ArgumentError,
+                     message,
+                     {:ets, :select, [put_elem(continuation, index, term)]}
+      end
+    end
+
+    test "raises ArgumentError if the size is wrong or it's for a table of another type" do
+      message = build_argument_error_msg(1, "invalid continuation")
+      spec = number_spec()
+      table = numbered_table(6)
+
+      for continuation <- [
+            {table, 2, [], 2, spec, [], 0},
+            {table, 2, [], 2, spec, [], 0, 0, 0},
+            {table, 0, 2, spec, [], 0},
+            {table, 0, 2, spec, [], 0, 0}
+          ] do
+        assert_error ArgumentError, message, {:ets, :select, [continuation]}
+      end
+    end
+  end
+
+  describe "select/1 with a hand-made continuation of the other types" do
+    @hashed_types [:bag, :duplicate_bag, :set]
+
+    # A compiled match spec that gives the whole objects.
+    defp object_spec, do: :ets.match_spec_compile([{:_, [], [:"$_"]}])
+
+    test "splits the results it's given without reading the table" do
+      spec = object_spec()
+
+      for type <- @hashed_types do
+        table = new_table_with(type, @objects)
+
+        for {slot_index, limit, rest, rest_size, batch, next_rest} <- [
+              {-1, 2, [:x, :y, :z], 3, [:y, :z], [:x]},
+              {-1, 1, [:x, :y, :z], 3, [:z], [:y, :x]},
+              {-5, 1, [:x, :y], 2, [:y], [:x]},
+              {@min_small, 1, [:x, :y], 2, [:y], [:x]},
+              # There's enough without reading, so the slot isn't checked.
+              {0, 1, [:x, :y], 2, [:y], [:x]},
+              {0, 1, [:x], 1, [:x], []},
+              {@max_small, 2, [:x, :y], 2, [:x, :y], []},
+              # The size is wrong.
+              {-1, 1, [:x], 2, [], [:x]},
+              {0, 1, [], 1, [], []},
+              {-1, 1, [:x, :y, :z], 2, [:y, :z], [:x]},
+              {-1, 1, [:x | :y], 2, :y, [:x]},
+              {-1, 1, [:x, :y | :z], 2, [:y | :z], [:x]}
+            ] do
+          continuation = {table, slot_index, limit, spec, rest, rest_size}
+
+          expected_continuation =
+            {table, slot_index, limit, spec, next_rest, length(next_rest)}
+
+          assert :ets.select(continuation) === {batch, expected_continuation}
+        end
+      end
+    end
+
+    test "counts exactly when both the limit and the size of the rest are big" do
+      spec = object_spec()
+      limit = @max_small - 1
+
+      # The size of the rest is only 1 above the limit here, since the BEAM allocates memory for the
+      # difference.
+      for type <- @hashed_types do
+        table = new_table_with(type, @objects)
+
+        assert :ets.select({table, -1, limit, spec, [:x, :y], @max_small}) ===
+                 {[:y], {table, -1, limit, spec, [:x], 1}}
+      end
+    end
+
+    test "gives the last batch without reading the table" do
+      spec = object_spec()
+
+      for type <- @hashed_types do
+        table = new_table_with(type, @objects)
+
+        for {limit, rest, rest_size, expected} <- [
+              {2, [:x, :y], 2, {[:x, :y], :"$end_of_table"}},
+              {3, [:x, :y], 2, {[:x, :y], :"$end_of_table"}},
+              {1, [], 0, :"$end_of_table"},
+              # The size is wrong.
+              {1, [:x, :y], 0, {[:x, :y], :"$end_of_table"}},
+              {1, [], 1, :"$end_of_table"},
+              {@max_small, [:x], @max_small, {[:x], :"$end_of_table"}},
+              {2, [:x | :y], 1, {[:x | :y], :"$end_of_table"}}
+            ] do
+          assert :ets.select({table, -1, limit, spec, rest, rest_size}) === expected
+        end
+      end
+    end
+
+    test "puts what it reads in front of the results it's given" do
+      spec = object_spec()
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table_with(type, [{:k, 1}, {:k, 2}])
+
+        for {rest, rest_size, expected} <- [
+              {[], 0, [{:k, 1}, {:k, 2}]},
+              {[:x], 1, [{:k, 1}, {:k, 2}, :x]},
+              {[:x], 0, [{:k, 1}, {:k, 2}, :x]},
+              {[:x | :y], 1, [{:k, 1}, {:k, 2}, :x | :y]}
+            ] do
+          assert :ets.select({table, 0, 9, spec, rest, rest_size}) ===
+                   {expected, :"$end_of_table"}
+        end
+
+        assert {[{:k, 2}, :x], {^table, _slot_index, 2, ^spec, [{:k, 1}], 1}} =
+                 :ets.select({table, 0, 2, spec, [:x], 1})
+
+        :ets.insert(table, {:k, 3})
+
+        assert {[{:k, 3}, :x], {^table, _slot_index, 2, ^spec, [{:k, 2}, {:k, 1}], 2}} =
+                 :ets.select({table, 0, 2, spec, [:x], 1})
+      end
+    end
+
+    test "gives all that's left with the limit 0" do
+      spec = object_spec()
+
+      for type <- @hashed_types do
+        table = new_table_with(type, @objects)
+
+        for rest_size <- [0, 1, 5] do
+          result = :ets.select({table, 0, 0, spec, [:x, :y], rest_size})
+
+          assert {read, [:x, :y]} = Enum.split(result, 3)
+          assert Enum.sort(read) === Enum.sort(@objects)
+
+          assert [_object1, _object2, _object3, :x | :y] =
+                   :ets.select({table, 0, 0, spec, [:x | :y], rest_size})
+        end
+
+        for rest <- [[], [:x, :y], [:x | :y]] do
+          assert :ets.select({table, -1, 0, spec, rest, 5}) === rest
+        end
+
+        assert :ets.select({new_table([type]), 0, 0, spec, [], 0}) === []
+      end
+    end
+
+    test "carries over the table as it was given" do
+      name = :hologram_ets_test_hand_made
+      :ets.new(name, [:named_table])
+      spec = object_spec()
+
+      for table <- [name, :ets.whereis(name)] do
+        assert :ets.select({table, -1, 1, spec, [:x, :y], 2}) ===
+                 {[:y], {table, -1, 1, spec, [:x], 1}}
+      end
+    end
+
+    # A walk of over 1,000 objects with an odd seventh element isn't tested, because the BEAM could
+    # release a table fixation it never took.
+    test "takes a seventh element that is a small integer" do
+      spec = object_spec()
+
+      for type <- @hashed_types, term <- [0, 1, 2, -1, @max_small, @min_small] do
+        table = new_table_with(type, [{:k, 1}])
+
+        assert :ets.select({table, -1, 1, spec, [:x, :y], 2, term}) ===
+                 {[:y], {table, -1, 1, spec, [:x], 1}}
+
+        assert :ets.select({table, 0, 2, spec, [], 0, term}) === {[{:k, 1}], :"$end_of_table"}
+        assert :ets.select({table, 0, 0, spec, [], 0, term}) === [{:k, 1}]
+      end
+    end
+
+    test "raises ArgumentError if an element is wrong" do
+      message = build_argument_error_msg(1, "invalid continuation")
+      spec = object_spec()
+
+      not_small = [:a, 1.0, [], @max_small + 1, @min_small - 1]
+
+      wrong_elements =
+        for(index <- [1, 2, 5, 6], term <- not_small, do: {index, term}) ++
+          for(index <- [2, 5], term <- [-1, @min_small], do: {index, term}) ++
+          for term <- [:a, 0, {}, "abc"], do: {4, term}
+
+      for type <- @hashed_types do
+        continuation = {new_table_with(type, @objects), 0, 1, spec, [], 0, 0}
+
+        for {index, term} <- wrong_elements do
+          assert_error ArgumentError,
+                       message,
+                       {:ets, :select, [put_elem(continuation, index, term)]}
+        end
+      end
+    end
+
+    test "raises ArgumentError if the slot to read is past the last one" do
+      message = build_argument_error_msg(1, "invalid continuation")
+      spec = object_spec()
+
+      for type <- @hashed_types,
+          slot_index <- [1_000_000_000, @max_small],
+          {limit, rest, rest_size} <- [{1, [], 0}, {2, [:x], 1}, {0, [], 0}, {0, [:x], 1}] do
+        table = new_table_with(type, @objects)
+
+        assert_error ArgumentError,
+                     message,
+                     {:ets, :select, [{table, slot_index, limit, spec, rest, rest_size}]}
+      end
+    end
+
+    # A huge size isn't tested, because the BEAM allocates memory for that many results before it
+    # looks at them, and that stops the whole VM.
+    test "raises ArgumentError if the results it's given end before the split" do
+      message = build_argument_error_msg(1, "invalid continuation")
+      spec = object_spec()
+
+      for type <- @hashed_types,
+          {limit, rest, rest_size} <- [
+            {1, [], 2},
+            {1, [:x], 3},
+            {1, [:x | :y], 3}
+          ] do
+        table = new_table_with(type, @objects)
+
+        assert_error ArgumentError,
+                     message,
+                     {:ets, :select, [{table, -1, limit, spec, rest, rest_size}]}
+      end
+    end
+
+    test "raises ArgumentError if the size is wrong or it's for an ordered set" do
+      message = build_argument_error_msg(1, "invalid continuation")
+      spec = object_spec()
+
+      for type <- @hashed_types do
+        table = new_table_with(type, @objects)
+
+        for continuation <- [
+              {table, 0, 1, spec, []},
+              {table, 0, 1, spec, [], 0, 0, 0},
+              {table, :a, [], 1, spec, [], 0, 0}
+            ] do
+          assert_error ArgumentError, message, {:ets, :select, [continuation]}
+        end
+      end
+    end
+  end
+
   describe "select/2, select_count/2 and select_reverse/2" do
     # Checks select_count/2 and select_reverse/2 against the result of select/2.
     defp assert_count_and_reverse(type, table, spec, result) do
@@ -3718,6 +4581,337 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "select/3" do
+    # Checks a batch and the continuation after it, whose compiled match spec is given as :spec.
+    defp assert_batch(result, batch, continuation) do
+      assert {^batch, given_continuation} = result
+
+      spec_index = if tuple_size(given_continuation) == 8, do: 4, else: 3
+
+      compiled_spec = elem(given_continuation, spec_index)
+
+      assert :ets.is_compiled_ms(compiled_spec)
+      assert put_elem(given_continuation, spec_index, :spec) === continuation
+    end
+
+    # A spec that gives the whole object for each of the heads.
+    defp spec_for(heads), do: for(head <- heads, do: {head, [], [:"$_"]})
+
+    test "a limit under, equal to and over the number of matches" do
+      for type <- @table_types, {head, count} <- [{:_, 3}, {{:_, :"$1"}, 3}] do
+        table = new_table_with(type, @objects)
+        spec = spec_for([head])
+
+        for limit <- 1..count do
+          assert {batch, _continuation} = :ets.select(table, spec, limit)
+
+          assert length(batch) === limit
+          assert batch -- @objects === []
+        end
+
+        for limit <- [count + 1, 2 ** 59 - 1] do
+          assert {batch, :"$end_of_table"} = :ets.select(table, spec, limit)
+          assert Enum.sort(batch) === Enum.sort(@objects)
+        end
+      end
+    end
+
+    test "gives the results of the match spec" do
+      spec = [{{:b, :_}, [], [:"$_"]}, {{:"$1", :"$2"}, [{:>, :"$2", 1}], [:"$1"]}]
+
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+
+        assert {batch, :"$end_of_table"} = :ets.select(table, spec, 3)
+        assert Enum.sort(batch) === [:c, {:b, 2}]
+      end
+    end
+
+    test "no results" do
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+
+        for spec <- [
+              [],
+              spec_for([{:_, 4}]),
+              spec_for([{:a, 4}]),
+              spec_for([{:d, :_}]),
+              spec_for([{}, :foo])
+            ] do
+          assert :ets.select(table, spec, 1) === :"$end_of_table"
+        end
+
+        empty_table = new_table([type])
+
+        for spec <- [[], spec_for([:_]), spec_for([{:a, :_}])] do
+          assert :ets.select(empty_table, spec, 1) === :"$end_of_table"
+        end
+      end
+    end
+
+    test "a bound key" do
+      for type <- @table_types, limit <- [1, 2] do
+        table = new_table_with(type, @objects)
+        result = :ets.select(table, spec_for([{:b, :_}, {}]), limit)
+
+        assert result === {[{:b, 2}], :"$end_of_table"}
+      end
+    end
+
+    test "an ordered set gives the objects in key order, and where to go on from" do
+      table = new_table_with(:ordered_set, @objects)
+
+      for {heads, limit, batch, last_key, last_bound} <- [
+            {[:_], 1, [{:a, 1}], :a, []},
+            {[:_], 2, [{:a, 1}, {:b, 2}], :b, []},
+            # A full batch has a continuation also at the end of the table.
+            {[:_], 3, [{:a, 1}, {:b, 2}, {:c, 3}], :c, []},
+            {[{:_, 2}], 1, [{:b, 2}], :b, []},
+            {[{:b, :_}, {:_, 1}], 1, [{:a, 1}], :a, []},
+            {[{:c, :_}, {:a, :_}], 1, [{:a, 1}], :a, :c},
+            {[{:c, :_}, {:a, :_}], 2, [{:a, 1}, {:c, 3}], :c, :c},
+            # The range ends with a key the BEAM takes for no end.
+            {[{:b, :_}, {[], :_}], 1, [{:b, 2}], :b, []}
+          ] do
+        result = :ets.select(table, spec_for(heads), limit)
+
+        assert_batch(result, batch, {table, last_key, last_bound, limit, :spec, [], 0, 0})
+      end
+    end
+
+    test "a key given in part in an ordered set" do
+      keys = [{:item, 1}, {:user, 1}, {:user, 2}, {:user, 3}, {:zone, 1}]
+      table = new_table_with(:ordered_set, for(key <- keys, do: {key, :a}))
+      spec = spec_for([{{:user, :_}, :_}])
+
+      assert_batch(
+        :ets.select(table, spec, 2),
+        [{{:user, 1}, :a}, {{:user, 2}, :a}],
+        {table, {:user, 2}, {:user, :_}, 2, :spec, [], 0, 0}
+      )
+
+      assert_batch(
+        :ets.select(table, spec, 3),
+        [{{:user, 1}, :a}, {{:user, 2}, :a}, {{:user, 3}, :a}],
+        {table, {:user, 3}, {:user, :_}, 3, :spec, [], 0, 0}
+      )
+
+      assert :ets.select(table, spec, 4) ===
+               {[{{:user, 1}, :a}, {{:user, 2}, :a}, {{:user, 3}, :a}], :"$end_of_table"}
+
+      assert :ets.select(table, spec_for([{{:team, :_}, :_}]), 1) === :"$end_of_table"
+    end
+
+    test "equal integer and float keys in an ordered set" do
+      table = new_table_with(:ordered_set, [{1.0, :a}, {2, :b}])
+
+      for {heads, expected} <- [
+            {[{1, :_}], :"$end_of_table"},
+            {[{1.0, :_}], {[{1.0, :a}], :"$end_of_table"}},
+            {[{1, :_}, {1.0, :_}], {[{1.0, :a}], :"$end_of_table"}},
+            {[{1.0, :_}, {1, :_}], {[{1.0, :a}], :"$end_of_table"}}
+          ] do
+        assert :ets.select(table, spec_for(heads), 1) === expected
+      end
+    end
+
+    # The BEAM picks the wrong range of keys, and the client does the same.
+    test "keys whose range is a single key in an ordered set" do
+      table = new_table_with(:ordered_set, [{{1, 2}, :a}, {{1.0, 1}, :b}])
+
+      assert :ets.select(table, spec_for([{{1, 2}, :_}, {{1.0, 1}, :_}]), 1) ===
+               {[{{1, 2}, :a}], :"$end_of_table"}
+    end
+
+    # The key is below the lower end of the range, but only past the wildcard that is their tail.
+    test "a stored key with a wildcard as a list tail in an ordered set" do
+      key = {[1 | :_], 1}
+      table = new_table_with(:ordered_set, [{key, :a}])
+      spec = spec_for([{{[1.0 | :_], 3}, :_}, {key, :_}])
+
+      assert :ets.select(table, spec, 1) === :"$end_of_table"
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      # The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
+      test "a native record key whose variables are renumbered" do
+        record = &Hologram.NativeRecord.from_parts(:nr, :point, true, x: &1)
+        object = {record.(:"$0"), 1}
+        record_head = {record.(:"$30"), :"$30"}
+
+        for type <- @table_types do
+          table = new_table_with(type, [object])
+
+          assert :ets.select(table, spec_for([record_head]), 1) === :"$end_of_table"
+
+          result = :ets.select(table, spec_for([record_head, {1, :_}]), 1)
+
+          if type == :ordered_set do
+            continuation = {table, record.(:"$0"), record.(:"$30"), 1, :spec, [], 0, 0}
+            assert_batch(result, [object], continuation)
+          else
+            assert result === :"$end_of_table"
+          end
+        end
+
+        # The range is a single key.
+        table = new_table_with(:ordered_set, [{{1, 2}, :a}])
+        spec = spec_for([{{1, 2}, :_}, {{1.0, record.(:"$30")}, :"$30"}])
+
+        assert :ets.select(table, spec, 1) === {[{{1, 2}, :a}], :"$end_of_table"}
+      end
+    end
+
+    test "several objects with one key" do
+      objects = for number <- 1..7, do: {:k, number}
+
+      for type <- [:bag, :duplicate_bag], head <- [:_, {:k, :_}] do
+        table = new_table_with(type, objects)
+        spec = [{head, [], [:"$_"]}]
+
+        for limit <- 1..6 do
+          assert {batch, {^table, _slot_index, ^limit, compiled_spec, rest, rest_size}} =
+                   :ets.select(table, spec, limit)
+
+          assert {rest, batch} === Enum.split(objects, 7 - limit)
+          assert rest_size === 7 - limit
+          assert :ets.is_compiled_ms(compiled_spec)
+        end
+
+        assert {^objects, _continuation} = :ets.select(table, spec, 7)
+        assert :ets.select(table, spec, 8) === {objects, :"$end_of_table"}
+      end
+    end
+
+    test "the continuation for a bound key with several objects" do
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table_with(type, [{:k, 1}, {:j, 1}, {:k, 2}, {:k, 3}])
+        spec = spec_for([{:k, :_}])
+
+        assert_batch(
+          :ets.select(table, spec, 2),
+          [{:k, 2}, {:k, 3}],
+          {table, -1, 2, :spec, [{:k, 1}], 1}
+        )
+
+        assert :ets.select(table, spec, 3) ===
+                 {[{:k, 1}, {:k, 2}, {:k, 3}], :"$end_of_table"}
+      end
+    end
+
+    # Only an ordered set keeps the table as it was given.
+    test "a named table in the continuation" do
+      name = :hologram_ets_test_select_3
+      spec = spec_for([{:_, :_}])
+
+      for type <- @table_types do
+        :ets.new(name, [type, :named_table])
+        reference = :ets.whereis(name)
+        :ets.insert(name, for(number <- 1..2000, do: {number, :a}))
+
+        for table <- [name, reference] do
+          assert {[_object], continuation} = :ets.select(table, spec, 1)
+
+          expected = if type == :ordered_set, do: table, else: reference
+          assert elem(continuation, 0) === expected
+        end
+
+        :ets.delete(name)
+      end
+    end
+
+    test "raises ArgumentError for a bad limit" do
+      spec = spec_for([:_])
+
+      for type <- @table_types,
+          {limit, message} <- [
+            {0, build_argument_error_msg(3, "out of range")},
+            {-1, build_argument_error_msg(3, "out of range")},
+            {1.0, build_argument_error_msg(3, "not an integer")},
+            {:a, build_argument_error_msg(3, "not an integer")},
+            {2 ** 59, "argument error"},
+            {2 ** 64, "argument error"}
+          ] do
+        table = new_table_with(type, @objects)
+
+        assert_error ArgumentError, message, {:ets, :select, [table, spec, limit]}
+        assert_error ArgumentError, message, {:ets, :select, [new_table([type]), spec, limit]}
+      end
+    end
+
+    test "raises for a bad match spec, also when the table is empty" do
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
+      message = build_argument_error_msg(2, "not a valid match specification")
+
+      for type <- @table_types, objects <- [[], @objects] do
+        table = new_table_with(type, objects)
+
+        for spec <- [:a, [{:_, [], [:"$_"]} | :a], [{:_, []}], [{:_, [{1}], [1]}], make_ref()] do
+          assert_error ArgumentError, message, {:ets, :select, [table, spec, 1]}
+        end
+
+        # The error's message takes a compiled match spec for a valid one.
+        compiled_spec =
+          [:_]
+          |> spec_for()
+          |> :ets.match_spec_compile()
+
+        assert_error ArgumentError, "argument error", {:ets, :select, [table, compiled_spec, 1]}
+
+        assert_error SystemLimitError,
+                     "a system limit has been reached",
+                     {:ets, :select, [table, [{:_, [], [deep]}], 1]}
+      end
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :select, [table, spec_for([:_]), 1]}
+      end
+    end
+
+    test "checks the table first, then the limit, then the match spec" do
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
+      limit_spec = [{:_, [], [deep]}]
+      table = new_table()
+      table_message = {1, "the table identifier does not refer to an existing ETS table"}
+      spec_message = {2, "not a valid match specification"}
+      limit_message = {3, "out of range"}
+
+      # The message has all of the bad arguments, but only a table that was checked is in it.
+      for {args, messages} <- [
+            {[@table_name, :a, 0], [table_message, spec_message, limit_message]},
+            {[table, :a, 0], [spec_message, limit_message]},
+            # The error's message takes an empty match spec for a bad one.
+            {[table, [], 0], [spec_message, limit_message]}
+          ] do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(messages),
+                     {:ets, :select, args}
+      end
+
+      # The match spec alone would raise a SystemLimitError.
+      for args <- [[@table_name, limit_spec, 1], [table, limit_spec, 0]] do
+        assert_error ArgumentError, "argument error", {:ets, :select, args}
+      end
+    end
+  end
+
   describe "select_replace/2" do
     @replace_table_types @table_types -- [:bag]
 
@@ -4031,6 +5225,193 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :select_replace, [table, :a]}
+      end
+    end
+  end
+
+  describe "select_reverse/1 and select_reverse/3" do
+    # The client-only tests have no counterpart here:
+    # "reads an ordered set only as far as it needs to"
+    # "is in the trace once, above its caller"
+
+    test "goes through an ordered set from the last key to the first" do
+      table = new_table_with(:ordered_set, [{3}, {1}, {7}, {5}, {2}, {6}, {4}])
+
+      for {limit, expected} <- [
+            {1, [[7], [6], [5], [4], [3], [2], [1]]},
+            {2, [[7, 6], [5, 4], [3, 2], [1]]},
+            {3, [[7, 6, 5], [4, 3, 2], [1]]},
+            {7, [[7, 6, 5, 4, 3, 2, 1]]},
+            {8, [[7, 6, 5, 4, 3, 2, 1]]}
+          ] do
+        result = :ets.select_reverse(table, [{{:"$1"}, [], [:"$1"]}], limit)
+
+        assert batches_with(:select_reverse, result) === expected
+      end
+    end
+
+    test "goes through a large ordered set" do
+      table = new_table_with(:ordered_set, for(number <- 1..3000, do: {number, rem(number, 3)}))
+      first_result = :ets.select_reverse(table, [{{:"$1", 0}, [], [:"$1"]}], 700)
+      result = batches_with(:select_reverse, first_result)
+
+      assert Enum.map(result, &length/1) === [700, 300]
+      assert Enum.concat(result) === Enum.to_list(3000..3//-3)
+    end
+
+    test "the continuations of an ordered set" do
+      table = new_table_with(:ordered_set, @objects)
+
+      for {heads, batch1, last_key1, batch2, last_key2, last_bound} <- [
+            {[:_], [{:c, 3}], :c, [{:b, 2}], :b, []},
+            {[{:c, :_}, {:a, :_}], [{:c, 3}], :c, [{:a, 1}], :a, :a}
+          ] do
+        {_batch, continuation1} = result1 = :ets.select_reverse(table, spec_for(heads), 1)
+        result2 = :ets.select_reverse(continuation1)
+
+        assert_batch(result1, batch1, {table, last_key1, last_bound, 1, :spec, [], 1, 0})
+        assert_batch(result2, batch2, {table, last_key2, last_bound, 1, :spec, [], 1, 0})
+      end
+    end
+
+    test "a key given in part in an ordered set" do
+      keys = [{:item, 1}, {:user, 1}, {:user, 2}, {:user, 3}, {:user, 4}, {:user, 5}, {:zone, 1}]
+      table = new_table_with(:ordered_set, for(key <- keys, do: {key, :a}))
+
+      for {limit, expected} <- [
+            {1, [[5], [4], [3], [2], [1]]},
+            {2, [[5, 4], [3, 2], [1]]},
+            {5, [[5, 4, 3, 2, 1]]}
+          ] do
+        result = :ets.select_reverse(table, [{{{:user, :"$1"}, :_}, [], [:"$1"]}], limit)
+
+        assert batches_with(:select_reverse, result) === expected
+      end
+
+      assert_batch(
+        :ets.select_reverse(table, spec_for([{{:user, :_}, :_}]), 2),
+        [{{:user, 5}, :a}, {{:user, 4}, :a}],
+        {table, {:user, 4}, {:user, :_}, 2, :spec, [], 1, 0}
+      )
+    end
+
+    # The key is above the upper end of the range, but only past the wildcard that is their tail.
+    test "a stored key with a wildcard as a list tail in an ordered set" do
+      key = {[1 | :_], 3}
+      table = new_table_with(:ordered_set, [{key, :a}])
+      spec = spec_for([{{[1.0 | :_], 1}, :_}, {key, :_}])
+
+      assert :ets.select_reverse(table, spec, 1) === :"$end_of_table"
+    end
+
+    test "a bound key" do
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+
+        assert :ets.select_reverse(table, spec_for([{:b, :_}]), 1) ===
+                 {[{:b, 2}], :"$end_of_table"}
+      end
+    end
+
+    test "no results" do
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+
+        for spec <- [[], spec_for([{:_, 4}]), spec_for([{}])] do
+          assert :ets.select_reverse(table, spec, 1) === :"$end_of_table"
+        end
+
+        empty_table = new_table([type])
+        assert :ets.select_reverse(empty_table, spec_for([:_]), 1) === :"$end_of_table"
+      end
+    end
+
+    test "an ordered set that changes between the calls" do
+      table = new_table_with(:ordered_set, [{2}, {4}, {6}, {8}, {10}])
+
+      assert {[10, 8], continuation1} =
+               :ets.select_reverse(table, [{{:"$1"}, [], [:"$1"]}], 2)
+
+      # The last key and the next one go, and there are new keys on both sides of the last one.
+      :ets.delete(table, 8)
+      :ets.delete(table, 6)
+      :ets.insert(table, [{5}, {7}, {9}])
+
+      assert {[7, 5], continuation2} = :ets.select_reverse(continuation1)
+      assert {[4, 2], _continuation} = :ets.select_reverse(continuation2)
+    end
+
+    test "the direction comes from the continuation" do
+      table = new_table_with(:ordered_set, [{1}, {2}, {3}, {4}])
+      spec = [{{:"$1"}, [], [:"$1"]}]
+
+      {_batch, forward} = :ets.select(table, spec, 2)
+      {_batch, backward} = :ets.select_reverse(table, spec, 2)
+
+      for fun <- [:match, :match_object, :select, :select_reverse] do
+        assert {[3, 4], _continuation} = apply(:ets, fun, [forward])
+        assert {[2, 1], _continuation} = apply(:ets, fun, [backward])
+      end
+    end
+
+    test "gives the same as select/3 in the other types" do
+      objects = for number <- 1..5, object <- [{:k, number}, {number, :a}], do: object
+
+      for type <- [:bag, :duplicate_bag, :set], head <- [:_, {:k, :_}], limit <- [1, 2, 3, 20] do
+        table = new_table_with(type, objects)
+        spec = spec_for([head])
+
+        assert_same_batches(
+          :ets.select_reverse(table, spec, limit),
+          :ets.select(table, spec, limit)
+        )
+      end
+    end
+
+    # Checks that the results are the same but for the compiled match spec, and so are the ones after
+    # them.
+    defp assert_same_batches({_batch, continuation1} = result, {batch, continuation2})
+         when is_tuple(continuation2) do
+      assert_batch(result, batch, put_elem(continuation2, 3, :spec))
+      assert_same_batches(:ets.select_reverse(continuation1), :ets.select(continuation2))
+    end
+
+    defp assert_same_batches(result, expected), do: assert(result === expected)
+
+    test "the end of the table" do
+      assert :ets.select_reverse(:"$end_of_table") === :"$end_of_table"
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier does not refer to an existing ETS table"
+                   ),
+                   {:ets, :select_reverse, [@table_name, spec_for([:_]), 1]}
+    end
+
+    test "raises ArgumentError for a bad limit" do
+      for type <- @table_types do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "out of range"),
+                     {:ets, :select_reverse, [new_table_with(type, @objects), spec_for([:_]), 0]}
+      end
+    end
+
+    test "raises ArgumentError for a bad match spec" do
+      for type <- @table_types do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a valid match specification"),
+                     {:ets, :select_reverse, [new_table_with(type, @objects), :a, 1]}
+      end
+    end
+
+    test "raises ArgumentError for a term that isn't a continuation" do
+      for term <- [:a, {new_table()}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid continuation"),
+                     {:ets, :select_reverse, [term]}
       end
     end
   end

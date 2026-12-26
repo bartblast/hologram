@@ -168,6 +168,113 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # ets:repair_continuation/2 has no port, OTP writes it in Erlang over ets:is_compiled_ms/1 and
+  # ets:match_spec_compile/1.
+  #
+  # The functions repair with another spec than the one of the select, so the results show which of
+  # the two the continuation has.
+  test "repairs ETS continuations", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_continuations).
+    -export([repair/2, repair_copy/2, repair_dead/2, repair_live/2]).
+
+    repair(Continuation, Spec) -> ets:repair_continuation(Continuation, Spec).
+
+    repair_copy(Type, Objects) ->
+        {Batch, Continuation} = first_batch(Type, Objects),
+        Copy = binary_to_term(term_to_binary(Continuation)),
+        Repaired = ets:repair_continuation(Copy, other_spec()),
+        {Repaired =:= Continuation, in_walk_order(Type, Batch ++ rest(Repaired))}.
+
+    repair_dead(Type, Objects) ->
+        {Batch, Continuation} = first_batch(Type, Objects),
+        Index = spec_index(Continuation),
+        Dead = setelement(Index, Continuation, make_ref()),
+        Repaired = ets:repair_continuation(Dead, other_spec()),
+        Spec = element(Index, Repaired),
+        IsRestKept = setelement(Index, Repaired, none) =:= setelement(Index, Continuation, none),
+        Results = in_walk_order(Type, Batch ++ rest(Repaired)),
+        {ets:is_compiled_ms(element(Index, Dead)), ets:is_compiled_ms(Spec), IsRestKept, Results}.
+
+    repair_live(Type, Objects) ->
+        {Batch, Continuation} = first_batch(Type, Objects),
+        Repaired = ets:repair_continuation(Continuation, other_spec()),
+        {Repaired =:= Continuation, in_walk_order(Type, Batch ++ rest(Repaired))}.
+
+    first_batch(Type, Objects) ->
+        Table = ets:new(ets_continuations, [Type]),
+        ets:insert(Table, Objects),
+        ets:select(Table, [{{'$1', '$2'}, [], ['$2']}], 1).
+
+    other_spec() -> [{{'$1', '$2'}, [], [{{other, '$2'}}]}].
+
+    spec_index(Continuation) when tuple_size(Continuation) =:= 8 -> 5;
+    spec_index(Continuation) when tuple_size(Continuation) =:= 6 -> 4.
+
+    rest('$end_of_table') -> [];
+    rest(Continuation) ->
+        case ets:select(Continuation) of
+            {Batch, Next} -> Batch ++ rest(Next);
+            '$end_of_table' -> []
+        end.
+
+    in_walk_order(ordered_set, Results) -> Results;
+    in_walk_order(_Type, Results) -> lists:sort(Results).
+    """
+
+    # Which object a set or a bag starts with isn't the same on both sides, so all values of the set
+    # are equal, and the bags have one key, whose objects come in the same order.
+    objects = %{
+      set: [{1, :a}, {2, :a}, {3, :a}],
+      ordered_set: [{1, :a}, {2, :b}, {3, :c}],
+      bag: [{1, :a}, {1, :b}, {1, :c}],
+      duplicate_bag: [{1, :a}, {1, :b}, {1, :b}]
+    }
+
+    walk_calls =
+      for function <- [:repair_copy, :repair_dead, :repair_live],
+          {type, type_objects} <- objects,
+          do: {function, [type, type_objects]}
+
+    spec = [{:_, [], [:"$_"]}]
+
+    bad_continuations = [
+      :a,
+      [],
+      {},
+      {:t, 0, 1, :a, []},
+      {:t, :a, 1, :a, [], 0},
+      {:t, 0, :a, :a, [], 0},
+      {:t, 0, 1, :a, :a, 0},
+      {:t, 0, 1, :a, [], :a},
+      {:t, 0, 1, :a, [], 0, 0},
+      {:t, 1, [], :a, :a, [], 0, 0},
+      {:t, 1, [], 1, :a, :a, 0, 0},
+      {:t, 1, [], 1, :a, [], :a, 0},
+      {:t, 1, [], 1, :a, [], 0, :a}
+    ]
+
+    repair_calls =
+      for(continuation <- bad_continuations, do: {:repair, [continuation, spec]}) ++
+        [
+          {:repair, [:"$end_of_table", spec]},
+          {:repair, [:"$end_of_table", :a]},
+          {:repair, [{:t, 0, 1, :a, [], 0}, :a]},
+          {:repair, [{:t, 1, [], 1, :a, [], 0, 0}, :a]}
+        ]
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, walk_calls ++ repair_calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   test "deletes objects from ETS tables", %{tmp_dir: tmp_dir} do
     source = """
     -module(ets_deletes).

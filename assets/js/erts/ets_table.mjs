@@ -347,6 +347,35 @@ export default class EtsTable {
     return size + MemorySize.estimate(terms);
   }
 
+  // Walks the objects of an ordered_set whose keys are below, last one first, with one search for the
+  // start. isBelow takes a key and must hold for a run of keys at the start of the table. The table must
+  // not change during the walk.
+  *objectsBefore(isBelow) {
+    const {chunkIndex, index} = this.#findPlace(isBelow);
+
+    for (let i = chunkIndex; i >= 0; --i) {
+      const chunk = this.chunks[i];
+      const end = i === chunkIndex ? index : chunk.length;
+
+      for (let j = end - 1; j >= 0; --j) {
+        yield chunk[j];
+      }
+    }
+  }
+
+  // Works as objectsBefore, but for the objects from the first one whose key isn't below, in key order.
+  *objectsFrom(isBelow) {
+    const {chunkIndex, index} = this.#findPlace(isBelow);
+
+    for (let i = chunkIndex; i < this.chunks.length; ++i) {
+      const chunk = this.chunks[i];
+
+      for (let j = i === chunkIndex ? index : 0; j < chunk.length; ++j) {
+        yield chunk[j];
+      }
+    }
+  }
+
   // Returns a new JS array of the objects of an ordered_set whose keys are in a range, in key order.
   // Both callbacks take a key. isBelow must hold for a run of keys at the start of the table, the ones
   // below the range, and isAbove for a run at its end, the ones above it. The runs can overlap, which
