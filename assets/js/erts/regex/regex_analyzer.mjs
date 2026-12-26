@@ -129,8 +129,9 @@ export default class RegexAnalyzer {
 
     if ($.#requiresInterpreter(ast, unicode)) return "interpreted";
 
-    // A backreference that can be reached with its group unset matches
-    // differently in JS (empty match) than in PCRE2 (failure)
+    // A backreference that can be reached with its group unset, in PCRE2 or
+    // in a lookbehind that JS reads backward, matches differently in JS
+    // (empty match) than in PCRE2 (failure)
     if ($.#hasUnsafeBackreference(ast, groupMap)) return "interpreted";
 
     return "native";
@@ -138,7 +139,10 @@ export default class RegexAnalyzer {
 
   // Returns the set of group numbers that have definitely participated after
   // the node matches, flagging backreferences that can be reached with their
-  // group unset.
+  // group unset. JS matches the items of a lookbehind from right to left and
+  // PCRE2 from left to right, so there a group is definite for the items after
+  // the whole concatenation, not for the other items in it. A lookahead inside
+  // a lookbehind is matched from left to right in both.
   static #collectDefiniteGroups(node, definite, groupMap, state) {
     switch (node.type) {
       case "alternation": {
@@ -176,6 +180,23 @@ export default class RegexAnalyzer {
       }
 
       case "concatenation": {
+        if (state.backward) {
+          const after = new Set(definite);
+
+          for (const item of node.items) {
+            const inner = $.#collectDefiniteGroups(
+              item,
+              new Set(definite),
+              groupMap,
+              state,
+            );
+
+            for (const number of inner) after.add(number);
+          }
+
+          return after;
+        }
+
         let current = definite;
 
         for (const item of node.items) {
@@ -199,12 +220,17 @@ export default class RegexAnalyzer {
       }
 
       case "lookaround": {
+        const outerBackward = state.backward;
+        state.backward = node.direction === "behind";
+
         const inner = $.#collectDefiniteGroups(
           node.content,
           new Set(definite),
           groupMap,
           state,
         );
+
+        state.backward = outerBackward;
 
         return node.negated ? definite : inner;
       }
@@ -309,7 +335,7 @@ export default class RegexAnalyzer {
   }
 
   static #hasUnsafeBackreference(ast, groupMap) {
-    const state = {unsafe: false};
+    const state = {backward: false, unsafe: false};
 
     $.#collectDefiniteGroups(ast, new Set(), groupMap, state);
 

@@ -446,6 +446,32 @@ describe("RegexEngine", () => {
       });
     });
 
+    it("matches a backreference to a group in the same lookbehind", () => {
+      const expected = {
+        start: 2,
+        end: 3,
+        captures: [null, {start: 0, end: 1}],
+      };
+
+      assert.deepEqual(match("(?<=^(a|b)\\1)c", "aac"), expected);
+      assert.deepEqual(match("(?<=(?<n>a)\\k<n>)c", "aac"), expected);
+    });
+
+    it("fails a backreference to a group in the same lookbehind when the text differs", () => {
+      assert.isNull(match("(?<=^(a|b)\\1)c", "ac"));
+      assert.isNull(match("(?<=^(a|b)\\1)c", "abc"));
+    });
+
+    it("matches a backreference to a group in the same negated lookbehind", () => {
+      assert.isNull(match("(?<!(a)\\1)c", "aac"));
+
+      assert.deepEqual(match("(?<!(a)\\1)c", "bac"), {
+        start: 2,
+        end: 3,
+        captures: [null, null],
+      });
+    });
+
     it("honors compile options on the native engine", () => {
       assert.deepEqual(match("a", "A", {caseless: true}), {
         start: 0,
