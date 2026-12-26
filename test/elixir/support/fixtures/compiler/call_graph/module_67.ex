@@ -1,26 +1,21 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Calls that take the module, the name and the args of the function they run.
+# Lists children by child specs that don't write out their start functions.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module67 do
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
 
-  def agent(agent, arg), do: Agent.update(agent, Module46, :my_fun, [arg])
+  @compile {:inline, my_fun_3: 1}
 
-  def agent_with_unknown_args(agent, args), do: Agent.update(agent, Module46, :my_fun, args)
+  def my_fun_1(module, arg) do
+    Supervisor.start_link([%{id: :my_child, start: {module, :start, [arg, 1]}}],
+      strategy: :one_for_one
+    )
+  end
 
-  def dispatch(registry, arg),
-    do: Registry.dispatch(registry, :my_key, {Module46, :my_fun, [arg]})
+  def my_fun_2(args) do
+    args
+    |> my_fun_3()
+    |> Supervisor.start_link(strategy: :one_for_one)
+  end
 
-  def dispatch_with_fun(registry, fun), do: Registry.dispatch(registry, :my_key, fun)
-
-  def rpc(arg), do: :rpc.call(node(), Module46, :my_fun, [arg])
-
-  def spawned(arg), do: spawn(Module46, :my_fun, [arg])
-
-  def spawned_with_unknown_args(args), do: spawn(Module46, :my_fun, args)
-
-  def spawned_with_unknown_function(function, arg), do: spawn(Module46, function, [arg])
-
-  def spawned_with_unknown_module(module, arg), do: spawn(module, :my_fun, [arg])
-
-  def task(arg), do: Task.async(Module46, :my_fun, [arg])
+  defp my_fun_3(args), do: [%{id: :my_child, start: {Module64, :start, args}}]
 end

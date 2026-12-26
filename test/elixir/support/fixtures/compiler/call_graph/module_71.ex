@@ -1,7 +1,8 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# A module that is no protocol, with a function named like a protocol's.
+# Calls functions of a module that has child_spec/1, but doesn't give it to a supervisor.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module71 do
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module1
-
-  def impl_for(_term), do: Module1
+  def my_fun do
+    task = Task.async(fn -> :ok end)
+    Task.await(task)
+  end
 end

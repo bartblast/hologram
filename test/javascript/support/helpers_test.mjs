@@ -15,6 +15,7 @@ import {
   contextFixture,
   defineFunctionFixture,
   defineRuntimeGlobals,
+  sinon,
 } from "./helpers.mjs";
 
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -721,6 +722,28 @@ describe("defineFunctionFixture()", () => {
     define("private");
 
     assert.isFalse(moduleProxy().__exports__.has("my_fun/1"));
+  });
+});
+
+describe("defineRuntimeGlobals()", () => {
+  it("registers the names of the modules and their functions as atoms", () => {
+    const atom = sinon.spy(Type, "atom");
+
+    try {
+      defineRuntimeGlobals();
+
+      sinon.assert.calledWithExactly(atom, "erlang");
+      sinon.assert.calledWithExactly(atom, "erl_erts_errors");
+      sinon.assert.calledWithExactly(atom, "Elixir.Hologram.Router.Helpers");
+
+      // From "//2", "binary_to_atom/2" and "map@async/2".
+      sinon.assert.calledWithExactly(atom, "/");
+      sinon.assert.calledWithExactly(atom, "binary_to_atom");
+      sinon.assert.calledWithExactly(atom, "map");
+      sinon.assert.neverCalledWith(atom, "map@async");
+    } finally {
+      atom.restore();
+    }
   });
 });
 

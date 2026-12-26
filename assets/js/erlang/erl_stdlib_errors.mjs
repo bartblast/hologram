@@ -987,6 +987,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return [formatCause(), formatObjects(args[1])];
     }
 
+    if (["internal_select_delete", "select_replace"].includes(funName)) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_matchspec"] : [tableError];
+    }
+
     // With 4 args the last one is the default, which OTP leaves out.
     if (
       funName === "lookup_element" &&
@@ -1003,6 +1009,14 @@ const Erlang_Erl_Stdlib_Errors = {
       return tableError === "" && positionError === ""
         ? ["", "", "position is greater than the size of the object"]
         : [tableError, "", positionError];
+    }
+
+    if (
+      funName === "match_spec_compile" &&
+      args?.length === 1 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return ["bad_matchspec"];
     }
 
     if (

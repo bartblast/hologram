@@ -1,29 +1,36 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Calls of functions made by name, with apply/3 or on a module known only at runtime, and captures.
+# A supervisor that gets its children by a variable, a branch and a function, and a start function by a
+# variable. The DynamicSupervisor it starts adds an arg to the ones in the child spec.
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module68 do
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46
+  use Supervisor
 
-  def applied(arg), do: :erlang.apply(Module46, :my_fun, [arg])
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module66
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module69
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module70
 
-  def applied_with_unknown_args(args), do: :erlang.apply(Module46, :my_fun, args)
+  @impl Supervisor
+  def init(arg) do
+    variable_child = Module63
+    branch_child = if arg, do: Module66
+    start = {Module64, :start, [arg, 1]}
 
-  def applied_with_unknown_function(function, arg), do: :erlang.apply(Module46, function, [arg])
+    children = [
+      variable_child,
+      branch_child,
+      function_child(),
+      %{id: :my_child, start: start},
+      {DynamicSupervisor, name: :my_supervisor, extra_arguments: [arg]}
+    ]
 
-  def applied_with_unknown_module(module, arg), do: :erlang.apply(module, :my_fun, [arg])
+    Supervisor.init(children, strategy: :one_for_one)
+  end
 
-  def captured, do: &Module46.my_fun/1
+  def start_dynamic_child(arg) do
+    child_spec = %{id: :my_dynamic_child, start: {Module70, :start_link, [arg]}}
+    DynamicSupervisor.start_child(:my_supervisor, child_spec)
+  end
 
-  def captured_by_name, do: :erlang.make_fun(Module46, :my_fun, 1)
-
-  def captured_with_unknown_arity(arity), do: :erlang.make_fun(Module46, :my_fun, arity)
-
-  def captured_with_unknown_function(function), do: :erlang.make_fun(Module46, function, 1)
-
-  def captured_with_unknown_module(module), do: :erlang.make_fun(module, :my_fun, 1)
-
-  def fun_call(fun, arg), do: fun.(arg)
-
-  def fun_call_in_closure(fun), do: fn arg -> fun.(arg) end
-
-  def remote_call(arg), do: Module46.my_fun(arg)
+  defp function_child, do: Module69
 end

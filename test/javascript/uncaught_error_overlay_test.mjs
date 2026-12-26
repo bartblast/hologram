@@ -93,6 +93,19 @@ describe("UncaughtErrorOverlay", () => {
       ]);
     });
 
+    it("shows a malformed frame as the term it is", () => {
+      const malformed = Type.tuple([
+        Type.alias("MyModule"),
+        Type.atom("my_fun"),
+        Type.atom("abc"),
+        Type.list(),
+      ]);
+
+      assert.deepStrictEqual(contentOf(errorWith([malformed]))[1], [
+        {text: "    {MyModule, :my_fun, :abc, []}", tone: "body"},
+      ]);
+    });
+
     it("lists all the frames, also equal ones in a row", () => {
       const error = errorWith([]);
 

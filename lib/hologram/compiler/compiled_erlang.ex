@@ -64,9 +64,9 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
-    Bytecode.KernelSupervisor,
     LambdaMatching,
     Bytecode.NamedTargets,
+    Bytecode.OnDemandServers,
     Bytecode.OptionCalls,
     Bytecode.OtpTargets,
     PauseTargets,
@@ -94,16 +94,40 @@ defmodule Hologram.Compiler.CompiledErlang do
   # TODO: in #2304, remove these ports once pausable execution is always on.
   @ports_without_pausable_execution [{:io, :execute_request, 3}]
 
+  # How many seconds before the clock a BEAM file's times must be for its stamp to be kept (see
+  # trusted_stamp/2).
+  @stamp_min_age_s 2
+
+  # What tells that a BEAM file is still the same one: its ctime, inode, mtime and size, the times in
+  # POSIX seconds. Nil when nothing can (see trusted_stamp/2).
+  @type beam_stamp :: {integer, non_neg_integer, integer, non_neg_integer} | nil
+
+  # What list_changed/2 needs of a module's info.
+  @type entry :: %{
+          optional(atom) => term,
+          beam_md5: binary | nil,
+          beam_stamp: beam_stamp,
+          digest: binary | :missing,
+          named_types: [module]
+        }
+
+  # beam_md5 is the MD5 of the BEAM file's content, which list_changed/2 uses instead of reading the
+  # file while the file's stamp is beam_stamp. Both are nil for a module with no BEAM file.
+  #
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, records? says whether the module defines native records,
-  # and otp_callbacks lists the exported functions its OTP behaviours call (see
-  # Hologram.Compiler.OtpBehaviours). A manually ported function of an Elixir module is in both compiled
-  # and skipped, and not in pause_targets (see info/3).
+  # otp_callbacks lists the exported functions its OTP behaviours call (see
+  # Hologram.Compiler.OtpBehaviours), and named_types lists the struct types its BEAM file names,
+  # which its digest is worked out from (see digest/4). A manually ported function of an Elixir module
+  # is in both compiled and skipped, and not in pause_targets (see info/3).
   @type info :: %{
+          beam_md5: binary | nil,
           beam_path: charlist | nil,
+          beam_stamp: beam_stamp,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
           digest: binary | :missing,
+          named_types: [module],
           otp_callbacks: [{atom, arity}],
           pause_targets: %{{atom, arity} => PauseTargets.targets()},
           records?: boolean,
@@ -162,13 +186,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   """
   @spec beam_path(module) :: charlist | nil
   def beam_path(module) do
-    loaded_path = :code.which(module)
-
-    if beam_file?(loaded_path) do
-      expand_path(loaded_path)
-    else
-      code_path = :code.where_is_file(~c"#{module}.beam")
-      if beam_file?(code_path), do: expand_path(code_path)
+    case find_beam(module, %{}) do
+      {path, _stat} -> path
+      nil -> nil
     end
   end
 
@@ -204,46 +224,34 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns the digest of everything the given module's info is built from: the path and content of
-  its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
-  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, for an
-  Elixir module the manually ported ones and whether client stacktraces are on, the compiler's own
-  code, the Erlang/OTP version and whether pausable execution is on. Returns `:missing` when the
-  module has no BEAM file.
+  its BEAM file, the server-only attributes of the entity types among the given named types, with
+  their defaults, and the struct keys of those types (see
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden_of_types/1`), its hand-ported
+  functions, for an Elixir module the manually ported ones and whether client stacktraces are on,
+  the compiler's own code, the Erlang/OTP and Elixir versions and whether pausable execution is on.
+  Returns `:missing` when the module has no BEAM file.
 
   The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
 
   The entity types count because the module's BEAM file doesn't change when one of their defaults
   does, or when an attribute becomes server-only or stops being so, but the code compiled from it
   does.
+
+  The named types are the ones kept in the module's info, since listing them decodes the BEAM file's
+  debug info. They needn't be checked: they depend only on the BEAM file, the compiler's code and
+  the Elixir and Erlang/OTP versions, so when they're out of date, one of those has changed, and the
+  digest with it.
   """
-  @spec digest(module, Path.t(), %{module => charlist}) :: binary | :missing
-  def digest(module, erlang_js_dir, consolidated_beams \\ %{}) do
-    case read_beam(module, consolidated_beams) do
-      {beam_path, binary} ->
-        hand_ported = hand_ported_functions(module, erlang_js_dir)
-        build_digest(module, beam_path, binary, hand_ported, manually_ported_functions(module))
+  @spec digest(module, [module], Path.t(), %{module => charlist}) :: binary | :missing
+  def digest(module, named_types, erlang_js_dir, consolidated_beams \\ %{}) do
+    clock = System.os_time(:second)
+    no_entry = %{beam_md5: nil, beam_stamp: nil}
+    hidden_types = hidden_types(named_types)
 
-      nil ->
-        :missing
-    end
-  end
+    {digest, _stamp} =
+      current_digest(module, no_entry, hidden_types, erlang_js_dir, consolidated_beams, clock)
 
-  @doc """
-  Returns the digest of each of the given modules as it is now (see `digest/3`), by module, with a
-  consolidated protocol read from its consolidated BEAM file.
-
-  The cache of the code path directories is cleared first, or a BEAM file added to one of them after
-  it was cached wouldn't be found. Mix caches the directories of the dependencies.
-  """
-  @spec digests([module], Path.t()) :: %{module => binary | :missing}
-  def digests(modules, erlang_js_dir) do
-    :code.clear_cache()
-
-    consolidated_beams = consolidated_beams(modules)
-
-    modules
-    |> TaskUtils.map_concurrently(&{&1, digest(&1, erlang_js_dir, consolidated_beams)})
-    |> Map.new()
+    digest
   end
 
   @doc """
@@ -284,8 +292,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
   which are not, along with the functions that the module's OTP behaviours call (see
-  `Hologram.Compiler.OtpBehaviours`), whether the module defines native records and the module's BEAM
-  path and digest (see `digest/3`).
+  `Hologram.Compiler.OtpBehaviours`), whether the module defines native records, the struct types it
+  names (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_named_types/1`), the module's BEAM
+  path and digest (see `digest/4`), and the MD5 and the stamp of its BEAM file, which
+  `list_changed/2` checks the file by.
 
   The BEAM file is looked up in the given consolidated ones first (see `consolidated_beams/1`).
   During `mix compile` the consolidated files are off the code path, where only a protocol's own
@@ -297,51 +307,73 @@ defmodule Hologram.Compiler.CompiledErlang do
   are removed from it. Its JS is never compiled, so it's skipped, which also sends the module's own
   calls of it to the hand-written version, and it can't pause.
 
-  A module with no BEAM file has no functions, and its digest is `:missing`.
+  A module with no BEAM file has no functions and names no types, its digest is `:missing`, and its
+  MD5 and stamp are nil. The stamp is nil too when it can't tell that the file is still the same one:
+  the file was written a moment ago, or on Windows.
   """
   @spec info(module, Path.t(), %{module => charlist}) :: info
   def info(module, erlang_js_dir, consolidated_beams \\ %{}) do
-    case read_beam(module, consolidated_beams) do
-      {beam_path, binary} ->
-        hand_ported = hand_ported_functions(module, erlang_js_dir)
-        manually_ported = manually_ported_functions(module)
-        beam_file = beam_file(binary)
+    clock = System.os_time(:second)
 
-        compiled =
-          beam_file
-          |> Bytecode.list_calls()
-          |> Map.reject(fn {function, calls} ->
-            calls == :unsupported or MapSet.member?(hand_ported, function)
-          end)
+    with {beam_path, _stat} = beam <- find_beam(module, consolidated_beams),
+         {binary, beam_stamp} <- read_beam(beam, clock) do
+      hand_ported = hand_ported_functions(module, erlang_js_dir)
+      manually_ported = manually_ported_functions(module)
+      beam_file = beam_file(binary)
+      beam_md5 = md5(binary)
+      named_types = ServerOnlyDefaults.list_named_types(binary)
 
-        pause_targets =
-          beam_file
-          |> PauseTargets.list()
-          |> Map.take(Map.keys(compiled))
-          |> Map.drop(MapSet.to_list(manually_ported))
+      digest =
+        build_digest(
+          module,
+          beam_path,
+          beam_md5,
+          hidden_types(named_types),
+          hand_ported,
+          manually_ported
+        )
 
-        skipped =
-          for %{name: name, arity: arity} <- beam_file.functions,
-              function = {name, arity},
-              not Map.has_key?(compiled, function) or MapSet.member?(manually_ported, function),
-              into: MapSet.new(),
-              do: function
+      compiled =
+        beam_file
+        |> Bytecode.list_calls()
+        |> Map.reject(fn {function, calls} ->
+          calls == :unsupported or MapSet.member?(hand_ported, function)
+        end)
 
-        %{
-          beam_path: beam_path,
-          compiled: compiled,
-          digest: build_digest(module, beam_path, binary, hand_ported, manually_ported),
-          otp_callbacks: otp_callbacks(beam_file),
-          pause_targets: pause_targets,
-          records?: beam_file.records != [],
-          skipped: skipped
-        }
+      pause_targets =
+        beam_file
+        |> PauseTargets.list()
+        |> Map.take(Map.keys(compiled))
+        |> Map.drop(MapSet.to_list(manually_ported))
 
+      skipped =
+        for %{name: name, arity: arity} <- beam_file.functions,
+            function = {name, arity},
+            not Map.has_key?(compiled, function) or MapSet.member?(manually_ported, function),
+            into: MapSet.new(),
+            do: function
+
+      %{
+        beam_md5: beam_md5,
+        beam_path: beam_path,
+        beam_stamp: beam_stamp,
+        compiled: compiled,
+        digest: digest,
+        named_types: named_types,
+        otp_callbacks: otp_callbacks(beam_file),
+        pause_targets: pause_targets,
+        records?: beam_file.records != [],
+        skipped: skipped
+      }
+    else
       nil ->
         %{
+          beam_md5: nil,
           beam_path: nil,
+          beam_stamp: nil,
           compiled: %{},
           digest: :missing,
+          named_types: [],
           otp_callbacks: [],
           pause_targets: %{},
           records?: false,
@@ -350,44 +382,133 @@ defmodule Hologram.Compiler.CompiledErlang do
     end
   end
 
-  # code:where_is_file/1 can name a deleted file when the code path directory is cached.
-  defp beam_file?(path), do: is_list(path) and File.regular?(path)
+  @doc """
+  Lists the modules of the given entries whose digest isn't the one in their entry any more (see
+  `digest/4`), sorted, with a consolidated protocol read from its consolidated BEAM file. An entry
+  holds the digest, the named types and the BEAM file's MD5 and stamp of the module's info, or is the
+  info itself.
+
+  A BEAM file is read only when it may have changed: when its stamp isn't the one in the entry, or the
+  entry has none. A moved stamp alone doesn't make a module changed, the digest decides.
+
+  Also returns the new stamps, by module, of the unchanged modules whose file was read and has a stamp
+  that can be kept now. Kept in the entries, they save the next call from reading those files.
+
+  No debug info is decoded, so a module whose new BEAM file has none is listed as any other edited
+  one, and `info/3` raises for it.
+
+  The cache of the code path directories is cleared first, or a BEAM file added to one of them after
+  it was cached wouldn't be found. Mix caches the directories of the dependencies.
+  """
+  @spec list_changed(%{module => entry}, Path.t()) :: {[module], %{module => beam_stamp}}
+  def list_changed(entries, erlang_js_dir) do
+    # Taken before any file is looked at (see trusted_stamp/2).
+    clock = System.os_time(:second)
+
+    :code.clear_cache()
+
+    consolidated_beams =
+      entries
+      |> Map.keys()
+      |> consolidated_beams()
+
+    # Many modules name the same types, so each type is read once.
+    hidden_types_by_type =
+      entries
+      |> Enum.flat_map(fn {_module, entry} -> entry.named_types end)
+      |> Enum.uniq()
+      |> hidden_types()
+      |> Map.new(fn {type, _defaults, _keys} = hidden_type -> {type, hidden_type} end)
+
+    # Each task gets what it needs of its module's entry and hidden types only: one that captured the
+    # entries or the map would copy them all.
+    results =
+      entries
+      |> Enum.map(fn {module, entry} ->
+        # In the order of the named types, which are sorted.
+        hidden_types = Enum.flat_map(entry.named_types, &List.wrap(hidden_types_by_type[&1]))
+        {module, Map.take(entry, [:beam_md5, :beam_stamp, :digest]), hidden_types}
+      end)
+      |> TaskUtils.map_concurrently(fn {module, entry, hidden_types} ->
+        {digest, stamp} =
+          current_digest(module, entry, hidden_types, erlang_js_dir, consolidated_beams, clock)
+
+        {module, digest != entry.digest, stamp != entry.beam_stamp && stamp}
+      end)
+
+    changed_modules = for {module, true, _new_stamp} <- results, do: module
+
+    new_stamps =
+      for {module, false, new_stamp} <- results, new_stamp, into: %{}, do: {module, new_stamp}
+
+    {Enum.sort(changed_modules), new_stamps}
+  end
 
   # The path counts because the info holds it: an OTP upgrade can move a BEAM file without changing
   # it. The OTP version counts because OTP reads the BEAM file and says which functions are in C.
-  # MD5 only tells changed inputs apart here, it isn't used for security. The hidden values are
-  # listed from the original binary: a hidden one lists none. The struct keys of their entity types
-  # count too, because the rewrite hides a map that has every key of the struct, and a field added
-  # to the entity type changes that without changing the binary. The pausable execution setting
-  # counts because sends and receives are compiled only with it on. The client stacktraces setting
-  # counts for an Elixir module, because the call graph has the calls of its clause heads only with it
-  # on (see CallGraph.build_beam_module/4). An Erlang module has no manually ported functions, and an
-  # Elixir one has no port file.
+  # The Elixir version counts because Elixir's code makes the forms that the named types and the
+  # hidden code come from. MD5 only tells changed inputs apart here, it isn't used for security. The
+  # struct keys of the hidden types (see hidden_types/1) count too, because the rewrite hides a map
+  # that has every key of the struct, and a field added to the entity type changes that without
+  # changing the binary. The pausable execution setting counts because sends and receives are
+  # compiled only with it on. The client stacktraces setting counts for an Elixir module, because the
+  # call graph has the calls of its clause heads only with it on (see CallGraph.build_beam_module/4).
+  # An Erlang module has no manually ported functions, and an Elixir one has no port file. The
+  # encoding is deterministic, because a map with atom keys, like the defaults, is otherwise written
+  # in an order that depends on when the VM created the atoms, so a new VM could give another digest.
   # sobelow_skip ["Crypto.WeakHash"]
-  defp build_digest(module, beam_path, binary, hand_ported, manually_ported) do
+  defp build_digest(module, beam_path, beam_md5, hidden_types, hand_ported, manually_ported) do
     ported = MapSet.union(hand_ported, manually_ported)
-    hidden = ServerOnlyDefaults.list_hidden(binary)
-
-    struct_keys =
-      Enum.map(hidden, fn {type, _defaults} ->
-        keys =
-          type.__struct__()
-          |> Map.keys()
-          |> Enum.sort()
-
-        {type, keys}
-      end)
-
+    hidden = Enum.map(hidden_types, fn {type, defaults, _keys} -> {type, defaults} end)
+    struct_keys = Enum.map(hidden_types, fn {type, _defaults, keys} -> {type, keys} end)
     compiler_digests = Enum.map(@compiler_modules, & &1.module_info(:md5))
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
     clause_heads? = Reflection.alias?(module) and Hologram.client_stacktraces?()
 
-    {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(ported), compiler_digests,
-     otp_version, Hologram.pausable_execution?(), clause_heads?}
-    |> :erlang.term_to_binary(minor_version: 2)
+    {beam_path, beam_md5, hidden, struct_keys, Enum.sort(ported), compiler_digests, otp_version,
+     System.version(), Hologram.pausable_execution?(), clause_heads?}
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
     |> :erlang.md5()
+  end
+
+  # The path, the MD5 and the stamp of the module's BEAM file as it is now, or nil when there is none.
+  # The file is read only when its stamp isn't the entry's, which goes with the entry's MD5.
+  defp check_beam(module, entry, consolidated_beams, clock) do
+    case find_beam(module, consolidated_beams) do
+      {beam_path, stat} = beam ->
+        if entry.beam_stamp != nil and stamp(stat) == entry.beam_stamp do
+          {beam_path, entry.beam_md5, entry.beam_stamp}
+        else
+          hash_beam(beam, clock)
+        end
+
+      nil ->
+        nil
+    end
+  end
+
+  # The module's digest as it is now, see digest/4, with the hidden types among its named types, and
+  # the stamp to keep for its BEAM file.
+  defp current_digest(module, entry, hidden_types, erlang_js_dir, consolidated_beams, clock) do
+    case check_beam(module, entry, consolidated_beams, clock) do
+      {beam_path, beam_md5, stamp} ->
+        digest =
+          build_digest(
+            module,
+            beam_path,
+            beam_md5,
+            hidden_types,
+            hand_ported_functions(module, erlang_js_dir),
+            manually_ported_functions(module)
+          )
+
+        {digest, stamp}
+
+      nil ->
+        {:missing, nil}
+    end
   end
 
   # From a relative code path directory, a module's path is relative until the module is loaded.
@@ -395,6 +516,13 @@ defmodule Hologram.Compiler.CompiledErlang do
     path
     |> Path.expand()
     |> String.to_charlist()
+  end
+
+  # The absolute path of the module's BEAM file with the file's stat, or nil when there is none. The
+  # given consolidated files come first, then the file the module was loaded from.
+  defp find_beam(module, consolidated_beams) do
+    stat_beam(consolidated_beams[module]) || stat_beam(:code.which(module)) ||
+      stat_beam(:code.where_is_file(~c"#{module}.beam"))
   end
 
   # The FunT chunk's entries are {name, total arity, label, index, num free, old uniq}, the name an
@@ -446,12 +574,35 @@ defmodule Hologram.Compiler.CompiledErlang do
     %{beam_file | functions: functions, lambda_md5s: lambda_md5s, md5: original.md5}
   end
 
+  # The path, the MD5 and the stamp to keep of the BEAM file find_beam/2 found, which is read, or nil
+  # when it's gone.
+  defp hash_beam({beam_path, _stat} = beam, clock) do
+    with {binary, stamp} <- read_beam(beam, clock), do: {beam_path, md5(binary), stamp}
+  end
+
+  # The entity types with server-only attributes among the given types, sorted, each with the
+  # defaults of those attributes and its struct keys.
+  defp hidden_types(types) do
+    for {type, defaults} <- ServerOnlyDefaults.list_hidden_of_types(types) do
+      keys =
+        type.__struct__()
+        |> Map.keys()
+        |> Enum.sort()
+
+      {type, defaults, keys}
+    end
+  end
+
   # The functions of the module whose JS is hand-written in the client runtime.
   defp manually_ported_functions(module) do
     for {^module, function, arity} <- CallGraph.manually_ported_elixir_mfas(),
         into: MapSet.new(),
         do: {function, arity}
   end
+
+  # Only tells changed files apart, it isn't used for security.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp md5(binary), do: :erlang.md5(binary)
 
   defp original_fun_identity(
          {:make_fun3, {_module, name, total_arity} = mfa, own_index, own_old_uniq, dst, env},
@@ -476,23 +627,47 @@ defmodule Hologram.Compiler.CompiledErlang do
     OtpBehaviours.callbacks(behaviours, MapSet.to_list(exports))
   end
 
-  # The file can be deleted between finding and reading it, which makes the module a missing one.
-  defp read_beam(module, consolidated_beams) do
-    with path when is_list(path) <- resolve_beam_path(module, consolidated_beams),
-         {:ok, binary} <- File.read(path) do
-      {path, binary}
-    else
-      _no_beam -> nil
+  # The content of the BEAM file find_beam/2 found, with the stamp to keep for it. The clock must be
+  # taken before the file was found (see trusted_stamp/2). The file can be deleted between finding and
+  # reading it, which makes the module a missing one.
+  defp read_beam({path, stat}, clock) do
+    case File.read(path) do
+      {:ok, binary} -> {binary, trusted_stamp(stat, clock)}
+      {:error, _reason} -> nil
     end
   end
 
-  defp resolve_beam_path(module, consolidated_beams) do
-    consolidated_path = consolidated_beams[module]
+  # The mtime and the size alone would miss an edit that keeps the size and has its mtime set back, as
+  # cp -p, tar and rsync do. It still moves the ctime, which programs can't set. A file renamed over
+  # another one brings its own inode, also when the ctimes are equal.
+  defp stamp(stat), do: {stat.ctime, stat.inode, stat.mtime, stat.size}
 
-    if beam_file?(consolidated_path) do
-      expand_path(consolidated_path)
+  # Raw, since the file server is a single process, which the concurrent lookups would wait for.
+  # code:where_is_file/1 can name a deleted file when the code path directory is cached.
+  defp stat_beam(path) when is_list(path) do
+    with {:ok, file_info} <- :file.read_file_info(path, [:raw, time: :posix]),
+         %File.Stat{type: :regular} = stat <- File.Stat.from_record(file_info) do
+      {expand_path(path), stat}
     else
-      beam_path(module)
+      _no_file -> nil
+    end
+  end
+
+  # No path: nil or one of the atoms of code:which/1 and code:where_is_file/1.
+  defp stat_beam(_no_path), do: nil
+
+  # The file's stamp, or nil when a later write could leave it as it is. The times are whole seconds,
+  # so a file written again in the second of its first write, like by cp -p, can keep all four values.
+  # That's why the stamp is kept only when the file's times are older than the clock, which is taken
+  # before the stat, and the stat before the read: a write after the stat then gets a later ctime. One
+  # second isn't enough for that: the clock that file times are taken from can be behind the system
+  # clock, by a few milliseconds on Linux and by more on a container's mount. A mount whose clock is
+  # behind by more than @stamp_min_age_s isn't covered. On Windows the ctime is the creation time and
+  # the inode is 0, so no stamp can be kept.
+  defp trusted_stamp(stat, clock) do
+    if not match?({:win32, _name}, :os.type()) and
+         max(stat.ctime, stat.mtime) <= clock - @stamp_min_age_s do
+      stamp(stat)
     end
   end
 

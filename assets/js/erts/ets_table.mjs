@@ -115,6 +115,23 @@ export default class EtsTable {
     }
   }
 
+  // Deletes all objects. The table's settings and fixations stay.
+  deleteAllObjects() {
+    if (this.deletedKeys !== null) {
+      for (const key of HashMap.keys(this.objects)) {
+        this.deletedKeys = HashMap.put(this.deletedKeys, key, true);
+      }
+    }
+
+    if (this.type === "ordered_set") {
+      this.chunks = [];
+    } else {
+      this.objects = HashMap.EMPTY;
+    }
+
+    this.size = 0;
+  }
+
   // Deletes all objects that are =:= to the given one, which a duplicate_bag can have many of. In an
   // ordered_set an object whose key is only == to the given one's stays.
   deleteObject(object) {
@@ -135,6 +152,35 @@ export default class EtsTable {
       // Only the bags can have other objects with the key.
       this.objects = HashMap.put(this.objects, key, left);
       this.size -= stored.length - left.length;
+    }
+  }
+
+  // Deletes the objects in the given JS array, which must be the same JS objects the table has, not
+  // equal ones. A duplicate_bag can have one JS object in several places, and all of them go.
+  deleteObjects(objects) {
+    const keys = objects.map((object) => this.keyOf(object));
+
+    if (this.type === "set" || this.type === "ordered_set") {
+      for (const key of keys) {
+        this.delete(key);
+      }
+
+      return;
+    }
+
+    // Each key's array is gone through once, so a key with many objects takes linear time.
+    const deleted = new Set(objects);
+
+    for (const key of this.#uniqueHashedKeys(keys)) {
+      const stored = HashMap.get(this.objects, key);
+      const left = stored.filter((object) => !deleted.has(object));
+
+      if (left.length === 0) {
+        this.#deleteHashed(key);
+      } else {
+        this.objects = HashMap.put(this.objects, key, left);
+        this.size -= stored.length - left.length;
+      }
     }
   }
 
@@ -301,6 +347,24 @@ export default class EtsTable {
     return size + MemorySize.estimate(terms);
   }
 
+  // Returns a new JS array of the objects of an ordered_set whose keys are in a range, in key order.
+  // Both callbacks take a key. isBelow must hold for a run of keys at the start of the table, the ones
+  // below the range, and isAbove for a run at its end, the ones above it. The runs can overlap, which
+  // leaves nothing in the range. Only the chunks between the two ends are copied.
+  objectsInRange(isBelow, isAbove) {
+    const start = this.#findPlace(isBelow);
+    const end = this.#findPlace((key) => !isAbove(key));
+
+    return this.chunks
+      .slice(start.chunkIndex, end.chunkIndex + 1)
+      .flatMap((chunk, i) =>
+        chunk.slice(
+          i === 0 ? start.index : 0,
+          start.chunkIndex + i === end.chunkIndex ? end.index : chunk.length,
+        ),
+      );
+  }
+
   // Works as next, but for the last key before the given one. As on the BEAM, only an ordered_set
   // can be walked backwards, and the other types give the next key.
   prev(key) {
@@ -323,6 +387,33 @@ export default class EtsTable {
     if (this.fixations.size === 0) {
       this.fixedAt = null;
       this.deletedKeys = null;
+    }
+  }
+
+  // Takes a JS Map from objects in the table, the same JS objects, not equal ones, to the ones that take
+  // their places. The key of the new object must be =:= to the old one's. A duplicate_bag can have one
+  // JS object in several places, and it's replaced in all of them. Not for a bag, where two objects
+  // could become equal.
+  replaceObjects(replacements) {
+    if (this.type === "duplicate_bag") {
+      const keys = Array.from(replacements.keys(), (object) =>
+        this.keyOf(object),
+      );
+
+      // Each key's array is gone through once, so a key with many objects takes linear time.
+      for (const key of this.#uniqueHashedKeys(keys)) {
+        const replaced = HashMap.get(this.objects, key).map(
+          (object) => replacements.get(object) ?? object,
+        );
+
+        this.objects = HashMap.put(this.objects, key, replaced);
+      }
+
+      return;
+    }
+
+    for (const object of replacements.values()) {
+      this.insert(object);
     }
   }
 
@@ -442,22 +533,38 @@ export default class EtsTable {
     return this.type === "set" ? [entry] : entry.slice();
   }
 
-  // Returns where the object with the given key is, or where it would go. A key above all the stored
-  // ones goes at the end of the last chunk. In an empty table there's no chunk at chunkIndex 0.
+  // Returns where the object with the given key is, or where it would go, as #findPlace gives it.
   #findOrdered(key) {
+    const {chunkIndex, index} = this.#findPlace(
+      (other) => Interpreter.compareTerms(other, key) < 0,
+    );
+
+    const object = this.chunks[chunkIndex]?.[index];
+
+    const isFound =
+      object !== undefined &&
+      Interpreter.compareTerms(this.keyOf(object), key) === 0;
+
+    return {chunkIndex, index, isFound};
+  }
+
+  // Returns the place of the first object of an ordered_set whose key isn't below, by the given
+  // predicate on a key, which must hold for a run of keys at the start of the table. When all keys are
+  // below, it's the end of the last chunk. In an empty table there's no chunk at chunkIndex 0.
+  #findPlace(isBelow) {
     const chunkIndex = Math.min(
-      this.#lowerBound(this.chunks, key, (chunk) => chunk[chunk.length - 1]),
+      this.#lowerBound(
+        this.chunks,
+        isBelow,
+        (chunk) => chunk[chunk.length - 1],
+      ),
       Math.max(this.chunks.length - 1, 0),
     );
 
     const chunk = this.chunks[chunkIndex] ?? [];
-    const index = this.#lowerBound(chunk, key, (object) => object);
+    const index = this.#lowerBound(chunk, isBelow, (object) => object);
 
-    const isFound =
-      index < chunk.length &&
-      Interpreter.compareTerms(this.keyOf(chunk[index]), key) === 0;
-
-    return {chunkIndex, index, isFound};
+    return {chunkIndex, index};
   }
 
   // Takes a [key, value] pair of the HashMap, or null.
@@ -530,17 +637,17 @@ export default class EtsTable {
     }
   }
 
-  // Returns the index of the first item whose object has a key that isn't below the given one, or
-  // the number of items when there is none. The items must be sorted by the keys of their objects.
-  #lowerBound(items, key, objectOf) {
+  // Returns the index of the first item whose object has a key that isn't below, by the given predicate
+  // on a key, or the number of items when there is none. The items must be sorted by the keys of their
+  // objects.
+  #lowerBound(items, isBelow, objectOf) {
     let low = 0;
     let high = items.length;
 
     while (low < high) {
       const middle = (low + high) >>> 1;
-      const middleKey = this.keyOf(objectOf(items[middle]));
 
-      if (Interpreter.compareTerms(middleKey, key) < 0) {
+      if (isBelow(this.keyOf(objectOf(items[middle])))) {
         low = middle + 1;
       } else {
         high = middle;

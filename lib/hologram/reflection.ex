@@ -960,6 +960,25 @@ defmodule Hologram.Reflection do
   end
 
   @doc """
+  Lists the OTP applications that are the project's own code: the project's application, and in an
+  umbrella every child application, or the ones the child at hand depends on when only that child is
+  compiled. A path dependency isn't one, and neither is Hologram, which a project can have as a path
+  dependency. Requires a Mix project context.
+  """
+  @spec list_own_apps() :: list(atom)
+  def list_own_apps do
+    umbrella_apps =
+      case Mix.Project.apps_paths() do
+        nil -> for dep <- Mix.Dep.cached(), dep.opts[:in_umbrella], do: dep.app
+        apps_paths -> Map.keys(apps_paths)
+      end
+
+    [otp_app() | umbrella_apps]
+    |> Enum.uniq()
+    |> List.delete(:hologram)
+  end
+
+  @doc """
   Lists the Hologram page modules of the loaded OTP applications used by the project (except :hex),
   sorted by name: the modules whose beam in an application's ebin directory exports
   `__is_hologram_page__/0`. The beams are read, not loaded, and the code server is not asked about any

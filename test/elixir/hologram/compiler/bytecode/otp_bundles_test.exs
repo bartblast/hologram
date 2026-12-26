@@ -28,11 +28,12 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     js_results
   end
 
-  # Runs f/0 of the module, which calls the given functions.
-  defp run_js_on_reached(source, mfas, tmp_dir) do
+  # Runs f/0 of the module, which calls the given functions. The options are the ones of
+  # reached_modules/2.
+  defp run_js_on_reached(source, mfas, tmp_dir, opts \\ []) do
     source
     |> compile_erlang()
-    |> run_js([f: []], tmp_dir, other_modules: reached_modules(mfas), pausable: :all)
+    |> run_js([f: []], tmp_dir, other_modules: reached_modules(mfas, opts), pausable: :all)
   end
 
   # The expected result is written out, since the BEAM's own kernel_sup is another process.
@@ -145,7 +146,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     mfas = [
       {:gen_server, :stop, 1},
-      {:hologram_kernel, :start, 1},
+      {:hologram_kernel, :start_kernel_sup, 1},
       {:supervisor, :which_children, 1},
       {:sys, :get_state, 2},
       {:sys, :replace_state, 3}
@@ -176,6 +177,163 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     ]
 
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
+  end
+
+  # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals
+  # are untrapped at the end of each function, so the test VM stays as it was.
+  describe "System.trap_signal/2,3 and System.untrap_signal/2" do
+    @describetag :skip_on_windows
+
+    defp run_signals_on_reached_like_beam(source, calls, mfas, tmp_dir) do
+      binary = compile_erlang(source)
+      other_modules = reached_modules(mfas, elixir_modules: [Enum, System, System.SignalHandler])
+
+      js_results = run_js(binary, calls, tmp_dir, other_modules: other_modules, pausable: :all)
+
+      assert js_results == run_beam(binary, calls)
+
+      js_results
+    end
+
+    # Elixir's own "vm signals" test, also on a signal the BEAM doesn't handle by itself, which is put
+    # back to its default once its last function is untrapped.
+    test "trap and untrap a signal", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_signals).
+      -export([f/1]).
+      f(Signal) ->
+        Fun = fun() -> ok end,
+        First = 'Elixir.System':trap_signal(Signal, example, Fun),
+        Again = 'Elixir.System':trap_signal(Signal, example, Fun),
+        {ok, Ref} = 'Elixir.System':trap_signal(Signal, Fun),
+        Untrapped = 'Elixir.System':untrap_signal(Signal, example),
+        Retrapped = 'Elixir.System':trap_signal(Signal, example, Fun),
+        SameRef = 'Elixir.System':trap_signal(Signal, Ref, Fun),
+        Untraps = [
+          'Elixir.System':untrap_signal(sigusr1, example),
+          'Elixir.System':untrap_signal(Signal, example),
+          'Elixir.System':untrap_signal(Signal, example),
+          'Elixir.System':untrap_signal(Signal, Ref),
+          'Elixir.System':untrap_signal(Signal, Ref)
+        ],
+        {First, Again, is_reference(Ref), Untrapped, Retrapped, SameRef, Untraps}.
+      """
+
+      trapped = {:ok, :example}
+      registered = {:error, :already_registered}
+      not_found = {:error, :not_found}
+
+      expected =
+        {:ok,
+         {trapped, registered, true, :ok, trapped, registered,
+          [not_found, :ok, not_found, :ok, not_found]}}
+
+      mfas = [{System, :trap_signal, 2}, {System, :trap_signal, 3}, {System, :untrap_signal, 2}]
+
+      assert run_signals_on_reached_like_beam(
+               source,
+               [f: [:sigquit], f: [:sighup]],
+               mfas,
+               tmp_dir
+             ) == [expected, expected]
+    end
+
+    # Notifies erl_signal_server like the BEAM does when a signal comes, since a browser can't send one.
+    # OTP's own handler ignores both signals.
+    test "run the function when its signal comes, and not when another one does", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(otp_bundles_test_signal_comes).
+      -export([f/0]).
+      f() ->
+        Self = self(),
+        Fun = fun() -> Self ! {called, self() =:= whereis(erl_signal_server)}, ok end,
+        {ok, example} = 'Elixir.System':trap_signal(sighup, example, Fun),
+        ok = gen_event:sync_notify(erl_signal_server, sigusr2),
+        Other = received(),
+        ok = gen_event:sync_notify(erl_signal_server, sighup),
+        Own = received(),
+        ok = 'Elixir.System':untrap_signal(sighup, example),
+        ok = gen_event:sync_notify(erl_signal_server, sighup),
+        {Other, Own, received()}.
+      received() -> receive Msg -> Msg after 0 -> none end.
+      """
+
+      mfas = [
+        {System, :trap_signal, 3},
+        {System, :untrap_signal, 2},
+        {:gen_event, :sync_notify, 2}
+      ]
+
+      assert run_signals_on_reached_like_beam(source, [f: []], mfas, tmp_dir) ==
+               [ok: {:none, {:called, true}, :none}]
+    end
+
+    # A run has every port, so it doesn't show whether they're reached.
+    test "reach the port that sets a signal" do
+      for mfa <- [{System, :trap_signal, 3}, {System, :untrap_signal, 2}] do
+        assert {:os, :set_signal, 2} in reached_mfas([mfa], elixir_modules: [System])
+      end
+    end
+  end
+
+  # These write to Elixir's settings through elixir_config. They run on JS only, with the expected
+  # results written out, since on the BEAM they would change the test VM. A read is in the same call
+  # as the write before it, since each call starts without any tables.
+  describe "functions that change Elixir's settings" do
+    test "URI.default_port/2", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_default_port).
+      -export([f/0]).
+      f() ->
+        {
+          'Elixir.URI':default_port(<<"example">>),
+          'Elixir.URI':default_port(<<"example">>, 1234),
+          'Elixir.URI':default_port(<<"example">>),
+          'Elixir.URI':default_port(<<"https">>)
+        }.
+      """
+
+      mfas = [{URI, :default_port, 1}, {URI, :default_port, 2}]
+
+      assert run_js_on_reached(source, mfas, tmp_dir, elixir_modules: [URI]) ==
+               [ok: {nil, :ok, 1234, 443}]
+    end
+
+    test "System.at_exit/1", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_at_exit).
+      -export([f/0]).
+      f() ->
+        Fun = fun(_Status) -> ok end,
+        Result = 'Elixir.System':at_exit(Fun),
+        {Result, elixir_config:get(at_exit) =:= [Fun]}.
+      """
+
+      mfas = [{System, :at_exit, 1}, {:elixir_config, :get, 1}]
+
+      assert run_js_on_reached(source, mfas, tmp_dir, elixir_modules: [System]) ==
+               [ok: {:ok, true}]
+    end
+
+    test "Code.put_compiler_option/2", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_compiler_option).
+      -export([f/0]).
+      f() ->
+        {
+          'Elixir.Code':get_compiler_option(docs),
+          'Elixir.Code':put_compiler_option(docs, false),
+          'Elixir.Code':get_compiler_option(docs)
+        }.
+      """
+
+      mfas = [{Code, :get_compiler_option, 1}, {Code, :put_compiler_option, 2}]
+
+      assert run_js_on_reached(source, mfas, tmp_dir, elixir_modules: [Code]) ==
+               [ok: {true, :ok, false}]
+    end
   end
 
   # OTP's behaviours call some functions of their own modules through a variable.
@@ -463,7 +621,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     end
 
     test "kernel_sup leads to no other server" do
-      reached_mfas = reached_mfas([{:hologram_kernel, :start, 1}])
+      reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 1}])
 
       assert {:supervisor, :init, 1} in reached_mfas
       assert Enum.filter(reached_mfas, &CallGraph.otp_vertex?/1) == [{:supervisor, :"$otp", 0}]

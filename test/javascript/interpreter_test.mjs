@@ -4410,6 +4410,35 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("define functions register the function's name as an atom", () => {
+    const fun = () => null;
+
+    const defineCalls = {
+      defineAsyncErlangFunction: ["aaa_bbb", "my_fun", 1, fun],
+      defineErlangFunction: ["aaa_bbb", "my_fun", 1, fun, false],
+      defineErlangFunctionCopy: ["aaa_bbb", "my_fun", 1, fun, false],
+      defineManuallyPortedFunction: ["Aaa.Bbb", "my_fun/1", "private", fun],
+      defineNotImplementedErlangFunction: ["aaa_bbb", "my_fun", 1],
+      definePausableFunction: ["aaa_bbb", "my_fun", 1, fun, false],
+    };
+
+    afterEach(() => {
+      sinon.restore();
+      delete globalThis.Elixir_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    for (const [name, args] of Object.entries(defineCalls)) {
+      it(`${name}()`, () => {
+        const atom = sinon.spy(Type, "atom");
+
+        Interpreter[name](...args);
+
+        sinon.assert.calledWithExactly(atom, "my_fun");
+      });
+    }
+  });
+
   describe("defineAsyncErlangFunction()", () => {
     beforeEach(() => {
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>

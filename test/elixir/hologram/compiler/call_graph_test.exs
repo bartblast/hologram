@@ -11,6 +11,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
+  alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.MFARunners
@@ -77,6 +78,15 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module70
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module71
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module72
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module73
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module74
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module75
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module77
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module78
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module79
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module80
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module81
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module82
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -107,6 +117,14 @@ defmodule Hologram.Compiler.CallGraphTest do
   ]
 
   @tmp_dir Reflection.tmp_dir()
+
+  # The indirect calls of a start function with the given name, on a module the given caller doesn't
+  # name, for the arities that args a supervisor adds give it: from the given one to 8.
+  defp added_args_starts(caller, function, min_arity) do
+    for arity <- min_arity..8 do
+      {:indirect_call, caller, {nil, function, arity}, List.duplicate(:other, arity)}
+    end
+  end
 
   # The graph Compiler.build_bundle_call_graph!/2 builds for the given pages, grown from a copy of the
   # shared graph, so that the project's module info PLT and graph aren't built again.
@@ -272,6 +290,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     }
   end
 
+  # An empty call graph whose reach has the given vertices as the ones server code reached.
+  defp narrow_diff_server_call_graph(module_info_plt, server_vertices) do
+    start(
+      module_info_plt: module_info_plt,
+      reach: %{
+        pending_gated_calls: MapSet.new(),
+        pending_impl_candidates: [],
+        reached_vertices: MapSet.new(),
+        server_vertices: MapSet.new(server_vertices),
+        templatables: MapSet.new(),
+        types: MapSet.new()
+      }
+    )
+  end
+
   defp page_entry_mfas(page_module, layout_module) do
     [
       {page_module, :__derived__, 0},
@@ -360,22 +393,39 @@ defmodule Hologram.Compiler.CallGraphTest do
     end)
   end
 
+  # The definition of Protocol1 with my_fun/1 giving a supervisor a child on a module in a variable.
+  defp protocol_1_with_child_spec_ir do
+    start =
+      %IR.TupleType{
+        data: [
+          %IR.Variable{name: :module, version: 1},
+          %IR.AtomType{value: :start_link},
+          %IR.ListType{data: [%IR.Variable{name: :x, version: 0}]}
+        ]
+      }
+
+    function_def = fun_def_ir(%IR.MapType{data: [{%IR.AtomType{value: :start}, start}]})
+    assert DynamicCallSites.list_indirect_child_starts(function_def.clause) != []
+
+    put_in(IR.for_module(Protocol1).body.expressions, [function_def])
+  end
+
   # A call graph with pausable execution on, in which only the GenServer Module61 is built.
   defp otp_call_graph_fixture do
     call_graph = %{start(module_info_plt: module_info_plt_fixture()) | pausable_execution?: true}
     build_module(call_graph, Module61)
   end
 
-  # The functions of a page whose action/3 calls the given functions, with pausable execution on and
-  # everything they reach built.
-  defp otp_page_mfas(mfas, ir_plt) do
+  # The functions of a page whose action/3 calls the given functions, with everything they reach
+  # built. Pausable execution is on unless told otherwise.
+  defp otp_page_mfas(mfas, ir_plt, pausable_execution? \\ true) do
     call_graph = %{
       start(
         erlang_info_plt: PLT.start(),
         erlang_js_dir: @erlang_js_dir,
         module_info_plt: module_info_plt_fixture()
       )
-      | pausable_execution?: true
+      | pausable_execution?: pausable_execution?
     }
 
     add_non_discoverable_edges(call_graph)
@@ -486,6 +536,72 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
+  # reach_modules/0 with a component that has a function, whose client code and server code call a
+  # helper each.
+  defp reach_modules_with_component(server_callees) do
+    server_callees
+    |> reach_modules_with_server_calls()
+    |> Map.merge(%{
+      ReachTest.Named =>
+        {%{component?: true},
+         [
+           {:fun, 0, []},
+           {:init, 3, [{ReachTest.Late, :fun, 0}]},
+           {:template, 0, [{ReachTest.NamedHelper, :fun, 0}]}
+         ]}
+    })
+  end
+
+  # reach_modules/0 where what the page's init/3 calls has the given callees, and the page's template
+  # the given ones.
+  defp reach_modules_with_server_calls(server_callees, template_callees \\ []) do
+    Map.merge(reach_modules(), %{
+      ReachTest.Page =>
+        {%{page?: true, layout_module: ReachTest.Layout},
+         [
+           {:init, 3, [{ReachTest.Server, :load, 0}]},
+           {:template, 0, template_callees}
+         ]},
+      ReachTest.Server => {%{}, [{:load, 0, server_callees}]}
+    })
+  end
+
+  # Grows the call graph for an edit of the given modules, whose new definitions are among the given
+  # ones, the way the compile task does. Returns the modules the walk built.
+  defp reach_edit(call_graph, modules, edited_modules) do
+    for module <- edited_modules do
+      {info, _functions} = modules[module]
+      PLT.put(call_graph.module_info_plt, module, info)
+    end
+
+    diff = narrow_diff(call_graph, narrow_diff_fixture([], edited_modules, []))
+    reach_patch(call_graph, modules, diff)
+
+    build_reach(call_graph, diff, &reach_build(call_graph, modules, &1))
+  end
+
+  # Asserts that the grown call graph holds and reached what a cold walk of the given modules does, and
+  # lists the same MFAs for the page.
+  defp assert_reach_covers_cold(call_graph, modules, pausable_execution? \\ false) do
+    {cold_call_graph, _built_modules} =
+      reach_cold(modules, [ReachTest.Page, ReachTest.Caller], pausable_execution?)
+
+    reach = reach_state(call_graph)
+    cold_reach = reach_state(cold_call_graph)
+
+    cold_modules = modules(cold_call_graph)
+    assert MapSet.subset?(cold_modules, modules(call_graph))
+    assert MapSet.subset?(cold_reach.reached_vertices, reach.reached_vertices)
+
+    # The walk of server code stops at OTP vertices, so whether it finds one of a module that client
+    # code gets built depends on the round, and nothing reads it.
+    cold_server_vertices = MapSet.reject(cold_reach.server_vertices, &otp_vertex?/1)
+    assert MapSet.subset?(cold_server_vertices, reach.server_vertices)
+
+    assert list_page_mfas_with_analysis(call_graph, ReachTest.Page) ==
+             list_page_mfas_with_analysis(cold_call_graph, ReachTest.Page)
+  end
+
   # The graph every module of the given ones builds, which the walk's graph must answer every
   # listing the same as.
   defp reach_full(modules, pausable_execution? \\ false) do
@@ -520,6 +636,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     gate = %{
       held_types: Keyword.get(opts, :held_types, MapSet.new()),
       ir_plt: ir_plt,
+      pausable_execution?: false,
       runtime: runtime
     }
 
@@ -556,9 +673,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The info of an Erlang module that compiles the given functions, each with what it calls.
   defp erlang_info(compiled, opts \\ []) do
     %{
+      beam_md5: "my_beam_md5",
       beam_path: ~c"/my_module.beam",
+      beam_stamp: nil,
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      named_types: [],
       otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
@@ -738,6 +858,25 @@ defmodule Hologram.Compiler.CallGraphTest do
            implementation_for: ReachTest.TypeA,
            implemented_protocol: ReachTest.Proto3
          }, [{:__impl__, 1, []}, {:fun, 1, []}]}
+    })
+  end
+
+  # reach_modules/0 with a manually ported function whose Elixir body calls a helper, and with the
+  # page's template calling the given functions.
+  defp reach_modules_with_ported_function(template_callees) do
+    []
+    |> reach_modules_with_server_calls([{ReachTest.Proto, :fun, 1} | template_callees])
+    |> Map.merge(%{
+      Code => {%{}, [{:ensure_compiled, 1, [{ReachTest.PortHelper, :fun, 0}]}, {:fun, 0, []}]},
+      ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+    })
+  end
+
+  # reach_modules/0 with a server-only function that calls a helper.
+  defp reach_modules_with_server_only_function do
+    Map.merge(reach_modules(), %{
+      Hologram.DB => {%{}, [{:sql, 3, [{ReachTest.SqlHelper, :fun, 0}]}]},
+      ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
     })
   end
 
@@ -947,6 +1086,355 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.sorted_edges(graph) == edges
   end
 
+  describe "add_chunk_reflection_mfas/6" do
+    @exception_message_edge {{ReachTest.Page, :template, 0}, {Exception, :message, 1}}
+
+    # The reflection functions in the chunks of ReachTest.Schema2, which no code names, on the graph of
+    # reach_modules_with_schema/0 with the given edges.
+    defp added_functions(edges, opts \\ []) do
+      for {ReachTest.Schema2, name, arity} <- add_to_chunks(edges, opts)[ReachTest.Schema2],
+          name != :__struct__ do
+        {name, arity}
+      end
+    end
+
+    defp add_to_chunks(edges, opts) do
+      runtime_mfas = Keyword.get(opts, :runtime_mfas, [])
+
+      call_graph =
+        reach_modules_with_schema()
+        |> Map.put(ReachTest.Schema2, reach_schema())
+        |> Map.merge(Keyword.get(opts, :modules, %{}))
+        |> reach_full()
+        |> add_edges(edges)
+
+      call_graph
+      |> list_chunk_entries_mfas(runtime_mfas)
+      |> add_chunk_reflection_mfas(
+        call_graph,
+        [ReachTest.Page],
+        Keyword.get(opts, :types, MapSet.new()),
+        runtime_mfas,
+        Keyword.get(opts, :off_rules, MapSet.new())
+      )
+    end
+
+    # The options that add ReachTest.Error and Exception.message/1, which is the runtime's unless they
+    # say otherwise, to add_to_chunks/2's graph.
+    defp reach_added_exception_opts(opts \\ []) do
+      modules =
+        reach_modules_with_exception()
+        |> Map.take([ReachTest.Error, ReachTest.MessageHelper])
+        |> Map.put(Exception, {%{}, [{:message, 1, []}]})
+        |> Map.merge(Keyword.get(opts, :modules, %{}))
+
+      opts
+      |> Keyword.put_new(:runtime_mfas, [{Exception, :message, 1}])
+      |> Keyword.put(:modules, modules)
+    end
+
+    defp list_chunk_entries_mfas(call_graph, runtime_mfas) do
+      protocols = MapSet.new([ReachTest.Proto])
+      entries_by_type = list_chunk_entries(protocols, CallGraph.module_info_plt(call_graph))
+
+      list_chunk_mfas_by_type(call_graph, entries_by_type, protocols, runtime_mfas)
+    end
+
+    test "adds the function a page's client code calls to the chunk of a schema no page names" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+
+      assert add_to_chunks(edges, [])[ReachTest.Schema2] == [
+               {ReachTest.Schema2, :__changeset__, 0},
+               {ReachTest.Schema2, :__struct__, 0},
+               {ReachTest.Schema2, :__struct__, 1}
+             ]
+    end
+
+    test "counts a call whose module some caller may write in the code" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0}, {:param, 0})]
+
+      assert added_functions(edges) == [__changeset__: 0]
+    end
+
+    test "adds each function called" do
+      page_mfa = {ReachTest.Page, :template, 0}
+
+      edges = [
+        {page_mfa, {:dynamic_call, page_mfa, :__schema__, 1, :open}},
+        {page_mfa, {:dynamic_call, page_mfa, :__schema__, 2, :open}}
+      ]
+
+      assert added_functions(edges) == [__schema__: 1, __schema__: 2]
+    end
+
+    test "counts a call in the runtime's code" do
+      edges = [reach_reflection_edge({ReachTest.Unreached, :fun, 0})]
+
+      assert added_functions(edges) == []
+
+      assert added_functions(edges, runtime_mfas: [{ReachTest.Unreached, :fun, 0}]) == [
+               __changeset__: 0
+             ]
+    end
+
+    # The page's init/3 names the component that calls the helper.
+    test "counts a call in the code of a component a server callback names" do
+      edges = [reach_reflection_edge({ReachTest.NamedHelper, :fun, 0})]
+
+      assert added_functions(edges) == [__changeset__: 0]
+    end
+
+    # The page's template names TypeA, whose implementation calls the helper.
+    test "counts a call in a protocol implementation for a type a page's client code names" do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+
+      assert added_functions(edges) == [__changeset__: 0]
+    end
+
+    # The page's init/3 leads to the code that names the schema.
+    test "counts a call in a protocol implementation for a type a page's server callback names" do
+      edges = [reach_reflection_edge({ReachTest.Proto.Schema, :fun, 1})]
+      modules = %{ReachTest.Proto.Schema => reach_impl(ReachTest.Schema, [])}
+
+      assert added_functions(edges, modules: modules) == [__changeset__: 0]
+    end
+
+    # The page names the component only through the implementation for the type its init/3 names.
+    test "counts a call in an implementation for a type only the server callback of a component an implementation reaches names" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      modules = %{
+        ReachTest.ImplComponent =>
+          {%{component?: true}, [{:init, 3, [ReachTest.TypeB]}, {:template, 0, []}]},
+        ReachTest.Proto.Schema => reach_impl(ReachTest.Schema, [ReachTest.ImplComponent])
+      }
+
+      assert added_functions(edges, modules: modules) == [__changeset__: 0]
+    end
+
+    test "counts a call in a protocol implementation for one of the given types" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      assert added_functions(edges, types: MapSet.new([ReachTest.TypeB])) == [__changeset__: 0]
+    end
+
+    # No page calls ReachTest.Proto3.
+    test "counts a call in an implementation of a protocol only the runtime dispatches" do
+      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
+
+      assert added_functions(edges) == []
+
+      assert added_functions(edges, runtime_mfas: [{ReachTest.Proto3, :fun, 1}]) == [
+               __changeset__: 0
+             ]
+    end
+
+    test "counts a call in the code of an option rule that is off" do
+      modules =
+        []
+        |> reach_modules_with_format()
+        |> Map.take([:io_lib, :io_lib_format, :io_lib_pretty])
+
+      edges = [
+        {{ReachTest.Page, :template, 0}, {:io_lib_format, :print, 12}},
+        reach_reflection_edge(@pretty_print)
+      ]
+
+      assert added_functions(edges, modules: modules) == []
+
+      assert added_functions(edges, modules: modules, off_rules: MapSet.new([:pretty_print])) == [
+               __changeset__: 0
+             ]
+    end
+
+    test "adds nothing for a call in a protocol implementation for a type no page holds" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      assert added_functions(edges) == []
+    end
+
+    # No code names ReachTest.Error, which has no protocol implementation.
+    test "counts a call in the message/1 of an exception among the given types when a page calls Exception.message/1" do
+      edges = [reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})]
+      opts = reach_added_exception_opts(types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions([@exception_message_edge | edges], opts) == [__changeset__: 0]
+    end
+
+    test "counts a call in the message/1 of an exception a page's client code names" do
+      edges = [
+        @exception_message_edge,
+        {{ReachTest.Page, :template, 0}, {ReachTest.Error, :__struct__, 0}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      assert added_functions(edges, reach_added_exception_opts()) == [__changeset__: 0]
+    end
+
+    test "counts a call in the message/1 of an exception a page's server callback names" do
+      edges = [
+        @exception_message_edge,
+        {{ReachTest.Server, :load, 0}, ReachTest.Error},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      assert added_functions(edges, reach_added_exception_opts()) == [__changeset__: 0]
+    end
+
+    # The page's init/3 names the component that calls the helper.
+    test "counts a call in the message/1 of an exception when only a component a server callback names calls Exception.message/1" do
+      edges = [
+        {{ReachTest.NamedHelper, :fun, 0}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts = reach_added_exception_opts(types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions(edges, opts) == [__changeset__: 0]
+    end
+
+    # The first exception's message/1 reaches a component whose init/3 names the second one.
+    test "counts a call in the message/1 of an exception only another exception's message/1 leads to" do
+      edges = [
+        @exception_message_edge,
+        {{ReachTest.MessageHelper, :fun, 0}, {ReachTest.ImplComponent, :template, 0}},
+        reach_reflection_edge({ReachTest.Error2, :message, 1})
+      ]
+
+      modules = %{
+        ReachTest.Error2 =>
+          {%{exception?: true, struct?: true}, [{:exception, 1, []}, {:message, 1, []}]},
+        ReachTest.ImplComponent =>
+          {%{component?: true}, [{:init, 3, [ReachTest.Error2]}, {:template, 0, []}]}
+      }
+
+      opts =
+        reach_added_exception_opts(modules: modules, types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions(edges, opts) == [__changeset__: 0]
+    end
+
+    test "adds nothing for a call in the message/1 of an exception when no page calls Exception.message/1" do
+      # A function no page reaches calls it, and so does one of the runtime's that the page reaches.
+      edges = [
+        {{ReachTest.Unreached, :fun, 0}, {Exception, :message, 1}},
+        {{ReachTest.NamedHelper, :fun, 0}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts =
+        reach_added_exception_opts(
+          runtime_mfas: [{Exception, :message, 1}, {ReachTest.NamedHelper, :fun, 0}],
+          types: MapSet.new([ReachTest.Error])
+        )
+
+      assert added_functions(edges, opts) == []
+    end
+
+    test "adds nothing for a call in the message/1 of an exception when only a struct's implementation calls Exception.message/1" do
+      edges = [
+        {{ReachTest.Proto.TypeA, :fun, 1}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts = reach_added_exception_opts(types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions(edges, opts) == []
+    end
+
+    test "adds nothing for a call in the message/1 of an exception no page holds" do
+      edges = [
+        @exception_message_edge,
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts = reach_added_exception_opts()
+      error_mfas = add_to_chunks(edges, opts)[ReachTest.Error]
+
+      assert {ReachTest.MessageHelper, :fun, 0} in error_mfas
+      assert added_functions(edges, opts) == []
+    end
+
+    test "adds nothing for a call only server code makes" do
+      edges = [reach_reflection_edge({ReachTest.Server, :load, 0})]
+
+      assert added_functions(edges) == []
+    end
+
+    test "adds nothing to the chunk of a struct that is no Ecto schema" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+
+      assert add_to_chunks(edges, [])[ReachTest.TypeB] == [
+               {ReachTest.Proto.TypeB, :__impl__, 1},
+               {ReachTest.Proto.TypeB, :fun, 1},
+               {ReachTest.TypeB, :__struct__, 0},
+               {ReachTest.TypeB, :__struct__, 1},
+               {ReachTest.Unreached, :fun, 0}
+             ]
+    end
+
+    test "gives no chunk to a module with the reflection functions that is no struct" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      {info, functions} = reach_schema()
+      modules = %{ReachTest.NoStruct => {Map.delete(info, :struct?), functions}}
+
+      mfas_by_type = add_to_chunks(edges, modules: modules)
+
+      assert Map.has_key?(mfas_by_type, ReachTest.Schema2)
+      refute Map.has_key?(mfas_by_type, ReachTest.NoStruct)
+    end
+
+    test "leaves out a function the runtime holds" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      runtime_mfas = [{ReachTest.Schema2, :__changeset__, 0}]
+
+      assert added_functions(edges, runtime_mfas: runtime_mfas) == []
+    end
+
+    # The pages and the off rules are listed from the graph.
+    test "leaves the graph as it was" do
+      call_graph =
+        reach_modules_with_schema()
+        |> reach_full()
+        |> add_edges([reach_reflection_edge({ReachTest.Page, :template, 0})])
+
+      graph = get_graph(call_graph)
+
+      mfas_by_type =
+        add_chunk_reflection_mfas(
+          %{},
+          call_graph,
+          [ReachTest.Page],
+          MapSet.new([ReachTest.TypeB]),
+          [],
+          MapSet.new([:pretty_print])
+        )
+
+      assert {ReachTest.Schema, :__changeset__, 0} in mfas_by_type[ReachTest.Schema]
+      assert get_graph(call_graph) == graph
+    end
+
+    test "gives a chunk to a schema whose struct functions the runtime holds" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      runtime_mfas = [{ReachTest.Schema2, :__struct__, 0}, {ReachTest.Schema2, :__struct__, 1}]
+
+      assert add_to_chunks(edges, runtime_mfas: runtime_mfas)[ReachTest.Schema2] == [
+               {ReachTest.Schema2, :__changeset__, 0}
+             ]
+    end
+
+    test "lists a function the schema's chunk already has once" do
+      edges = [
+        reach_reflection_edge({ReachTest.Page, :template, 0}),
+        reach_reflection_edge({ReachTest.Proto.Schema2, :fun, 1})
+      ]
+
+      modules = %{ReachTest.Proto.Schema2 => reach_impl(ReachTest.Schema2, [])}
+
+      assert added_functions(edges, modules: modules) == [__changeset__: 0]
+    end
+  end
+
   describe "add_non_discoverable_edges/1" do
     test "adds @erlang_mfa_edges to the call graph", %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
@@ -1127,6 +1615,11 @@ defmodule Hologram.Compiler.CallGraphTest do
             ],
             do: {from, {module, name, arity}}
 
+      # elixir_config starts with the first call of one of these.
+      elixir_config_edges =
+        for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
+            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 1}}
+
       elixir_edges = [
         {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
         {{Supervisor, :start_link, 2}, {Supervisor.Default, :init, 1}},
@@ -1143,7 +1636,11 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+        {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
@@ -1152,18 +1649,23 @@ defmodule Hologram.Compiler.CallGraphTest do
           server_edges ++
           gen_server_edges ++
           gen_statem_edges ++
-          gen_event_edges ++ bridge_edges ++ system_edges ++ elixir_edges ++ other_edges
+          gen_event_edges ++
+          bridge_edges ++
+          system_edges ++
+          elixir_config_edges ++
+          elixir_edges ++
+          other_edges
 
       for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)
       end
 
       # Some edges start at private functions, whose arity can change with OTP.
-      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
-      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
-
       gen_event_info = CompiledErlang.info(:gen_event, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_event_info.compiled[{:decode_msg, 7}]
+
+      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
 
       gen_statem_info = CompiledErlang.info(:gen_statem, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_statem_info.compiled[{:loop_msg, 4}]
@@ -1179,6 +1681,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       # with no server.
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 6})
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
+    end
+
+    test "elixir_config is reached only from the functions that call it", %{
+      empty_call_graph: call_graph
+    } do
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+      add_non_discoverable_edges(pausable_call_graph)
+
+      info = CompiledErlang.info(:elixir_config, @erlang_js_dir)
+      build_beam_module(pausable_call_graph, :elixir_config, info, nil)
+
+      reaches_server? = fn function, arity ->
+        call_graph
+        |> get_graph()
+        |> Digraph.reachable([{:elixir_config, function, arity}])
+        |> Enum.any?(fn {module, _function, _arity} ->
+          module in [:gen_server, :hologram_kernel]
+        end)
+      end
+
+      for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2] do
+        assert reaches_server?.(name, arity)
+      end
+
+      for {name, arity} <- [get: 1, get: 2, identifier_tokenizer: 0, is_bootstrap: 0] do
+        assert has_vertex?(call_graph, {:elixir_config, name, arity})
+        refute reaches_server?.(name, arity)
+      end
     end
 
     test "both ends of the edges only pausable execution needs exist in the running version" do
@@ -1225,6 +1755,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                Supervisor,
                Task.Supervisor,
                :auth,
+               :elixir_config,
                :erl_distribution,
                :gen_event,
                :gen_server,
@@ -1263,6 +1794,18 @@ defmodule Hologram.Compiler.CallGraphTest do
                {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
                {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
              ]
+    end
+
+    # The lookup is what makes a page carry the list of its atoms.
+    test "leads to the lookup of existing atoms from binary_to_term/2, and not from binary_to_term/1",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      graph = get_graph(call_graph)
+      lookup = {:erlang, :_existing_atom, 1}
+
+      assert lookup in Digraph.reachable(graph, [{:erlang, :binary_to_term, 2}])
+      refute lookup in Digraph.reachable(graph, [{:erlang, :binary_to_term, 1}])
     end
 
     # The callers of a function without an edge to an option vertex have to be checked instead.
@@ -1465,6 +2008,34 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
+    test "walks the server code of a component a chunk reaches apart from its client code" do
+      modules =
+        Map.merge(reach_modules_with_chunk_only_protocol(), %{
+          ReachTest.Component =>
+            {%{component?: true},
+             [
+               {:init, 3, [{ReachTest.Late, :fun, 0}, {ReachTest.Proto2, :fun, 1}]},
+               {:template, 0, [{ReachTest.NamedHelper, :fun, 0}]}
+             ]},
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [ReachTest.Component])
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Component in result.built_modules
+      assert ReachTest.Late in result.built_modules
+      refute ReachTest.Proto2 in result.built_modules
+      refute ReachTest.Proto2.TypeC in result.built_modules
+    end
+
     test "builds the module of a gated function that only a chunk's code can need" do
       modules =
         [@light_format]
@@ -1634,6 +2205,54 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "doesn't build what only the Elixir body of a manually ported function an implementation calls does" do
+      modules =
+        []
+        |> reach_modules_with_ported_function()
+        |> Map.put(
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [
+            {Code, :ensure_compiled, 1},
+            {ReachTest.Unreached, :fun, 0}
+          ])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Unreached in result.built_modules
+      refute ReachTest.PortHelper in modules(call_graph)
+    end
+
+    test "doesn't build what only a server-only function an implementation calls does" do
+      modules =
+        Map.put(
+          reach_modules_with_server_only_function(),
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [{Hologram.DB, :sql, 3}])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert Hologram.DB in result.built_modules
+      refute ReachTest.SqlHelper in modules(call_graph)
+    end
+
     # Kernel.inspect/1 runs as hand-written JavaScript on the client, so the protocol its Elixir
     # body calls is not one the client can dispatch.
     test "leaves out a protocol only the Elixir body of a manually ported function calls" do
@@ -1683,6 +2302,56 @@ defmodule Hologram.Compiler.CallGraphTest do
                {ReachTest.TypeA, :__struct__, 0},
                {ReachTest.TypeA, :__struct__, 1}
              ]
+    end
+
+    test "counts a protocol the template of a component only server code names calls among the client protocols" do
+      modules =
+        Map.put(
+          reach_modules_with_chunk_only_protocol(),
+          ReachTest.Named,
+          {%{component?: true}, [{:template, 0, [{ReachTest.Proto2, :fun, 1}]}]}
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert result.client_protocols == MapSet.new([ReachTest.Proto, ReachTest.Proto2])
+    end
+
+    # The first walk builds the component, whose template calls a protocol, so the second one finds
+    # that call in the graph.
+    test "returns the same client protocols and entries once a component only a chunk reaches is built" do
+      modules =
+        Map.merge(reach_modules_with_chunk_only_protocol(), %{
+          ReachTest.Component =>
+            {%{component?: true}, [{:template, 0, [{ReachTest.Proto2, :fun, 1}]}]},
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [ReachTest.Component])
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      [first_result, second_result] =
+        for _walk <- 1..2 do
+          build_chunk_reach(
+            call_graph,
+            [ReachTest.Page],
+            [ReachTest.Component, ReachTest.Layout, ReachTest.Named],
+            &reach_build(call_graph, modules, &1)
+          )
+        end
+
+      assert ReachTest.Component in first_result.built_modules
+      assert ReachTest.Proto2.TypeC in first_result.built_modules
+      assert first_result.client_protocols == MapSet.new([ReachTest.Proto])
+
+      assert second_result == %{first_result | built_modules: []}
     end
 
     test "leaves the reach of build_reach/3 as it is" do
@@ -2226,6 +2895,31 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
+    test "adds the indirect calls of child specs, on the callers of a function erlc inlined away too, only with pausable execution on" do
+      info = CompiledErlang.info(Module67, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_3, 1})
+
+      unknown_module =
+        {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
+
+      added_args = added_args_starts({Module67, :my_fun_1, 2}, :start, 3)
+      unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module67, info, IR.for_module(Module67))
+
+      assert indirect_calls(pausable_call_graph) ==
+               [unknown_module | added_args] ++ [unknown_args]
+
+      assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
+      assert has_edge?(pausable_call_graph, {Module67, :my_fun_2, 1}, unknown_args)
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module67, info, IR.for_module(Module67))
+
+      assert indirect_calls(plain_call_graph) == []
+    end
+
     test "adds edges to the functions a spawn and a hibernate/3 name that the info misses",
          %{empty_call_graph: call_graph} do
       info = CompiledErlang.info(Module60, @erlang_js_dir)
@@ -2264,6 +2958,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       info = CompiledErlang.info(Protocol1, @erlang_js_dir)
 
       build_beam_module(call_graph, Protocol1, info, IR.for_module(Protocol1))
+
+      assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
+      assert indirect_calls(call_graph) == []
+    end
+
+    test "adds no indirect calls of the child specs of a protocol's functions, with pausable execution on",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Protocol1, @erlang_js_dir)
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+
+      build_beam_module(pausable_call_graph, Protocol1, info, protocol_1_with_child_spec_ir())
 
       assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
       assert indirect_calls(call_graph) == []
@@ -2532,17 +3237,17 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "adds an edge to the module that impl_for/1 of a module that is no protocol names",
          %{empty_call_graph: call_graph} do
-      build_compiled_module(call_graph, Module71)
+      build_compiled_module(call_graph, Module81)
 
-      assert function_targets(call_graph, Module71) == %{impl_for: [Module1]}
+      assert function_targets(call_graph, Module81) == %{impl_for: [Module1]}
     end
 
     test "adds the edges of calls that name the function they run",
          %{empty_call_graph: call_graph} do
-      build_compiled_module(call_graph, Module67)
+      build_compiled_module(call_graph, Module77)
 
       # Agent and Registry put an argument in front of the given ones.
-      assert function_targets(call_graph, Module67) == %{
+      assert function_targets(call_graph, Module77) == %{
                agent: [Module46, {Agent, :update, 4}, {Module46, :my_fun, 2}],
                agent_with_unknown_args: [Module46, {Agent, :update, 4}],
                dispatch: [Module46, {Module46, :my_fun, 2}, {Registry, :dispatch, 3}],
@@ -2657,14 +3362,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds the edges of a function that runs another one its args name",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module72)
+
+      assert function_targets(call_graph, Module72) == %{
+               my_fun: [
+                 Module73,
+                 Registry,
+                 {Module73, :applied, 1},
+                 {Module73, :dispatched, 2},
+                 {Module73, :run_by_apply, 1},
+                 {Module73, :timed, 1},
+                 {Registry, :dispatch, 3},
+                 {Task, :start, 3},
+                 {:erlang, :apply, 3},
+                 {:timer, :tc, 3}
+               ]
+             }
+    end
+
     test "adds the edges of calls and captures, by name or not",
          %{empty_call_graph: call_graph} do
-      build_compiled_module(call_graph, Module68)
+      build_compiled_module(call_graph, Module78)
 
       callback_call = callback_call_vertex()
       closure = :"-fun_call_in_closure/1-fun-0-"
 
-      assert function_targets(call_graph, Module68) == %{
+      assert function_targets(call_graph, Module78) == %{
                closure => [callback_call],
                applied: [{Module46, :my_fun, 1}],
                applied_with_unknown_args: [Module46, callback_call, {:erlang, :apply, 3}],
@@ -2676,7 +3401,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                captured_with_unknown_function: [Module46, {:erlang, :make_fun, 3}],
                captured_with_unknown_module: [{:erlang, :make_fun, 3}],
                fun_call: [callback_call],
-               fun_call_in_closure: [Module68, {Module68, closure, 2}],
+               fun_call_in_closure: [Module78, {Module78, closure, 2}],
                remote_call: [{Module46, :my_fun, 1}]
              }
     end
@@ -2694,7 +3419,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "adds the edges to the option vertices of functions called by name, in closures and as values",
          %{empty_call_graph: call_graph} do
-      build_compiled_module(call_graph, Module69)
+      build_compiled_module(call_graph, Module79)
 
       by_name = option_by_name_vertex(:pretty_print)
       heavy = option_vertex(:pretty_print)
@@ -2702,30 +3427,33 @@ defmodule Hologram.Compiler.CallGraphTest do
       # A spawn/3 and a dispatch/3 take the rule's module as a value, whatever the format.
       assert option_edges(call_graph) ==
                Enum.sort([
-                 {{Module69, :"-heavy_in_closure/0-fun-0-", 1}, heavy},
-                 {{Module69, :applied_heavy, 1}, heavy},
-                 {{Module69, :applied_name_in_variable, 2}, by_name},
-                 {{Module69, :dispatched_heavy, 1}, by_name},
-                 {{Module69, :dispatched_heavy, 1}, heavy},
-                 {{Module69, :dispatched_light, 1}, by_name},
-                 {{Module69, :rule_module, 0}, by_name},
-                 {{Module69, :spawned_heavy, 0}, by_name},
-                 {{Module69, :spawned_heavy, 0}, heavy},
-                 {{Module69, :spawned_light, 0}, by_name}
+                 {{Module79, :"-heavy_in_closure/0-fun-0-", 1}, heavy},
+                 {{Module79, :applied_heavy, 1}, heavy},
+                 {{Module79, :applied_name_in_variable, 2}, by_name},
+                 {{Module79, :dispatched_heavy, 1}, by_name},
+                 {{Module79, :dispatched_heavy, 1}, heavy},
+                 {{Module79, :dispatched_light, 1}, by_name},
+                 {{Module79, :rule_module, 0}, by_name},
+                 {{Module79, :spawned_heavy, 0}, by_name},
+                 {{Module79, :spawned_heavy, 0}, heavy},
+                 {{Module79, :spawned_light, 0}, by_name},
+                 {{Module79, :task_heavy, 0}, by_name},
+                 {{Module79, :task_heavy, 0}, heavy},
+                 {{Module79, :task_light, 0}, by_name}
                ])
 
       # The registered entries come first, so the format is the second arg of io:format/3.
-      assert has_edge?(call_graph, {Module69, :dispatched_light, 1}, {:io, :format, 3})
+      assert has_edge?(call_graph, {Module79, :dispatched_light, 1}, {:io, :format, 3})
     end
 
     test "adds the edges to the error_info formatters of an Elixir module's functions",
          %{empty_call_graph: call_graph} do
-      build_compiled_module(call_graph, Module70)
+      build_compiled_module(call_graph, Module80)
 
       error = {:erlang, :error, 3}
 
-      assert function_targets(call_graph, Module70) == %{
-               default_formatter: [{Module70, :format_error, 2}, error],
+      assert function_targets(call_graph, Module80) == %{
+               default_formatter: [{Module80, :format_error, 2}, error],
                named_function: [error, {:my_formatter, :my_format, 2}],
                named_module: [error, {:my_formatter, :format_error, 2}],
                no_error_info: [error],
@@ -2735,17 +3463,17 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "adds the edge of a function that starts a server written in Erlang, only with pausable execution on" do
-      info = CompiledErlang.info(Module72, @erlang_js_dir)
-      module_def = IR.for_module(Module72)
-      from_vertex = {Module72, :start_link, 1}
+      info = CompiledErlang.info(Module82, @erlang_js_dir)
+      module_def = IR.for_module(Module82)
+      from_vertex = {Module82, :start_link, 1}
 
       pausable_call_graph = %{start() | pausable_execution?: true}
-      build_beam_module(pausable_call_graph, Module72, info, module_def)
+      build_beam_module(pausable_call_graph, Module82, info, module_def)
 
       assert otp_edges(pausable_call_graph, :my_server) == [{from_vertex, otp_vertex(:my_server)}]
 
       plain_call_graph = %{start() | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module72, info, module_def)
+      build_beam_module(plain_call_graph, Module82, info, module_def)
 
       assert has_edge?(plain_call_graph, from_vertex, {GenServer, :start_link, 2})
       refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
@@ -2952,6 +3680,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert asked_code_modules == [:code]
     end
 
+    # Both are listed without the manually ported functions, as the compile lists them.
     test "the walk's graph lists every fixture page and the runtime as the full graph does", %{
       full_call_graph: project_call_graph,
       ir_plt: ir_plt,
@@ -2976,10 +3705,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       # The project's graph holds no Erlang module, so the ones the walk builds are added to a copy.
       full_call_graph = bundle_call_graph_fixture(project_call_graph, ir_plt, pages)
 
-      assert list_runtime_mfas(call_graph) == list_runtime_mfas(full_call_graph)
+      listed_call_graph =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
 
-      graph = get_graph(call_graph)
-      full_graph = get_graph(full_call_graph)
+      full_listed_call_graph =
+        full_call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+
+      assert list_runtime_mfas(listed_call_graph) == list_runtime_mfas(full_listed_call_graph)
+
+      graph = get_graph(listed_call_graph)
+      full_graph = get_graph(full_listed_call_graph)
 
       for page <- pages do
         assert list_page_mfas(graph, page, PLT.start(), module_info_plt) ==
@@ -3061,13 +3800,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute ReachTest.ServerHelper in modules(call_graph)
     end
 
+    # The template calls a function after it names the module, since a module that a function returns is
+    # taken for a supervisor's child.
     test "doesn't build a module with child_spec/1 and no OTP callbacks named only as a value" do
       modules =
-        Map.put(
-          reach_modules_with_server(),
-          ReachTest.GenServer,
-          {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]}
-        )
+        Map.merge(reach_modules_with_server(), %{
+          ReachTest.GenServer =>
+            {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [{:template, 0, [ReachTest.GenServer, {ReachTest.ServerHelper, :fun, 0}]}]}
+        })
 
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
 
@@ -3135,6 +3878,348 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.ServerHelper]
+    end
+
+    test "builds an implementation of a protocol only when client code calls the protocol" do
+      callees = [{ReachTest.Proto, :fun, 1}, {ReachTest.TypeA, :__struct__, 0}]
+
+      {server_call_graph, _built_modules} =
+        callees
+        |> reach_modules_with_server_calls()
+        |> reach_cold([ReachTest.Page])
+
+      assert {ReachTest.Proto, :fun, 1} in reach_state(server_call_graph).server_vertices
+      refute ReachTest.Proto in modules(server_call_graph)
+      refute ReachTest.Proto.TypeA in modules(server_call_graph)
+      refute ReachTest.ImplHelper in modules(server_call_graph)
+
+      {client_call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls(callees)
+        |> reach_cold([ReachTest.Page])
+
+      assert ReachTest.Proto in modules(client_call_graph)
+      assert ReachTest.Proto.TypeA in modules(client_call_graph)
+      assert ReachTest.ImplHelper in modules(client_call_graph)
+    end
+
+    test "builds a module with OTP callbacks named only as a value only when client code names it" do
+      build_modules = fn server_callees, template_callees ->
+        modules =
+          Map.merge(
+            reach_modules_with_server(),
+            server_callees
+            |> reach_modules_with_server_calls(template_callees)
+            |> Map.take([ReachTest.Page, ReachTest.Server])
+          )
+
+        {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+        modules(call_graph)
+      end
+
+      server_modules = build_modules.([ReachTest.GenServer], [])
+      refute ReachTest.GenServer in server_modules
+      refute ReachTest.ServerHelper in server_modules
+
+      client_modules = build_modules.([], [ReachTest.GenServer])
+      assert ReachTest.GenServer in client_modules
+      assert ReachTest.ServerHelper in client_modules
+    end
+
+    test "builds a component only server code names with what its client and server code call" do
+      {call_graph, _built_modules} =
+        [ReachTest.Named]
+        |> reach_modules_with_component()
+        |> reach_cold([ReachTest.Page])
+
+      assert ReachTest.NamedHelper in modules(call_graph)
+      assert ReachTest.Late in modules(call_graph)
+
+      reach = reach_state(call_graph)
+      assert {ReachTest.NamedHelper, :fun, 0} in reach.reached_vertices
+      assert {ReachTest.Late, :fun, 0} in reach.server_vertices
+      refute {ReachTest.Late, :fun, 0} in reach.reached_vertices
+    end
+
+    test "builds a component only server code calls a function of with what its client and server code call" do
+      {call_graph, _built_modules} =
+        [{ReachTest.Named, :fun, 0}]
+        |> reach_modules_with_component()
+        |> reach_cold([ReachTest.Page])
+
+      reach = reach_state(call_graph)
+      assert {ReachTest.NamedHelper, :fun, 0} in reach.reached_vertices
+      assert {ReachTest.Late, :fun, 0} in reach.server_vertices
+
+      assert ReachTest.NamedHelper in modules(call_graph)
+      assert ReachTest.Late in modules(call_graph)
+    end
+
+    test "builds the implementation client code can dispatch to for a struct type only server code builds" do
+      modules =
+        reach_modules_with_server_calls(
+          [{ReachTest.TypeA, :__struct__, 0}],
+          [{ReachTest.Proto, :fun, 1}]
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert ReachTest.Proto.TypeA in modules(call_graph)
+      assert {ReachTest.ImplHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+      refute ReachTest.Proto.TypeB in modules(call_graph)
+    end
+
+    test "walks the broadcast callers as server code" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      reach = reach_state(call_graph)
+
+      assert ReachTest.CallerHelper in modules(call_graph)
+
+      for vertex <- [{ReachTest.Caller, :notify, 0}, {ReachTest.CallerHelper, :fun, 0}] do
+        assert vertex in reach.server_vertices
+        refute vertex in reach.reached_vertices
+      end
+    end
+
+    test "an edit that makes client code call what only server code reached builds what a cold walk does" do
+      server_callees = [
+        ReachTest.GenServer,
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.TypeA, :__struct__, 0},
+        {ReachTest.Plain, :fun, 0}
+      ]
+
+      template_callees = [
+        ReachTest.GenServer,
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.Plain, :fun, 0}
+      ]
+
+      server_module =
+        Map.take(reach_modules_with_server(), [ReachTest.GenServer, ReachTest.ServerHelper])
+
+      modules =
+        server_callees
+        |> reach_modules_with_server_calls()
+        |> Map.merge(server_module)
+
+      edited_modules =
+        server_callees
+        |> reach_modules_with_server_calls(template_callees)
+        |> Map.merge(server_module)
+
+      {call_graph, _built_modules} =
+        reach_cold(modules, [ReachTest.Page, ReachTest.Caller], true)
+
+      refute {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      built_modules = reach_edit(call_graph, edited_modules, [ReachTest.Page])
+
+      assert Enum.sort(built_modules) == [
+               ReachTest.GenServer,
+               ReachTest.ImplHelper,
+               ReachTest.Proto,
+               ReachTest.Proto.TypeA,
+               ReachTest.ServerHelper
+             ]
+
+      assert {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).reached_vertices
+      assert_reach_covers_cold(call_graph, edited_modules, true)
+    end
+
+    test "an edit that makes server code reach what only client code reached builds what a cold walk does" do
+      template_callees = [
+        ReachTest.Named,
+        {ReachTest.Plain, :fun, 0},
+        {ReachTest.Proto, :fun, 1}
+      ]
+
+      modules = reach_modules_with_server_calls([], template_callees)
+
+      edited_modules =
+        reach_modules_with_server_calls(
+          [{ReachTest.TypeA, :__struct__, 0} | template_callees],
+          template_callees
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).server_vertices
+
+      built_modules = reach_edit(call_graph, edited_modules, [ReachTest.Server])
+
+      assert Enum.sort(built_modules) == [
+               ReachTest.ImplHelper,
+               ReachTest.Proto.TypeA,
+               ReachTest.TypeA
+             ]
+
+      assert {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).server_vertices
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "an edit that leaves only server code calling a protocol lists what a cold walk does" do
+      callees = [
+        ReachTest.Named,
+        {ReachTest.Plain, :fun, 0},
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.TypeA, :__struct__, 0}
+      ]
+
+      modules = reach_modules_with_server_calls(callees, callees)
+      edited_modules = reach_modules_with_server_calls(callees)
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert {ReachTest.Proto, :fun, 1} in list_page_mfas_with_analysis(
+               call_graph,
+               ReachTest.Page
+             )
+
+      assert reach_edit(call_graph, edited_modules, [ReachTest.Page]) == []
+
+      refute {ReachTest.Proto, :fun, 1} in list_page_mfas_with_analysis(
+               call_graph,
+               ReachTest.Page
+             )
+
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "a protocol only server code calls that becomes a plain module is built" do
+      modules = reach_modules_with_server_calls([{ReachTest.Proto2, :fun, 1}])
+
+      modules_before =
+        Map.put(
+          modules,
+          ReachTest.Proto2,
+          {%{protocol?: true, protocol_functions: [fun: 1]}, [{:fun, 1, []}]}
+        )
+
+      edited_modules =
+        Map.put(modules, ReachTest.Proto2, {%{}, [{:fun, 1, [{ReachTest.Late, :fun, 0}]}]})
+
+      {call_graph, _built_modules} =
+        reach_cold(modules_before, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Proto2 in modules(call_graph)
+
+      assert reach_edit(call_graph, edited_modules, [ReachTest.Proto2]) == [ReachTest.Late]
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "doesn't build what only the Elixir body of a manually ported function calls" do
+      ported_mfa = {Code, :ensure_compiled, 1}
+      assert ported_mfa in manually_ported_elixir_mfas()
+
+      for modules <- [
+            reach_modules_with_server_calls([], [ported_mfa]),
+            reach_modules_with_server_calls([ported_mfa])
+          ] do
+        port_modules =
+          []
+          |> reach_modules_with_ported_function()
+          |> Map.take([Code, ReachTest.PortHelper])
+
+        # The module of the ported function is built for its other function.
+        {call_graph, _built_modules} =
+          modules
+          |> Map.merge(port_modules)
+          |> Map.put(ReachTest.Layout, {%{component?: true}, [{:template, 0, [{Code, :fun, 0}]}]})
+          |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+        assert has_edge?(call_graph, ported_mfa, {ReachTest.PortHelper, :fun, 0})
+        refute ReachTest.PortHelper in modules(call_graph)
+
+        reach = reach_state(call_graph)
+        refute ported_mfa in reach.reached_vertices
+        refute ported_mfa in reach.server_vertices
+      end
+    end
+
+    test "reaches what the port of a function calls from the function's callers" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{IO, :inspect, 3}])
+        |> Map.merge(%{
+          IO => {%{}, [{:inspect, 3, [{ReachTest.PortHelper, :fun, 0}]}]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert {:io, :put_chars, 2} in reach_state(call_graph).reached_vertices
+      refute ReachTest.PortHelper in modules(call_graph)
+    end
+
+    test "builds what only a server-only function calls when server code calls it, not when client code does" do
+      server_only_mfa = {Hologram.DB, :sql, 3}
+      assert server_only_mfa in server_only_mfas()
+
+      sql_modules =
+        Map.take(reach_modules_with_server_only_function(), [Hologram.DB, ReachTest.SqlHelper])
+
+      {client_call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(sql_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert Hologram.DB in modules(client_call_graph)
+      assert server_only_mfa in reach_state(client_call_graph).reached_vertices
+      refute ReachTest.SqlHelper in modules(client_call_graph)
+
+      {server_call_graph, _built_modules} =
+        [server_only_mfa]
+        |> reach_modules_with_server_calls()
+        |> Map.merge(sql_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert ReachTest.SqlHelper in modules(server_call_graph)
+    end
+
+    test "keeps no list of server-only functions in the reach" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      reach_keys =
+        call_graph
+        |> reach_state()
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert reach_keys == [
+               :pending_gated_calls,
+               :pending_impl_candidates,
+               :reached_vertices,
+               :server_vertices,
+               :templatables,
+               :types
+             ]
+    end
+
+    # A runtime entry that is a manually ported function, like Kernel.inspect/2, is no vertex of the
+    # walked graph, so every walk starts with it again.
+    test "leaves the reach as it is on an empty diff when a runtime entry is a manually ported function" do
+      modules =
+        Map.put(
+          reach_modules(),
+          Kernel,
+          {%{}, [{:inspect, 2, [{ReachTest.Unreached, :fun, 0}]}]}
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach = reach_state(call_graph)
+
+      assert Kernel in modules(call_graph)
+      refute {Kernel, :inspect, 2} in reach.reached_vertices
+      refute ReachTest.Unreached in modules(call_graph)
+
+      diff = narrow_diff_fixture([], [], [])
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert reach_state(call_graph) == reach
     end
 
     test "builds nothing on a walk with an empty diff" do
@@ -3699,7 +4784,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {8, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {11, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -3715,7 +4800,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {8, %{modules: modules}} =
+      {11, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3730,7 +4815,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {8, %{erlang_infos: erlang_infos}} =
+      {11, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3750,7 +4835,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {8, _state} =
+      assert {11, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -4130,6 +5215,98 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
+    test "doesn't list a function that reaches a callback call only through a manually ported function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {IO, :inspect, 3})
+        |> add_edge({IO, :inspect, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only a manually ported function calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {IO, :inspect, 3})
+        |> add_edge({IO, :inspect, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only the Elixir body of Task.await/1 calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({Task, :await, 1}, {Task, :await, 2})
+        |> add_edge({Task, :await, 2}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list server-only functions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Hologram.DB, :sql, 3})
+        |> add_edge({Hologram.DB, :sql, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list a function that reaches a callback call only through a server-only function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {Hologram.DB, :sql, 3})
+        |> add_edge({Hologram.DB, :sql, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only a server-only function calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Hologram.DB, :sql, 3})
+        |> add_edge({Hologram.DB, :sql, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
     test "doesn't list dynamic call vertices" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
       dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
@@ -4440,6 +5617,30 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({OtherModule, :action, 3}, {:my_module, :hand_ported, 0})
         |> list_async_mfas()
 
+      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "excludes manually ported functions and what reaches Task.await/1 only through one" do
+      result =
+        start()
+        |> add_edge({IO, :inspect, 3}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {IO, :inspect, 3})
+        |> list_async_mfas()
+
+      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "excludes server-only functions and what reaches Task.await/1 only through one" do
+      result =
+        start()
+        |> add_edge({Hologram.DB, :sql, 3}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {Hologram.DB, :sql, 3})
+        |> list_async_mfas()
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
     end
 
@@ -5283,6 +6484,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = list_client_protocols(graph, [Module14], [], module_info_plt_fixture())
 
       assert String.Chars in result
+      refute Protocol1 in result
+    end
+
+    # Whether the graph holds what such a function calls depends on what else calls it.
+    test "excludes a protocol called only by a server-only function" do
+      server_only_mfa = hd(server_only_mfas())
+
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge(Module15, {Module15, :action, 3})
+        |> Digraph.add_edge({Module15, :action, 3}, server_only_mfa)
+        |> Digraph.add_edge(server_only_mfa, {Protocol1, :my_fun, 1})
+
+      result = list_client_protocols(graph, [], [Module15], module_info_plt_fixture())
+
       refute Protocol1 in result
     end
 
@@ -6208,6 +7424,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module43, %{
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -6239,6 +7456,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module44, %{
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -6269,6 +7487,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module43, %{
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -6293,15 +7512,20 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result = list_page_mfas_with_analysis(call_graph, Module14)
 
-      assert Enum.filter(result, &(elem(&1, 0) == Module61)) == [
+      # A supervisor can add args to the ones in the child spec. Only start_link/1 exists.
+      start_functions = for arity <- 1..8, do: {Module61, :start_link, arity}
+      module_61_mfas = Enum.filter(result, &(elem(&1, 0) == Module61))
+
+      assert module_61_mfas -- start_functions == [
                {Module61, :child_spec, 1},
                {Module61, :handle_call, 3},
                {Module61, :handle_cast, 2},
                {Module61, :handle_info, 2},
                {Module61, :init, 1},
-               {Module61, :start_link, 1},
                {Module61, :terminate, 2}
              ]
+
+      assert start_functions -- module_61_mfas == []
     end
 
     test "includes what an Agent runs", %{ir_plt: ir_plt} do
@@ -6318,7 +7542,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
-    test "includes what a DynamicSupervisor runs, without the code of tasks", %{ir_plt: ir_plt} do
+    # The code of tasks comes from the child specs in DynamicSupervisor.handle_call/3 that a
+    # Task.Supervisor gets, whose start functions have their args in a variable.
+    test "includes what a DynamicSupervisor runs, with the code of tasks", %{ir_plt: ir_plt} do
       mfas = [{DynamicSupervisor, :start_link, 1}, {DynamicSupervisor, :start_child, 2}]
       result = otp_page_mfas(mfas, ir_plt)
 
@@ -6327,12 +7553,12 @@ defmodule Hologram.Compiler.CallGraphTest do
             {DynamicSupervisor, :handle_info, 2},
             {DynamicSupervisor, :init, 1},
             {DynamicSupervisor, :terminate, 2},
-            {Supervisor.Default, :init, 1}
+            {Supervisor.Default, :init, 1},
+            {Task.Supervised, :start_link, 2},
+            {Task.Supervised, :start_link, 3}
           ] do
         assert mfa in result
       end
-
-      refute Enum.any?(result, &(elem(&1, 0) == Task.Supervised))
     end
 
     test "includes what a DynamicSupervisor started with a module runs", %{ir_plt: ir_plt} do
@@ -6388,6 +7614,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(result, &(elem(&1, 0) in supervisor_modules)) == []
     end
 
+    test "includes no child_spec/1 of a module that the page only calls", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Module71, :my_fun, 0}], ir_plt)
+
+      assert {Task, :async, 1} in result
+      refute {Task, :child_spec, 1} in result
+    end
+
     test "includes the children of a supervisor, one in each form", %{ir_plt: ir_plt} do
       result = otp_page_mfas([Module62], ir_plt)
 
@@ -6405,6 +7638,52 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         assert mfa in result
       end
+    end
+
+    test "includes the children a supervisor gets by variables, branches and functions, and with added args",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([Module68, {Module68, :start_dynamic_child, 1}], ir_plt)
+
+      for mfa <- [
+            {Module63, :child_spec, 1},
+            {Module63, :start_link, 1},
+            {Module64, :start, 2},
+            {Module66, :child_spec, 1},
+            {Module66, :start_link, 1},
+            {Module69, :child_spec, 1},
+            {Module69, :start_link, 1},
+            {Module70, :start_link, 2}
+          ] do
+        assert {mfa, mfa in result} == {mfa, true}
+      end
+    end
+
+    test "includes a function whose name doesn't start with start only when a child spec starts it",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Module74, :my_fun, 1}], ir_plt)
+
+      assert {Module75, :in_child_spec, 1} in result
+
+      for function <- [:in_call, :in_tuple], arity <- 0..8 do
+        refute {Module75, function, arity} in result
+      end
+    end
+
+    test "includes what a function run by another one runs, with pausable execution off", %{
+      ir_plt: ir_plt
+    } do
+      result = otp_page_mfas([{Module72, :my_fun, 1}], ir_plt, false)
+
+      for mfa <- [
+            {Module73, :applied, 1},
+            {Module73, :dispatched, 2},
+            {Module73, :run_by_apply, 1},
+            {Module73, :timed, 1}
+          ] do
+        assert {mfa, mfa in result} == {mfa, true}
+      end
+
+      refute {Module73, :not_run, 1} in result
     end
 
     test "gets nothing more from a module with OTP callbacks that only command/3 names" do
@@ -8034,6 +9313,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           reach: %{
             pending_impl_candidates: [],
             reached_vertices: reached_vertices,
+            server_vertices: MapSet.new(),
             templatables: MapSet.new(),
             types: MapSet.new()
           }
@@ -8043,6 +9323,49 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
                narrow_diff_fixture([], [NarrowDiff.Child], [])
+    end
+
+    test "keeps an edited module the graph does not hold that only server code named and that is now a component",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, NarrowDiff.Component, %{component?: true})
+      PLT.put(module_info_plt, NarrowDiff.Server, %{otp_callbacks: [init: 1]})
+
+      call_graph =
+        narrow_diff_server_call_graph(module_info_plt, [
+          NarrowDiff.Component,
+          NarrowDiff.Other,
+          NarrowDiff.Server,
+          otp_vertex(NarrowDiff.Server)
+        ])
+
+      diff =
+        narrow_diff_fixture(
+          [],
+          [NarrowDiff.Component, NarrowDiff.Other, NarrowDiff.Server],
+          []
+        )
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Component], [])
+    end
+
+    test "keeps an edited module the graph does not hold whose function server code calls and is no protocol's any more",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, NarrowDiff.OtherProtocol, %{
+        protocol?: true,
+        protocol_functions: [fun: 1]
+      })
+
+      call_graph =
+        narrow_diff_server_call_graph(module_info_plt, [
+          {NarrowDiff.Other, :fun, 1},
+          {NarrowDiff.OtherProtocol, :fun, 1}
+        ])
+
+      diff = narrow_diff_fixture([], [NarrowDiff.Other, NarrowDiff.OtherProtocol], [])
+
+      assert narrow_diff(call_graph, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Other], [])
     end
 
     test "keeps an added struct nothing names", %{call_graph: call_graph} do
@@ -9755,6 +11078,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
+    end
+
+    # The child spec passes start_link/1 a written module, which keeps its site closed when it counts.
+    test "reads child specs with the call graph's pausable execution setting" do
+      module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4
+      worker = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
+      runtime_mfas = [{module, :child_with_literal, 0}, {worker, :start_link, 1}]
+
+      call_graph = %{start() | pausable_execution?: true}
+      build_module(call_graph, module)
+      build_module(call_graph, worker)
+
+      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).open == MapSet.new()
+
+      call_graph_with_setting_off = %{call_graph | pausable_execution?: false}
+
+      assert runtime_dynamic_calls(call_graph_with_setting_off, runtime_mfas, PLT.start()).open ==
+               MapSet.new([{:__changeset__, 0}])
     end
 
     test "gives the callers of Exception.message/1 outside the runtime", %{

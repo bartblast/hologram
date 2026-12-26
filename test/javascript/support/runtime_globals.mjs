@@ -653,6 +653,19 @@ function defineElixirTermErrorModule(messageLabel) {
   };
 }
 
+// The atom text of a module given by the name of its global, e.g. "erl_eval" for "Erlang_Erl_Eval".
+function atomTextOfModule(moduleJsName) {
+  if (moduleJsName === "Erlang") {
+    return "erlang";
+  }
+
+  if (moduleJsName.startsWith("Erlang_")) {
+    return moduleJsName.slice("Erlang_".length).toLowerCase();
+  }
+
+  return moduleJsName.replaceAll("_", ".");
+}
+
 function defineGlobalModule(moduleJsName, moduleObj) {
   globalThis[moduleJsName] = moduleObj;
 
@@ -664,6 +677,14 @@ function defineGlobalModule(moduleJsName, moduleObj) {
   );
 
   moduleObj.__exports__ = new Set(exportedKeys);
+
+  // The define functions of the interpreter, which a bundle uses, register these names as atoms.
+  Type.registerAtoms([
+    atomTextOfModule(moduleJsName),
+    ...exportedKeys.map((key) =>
+      key.slice(0, key.lastIndexOf("/")).replace(/@async$/, ""),
+    ),
+  ]);
 }
 
 export function defineRuntimeGlobals() {

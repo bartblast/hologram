@@ -171,6 +171,43 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   @doc """
+  Returns the types among the given ones that are entity types with server-only attributes, each
+  with those attributes and their defaults (`nil` when an attribute declares none), sorted by type.
+  Whether a type is an entity type is asked of the VM's module, also for a type that `list_hidden/1`
+  takes for one by the binary's own code.
+  """
+  @spec list_hidden_of_types([module]) :: [{module, %{atom => term}}]
+  def list_hidden_of_types(types) do
+    types
+    |> Enum.filter(&entity_type?/1)
+    |> with_hidden_defaults()
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns the types that the given BEAM binary's module names in the ways `list_hidden/1` counts,
+  unique and sorted. They come from the binary alone, so any struct type is listed, not only the
+  entity types: a type can become one with no change in the modules that name it.
+
+  Returns `[]` for a module that isn't compiled by Elixir and for the grant type. Raises
+  `Hologram.CompileError` when the module is compiled by Elixir without debug info.
+  """
+  @spec list_named_types(binary) :: [module]
+  def list_named_types(binary) do
+    case read_elixir_data(binary) do
+      {module, backend, data} ->
+        forms = elixir_forms!(module, backend, data)
+
+        module
+        |> named_types(forms)
+        |> Enum.sort()
+
+      nil ->
+        []
+    end
+  end
+
+  @doc """
   Returns the names of the attribute options that a written value is judged against, sorted.
 
   They are left out of a server-only attribute's options in the code the client gets (see
@@ -218,28 +255,13 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   # The server-only attributes and their defaults of each entity type the forms name, by type, see
-  # list_hidden/1. Types without server-only attributes are left out.
+  # list_hidden/1. The module itself counts by its forms alone: when the VM's module isn't the entity
+  # type the forms are, listing its attributes raises, instead of leaving its defaults in.
   defp hidden_by_type(module, forms) do
-    own_types = if own_entity_type?(forms), do: [module], else: []
-
-    inspect_types =
-      forms
-      |> inspect_target()
-      |> List.wrap()
-
-    other_types =
-      forms
-      |> list_struct_types()
-      |> Enum.concat(inspect_types)
-      |> Enum.uniq()
-      |> Enum.filter(&entity_type?/1)
-
-    own_types
-    |> Enum.concat(other_types)
-    |> Enum.uniq()
-    |> Enum.reject(&(&1 == RoleGrant))
-    |> Enum.map(&{&1, hidden_defaults(&1)})
-    |> Enum.reject(fn {_type, defaults} -> defaults == %{} end)
+    module
+    |> named_types(forms)
+    |> Enum.filter(&((&1 == module and own_entity_type?(forms)) or entity_type?(&1)))
+    |> with_hidden_defaults()
     |> Map.new()
   end
 
@@ -605,6 +627,21 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     _kind, _reason -> :error
   end
 
+  # The types the module's forms name, unique, see list_named_types/1.
+  defp named_types(module, forms) do
+    own_types = if own_entity_type?(forms), do: [module], else: []
+
+    inspect_types =
+      forms
+      |> inspect_target()
+      |> List.wrap()
+
+    own_types
+    |> Enum.concat(list_struct_types(forms))
+    |> Enum.concat(inspect_types)
+    |> Enum.uniq()
+  end
+
   defp own_entity_type?(forms) do
     Enum.any?(forms, &match?({:function, _anno, :__is_hologram_entity__, 0, _clauses}, &1))
   end
@@ -797,5 +834,14 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
       |> Enum.sort()
 
     Enum.sort(keys) == struct_keys
+  end
+
+  # The given entity types, each with its server-only attributes and their defaults. Types without
+  # server-only attributes are left out.
+  defp with_hidden_defaults(entity_types) do
+    for type <- entity_types,
+        defaults = hidden_defaults(type),
+        defaults != %{},
+        do: {type, defaults}
   end
 end

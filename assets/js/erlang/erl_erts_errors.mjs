@@ -35,6 +35,8 @@ const Erlang_Erl_Erts_Errors = {
       bad_encode_option: "not one of the atoms: latin1, utf8, or unicode",
       bad_ext_term: "invalid external representation of a term",
       bad_option: "invalid option in list",
+      bad_or_unsafe_ext_term:
+        "invalid or unsafe external representation of a term",
       bad_unicode: "invalid UTF8 encoding",
       beyond_end_time: "exceeds the maximum supported time value",
       dead_port: "the port identifier does not refer to an existing port",
@@ -210,6 +212,14 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       return Type.integerToBigInt(term) >= 0n ? "" : "range";
+    };
+
+    const mustBePosInt = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      return Type.integerToBigInt(term) >= 1n ? "" : "range";
     };
 
     const isCause = (name) =>
@@ -496,15 +506,68 @@ const Erlang_Erl_Erts_Errors = {
         return ["", "", "range"];
       }
 
-      case "binary_to_list":
-        return ["not_binary"];
+      case "binary_to_list": {
+        if (args?.length === 1) {
+          return ["not_binary"];
+        }
 
-      case "binary_to_term": {
-        if (args?.length !== 1) {
+        if (args?.length !== 3) {
           return [];
         }
 
-        return [mustBeBinary(args[0], "bad_ext_term")];
+        const [bin, start, stop] = args;
+
+        const errors = [
+          mustBeBinary(bin),
+          mustBePosInt(start),
+          mustBePosInt(stop),
+        ];
+
+        if (errors.some((error) => error !== "")) {
+          return errors;
+        }
+
+        const startValue = Type.integerToBigInt(start);
+        const stopValue = Type.integerToBigInt(stop);
+
+        if (startValue > stopValue) {
+          return ["", "start position greater than stop position"];
+        }
+
+        const size = BigInt(Bitstring.byteCount(bin));
+
+        return [
+          "",
+          startValue > size ? "range" : "",
+          stopValue > size ? "range" : "",
+        ];
+      }
+
+      case "binary_to_term": {
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0], "bad_ext_term")];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        const [bin, options] = args;
+        const binError = mustBeBinary(bin);
+
+        if (isCause("badopt")) {
+          return [binError, mustBeOptionList(options)];
+        }
+
+        if (binError !== "") {
+          return [binError];
+        }
+
+        const isSafe = Type.listToArray(options).some((option) =>
+          Interpreter.isStrictlyEqual(option, Type.atom("safe")),
+        );
+
+        return [isSafe ? "bad_or_unsafe_ext_term" : "bad_ext_term"];
       }
 
       case "bit_size":
@@ -642,6 +705,7 @@ const Erlang_Erl_Erts_Errors = {
 
       case "iolist_size":
       case "iolist_to_binary":
+      case "iolist_to_iovec":
         return ["not_iodata"];
 
       case "float_to_binary":
@@ -1352,7 +1416,9 @@ const Erlang_Erl_Erts_Errors = {
         return [checkMd5Context(args[0]), mustBeIodata(args[1])];
       }
 
-      case "term_to_binary": {
+      case "external_size":
+      case "term_to_binary":
+      case "term_to_iovec": {
         if (args?.length !== 2) {
           return [];
         }

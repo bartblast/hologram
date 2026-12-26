@@ -3437,143 +3437,179 @@ describe("Scheduler", () => {
     });
   });
 
-  describe("kernel_sup", () => {
-    const deviceNames = StandardDevices.registeredNames();
-    const kernelSup = Type.atom("kernel_sup");
-    const message = Type.atom("my_message");
-    const moduleJsName = Interpreter.moduleJsName("hologram_kernel");
+  for (const nameText of ["elixir_config", "erl_signal_server", "kernel_sup"]) {
+    describe(`${nameText}, started on demand`, () => {
+      const deviceNames = StandardDevices.registeredNames();
+      const name = Type.atom(nameText);
+      const message = Type.atom("my_message");
+      const moduleJsName = Interpreter.moduleJsName("hologram_kernel");
 
-    // Stands in for the compiled module: notes the args it's started with, then pauses.
-    function defineKernel() {
-      Interpreter.definePausableFunction("hologram_kernel", "start", 1, () => {
-        startArgs.push([...x]);
-        return pauser();
+      // Stands in for the compiled module: notes the args it's started with, then pauses.
+      function defineKernel() {
+        Interpreter.definePausableFunction(
+          "hologram_kernel",
+          `start_${nameText}`,
+          1,
+          () => {
+            startArgs.push([...x]);
+            return pauser();
+          },
+        );
+      }
+
+      let startArgs;
+
+      beforeEach(() => {
+        startArgs = [];
       });
+
+      afterEach(() => {
+        delete globalThis[moduleJsName];
+      });
+
+      it("isn't there without its code, and starts once the code is loaded", () => {
+        assert.isNull(Scheduler.lookupName(name));
+
+        defineKernel();
+
+        assert.isNotNull(Scheduler.lookupName(name));
+      });
+
+      it("isn't there when its module doesn't have the function that starts it", () => {
+        Interpreter.definePausableFunction("hologram_kernel", "run", 0, pauser);
+
+        assert.isNull(Scheduler.lookupName(name));
+        assert.isFalse(Scheduler.sendToName(name, message));
+        assert.isFalse(Scheduler.unregister(name));
+      });
+
+      it("starts registered when it's looked up, with the root process as its parent", () => {
+        defineKernel();
+        assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
+
+        const process = Scheduler.lookupName(name);
+
+        assert.strictEqual(process.status, "runnable");
+        assert.strictEqual(Scheduler.lookup(process.pid), process);
+        assert.deepStrictEqual(Scheduler.registeredNames(), [
+          ...deviceNames,
+          name,
+        ]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(startArgs, [[ERTS.INIT_PID]]);
+      });
+
+      it("has user as its group leader, whatever the asker's is", () => {
+        defineKernel();
+        Scheduler.current().groupLeader = Scheduler.spawn(pauser, []).pid;
+
+        const process = Scheduler.lookupName(name);
+
+        assert.strictEqual(process.groupLeader, StandardDevices.userPid);
+      });
+
+      it("starts once", () => {
+        defineKernel();
+
+        const process = Scheduler.lookupName(name);
+        assert.strictEqual(Scheduler.lookupName(name), process);
+
+        Scheduler.run();
+
+        assert.strictEqual(Scheduler.lookupName(name), process);
+        assert.strictEqual(startArgs.length, 1);
+      });
+
+      it("starts when a message is sent to its name, and gets the message", () => {
+        defineKernel();
+
+        assert.isTrue(Scheduler.sendToName(name, message));
+
+        assert.deepStrictEqual(liveMessages(Scheduler.lookupName(name)), [
+          message,
+        ]);
+      });
+
+      it("doesn't start when another name is looked up", () => {
+        defineKernel();
+
+        assert.isNull(Scheduler.lookupName(Type.atom("my_name")));
+        assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
+      });
+
+      it("doesn't start when its name is unregistered", () => {
+        defineKernel();
+
+        assert.isFalse(Scheduler.unregister(name));
+        assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(startArgs, []);
+      });
+
+      it("doesn't start again while it lives without its name", () => {
+        defineKernel();
+        const process = Scheduler.lookupName(name);
+        Scheduler.run();
+
+        assert.isTrue(Scheduler.unregister(name));
+        assert.isNull(Scheduler.lookupName(name));
+        assert.strictEqual(process.status, "waiting");
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+        assert.isNotNull(Scheduler.lookupName(name));
+      });
+
+      it("starts again after it ended", () => {
+        defineKernel();
+        const process = Scheduler.lookupName(name);
+        Scheduler.run();
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+        assert.strictEqual(process.status, "exited");
+        assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
+
+        const nextProcess = Scheduler.lookupName(name);
+
+        assert.notStrictEqual(nextProcess, process);
+        assert.strictEqual(nextProcess.status, "runnable");
+        assert.strictEqual(Scheduler.lookupName(name), nextProcess);
+      });
+    });
+  }
+
+  it("each server started on demand starts while the others live", () => {
+    const names = ["elixir_config", "erl_signal_server", "kernel_sup"];
+
+    for (const nameText of names) {
+      Interpreter.definePausableFunction(
+        "hologram_kernel",
+        `start_${nameText}`,
+        1,
+        pauser,
+      );
     }
 
-    let startArgs;
+    try {
+      const processes = names.map((nameText) =>
+        Scheduler.lookupName(Type.atom(nameText)),
+      );
 
-    beforeEach(() => {
-      startArgs = [];
-    });
+      assert.notInclude(processes, null);
+      assert.strictEqual(new Set(processes).size, names.length);
 
-    afterEach(() => {
-      delete globalThis[moduleJsName];
-    });
-
-    it("isn't there without its code, and starts once the code is loaded", () => {
-      assert.isNull(Scheduler.lookupName(kernelSup));
-
-      defineKernel();
-
-      assert.isNotNull(Scheduler.lookupName(kernelSup));
-    });
-
-    it("isn't there when its module doesn't have the function that starts it", () => {
-      Interpreter.definePausableFunction("hologram_kernel", "run", 0, pauser);
-
-      assert.isNull(Scheduler.lookupName(kernelSup));
-      assert.isFalse(Scheduler.sendToName(kernelSup, message));
-      assert.isFalse(Scheduler.unregister(kernelSup));
-    });
-
-    it("starts registered when it's looked up, with the root process as its parent", () => {
-      defineKernel();
-      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
-
-      const process = Scheduler.lookupName(kernelSup);
-
-      assert.strictEqual(process.status, "runnable");
-      assert.strictEqual(Scheduler.lookup(process.pid), process);
-      assert.deepStrictEqual(Scheduler.registeredNames(), [
-        ...deviceNames,
-        kernelSup,
-      ]);
-
-      Scheduler.run();
-
-      assert.strictEqual(process.status, "waiting");
-      assert.deepStrictEqual(startArgs, [[ERTS.INIT_PID]]);
-    });
-
-    it("has user as its group leader, whatever the asker's is", () => {
-      defineKernel();
-      Scheduler.current().groupLeader = Scheduler.spawn(pauser, []).pid;
-
-      const process = Scheduler.lookupName(kernelSup);
-
-      assert.strictEqual(process.groupLeader, StandardDevices.userPid);
-    });
-
-    it("starts once", () => {
-      defineKernel();
-
-      const process = Scheduler.lookupName(kernelSup);
-      assert.strictEqual(Scheduler.lookupName(kernelSup), process);
-
-      Scheduler.run();
-
-      assert.strictEqual(Scheduler.lookupName(kernelSup), process);
-      assert.strictEqual(startArgs.length, 1);
-    });
-
-    it("starts when a message is sent to its name, and gets the message", () => {
-      defineKernel();
-
-      assert.isTrue(Scheduler.sendToName(kernelSup, message));
-
-      assert.deepStrictEqual(liveMessages(Scheduler.lookupName(kernelSup)), [
-        message,
-      ]);
-    });
-
-    it("doesn't start when another name is looked up", () => {
-      defineKernel();
-
-      assert.isNull(Scheduler.lookupName(Type.atom("my_name")));
-      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
-    });
-
-    it("doesn't start when its name is unregistered", () => {
-      defineKernel();
-
-      assert.isFalse(Scheduler.unregister(kernelSup));
-      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
-
-      Scheduler.run();
-
-      assert.deepStrictEqual(startArgs, []);
-    });
-
-    it("doesn't start again while it lives without its name", () => {
-      defineKernel();
-      const process = Scheduler.lookupName(kernelSup);
-      Scheduler.run();
-
-      assert.isTrue(Scheduler.unregister(kernelSup));
-      assert.isNull(Scheduler.lookupName(kernelSup));
-      assert.strictEqual(process.status, "waiting");
-
-      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
-
-      assert.isNotNull(Scheduler.lookupName(kernelSup));
-    });
-
-    it("starts again after it ended", () => {
-      defineKernel();
-      const process = Scheduler.lookupName(kernelSup);
-      Scheduler.run();
-
-      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
-      assert.strictEqual(process.status, "exited");
-      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
-
-      const nextProcess = Scheduler.lookupName(kernelSup);
-
-      assert.notStrictEqual(nextProcess, process);
-      assert.strictEqual(nextProcess.status, "runnable");
-      assert.strictEqual(Scheduler.lookupName(kernelSup), nextProcess);
-    });
+      assert.deepStrictEqual(
+        names.map((nameText) => Scheduler.lookupName(Type.atom(nameText))),
+        processes,
+      );
+    } finally {
+      delete globalThis[Interpreter.moduleJsName("hologram_kernel")];
+    }
   });
 
   describe("labels", () => {
