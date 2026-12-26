@@ -424,6 +424,12 @@ export default class Type {
     return {type: "cons_pattern", head: head, tail: tail};
   }
 
+  // Returns an empty map term to put the given number of pairs in, one mapPut at a time. All of the
+  // pairs must have different keys (see PersistentMap.emptyFor).
+  static emptyMapFor(pairCount) {
+    return {type: "map", data: PersistentMap.emptyFor(pairCount)};
+  }
+
   // The string a term keys by where the BEAM hashes its keys whatever their number, as
   // :persistent_term does. It's the encoded map key with the term's hash, which tells apart two equal
   // references with different numbers of ID words (see KeyHash.#feedReference).
@@ -1036,16 +1042,10 @@ export default class Type {
     return result;
   }
 
-  // For a duplicate key, the later value wins and the first key object stays. Always returns a new
-  // map term.
+  // Takes an array of [key, value] pairs. For a duplicate key, the later value wins and the first
+  // key object stays. Always returns a new map term.
   static map(data = []) {
-    let persistentMap = PersistentMap.empty();
-
-    for (const [key, value] of data) {
-      persistentMap = PersistentMap.put(persistentMap, key, value);
-    }
-
-    return {type: "map", data: persistentMap};
+    return {type: "map", data: PersistentMap.fromPairs(data)};
   }
 
   // Returns a new map without the key, leaving the given map unchanged.

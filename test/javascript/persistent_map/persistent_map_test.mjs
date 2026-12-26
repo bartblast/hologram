@@ -23,7 +23,7 @@ const integer = Type.integer;
 const tuple = Type.tuple;
 
 function fromIntegers(count) {
-  let map = PersistentMap.empty();
+  let map = FlatMap.EMPTY;
 
   for (let i = 0; i < count; ++i) {
     map = PersistentMap.put(map, integer(i), integer(i * 10));
@@ -33,7 +33,7 @@ function fromIntegers(count) {
 }
 
 function fromKeys(keys) {
-  let map = PersistentMap.empty();
+  let map = FlatMap.EMPTY;
 
   for (const key of keys) {
     map = PersistentMap.put(map, key, atom("v"));
@@ -64,6 +64,33 @@ function assertHasIntegers(map, count) {
 }
 
 describe("PersistentMap", () => {
+  describe("compact()", () => {
+    it("turns a trie of 32 keys into a flat map sorted by key", () => {
+      let trie = HashMap.EMPTY;
+
+      for (let i = 31; i >= 0; --i) {
+        trie = HashMap.put(trie, integer(i), integer(i * 10));
+      }
+
+      const map = PersistentMap.compact(trie);
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
+    });
+
+    it("returns a trie of 33 keys as it is", () => {
+      const map = fromIntegers(33);
+
+      assert.strictEqual(PersistentMap.compact(map), map);
+    });
+
+    it("returns a flat map as it is", () => {
+      const map = fromIntegers(32);
+
+      assert.strictEqual(PersistentMap.compact(map), map);
+    });
+  });
+
   describe("delete()", () => {
     it("removes a key from a flat map", () => {
       const map = PersistentMap.delete(fromIntegers(5), integer(2));
@@ -103,7 +130,7 @@ describe("PersistentMap", () => {
     it("gives the same flat map as a fresh build when deleting a middle key", () => {
       const map = PersistentMap.delete(fromIntegers(33), integer(5));
 
-      let expected = PersistentMap.empty();
+      let expected = FlatMap.EMPTY;
 
       for (let i = 0; i < 33; ++i) {
         if (i !== 5) {
@@ -131,7 +158,7 @@ describe("PersistentMap", () => {
         map = PersistentMap.delete(map, integer(i));
       }
 
-      assert.strictEqual(map, PersistentMap.empty());
+      assert.strictEqual(map, FlatMap.EMPTY);
     });
 
     it("round-trips a delete and a put of the same key back to a trie", () => {
@@ -145,14 +172,58 @@ describe("PersistentMap", () => {
     });
   });
 
-  describe("empty()", () => {
-    it("returns the shared empty flat map", () => {
-      const map = PersistentMap.empty();
+  describe("emptyFor()", () => {
+    it("returns the shared empty flat map for up to 32 pairs", () => {
+      assert.strictEqual(PersistentMap.emptyFor(0), FlatMap.EMPTY);
+      assert.strictEqual(PersistentMap.emptyFor(32), FlatMap.EMPTY);
+    });
 
-      assert.strictEqual(map, FlatMap.EMPTY);
-      assert.equal(PersistentMap.size(map), 0);
-      assert.isFalse(PersistentMap.has(map, integer(1)));
-      assert.isUndefined(PersistentMap.get(map, integer(1)));
+    it("returns the shared empty trie for more than 32 pairs", () => {
+      assert.strictEqual(PersistentMap.emptyFor(33), HashMap.EMPTY);
+    });
+
+    it("returns a map with no keys either way", () => {
+      for (const map of [
+        PersistentMap.emptyFor(0),
+        PersistentMap.emptyFor(33),
+      ]) {
+        assert.equal(PersistentMap.size(map), 0);
+        assert.isFalse(PersistentMap.has(map, integer(1)));
+        assert.isUndefined(PersistentMap.get(map, integer(1)));
+      }
+    });
+  });
+
+  describe("fromPairs()", () => {
+    const pairs = (count) =>
+      Array.from({length: count}, (_item, i) => [integer(i), integer(i * 10)]);
+
+    it("returns the shared empty flat map for no pairs", () => {
+      assert.strictEqual(PersistentMap.fromPairs([]), FlatMap.EMPTY);
+    });
+
+    it("builds a flat map from 32 pairs", () => {
+      const map = PersistentMap.fromPairs(pairs(32).toReversed());
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
+    });
+
+    it("builds the same trie from 33 pairs as puts do", () => {
+      const map = PersistentMap.fromPairs(pairs(33).toReversed());
+
+      assert.instanceOf(map, HashMap);
+      assert.deepStrictEqual(map, fromIntegers(33));
+    });
+
+    it("builds a flat map from more than 32 pairs with 32 distinct keys", () => {
+      const map = PersistentMap.fromPairs([
+        [integer(0), atom("old")],
+        ...pairs(32),
+      ]);
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
     });
   });
 
@@ -337,7 +408,7 @@ describe("PersistentMap", () => {
 
     it("are one key in a flat map", () => {
       const map = PersistentMap.put(
-        PersistentMap.put(PersistentMap.empty(), ref1, atom("v1")),
+        PersistentMap.put(FlatMap.EMPTY, ref1, atom("v1")),
         ref2,
         atom("v2"),
       );
@@ -349,10 +420,7 @@ describe("PersistentMap", () => {
         assert.strictEqual(PersistentMap.get(map, ref), atom("v2"));
         assert.isTrue(PersistentMap.has(map, ref));
 
-        assert.strictEqual(
-          PersistentMap.delete(map, ref),
-          PersistentMap.empty(),
-        );
+        assert.strictEqual(PersistentMap.delete(map, ref), FlatMap.EMPTY);
       }
     });
 
@@ -450,7 +518,7 @@ describe("PersistentMap", () => {
 
   describe("entries()", () => {
     it("gives a flat map's entries in KeyOrder", () => {
-      let map = PersistentMap.empty();
+      let map = FlatMap.EMPTY;
 
       for (const i of [3, 0, 4, 1, 2]) {
         map = PersistentMap.put(map, integer(i), integer(i * 10));
@@ -494,7 +562,7 @@ describe("PersistentMap", () => {
     });
 
     it("gives the empty map no entries", () => {
-      assert.deepStrictEqual(PersistentMap.entries(PersistentMap.empty()), []);
+      assert.deepStrictEqual(PersistentMap.entries(FlatMap.EMPTY), []);
     });
   });
 
@@ -679,7 +747,7 @@ describe("PersistentMap", () => {
       const ref1 = Type.reference("a@host", 1, [5]);
       const ref2 = Type.reference("a@host", 1, [5, 0]);
 
-      let map = PersistentMap.put(PersistentMap.empty(), ref1, integer(1));
+      let map = PersistentMap.put(FlatMap.EMPTY, ref1, integer(1));
       map = PersistentMap.put(map, ref2, integer(2));
 
       assert.equal(PersistentMap.size(map), 1);

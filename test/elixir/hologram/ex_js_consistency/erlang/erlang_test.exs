@@ -4575,6 +4575,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
+    test "raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys" do
+      # MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
+      pairs = for i <- 0..33, into: <<>>, do: <<97, rem(i, 33), 97, i>>
+      binary = <<131, 116, 34::32, pairs::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
     # === floats ===
 
     test "decodes NEW_FLOAT_EXT (IEEE 754 double)" do

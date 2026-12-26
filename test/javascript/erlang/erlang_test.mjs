@@ -9127,6 +9127,47 @@ describe("Erlang", () => {
         );
       });
 
+      it("decodes a map of more than 32 pairs with reference keys that differ only by trailing zero ID words", () => {
+        // MAP_EXT (116) arity=34, the first two keys are NEWER_REFERENCE_EXT (90) of node a@host,
+        // Creation=1, ID words [5] and [5, 0], the other ones the integers from 0 to 31
+        const node = [119, 6, 97, 64, 104, 111, 115, 116];
+
+        const binary = Bitstring.fromBytes([
+          ...[131, 116, 0, 0, 0, 34],
+          ...[90, 0, 1, ...node, 0, 0, 0, 1, 0, 0, 0, 5, 97, 1],
+          ...[90, 0, 2, ...node, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 0, 97, 2],
+          ...Array.from({length: 32}, (_item, i) => [97, i, 97, i]).flat(),
+        ]);
+
+        const result = binary_to_term(binary);
+
+        assert.equal(Type.mapSize(result), 34);
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.reference("a@host", 1, [5])),
+          Type.integer(1),
+        );
+
+        assertBoxedStrictEqual(
+          Type.mapGet(result, Type.reference("a@host", 1, [5, 0])),
+          Type.integer(2),
+        );
+      });
+
+      it("raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys", () => {
+        // MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
+        const binary = Bitstring.fromBytes([
+          ...[131, 116, 0, 0, 0, 34],
+          ...Array.from({length: 34}, (_item, i) => [97, i % 33, 97, i]).flat(),
+        ]);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
       it("decodes a map holding both 0.0 and -0.0 keys", () => {
         // :erlang.term_to_binary(%{0.0 => 1, -0.0 => 2})
         const binary = Bitstring.fromBytes([

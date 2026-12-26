@@ -895,6 +895,34 @@ describe("Type", () => {
   });
 
   // TODO: refactor test names - use the same pattern as for reference type
+  describe("emptyMapFor()", () => {
+    it("returns an empty map that merges references differing only by trailing zero ID words for 32 pairs", () => {
+      const map = Type.emptyMapFor(32);
+      assert.deepStrictEqual(map, Type.map());
+
+      const mapWithBoth = Type.mapPut(
+        Type.mapPut(map, Type.reference("a@host", 1, [5]), Type.integer(1)),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.integer(2),
+      );
+
+      assert.equal(Type.mapSize(mapWithBoth), 1);
+    });
+
+    it("returns an empty map that keeps such references apart for 33 pairs", () => {
+      const map = Type.emptyMapFor(33);
+      assert.equal(Type.mapSize(map), 0);
+
+      const mapWithBoth = Type.mapPut(
+        Type.mapPut(map, Type.reference("a@host", 1, [5]), Type.integer(1)),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.integer(2),
+      );
+
+      assert.equal(Type.mapSize(mapWithBoth), 2);
+    });
+  });
+
   describe("encodeHashedKey()", () => {
     const refWithWords = (idWords) =>
       Type.reference("my_node@my_host", 1, idWords);
@@ -4127,6 +4155,51 @@ describe("Type", () => {
         [Type.atom("a"), Type.integer(5)],
         [Type.atom("b"), Type.integer(6)],
       ]);
+    });
+
+    describe("references that differ only by trailing zero ID words, given first", () => {
+      const ref1 = Type.reference("a@host", 1, [5]);
+      const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+      const pairsWithBoth = (count) => [
+        [ref1, Type.atom("v1")],
+        [ref2, Type.atom("v2")],
+        ...Array.from({length: count - 2}, (_item, i) => [
+          Type.integer(i),
+          Type.integer(i),
+        ]),
+      ];
+
+      it("are two keys among more than 32 pairs", () => {
+        const map = Type.map(pairsWithBoth(34));
+
+        assert.equal(Type.mapSize(map), 34);
+        assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v1"));
+        assert.strictEqual(Type.mapGet(map, ref2), Type.atom("v2"));
+      });
+
+      it("are one key among 32 pairs", () => {
+        const map = Type.map(pairsWithBoth(32));
+
+        assert.equal(Type.mapSize(map), 31);
+        assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v2"));
+      });
+    });
+
+    it("more than 32 pairs with 32 distinct keys or fewer give the same map as the distinct pairs", () => {
+      const pairs = Array.from({length: 34}, (_item, i) => [
+        Type.integer(i % 3),
+        Type.integer(i),
+      ]);
+
+      assert.deepStrictEqual(
+        Type.map(pairs),
+        Type.map([
+          [Type.integer(0), Type.integer(33)],
+          [Type.integer(1), Type.integer(31)],
+          [Type.integer(2), Type.integer(32)],
+        ]),
+      );
     });
 
     it("keeps keys apart whose strings would join the same way", () => {
