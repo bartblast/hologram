@@ -5,6 +5,7 @@ import ActionRunner from "./action_runner.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -114,6 +115,7 @@ export default class PageMount {
   // The identity period is the one the restored state answers for, which the page keeps.
   static restorePageState(pageSnapshot, identityPeriod) {
     const {
+      awaitingActions,
       componentRegistryEntries,
       instanceId,
       pageModule,
@@ -143,6 +145,17 @@ export default class PageMount {
     }
 
     PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
+
+    const restoredAwaitingActions = awaitingActions ?? [];
+
+    // The promises of the actions another document awaited went with it. Nothing would ever release
+    // the components that wait for them, so the page starts with none. The list itself is emptied,
+    // since the snapshot stays in memory and has to share the page's list, like the one above.
+    if (!AwaitingActions.isLive(restoredAwaitingActions)) {
+      restoredAwaitingActions.length = 0;
+    }
+
+    AwaitingActions.restore(PageEpochs.registryEpoch, restoredAwaitingActions);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {

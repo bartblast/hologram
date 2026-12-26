@@ -2,6 +2,7 @@
 
 import ActionQueue from "./action_queue.mjs";
 import ActionRunner from "./action_runner.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -94,8 +95,19 @@ export default class ActionScheduler {
   // The count of changes of the logged-in user must be exactly the count of now. The queue's own
   // check allows for a change the page's mount made (see PageUser.isCurrent), and the mount it would
   // go by here is the restore's, not the one these actions were scheduled under.
+  //
+  // For the same reason an action the page still awaits, dispatched under another count, takes one
+  // no user has. Its state still lands, as on a page that stays when the user changes, but the
+  // command and the action it puts are dropped.
   static queuePendingActions(epoch) {
     const now = Date.now();
+
+    AwaitingActions.stamp(
+      AwaitingActions.list(epoch).filter(
+        (entry) => entry.actorKeyChanges !== PageUser.actorKeyChanges(),
+      ),
+      -1,
+    );
 
     const entries = [...PendingActions.list(epoch)].sort(
       (entry1, entry2) => entry1.dueAt - entry2.dueAt,
@@ -186,6 +198,9 @@ export default class ActionScheduler {
   // page is left, nothing tells any more which changes its mount made (see PageUser.isCurrent), and
   // the count says nothing to another document, which puts its own in place (see
   // PageMount.restorePageState).
+  //
+  // The actions the page still awaits take the count of now too, when they are for the user of now.
+  // The others keep theirs: such an action goes on, and what it puts is dropped once it settles.
   static refreshPendingActions(epoch) {
     const list = PendingActions.list(epoch);
 
@@ -197,6 +212,13 @@ export default class ActionScheduler {
     }
 
     PendingActions.stamp(list, PageUser.actorKeyChanges());
+
+    AwaitingActions.stamp(
+      AwaitingActions.list(epoch).filter((entry) =>
+        PageUser.isCurrent(epoch, entry.actorKeyChanges),
+      ),
+      PageUser.actorKeyChanges(),
+    );
   }
 
   // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser

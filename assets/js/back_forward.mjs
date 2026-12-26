@@ -2,6 +2,7 @@
 
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
@@ -939,6 +940,8 @@ export default class BackForward {
     };
 
     const pageSnapshot = {
+      // The asynchronous actions the page still awaits, by reference like the scheduled ones below.
+      awaitingActions: AwaitingActions.list(PageEpochs.componentsEpoch),
       // The server's numbers the page is showing, which a document loaded later has no other way
       // to get back (see DataLayer.restoreCounts).
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],

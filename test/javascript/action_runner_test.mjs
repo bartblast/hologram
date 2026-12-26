@@ -17,6 +17,7 @@ import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
+import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -2162,6 +2163,177 @@ describe("ActionRunner", () => {
         await settleOnScreen();
 
         sinon.assert.notCalled(warnStub);
+      });
+
+      describe("of an action the queue ran", () => {
+        // Page 0's snapshots in memory, none unless a test says so.
+        let restorableStub;
+
+        let rejections;
+
+        // The rejection of an action goes on to the "unhandledrejection" listener, which would fail
+        // the test here.
+        const runAndLeave = () => {
+          const executeStub = sinon
+            .stub(ActionRunner, "execute")
+            .callsFake((...args) => {
+              const result = executeStub.wrappedMethod(...args);
+
+              result.finally = (callback) =>
+                Promise.prototype.finally
+                  .call(result, callback)
+                  .catch((error) => rejections.push(error));
+
+              return result;
+            });
+
+          ActionScheduler.enqueue(actionFor(cid1), 0);
+          executeStub.restore();
+
+          showPage(1);
+        };
+
+        const showPage = (epoch) => {
+          PageEpochs.domEpoch = epoch;
+          PageEpochs.registryEpoch = epoch;
+        };
+
+        // What a restore of page 0 does with its lists.
+        const restorePage = (epoch) => {
+          showPage(epoch);
+          AwaitingActions.restore(epoch, AwaitingActions.list(0));
+          PendingActions.restore(epoch, PendingActions.list(0));
+        };
+
+        const settleWith = async (result) => {
+          settle(result);
+          await waitForEventLoop();
+        };
+
+        beforeEach(() => {
+          rejections = [];
+
+          restorableStub = sinon
+            .stub(BackForward, "restorableSnapshots")
+            .returns([]);
+        });
+
+        // The ones a test expects it takes out itself.
+        afterEach(() => assert.deepStrictEqual(rejections, []));
+
+        it("is dropped with a warning when no snapshot can bring its page back", async () => {
+          runAndLeave();
+          await settleWith(fullResult);
+
+          sinon.assert.calledOnceWithExactly(
+            warnStub,
+            "Hologram: dropped the result of an action whose page has been left:",
+            ":test_action",
+          );
+
+          assert.deepStrictEqual(AwaitingActions.list(0), []);
+          sinon.assert.calledWithExactly(restorableStub, 0);
+
+          restorePage(2);
+          ActionRunner.run();
+
+          assert.strictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            originalStruct,
+          );
+        });
+
+        it("doesn't reach a page with the same component id", async () => {
+          restorableStub.withArgs(0).returns([{}]);
+
+          runAndLeave();
+          await settleWith(fullResult);
+          ActionRunner.run();
+
+          assert.strictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            originalStruct,
+          );
+
+          assert.equal(AwaitingActions.list(0).length, 1);
+          sinon.assert.notCalled(renderStub);
+          sinon.assert.notCalled(sendCommandStub);
+          sinon.assert.notCalled(warnStub);
+        });
+
+        it("has its writes sealed and sent when it settles, and not again when it lands", async () => {
+          setDataLayer();
+          restorableStub.withArgs(0).returns([{}]);
+          const closeSpy = sinon.spy(DataLayer, "closeBatch");
+
+          runAndLeave();
+          await settleWith(Type.componentStruct({state: writtenState}));
+
+          sinon.assert.calledOnce(closeSpy);
+          sinon.assert.calledOnce(flushStub);
+          assert.isNull(Batches.current());
+
+          restorePage(2);
+          ActionRunner.run();
+
+          assert.deepStrictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            Type.componentStruct({state: writtenState}),
+          );
+
+          sinon.assert.calledOnce(closeSpy);
+        });
+
+        it("raises when it settles with undeclared state, and releases the component", async () => {
+          setDataLayer();
+          restorableStub.withArgs(0).returns([{}]);
+          const closeSpy = sinon.spy(DataLayer, "closeBatch");
+          const discardSpy = sinon.spy(DataLayer, "discardBatch");
+
+          runAndLeave();
+
+          await settleWith(
+            Type.componentStruct({
+              state: Type.map([[Type.atom("undeclared"), Type.integer(1)]]),
+            }),
+          );
+
+          const [error, ...others] = rejections.splice(0);
+
+          assert.include(error.message, "undeclared");
+          assert.deepStrictEqual(others, []);
+          sinon.assert.calledOnce(discardSpy);
+          sinon.assert.notCalled(closeSpy);
+          assert.deepStrictEqual(AwaitingActions.list(0), []);
+
+          restorePage(2);
+          ActionRunner.run();
+
+          assert.strictEqual(
+            ComponentRegistry.getComponentStruct(cid1),
+            originalStruct,
+          );
+        });
+
+        it("doesn't stop what waits behind it when applying it raises", async () => {
+          restorableStub.withArgs(0).returns([{}]);
+          renderStub.onFirstCall().throws(new Error("render failed"));
+
+          runAndLeave();
+          await settleWith(Type.componentStruct({state: writtenState}));
+          restorePage(2);
+
+          callNamedFunctionStub.resetHistory();
+          ActionQueue.enqueue(actionFor(cid1), 2, 0);
+
+          assert.throws(() => ActionRunner.run(), "render failed");
+          assert.isTrue(
+            callNamedFunctionStub
+              .getCalls()
+              .some((call) => call.args[1].value === "action"),
+          );
+          await settleWith(Type.componentStruct({state: writtenState}));
+        });
       });
     });
   });

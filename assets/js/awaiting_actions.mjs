@@ -5,10 +5,11 @@
 // components wait for the actions they waited for when it was left.
 //
 // An entry is there from the moment its action returned a promise until the action's result has been
-// processed. It holds the cid of the action's component, as text, and how many times the logged-in
-// user had changed when the action was dispatched, or when its page was last saved or restored (see
-// stamp). It's told apart by identity, and it's plain data, since a snapshot of its page gets
-// serialized.
+// processed, which for a page that has been left is once the page is restored (see
+// ActionRunner.run). It holds the cid of the action's component, as text, and how many times the
+// logged-in user had changed when the action was dispatched, or when its page was last saved or
+// restored (see stamp). It's told apart by identity, and it's plain data, since a snapshot of its
+// page gets serialized.
 export default class AwaitingActions {
   // Made public to make tests easier
   // The list of each epoch, created on first use. A page's visit and its restore name the same
@@ -65,7 +66,8 @@ export default class AwaitingActions {
   }
 
   // Records the entries of the given list as dispatched under the given count of changes of the
-  // logged-in user. In place, since a running action finds its entry by identity.
+  // logged-in user, or under -1, a count no user has (see ActionScheduler.queuePendingActions). In
+  // place, since a running action finds its entry by identity.
   static stamp(list, actorKeyChanges) {
     for (const entry of list) {
       entry.actorKeyChanges = actorKeyChanges;

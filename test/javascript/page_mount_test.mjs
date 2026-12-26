@@ -25,11 +25,13 @@ import {
   serializedNoParams,
 } from "./support/page_payloads.mjs";
 
+import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
+import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
@@ -39,6 +41,7 @@ import Deserializer from "../../assets/js/deserializer.mjs";
 import EtsStorage from "../../assets/js/ets_storage.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
@@ -52,6 +55,7 @@ import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
+import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
@@ -1873,7 +1877,7 @@ describe("PageMount", () => {
     });
   });
 
-  describe("the scheduled actions a page waits for", () => {
+  describe("the actions a page waits for", () => {
     // Modules of each test's own: the mount registers them, and a page whose module is registered
     // doesn't wait for its bundle.
     const pagePayload = (name) => ({
@@ -1962,10 +1966,36 @@ describe("PageMount", () => {
       await PageSnapshots.put(historyId, snapshot.url, snapshot, true);
     };
 
+    const announceChunk = async (digest) => {
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: digest},
+      ];
+
+      ScriptRegistry.defineLoaded({});
+      await clock.tickAsync(0);
+    };
+
+    const chunkScripts = () =>
+      Array.from(
+        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
+      );
+
+    // Leaves the tab with none of the chunks, as another document starts.
+    const forgetChunks = () => {
+      PageCode.chunkDigests = new Set();
+
+      ["LATE0001", "LATE0002"].forEach((digest) =>
+        ScriptRegistry.statuses.delete(digest),
+      );
+
+      chunkScripts().forEach((script) => script.remove());
+    };
+
     // The names of the actions that ran, each with the page it ran on.
     let ran;
 
     let assetPathEntries,
+      chunkDigests,
       clock,
       executeStub,
       frames,
@@ -1987,6 +2017,7 @@ describe("PageMount", () => {
       testCount += 1;
 
       assetPathEntries = AssetPathRegistry.entries;
+      chunkDigests = PageCode.chunkDigests;
       frames = [];
       instanceId = App.instanceId;
       originalHistoryId = BackForward.historyId;
@@ -1994,6 +2025,7 @@ describe("PageMount", () => {
       ran = [];
 
       globalThis.Hologram.assetManifest = {};
+      PageCode.chunkDigests = new Set();
       window.requestAnimationFrame = (callback) => frames.push(callback);
 
       clock = sinon.useFakeTimers({
@@ -2023,11 +2055,13 @@ describe("PageMount", () => {
       delete window.requestAnimationFrame;
       delete globalThis.Hologram.assetManifest;
 
+      forgetChunks();
       clearIdentityTracker();
       App.instanceId = instanceId;
       AssetPathRegistry.entries = assetPathEntries;
       BackForward.historyId = originalHistoryId;
       BackForward.pagePath = originalPagePath;
+      PageCode.chunkDigests = chunkDigests;
       PageUser.identityPeriod = null;
       PageRender.virtualDocument = null;
       LiveReload.pageBundleDigests.clear();
@@ -2639,43 +2673,6 @@ describe("PageMount", () => {
           epoch,
         );
 
-      const announceChunk = async (digest) => {
-        globalThis.Hologram.pendingScripts = [
-          {define: () => null, digest: digest},
-        ];
-
-        ScriptRegistry.defineLoaded({});
-        await clock.tickAsync(0);
-      };
-
-      const chunkScripts = () =>
-        Array.from(
-          document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
-        );
-
-      // Leaves the tab with none of the chunks, as another document starts.
-      const forgetChunks = () => {
-        PageCode.chunkDigests = new Set();
-
-        ["LATE0001", "LATE0002"].forEach((digest) =>
-          ScriptRegistry.statuses.delete(digest),
-        );
-
-        chunkScripts().forEach((script) => script.remove());
-      };
-
-      let chunkDigests;
-
-      beforeEach(() => {
-        chunkDigests = PageCode.chunkDigests;
-        PageCode.chunkDigests = new Set();
-      });
-
-      afterEach(() => {
-        forgetChunks();
-        PageCode.chunkDigests = chunkDigests;
-      });
-
       it("run when they come after Back", async () => {
         const historyId = await mountPage("PageA");
         const epoch = PageEpochs.registryEpoch;
@@ -3012,6 +3009,401 @@ describe("PageMount", () => {
         "Hologram: dropped an action dispatched on a page that has been left:",
         ":my_action",
       );
+    });
+
+    // The actions run for real here, with the bodies a test gives them. What isn't an action goes
+    // through.
+    describe("that were awaiting when it was left", () => {
+      const page = Type.bitstring("page");
+
+      const stateWith = (written) =>
+        Type.map([[Type.atom("written"), Type.atom(written)]]);
+
+      const resultWith = (written, next = {}) =>
+        Type.componentStruct({...next, state: stateWith(written)});
+
+      const stateOf = (componentStruct) =>
+        Erlang_Maps["get/2"](Type.atom("state"), componentStruct);
+
+      const pageState = () =>
+        stateOf(ComponentRegistry.getComponentStruct(page));
+
+      // Starts an action that awaits until it's settled, on the page on screen. It stops the way
+      // Task.await/1 does, so that other actions can run meanwhile.
+      const startAwaiting = async () => {
+        const settling = {};
+
+        const promise = new Promise((resolve, reject) => {
+          settling.resolve = resolve;
+          settling.reject = reject;
+        });
+
+        bodies.awaiting_action = () => ActionLock.suspend(promise);
+
+        ActionScheduler.enqueue(actionNamed("awaiting_action"));
+        await clock.tickAsync(0);
+
+        return {
+          reject: async (error) => {
+            settling.reject(error);
+            await clock.tickAsync(0);
+          },
+          resolve: async (result) => {
+            settling.resolve(result);
+            await clock.tickAsync(0);
+          },
+        };
+      };
+
+      // An action that records the state it got.
+      const recordState = (name) => {
+        bodies[name] = (componentStruct) => {
+          seenStates.push(stateOf(componentStruct));
+          return resultWith(name);
+        };
+      };
+
+      let bodies, goToStub, rejections, seenStates, sendCommandStub;
+
+      beforeEach(() => {
+        bodies = {};
+        rejections = [];
+        seenStates = [];
+
+        const callNamedFunctionStub = sinon
+          .stub(Interpreter, "callNamedFunction")
+          .callsFake((module, fun, args, context) => {
+            if (fun.value !== "action") {
+              return callNamedFunctionStub.wrappedMethod(
+                module,
+                fun,
+                args,
+                context,
+              );
+            }
+
+            const [name, _params, componentStruct] = args.data;
+
+            ran.push(`${name.value} on ${pageName()}`);
+
+            return bodies[name.value](componentStruct);
+          });
+
+        // The rejection of an action goes on to the "unhandledrejection" listener, which would fail
+        // the test here.
+        executeStub.callsFake((...args) => {
+          const result = executeStub.wrappedMethod(...args);
+
+          if (result instanceof Promise) {
+            result.finally = (callback) =>
+              Promise.prototype.finally
+                .call(result, callback)
+                .catch((error) => rejections.push(error.message));
+          }
+
+          return result;
+        });
+
+        goToStub = sinon.stub(Navigation, "goTo");
+        sendCommandStub = sinon.stub(Client, "sendCommand");
+        sinon.stub(Renderer, "refreshDerived");
+      });
+
+      afterEach(() => {
+        goToStub.restore();
+        sendCommandStub.restore();
+        Interpreter.callNamedFunction.restore();
+        Renderer.refreshDerived.restore();
+
+        // The ones a test expects it takes out itself.
+        assert.deepStrictEqual(rejections, []);
+      });
+
+      it("land their result when they settle after Back", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        PageRender.render.resetHistory();
+        await action.resolve(resultWith("late"));
+
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        assert.deepStrictEqual(ran, ["awaiting_action on PageA"]);
+
+        assert.deepStrictEqual(
+          AwaitingActions.list(PageEpochs.registryEpoch),
+          [],
+        );
+
+        sinon.assert.calledOnce(PageRender.render);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("land their result after the restored page's first render when they settle before Back", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        const otherState = pageState();
+
+        await action.resolve(resultWith("late"));
+        assert.strictEqual(pageState(), otherState);
+
+        await goTo(historyId);
+        assert.notDeepEqual(pageState(), stateWith("late"));
+
+        PageRender.render.resetHistory();
+        runFrame();
+
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        sinon.assert.calledTwice(PageRender.render);
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("land their result after the first render when they settle between the restore and that render", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await goTo(historyId);
+
+        await action.resolve(resultWith("late"));
+        assert.notDeepEqual(pageState(), stateWith("late"));
+
+        runFrame();
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+      });
+
+      it("keep their result when the page is left again before it lands", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        const otherHistoryId = await mountPage("PageB");
+        const otherState = pageState();
+
+        await goTo(historyId);
+        await action.resolve(resultWith("late"));
+
+        await goToAndRender(otherHistoryId);
+        assert.deepStrictEqual(pageState(), otherState);
+
+        await goToAndRender(historyId);
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("land their result once", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        const otherHistoryId = await mountPage("PageB");
+
+        await action.resolve(
+          resultWith("late", {
+            nextCommand: Type.commandStruct({
+              name: Type.atom("my_command"),
+              params: Type.map(),
+            }),
+          }),
+        );
+
+        await goToAndRender(historyId);
+        await goToAndRender(otherHistoryId);
+        await goToAndRender(historyId);
+
+        sinon.assert.calledOnce(sendCommandStub);
+      });
+
+      it("put their action, command and page on the restored page", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+
+        recordState("next_action");
+
+        const nextPage = Type.alias("Hologram.Test.Fixtures.Module7");
+
+        await action.resolve(
+          resultWith("late", {
+            nextAction: Type.actionStruct({
+              name: Type.atom("next_action"),
+              params: Type.map(),
+            }),
+            nextCommand: Type.commandStruct({
+              name: Type.atom("my_command"),
+              params: Type.map(),
+            }),
+            nextPage: nextPage,
+          }),
+        );
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        await goToAndRender(historyId);
+
+        assert.deepStrictEqual(ran, [
+          "awaiting_action on PageA",
+          "next_action on PageA",
+        ]);
+
+        assert.deepStrictEqual(seenStates, [stateWith("late")]);
+        sinon.assert.calledOnceWithExactly(goToStub, nextPage);
+        sinon.assert.calledOnce(sendCommandStub);
+
+        const [command, epoch] = sendCommandStub.firstCall.args;
+
+        assert.deepStrictEqual(
+          Erlang_Maps["get/2"](Type.atom("name"), command),
+          Type.atom("my_command"),
+        );
+
+        assert.equal(epoch, PageEpochs.registryEpoch);
+      });
+
+      it("hold the component's next action on the restored page until their result lands", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        recordState("my_action");
+        ActionScheduler.enqueue(actionNamed("my_action"));
+        assert.deepStrictEqual(ran, ["awaiting_action on PageA"]);
+
+        await action.resolve(resultWith("late"));
+
+        assert.deepStrictEqual(ran, [
+          "awaiting_action on PageA",
+          "my_action on PageA",
+        ]);
+
+        assert.deepStrictEqual(seenStates, [stateWith("late")]);
+      });
+
+      it("land their result before the component's overdue delayed action runs", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        recordState("my_action");
+        schedule("my_action", 100);
+        await mountPage("PageB");
+
+        await action.resolve(resultWith("late"));
+        clock.tick(1000);
+        await goToAndRender(historyId);
+
+        assert.deepStrictEqual(ran, [
+          "awaiting_action on PageA",
+          "my_action on PageA",
+        ]);
+
+        assert.deepStrictEqual(seenStates, [stateWith("late")]);
+      });
+
+      it("release their component when they raise while the page is away", async () => {
+        const historyId = await mountPage("PageA");
+        const state = pageState();
+        const action = await startAwaiting();
+        await mountPage("PageB");
+
+        await action.reject(new Error("action failed"));
+        assert.deepStrictEqual(rejections.splice(0), ["action failed"]);
+
+        await goToAndRender(historyId);
+        recordState("my_action");
+        ActionScheduler.enqueue(actionNamed("my_action"));
+
+        assert.deepStrictEqual(seenStates, [state]);
+      });
+
+      it("put no action or command for the user the tab took up while the restore waited", async () => {
+        PageCode.requestChunks(["LATE0001"]);
+        await announceChunk("LATE0001");
+
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        forgetChunks();
+        recordState("next_action");
+
+        const changes = PageUser.actorKeyChanges();
+        const changesStub = sinon.stub(PageUser, "actorKeyChanges");
+        changesStub.returns(changes);
+
+        try {
+          const going = goTo(historyId);
+          await clock.tickAsync(0);
+          assert.equal(pageName(), "PageB");
+
+          changesStub.returns(changes + 1);
+          await announceChunk("LATE0001");
+          await going;
+          runFrame();
+
+          await action.resolve(
+            resultWith("late", {
+              nextAction: Type.actionStruct({
+                name: Type.atom("next_action"),
+                params: Type.map(),
+              }),
+              nextCommand: Type.commandStruct({
+                name: Type.atom("my_command"),
+                params: Type.map(),
+              }),
+            }),
+          );
+        } finally {
+          changesStub.restore();
+        }
+
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        assert.deepStrictEqual(ran, ["awaiting_action on PageA"]);
+        sinon.assert.notCalled(sendCommandStub);
+
+        assert.deepStrictEqual(
+          warnStub.getCalls().map((call) => call.args),
+          [
+            [
+              "Hologram: dropped a command an action sent after the logged-in user changed:",
+              ":my_command",
+            ],
+            [
+              "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+              ":next_action",
+            ],
+          ],
+        );
+      });
+
+      it("don't hold their component in another document", async () => {
+        const historyId = await mountPage("PageA");
+        await startAwaiting();
+        await mountPage("PageB");
+        await startAnotherDocument(historyId);
+        await goToAndRender(historyId);
+
+        recordState("my_action");
+        ActionScheduler.enqueue(actionNamed("my_action"));
+
+        assert.equal(ran.at(-1), "my_action on PageA");
+      });
+
+      it("share their list with the snapshot another document stored", async () => {
+        const historyId = await mountPage("PageA");
+        await mountPage("PageB");
+
+        let snapshot;
+        const putSpy = sinon.spy(PageSnapshots, "put");
+
+        try {
+          await startAnotherDocument(historyId);
+          snapshot = putSpy.lastCall.args[2];
+        } finally {
+          putSpy.restore();
+        }
+
+        await goToAndRender(historyId);
+        await startAwaiting();
+
+        assert.equal(snapshot.awaitingActions.length, 1);
+      });
     });
   });
 });

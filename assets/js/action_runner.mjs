@@ -4,6 +4,7 @@ import ActionLock from "./action_lock.mjs";
 import ActionQueue from "./action_queue.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import AwaitingActions from "./awaiting_actions.mjs";
+import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -24,6 +25,12 @@ import Type from "./type.mjs";
 // and commits what each one returns: its component's struct, its batch, the render, and the
 // command, the action and the page it asks for next.
 export default class ActionRunner {
+  // The results of asynchronous actions that settled once their page had been left, each as the
+  // function that applies it, by the action's entry on its page's awaiting list (see
+  // AwaitingActions). Kept beside the entry rather than on it, since the entry gets serialized with
+  // its page's snapshot. A result waits here until run() finds its page back on screen.
+  static #heldResults = new WeakMap();
+
   // True while run() walks the queue. A running action can enqueue another one synchronously (an
   // event its own code fires on the DOM, a debounce flush), and that one is picked up by the walk
   // already on the stack rather than by a nested one, which would run it in the middle of its
@@ -57,8 +64,9 @@ export default class ActionRunner {
   // synchronous "error" event. Async action errors are caught separately via the
   // "unhandledrejection" event listener (see Hologram.#listenForErrors()).
   //
-  // Returns the promise of an asynchronous action, settled once its result has been processed - or
-  // dropped, when the page it ran on has been left - so that a caller can wait for the commit. A
+  // Returns the promise of an asynchronous action, settled once its result has been processed, so
+  // that a caller can wait for the commit. When the page it ran on has been left, it settles once the
+  // result is held for the page's restore, or dropped when nothing can bring the page back. A
   // synchronous action returns nothing.
   // TODO: make private (tested implicitely in feature tests)
   // Deps: [:maps.get/2]
@@ -162,10 +170,10 @@ export default class ActionRunner {
     }
 
     try {
-      $.#processResult(
+      $.#sealResult(resultComponentStruct, batch, componentModule, name);
+
+      $.#applyResult(
         resultComponentStruct,
-        batch,
-        componentModule,
         name,
         target,
         startTime,
@@ -188,6 +196,9 @@ export default class ActionRunner {
   // held - an action never writes another component's struct, so there is nothing for them to wait
   // for. Whoever ends a wait runs the queue again: the settled action, the mount, the finished
   // render.
+  //
+  // The results held for the page (see #endAsyncAction) are applied first, so that what waits for
+  // their components runs on the state they bring.
   //
   // An action stamped with a page that has been left, or whose navigation failed before it could
   // mount, is dropped when the walk reaches it - nothing can answer for it any more. So is an action
@@ -217,6 +228,8 @@ export default class ActionRunner {
     let firstError;
 
     try {
+      firstError = $.#applyHeldResults();
+
       // The components this walk may not run an action for: one whose action is awaiting, and one
       // whose earlier entry was passed over, so that a later entry for it does not overtake it.
       // Only the current page's actions count: the page that was left may hold the same cids.
@@ -252,12 +265,7 @@ export default class ActionRunner {
 
         // And while an action holds the lock: it runs with no other action's code inside it until
         // it stops at Task.await/1 or ends, which runs the queue again (see ActionLock).
-        if (
-          !PageEpochs.isSettled() ||
-          PageMount.isMounting ||
-          PageRender.isRendering ||
-          ActionLock.isHeld()
-        ) {
+        if (!$.#canPageRunActions()) {
           break;
         }
 
@@ -314,7 +322,11 @@ export default class ActionRunner {
           // component among them, which the walk its result started passed over while the
           // component was still awaiting.
           result.finally(() => {
-            AwaitingActions.remove(epoch, awaitingEntry);
+            // The component of a held result goes on waiting, until the result is applied.
+            if (!$.#heldResults.has(awaitingEntry)) {
+              AwaitingActions.remove(epoch, awaitingEntry);
+            }
+
             queueMicrotask(() => $.run());
           });
         }
@@ -336,87 +348,49 @@ export default class ActionRunner {
     );
   }
 
-  // The rest of an asynchronous action, once its promise resolved, still holding the lock.
-  static #endAsyncAction(
-    resolved,
-    batch,
-    componentModule,
-    name,
-    target,
-    startTime,
-    epoch,
-    actorKeyChanges,
-  ) {
-    // The await can span a navigation, and the result belongs to the page the action ran on. Its
-    // target may resolve on the destination too - "page", "layout", a cid both pages use - to an
-    // instance that never produced it, and when it does not resolve the registry write faults. So
-    // the result is dropped whole: the struct, the next command, the render, the next page, as
-    // the queue would drop the next action. The synchronous path needs no such check: the queue
-    // compared the epoch just before running the action, and nothing can navigate inside a
-    // synchronous call. Resolved rather than rejected, so that the queue's finally releases the
-    // component and goes on.
-    if (PageEpochs.isLeft(epoch)) {
-      // The action's writes are not the page's: a batch outlives the page that made it, so it is
-      // sealed as the action returned rather than dropped with the result.
-      Hologram.dataLayer?.closeBatch(batch);
+  // Applies the results held for the page on screen, in the order their actions started, while the
+  // page can run actions. Each belongs to the page now, so it's applied under the page's epoch, and
+  // under the count of changes of the logged-in user its entry holds, which is kept up to date when
+  // the page is saved and restored. Returns the first error raised, if any: like a queued action's,
+  // it doesn't stop the others.
+  static #applyHeldResults() {
+    const epoch = PageEpochs.registryEpoch;
+    let firstError;
 
-      // A batch of a user who logged out during the await was stamped when it opened, so the close
-      // sets it aside, and the flush sends only the acting user's writes.
-      Hologram.dataLayer?.flush();
+    for (const entry of [...AwaitingActions.list(epoch)]) {
+      const applyHeld = $.#heldResults.get(entry);
 
-      globalThis.Hologram.isProfilingEnabled = false;
+      if (applyHeld === undefined) {
+        continue;
+      }
 
-      console.warn(
-        "Hologram: dropped the result of an action whose page has been left:",
-        Interpreter.inspect(name),
-      );
+      if (!$.#canPageRunActions()) {
+        break;
+      }
 
-      return;
+      AwaitingActions.remove(epoch, entry);
+      $.#heldResults.delete(entry);
+
+      try {
+        applyHeld(epoch, entry.actorKeyChanges);
+      } catch (error) {
+        firstError ??= error;
+      }
     }
 
-    $.#processResult(
-      resolved,
-      batch,
-      componentModule,
-      name,
-      target,
-      startTime,
-      epoch,
-      actorKeyChanges,
-    );
+    return firstError;
   }
 
+  // Puts what an action returned in effect, once its batch is sealed (see #sealResult).
   // Deps: [:maps.get/2]
-  static #processResult(
+  static #applyResult(
     resultComponentStruct,
-    batch,
-    componentModule,
     name,
     target,
     startTime,
     epoch,
     actorKeyChanges,
   ) {
-    // Checked against the module that ran the action, before anything in the result takes effect,
-    // so an action that fails it changes nothing: its rows are dropped with it, as for an action
-    // that raises.
-    try {
-      Renderer.validateDeclaredState(
-        Erlang_Maps["get/2"](Type.atom("state"), resultComponentStruct),
-        Interpreter.moduleProxy(componentModule),
-        `action ${Interpreter.inspect(name)}`,
-      );
-    } catch (error) {
-      Hologram.dataLayer?.discardBatch(batch);
-
-      throw error;
-    }
-
-    // Sealed BEFORE the render below, so the one frame that follows shows the action's state
-    // change and its data change together - which is the whole point of the batch boundary being
-    // the action.
-    Hologram.dataLayer?.closeBatch(batch);
-
     let nextAction;
     let nextPage;
     let renderError;
@@ -483,6 +457,106 @@ export default class ActionRunner {
     }
   }
 
+  // Whether the page is in a state to run an action, or to take in the result of one (see run).
+  static #canPageRunActions() {
+    return (
+      PageEpochs.isSettled() &&
+      !PageMount.isMounting &&
+      !PageRender.isRendering &&
+      !ActionLock.isHeld()
+    );
+  }
+
+  // The rest of an asynchronous action, once its promise resolved, still holding the lock.
+  static #endAsyncAction(
+    resolved,
+    batch,
+    componentModule,
+    name,
+    target,
+    startTime,
+    epoch,
+    actorKeyChanges,
+  ) {
+    // The await can span a navigation, and the result belongs to the page the action ran on. Its
+    // target may resolve on the destination too - "page", "layout", a cid both pages use - to an
+    // instance that never produced it, and when it does not resolve the registry write faults. So
+    // the result is held whole for the page's restore: the struct, the next command, the render, the
+    // next action, the next page. It's held also when the page is back already, and then the queue's
+    // finally runs the queue at once, which applies it. With no snapshot the page can be restored
+    // from, it's dropped whole, as the queue would drop the next action. The synchronous path needs
+    // no such check: the queue compared the epoch just before running the action, and nothing can
+    // navigate inside a synchronous call. Resolved rather than rejected in both cases, so that the
+    // queue's finally goes on.
+    if (PageEpochs.isLeft(epoch)) {
+      const awaitingEntry = $.#restorableAwaitingEntry(epoch, target);
+
+      if (awaitingEntry !== undefined) {
+        $.#holdResult(
+          awaitingEntry,
+          resolved,
+          batch,
+          componentModule,
+          name,
+          target,
+          startTime,
+        );
+
+        return;
+      }
+
+      // The action's writes are not the page's: a batch outlives the page that made it, so it is
+      // sealed as the action returned rather than dropped with the result.
+      Hologram.dataLayer?.closeBatch(batch);
+
+      // A batch of a user who logged out during the await was stamped when it opened, so the close
+      // sets it aside, and the flush sends only the acting user's writes.
+      Hologram.dataLayer?.flush();
+
+      globalThis.Hologram.isProfilingEnabled = false;
+
+      console.warn(
+        "Hologram: dropped the result of an action whose page has been left:",
+        Interpreter.inspect(name),
+      );
+
+      return;
+    }
+
+    $.#sealResult(resolved, batch, componentModule, name);
+    $.#applyResult(resolved, name, target, startTime, epoch, actorKeyChanges);
+  }
+
+  // Holds the result of an action whose page has been left until the page is back (see
+  // #applyHeldResults). The action itself has ended, so its writes are checked, sealed and sent now.
+  // Its entry stays on the awaiting list, so its component goes on waiting on the restored page.
+  static #holdResult(
+    awaitingEntry,
+    resultComponentStruct,
+    batch,
+    componentModule,
+    name,
+    target,
+    startTime,
+  ) {
+    globalThis.Hologram.isProfilingEnabled = false;
+
+    $.#sealResult(resultComponentStruct, batch, componentModule, name);
+
+    $.#heldResults.set(awaitingEntry, (epoch, actorKeyChanges) =>
+      $.#applyResult(
+        resultComponentStruct,
+        name,
+        target,
+        startTime,
+        epoch,
+        actorKeyChanges,
+      ),
+    );
+
+    Hologram.dataLayer?.flush();
+  }
+
   // An action with no target goes to the component whose action put it.
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static #putNextAction(nextAction, target, epoch, actorKeyChanges) {
@@ -504,9 +578,10 @@ export default class ActionRunner {
     // stamp rather than reading the epoch afresh. That matters when the next action has a delay:
     // its timer can fire after a navigation, and the inherited stamp is what keeps it for its own
     // page instead of landing on a page that never produced it. (A parent that settles after a
-    // navigation never gets this far - execute() drops its whole result.) It inherits the parent's
-    // count of changes of the logged-in user too, so a parent that was awaiting while someone logged
-    // in or out doesn't hand an action to the new user.
+    // navigation gets this far only once its page is restored, with the restored page's epoch - see
+    // #applyHeldResults.) It inherits the parent's count of changes of the logged-in user too, so a
+    // parent that was awaiting while someone logged in or out doesn't hand an action to the new
+    // user.
     //
     // A next action with no delay runs before the browser paints, so that two components a chain
     // changes are never painted disagreeing. The browser paints between tasks, and a timer would
@@ -559,6 +634,24 @@ export default class ActionRunner {
     }
   }
 
+  // The entry of the component's awaiting action on the list of the given epoch, whose page has been
+  // left, when the page is back already or a snapshot in memory can bring it back. Undefined
+  // otherwise. A component awaits one action at most, since its next one waits for it.
+  static #restorableAwaitingEntry(epoch, target) {
+    if (
+      !PendingActions.isSamePage(epoch, PageEpochs.latest()) &&
+      BackForward.restorableSnapshots(epoch).length === 0
+    ) {
+      return undefined;
+    }
+
+    const targetKey = Bitstring.toText(target);
+
+    return AwaitingActions.list(epoch).find(
+      (entry) => entry.target === targetKey,
+    );
+  }
+
   // Deps: [:maps.put/3]
   static #saveStruct(target, componentStruct) {
     let savedComponentStruct = Erlang_Maps["put/3"](
@@ -582,6 +675,29 @@ export default class ActionRunner {
     );
 
     ComponentRegistry.putComponentStruct(target, savedComponentStruct);
+  }
+
+  // Checks what an action returned and seals its batch, before anything in the result takes effect.
+  // Deps: [:maps.get/2]
+  static #sealResult(resultComponentStruct, batch, componentModule, name) {
+    // Checked against the module that ran the action. An action that fails it changes nothing: its
+    // rows are dropped with it, as for an action that raises.
+    try {
+      Renderer.validateDeclaredState(
+        Erlang_Maps["get/2"](Type.atom("state"), resultComponentStruct),
+        Interpreter.moduleProxy(componentModule),
+        `action ${Interpreter.inspect(name)}`,
+      );
+    } catch (error) {
+      Hologram.dataLayer?.discardBatch(batch);
+
+      throw error;
+    }
+
+    // Sealed BEFORE the render of the result, so the one frame that follows shows the action's
+    // state change and its data change together - which is the whole point of the batch boundary
+    // being the action.
+    Hologram.dataLayer?.closeBatch(batch);
   }
 
   // Deps: [:maps.get/2, :maps.put/3]
