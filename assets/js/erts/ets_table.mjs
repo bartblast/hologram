@@ -115,6 +115,23 @@ export default class EtsTable {
     }
   }
 
+  // Deletes all objects. The table's settings and fixations stay.
+  deleteAllObjects() {
+    if (this.deletedKeys !== null) {
+      for (const key of HashMap.keys(this.objects)) {
+        this.deletedKeys = HashMap.put(this.deletedKeys, key, true);
+      }
+    }
+
+    if (this.type === "ordered_set") {
+      this.chunks = [];
+    } else {
+      this.objects = HashMap.EMPTY;
+    }
+
+    this.size = 0;
+  }
+
   // Deletes all objects that are =:= to the given one, which a duplicate_bag can have many of. In an
   // ordered_set an object whose key is only == to the given one's stays.
   deleteObject(object) {

@@ -167,6 +167,34 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test "deletes objects from ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_deletes).
+    -export([delete_all/2, delete_all_missing/0]).
+
+    delete_all(Type, Objects) ->
+        Table = ets:new(ets_deletes, [Type]),
+        ets:insert(Table, Objects),
+        {ets:delete_all_objects(Table), ets:info(Table, size), ets:first(Table)}.
+
+    delete_all_missing() -> ets:delete_all_objects(ets_deletes_missing).
+    """
+
+    delete_all_calls =
+      for type <- [:set, :ordered_set, :bag, :duplicate_bag],
+          objects <- [[], [{2, :b}, {1, :a}, {2, :c}, {2, :b}]],
+          do: {:delete_all, [type, objects]}
+
+    calls = [{:delete_all_missing, []} | delete_all_calls]
+
+    {:ets, ets_binary, _path} = :code.get_object_code(:ets)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [ets_binary],
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
   # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
   # true for any value, so that it fails only when the call does. With three operands, the forms take

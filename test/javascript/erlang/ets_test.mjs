@@ -40,6 +40,7 @@ describe("Erlang_Ets", () => {
   const ets_info_2 = Erlang_Ets["info/2"];
   const ets_insert = Erlang_Ets["insert/2"];
   const ets_insert_new = Erlang_Ets["insert_new/2"];
+  const ets_internal_delete_all = Erlang_Ets["internal_delete_all/2"];
   const ets_last = Erlang_Ets["last/1"];
   const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
@@ -2110,6 +2111,130 @@ describe("Erlang_Ets", () => {
             [1, message],
             [2, "not a tuple"],
           ]),
+        );
+      }
+    });
+  });
+
+  describe("internal_delete_all/2", () => {
+    const undefinedAtom = atom("undefined");
+
+    it("deletes all objects and returns their number", () => {
+      for (const [type, count] of [
+        ["bag", 3],
+        ["duplicate_bag", 4],
+        ["ordered_set", 2],
+        ["set", 2],
+      ]) {
+        const table = newTable([atom(type)]);
+        const object1 = tuple([a, integer(1)]);
+        const object2 = tuple([a, integer(2)]);
+        const object3 = tuple([b, integer(1)]);
+        ets_insert(table, Type.list([object1, object2, object1, object3]));
+
+        assert.deepStrictEqual(
+          ets_internal_delete_all(table, undefinedAtom),
+          integer(count),
+        );
+
+        assert.deepStrictEqual(ets_first(table), endOfTable);
+        assert.deepStrictEqual(ets_info_2(table, atom("size")), integer(0));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list());
+      }
+    });
+
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+
+        assert.deepStrictEqual(
+          ets_internal_delete_all(table, undefinedAtom),
+          integer(0),
+        );
+      }
+    });
+
+    it("an object inserted again", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const object = tuple([a, integer(2)]);
+        ets_insert(table, tuple([a, integer(1)]));
+        ets_internal_delete_all(table, undefinedAtom);
+        ets_insert(table, object);
+
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+      }
+    });
+
+    it("a walk of a fixed table goes on from a deleted key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([a]), tuple([b])]));
+        ets_safe_fixtable(table, isTrue);
+        const key = ets_first(table);
+
+        assert.deepStrictEqual(
+          ets_internal_delete_all(table, undefinedAtom),
+          integer(2),
+        );
+
+        assert.deepStrictEqual(ets_info_2(table, atom("size")), integer(0));
+        assert.deepStrictEqual(ets_next(table, key), endOfTable);
+      }
+    });
+
+    it("named table", () => {
+      newTable([namedTable]);
+      ets_insert(tableName, tuple([a]));
+
+      assert.deepStrictEqual(
+        ets_internal_delete_all(tableName, undefinedAtom),
+        integer(1),
+      );
+
+      assertBoxedFalse(ets_member(tableName, a));
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+      ets_insert(table, tuple([a]));
+
+      assert.deepStrictEqual(
+        ets_internal_delete_all(table, undefinedAtom),
+        integer(1),
+      );
+
+      assertBoxedFalse(ets_member(table, a));
+    });
+
+    it("raises ArgumentError if the table can't be written", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_internal_delete_all(table, undefinedAtom),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
         );
       }
     });

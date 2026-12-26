@@ -4,6 +4,7 @@ import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
+import HashMap from "../../../assets/js/persistent_map/hash_map.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -935,6 +936,85 @@ describe("EtsTable", () => {
         const expected = table.allObjects();
         table.allObjects().push(tuple([c]));
         assert.deepStrictEqual(table.allObjects(), expected);
+      });
+    });
+
+    describe(`${type} deleteAllObjects()`, () => {
+      it("empty table", () => {
+        const table = buildTable(type);
+        table.deleteAllObjects();
+
+        assert.strictEqual(table.size, 0);
+        assert.deepStrictEqual(table.allObjects(), []);
+      });
+
+      it("deletes every object", () => {
+        const table = buildTable(type);
+        const numbers = shuffledRange(2 * EtsTable.MAX_CHUNK_SIZE);
+        insertAll(
+          table,
+          numbers.flatMap((number) => [
+            tuple([integer(number), a]),
+            tuple([integer(number), b]),
+          ]),
+        );
+
+        table.deleteAllObjects();
+
+        assert.strictEqual(table.size, 0);
+        assert.deepStrictEqual(table.allObjects(), []);
+        assert.isNull(table.first());
+        assert.isFalse(table.has(integer(0)));
+      });
+
+      it("takes objects again", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([a, integer(1)]), tuple([b])]);
+        table.deleteAllObjects();
+        table.insert(tuple([a, integer(2)]));
+
+        assert.strictEqual(table.size, 1);
+        assert.deepStrictEqual(table.allObjects(), [tuple([a, integer(2)])]);
+      });
+
+      it("keeps no deleted keys if the table isn't fixed", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+        table.deleteAllObjects();
+
+        assert.isNull(table.deletedKeys);
+      });
+
+      it("keeps the fixations and the places of all keys of a fixed table", () => {
+        const table = buildTable(type);
+        insertAll(table, [
+          tuple([a, b]),
+          tuple([a, c]),
+          tuple([b]),
+          tuple([c]),
+        ]);
+        table.fix(ERTS.INIT_PID, time1);
+        table.delete(c);
+        table.deleteAllObjects();
+
+        assert.strictEqual(table.fixations.get(ERTS.INIT_PID), 1);
+        assert.strictEqual(table.fixedAt, time1);
+
+        for (const key of [a, b, c]) {
+          assert.isFalse(table.has(key));
+          assert.isTrue(table.hasPlace(key));
+          assert.isNull(table.next(key));
+        }
+
+        if (type === "ordered_set") {
+          assert.isNull(table.deletedKeys);
+        } else {
+          assert.sameDeepMembers(HashMap.entries(table.deletedKeys), [
+            [a, true],
+            [b, true],
+            [c, true],
+          ]);
+        }
       });
     });
 

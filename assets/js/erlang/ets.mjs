@@ -2532,6 +2532,33 @@ const Erlang_Ets = {
   // End insert_new/2
   // Deps: []
 
+  // Start internal_delete_all/2
+  "internal_delete_all/2": (tableId, count) => {
+    // The BEAM keeps the number of deleted objects in the second argument when it pauses in the middle
+    // of a large table. OTP's own code only ever passes :undefined, and nothing pauses here, so the
+    // argument is used only in the error.
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "internal_delete_all",
+        [tableId, count],
+        undefined,
+        table,
+      );
+    }
+
+    const {size} = table;
+    table.deleteAllObjects();
+
+    return Type.integer(size);
+  },
+  // End internal_delete_all/2
+  // Deps: []
+
   // Start last/1
   "last/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "read");

@@ -1925,6 +1925,28 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets internal_delete_all: the table's cause", () => {
+      for (const [cause, message] of [
+        [
+          "access",
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        ["id", "the table identifier does not refer to an existing ETS table"],
+        ["type", "not an atom or a table identifier"],
+      ]) {
+        const stacktrace = etsStacktrace(
+          "internal_delete_all",
+          Type.list([Type.integer(1), Type.atom("undefined")]),
+          cause,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(1), Type.bitstring(message)]]),
+        );
+      }
+    });
+
     it("ets lookup: access cause", () => {
       const stacktrace = etsStacktrace(
         "lookup",

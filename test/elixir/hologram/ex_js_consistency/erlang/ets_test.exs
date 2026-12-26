@@ -1628,6 +1628,93 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "internal_delete_all/2" do
+    test "deletes all objects and returns their number" do
+      for {type, count} <- [bag: 3, duplicate_bag: 4, ordered_set: 2, set: 2] do
+        table = new_table([type])
+        :ets.insert(table, [{:a, 1}, {:a, 2}, {:a, 1}, {:b, 1}])
+
+        assert :ets.internal_delete_all(table, :undefined) == count
+        assert :ets.first(table) == :"$end_of_table"
+        assert :ets.info(table, :size) == 0
+        assert :ets.lookup(table, :a) == []
+      end
+    end
+
+    test "empty table" do
+      for type <- @table_types do
+        table = new_table([type])
+
+        assert :ets.internal_delete_all(table, :undefined) == 0
+      end
+    end
+
+    test "an object inserted again" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+        :ets.internal_delete_all(table, :undefined)
+        :ets.insert(table, {:a, 2})
+
+        assert :ets.lookup(table, :a) == [{:a, 2}]
+      end
+    end
+
+    test "a walk of a fixed table goes on from a deleted key" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}])
+        :ets.safe_fixtable(table, true)
+        key = :ets.first(table)
+
+        assert :ets.internal_delete_all(table, :undefined) == 2
+        assert :ets.info(table, :size) == 0
+        assert :ets.next(table, key) == :"$end_of_table"
+      end
+    end
+
+    test "named table" do
+      new_table([:named_table])
+      :ets.insert(@table_name, {:a})
+
+      assert :ets.internal_delete_all(@table_name, :undefined) == 1
+      assert :ets.member(@table_name, :a) == false
+    end
+
+    test "public table of another process" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+      :ets.insert(table, {:a})
+
+      assert :ets.internal_delete_all(table, :undefined) == 1
+      assert :ets.member(table, :a) == false
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :internal_delete_all, [table, :undefined]}
+      end
+    end
+  end
+
   describe "last/1" do
     test "empty table" do
       for type <- @table_types do
