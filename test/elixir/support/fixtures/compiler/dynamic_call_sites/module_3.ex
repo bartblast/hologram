@@ -305,12 +305,13 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     }
   end
 
-  def unknown_targets(target) do
+  # Each function takes the target in another shape.
+  def unknown_targets(target, module_function, targets) do
     {
       Registry.dispatch(:registry, :key, target),
       Registry.dispatch(:registry, :key, target, []),
-      :rpc.pmap(target, [], []),
-      :rpc.parallel_eval(target)
+      :rpc.pmap(module_function, [], []),
+      :rpc.parallel_eval(targets)
     }
   end
 
