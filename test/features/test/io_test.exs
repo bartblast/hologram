@@ -174,6 +174,18 @@ defmodule HologramFeatureTests.IOTest do
       |> await_printed([[~s(my label: {:a, 1.5, "b"})]])
     end
 
+    feature "breaks a term wider than 80 columns", %{session: session} do
+      expected_term = inspect(Enum.to_list(1..30), pretty: true, width: 80)
+
+      assert expected_term =~ "\n"
+
+      session
+      |> visit(IOPage)
+      |> record_console("log")
+      |> click(button("Inspect wide term"))
+      |> await_printed([[expected_term]])
+    end
+
     feature "raises for a device that doesn't exist", %{session: session} do
       assert_client_error session, ArgumentError, unknown_device_msg(), fn ->
         session

@@ -30,6 +30,7 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="gets"> Gets </button>
       <button $click="inspect"> Inspect term </button>
       <button $click="inspect_to_unknown_device"> Inspect to unknown device </button>
+      <button $click="inspect_wide_term"> Inspect wide term </button>
       <button $click="inspect_with_label"> Inspect with label </button>
       <button $click="puts"> Puts line </button>
       <button $click="puts_to_dead_process"> Puts to dead process </button>
@@ -131,6 +132,15 @@ defmodule HologramFeatureTests.IOPage do
   def action(:inspect_to_unknown_device, _params, component) do
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
     IO.inspect(:my_device, {:a, 1.5, "b"}, [])
+
+    component
+  end
+
+  def action(:inspect_wide_term, _params, component) do
+    1..30
+    |> Enum.to_list()
+    # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+    |> IO.inspect()
 
     component
   end
