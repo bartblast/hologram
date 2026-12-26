@@ -1455,6 +1455,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{key: "value"},
+          sync_answers: %{"{\"entity\":\"MyApp.Tag\"}" => ["t1"]},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
@@ -1507,6 +1508,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncAnswers,
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
@@ -1602,6 +1604,8 @@ defmodule Hologram.ControllerTest do
       assert decoded["replicaId"] == "my_replica_id"
       assert decoded["replicaToken"] == "my_replica_token"
 
+      assert decoded["syncAnswers"] == %{~S|{"entity":"MyApp.Tag"}| => ["t1"]}
+
       assert decoded["syncApplied"] == %{
                "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
                "seq" => 3
@@ -1628,6 +1632,7 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{},
+          sync_answers: %{"{\"entity\":\"MyApp.Tag\"}" => ["t1"]},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
@@ -1701,6 +1706,8 @@ defmodule Hologram.ControllerTest do
       assert decoded["actorEntityId"] == "02x9QDX4pOzriCIlt0xKjn"
 
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
+
+      assert decoded["syncAnswers"] == %{~S|{"entity":"MyApp.Tag"}| => ["t1"]}
 
       assert decoded["syncApplied"] == %{
                "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
@@ -1779,6 +1786,7 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncAnswers,
                :syncApplied,
                :syncCountTypes,
                :syncCounts,

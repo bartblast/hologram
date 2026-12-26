@@ -19,6 +19,7 @@ import Logger from "../../assets/js/logger.mjs";
 import Model from "../../assets/js/model.mjs";
 import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageAnswers from "../../assets/js/page_answers.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -78,6 +79,16 @@ await new Promise((resolve) => {
 });
 
 globalThis.Event = jsdomEvent;
+
+// Files the answer of a page rendered at the point 50, which a held digest of digest-1 lets it keep.
+const fileAnswer = () =>
+  PageAnswers.file({
+    syncAnswers: {a_query: []},
+    syncLogSeq: null,
+    syncPoint: "50",
+    syncRebuildSeq: 0,
+    syncTokensDigest: "digest-1",
+  });
 
 // The other tabs of the group are real: a Web Lock taken the way another tab would take it, and a
 // BroadcastChannel of the same name. Nothing here stands in for the browser, because what this
@@ -1285,6 +1296,22 @@ describe("Tabs", () => {
       assert.isNull(SyncStream.syncCursor);
       assert.isTrue(clearing.calledOnce);
       assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    it("drops the answers of a page its place has reached, when the store says other lazy types", async () => {
+      sinon.stub(Tabs, "post");
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      SyncStream.syncCursor = null;
+      fileAnswer();
+      repairing.resolves("lazyTypes");
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+      SyncStream.placeIsWhole = true;
+
+      await succeed(nextGroup());
+
+      assert.isNull(SyncStream.syncCursor);
+      assert.isNull(LocalDatabase.queryState("a_query"));
     });
 
     // The page's stream greeted with no sync while this checked, so it is replaced.
@@ -4690,12 +4717,54 @@ describe("Tabs", () => {
           sinon.assert.calledOnceWithExactly(
             SyncStream.receiveFrame,
             "sync_deltas",
-            deltas.frame,
+            {...deltas.frame, cursor: null, final_seq: null},
             false,
           );
 
           assert.isNull(Tabs.name);
         });
+
+        for (const [what, place, kept] of [
+          [
+            "keeps the answers of a page only such a leader has reached",
+            "40",
+            true,
+          ],
+          [
+            "drops the answers of a page its own place has reached",
+            "50",
+            false,
+          ],
+        ]) {
+          it(`${what}, and leaves`, async () => {
+            sinon.stub(Durability, "detach");
+            sinon.stub(Batches, "disown");
+            SyncStream.receiveFrame.callThrough();
+
+            await follow();
+
+            LocalDatabase.adoptSyncTokensDigest("digest-1");
+            SyncStream.syncCursor = null;
+            fileAnswer();
+            SyncStream.syncCursor = `${place}.0.0.0.0.0.0`;
+            SyncStream.placeIsWhole = true;
+
+            Tabs.receive(
+              frame("sync_deltas", {
+                applied_seq: null,
+                cursor: "60.0.0.0.0.0.0",
+                deltas: {},
+                final_seq: 60,
+                sync_tokens_digest: "digest-1",
+              }),
+            );
+
+            await waitForEventLoop();
+
+            assert.isNull(Tabs.name);
+            assert.equal(LocalDatabase.queryState("a_query") !== null, kept);
+          });
+        }
 
         it("applies a start-over for somebody else of such a leader before leaving", async () => {
           sinon.stub(Durability, "detach");
@@ -4944,6 +5013,24 @@ describe("Tabs", () => {
             sinon.assert.notCalled(LocalDatabase.markAllSynced);
           });
         }
+
+        it("drops the answers of a page its place has reached as it leaves", async () => {
+          sinon.stub(Durability, "detach");
+          sinon.stub(Batches, "disown");
+
+          await follow();
+
+          LocalDatabase.adoptSyncTokensDigest("digest-1");
+          SyncStream.syncCursor = null;
+          fileAnswer();
+          SyncStream.syncCursor = "50.0.0.0.0.0.0";
+
+          Tabs.receive(stopFrame("data_model_digest", [TASK, PRODUCT]));
+          await waitForEventLoop();
+
+          assert.isNull(SyncStream.syncCursor);
+          assert.isNull(LocalDatabase.queryState("a_query"));
+        });
 
         for (const [what, reason, syncedTypes] of [
           [

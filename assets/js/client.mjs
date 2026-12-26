@@ -202,8 +202,8 @@ export default class Client {
   // Any other request carries the number of the switch it makes (see #nextSwitchNumber), and the last
   // grant the tab had heard of (see SubscriptionReceiptRegistry.lastGrant).
   //
-  // The replica is named while writes of it are queued, so that the page says which of them its rows
-  // include (see DataLayer.queuedReplicaId).
+  // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
+  // page says which of them its rows include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(
     isPrefetch = false,
     switchNumber = null,

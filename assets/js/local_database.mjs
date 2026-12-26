@@ -12,6 +12,8 @@
 
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
+import PageAnswers from "./page_answers.mjs";
+import SyncStream from "./sync_stream.mjs";
 
 // What joins a type and an id into one carried-mark key. A NUL cannot occur in either half, so
 // the two can never be told apart wrongly - and it is spelled as an escape rather than written
@@ -192,6 +194,9 @@ export default class LocalDatabase {
   // All the batches those places were told with are kept beside them the same way (ownBatches), since
   // one that changed no place can have made or deleted a row another's change is judged by.
   //
+  // The eager queries a page answered are here too, as carried ones, while the page's answer lasts (see
+  // PageAnswers).
+  //
   // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
   // carried stay held, and a reset wipes it with them.
   static #queries = new Map();
@@ -310,7 +315,13 @@ export default class LocalDatabase {
 
     LocalDatabase.#filings += 1;
     LocalDatabase.#forgetLogSeq(type, sourceId);
-    LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
+
+    const targetIds = LocalDatabase.#targetIds(type, relationship, sourceId);
+
+    if (!targetIds.has(targetId)) {
+      PageAnswers.forgetUnchanged(type, sourceId);
+      targetIds.add(targetId);
+    }
 
     LocalDatabase.#addToInverses(
       type,
@@ -391,15 +402,22 @@ export default class LocalDatabase {
 
   // Marks the given lazy queries carried, the ones a page's render answered in full, given as
   // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
-  // count from before goes, since the render's is the newer.
-  static carryQueries(queries) {
+  // count from before goes, since the render's is the newer. The number is that of the last of this
+  // client's own batches the render is known to have read, or null for none: what those changed is in
+  // the answer already.
+  static carryQueries(queries, appliedSeq = null) {
     for (const [key, rootIds] of Object.entries(queries)) {
       LocalDatabase.#liveCounts.delete(key);
 
+      const query = LocalDatabase.#queries.get(key);
+
       LocalDatabase.#queries.set(key, {
-        appliedSeq: null,
-        own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
-        ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+        appliedSeq,
+        own: LocalDatabase.#uncoveredOwn(query?.own ?? new Map(), appliedSeq),
+        ownBatches: LocalDatabase.#uncovered(
+          query?.ownBatches ?? [],
+          appliedSeq,
+        ),
         rootIds: rootIds ?? null,
         state: "carried",
       });
@@ -606,6 +624,7 @@ export default class LocalDatabase {
       LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId)
     ) {
       LocalDatabase.#forgetLogSeq(type, sourceId);
+      PageAnswers.forgetUnchanged(type, sourceId);
     }
 
     LocalDatabase.#deleteFromInverses(type, relationship, sourceId, targetId);
@@ -654,6 +673,8 @@ export default class LocalDatabase {
 
   // A number counted for one user must never answer for another.
   static dropCounts() {
+    PageAnswers.dropCounts();
+
     LocalDatabase.syncCountTypes = {};
     LocalDatabase.syncCounts = {};
   }
@@ -817,7 +838,7 @@ export default class LocalDatabase {
     for (const field of SEQUENCE_FIELDS) {
       if (
         !Object.hasOwn(row, field) ||
-        LocalDatabase.#isFinal(type, row[field])
+        LocalDatabase.isFinal(type, row[field])
       ) {
         continue;
       }
@@ -850,6 +871,9 @@ export default class LocalDatabase {
   // are noted only under the digest held, so none is known before one is adopted (see
   // DataLayer.ingestMountData).
   //
+  // The answers of a page that named another digest go here rather than in forgetFinal, since they hold
+  // through a refill under the same one (see PageAnswers).
+  //
   // Null or undefined names no digest, so nothing is adopted.
   static adoptSyncTokensDigest(syncTokensDigest) {
     if (
@@ -871,6 +895,8 @@ export default class LocalDatabase {
       LocalDatabase.forgetFinal();
     }
 
+    PageAnswers.keepUnder(syncTokensDigest);
+
     LocalDatabase.#syncTokensDigest = syncTokensDigest;
   }
 
@@ -887,7 +913,12 @@ export default class LocalDatabase {
   // older one, so a number taken under the old digest left in a row would stay there past the
   // refill. A wrong number or point would stay the same way, so a rebuild forgets them too. Each
   // row goes on a copy, since readers hold the rows they were handed.
+  //
+  // The pages whose answers are kept take the seqs over, since each was read under the same digest as
+  // its seqs, and the rows stay held through the refill (see PageAnswers).
   static forgetFinal() {
+    PageAnswers.keepLogSeqs(LocalDatabase.#logSeqs);
+
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#syncTokensDigest = null;
     LocalDatabase.#dropTypeFinals();
@@ -914,12 +945,14 @@ export default class LocalDatabase {
   }
 
   // The copy of the row a page brought goes, for another copy or for none, and with it what the page
-  // said of the batches it includes. A patch leaves the copy standing, so it doesn't come here: it
-  // takes back only what was said of the counters it names (see Deltas.apply).
+  // said of the batches it includes, and that the server sent it again as it was (see
+  // PageAnswers.noteTold). A patch leaves the copy standing, so it doesn't come here: it takes back
+  // only what was said of the counters it names (see Deltas.apply).
   static forgetPageCopy(type, id) {
     LocalDatabase.#carriedApplied.delete(`${type} ${id}`);
 
     Overlay.forgetIncluded(type, id);
+    PageAnswers.forgetUnchanged(type, id);
   }
 
   // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
@@ -976,7 +1009,7 @@ export default class LocalDatabase {
         continue;
       }
 
-      if (!LocalDatabase.#isFinal(type, item[field])) {
+      if (!LocalDatabase.isFinal(type, item[field])) {
         entry.numbers[field] = item[field];
         filed[field] = held?.[field] ?? null;
       }
@@ -1024,7 +1057,7 @@ export default class LocalDatabase {
     }
 
     for (const type of types) {
-      if (!LocalDatabase.#isFinal(type, finalSeq)) {
+      if (!LocalDatabase.isFinal(type, finalSeq)) {
         LocalDatabase.#typeFinalSeqs[type] = finalSeq;
       }
     }
@@ -1170,7 +1203,17 @@ export default class LocalDatabase {
   // Notes that an answer to one of this client's own batches is about to change the given row, or a
   // set of it (see #answeredRows).
   static markAnswered(type, id) {
+    PageAnswers.noteAnswered(type, id);
+
     LocalDatabase.#answeredRows.add(`${type}${SEPARATOR}${id}`);
+  }
+
+  // The rows an answer to one of this client's own batches changed that still await a refill's word,
+  // as `[type, id]` pairs (see #answeredRows and #carried).
+  static answeredCarriedRows() {
+    return LocalDatabase.carriedEntries().filter(([type, id]) =>
+      LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`),
+    );
   }
 
   // Answers a number that moves whenever a row or a pair is filed, so a caller holding what it read
@@ -1300,6 +1343,18 @@ export default class LocalDatabase {
     return LocalDatabase.#lazyTypes().has(type);
   }
 
+  // Whether the client holds every row of the given entity type it may read, as of the place it's at:
+  // the type has been marked complete, or the place held is a whole pot, which a tab that resumed from
+  // the store can hold before it hears any marker (see noteHeldPlace).
+  static isTypeWhole(type) {
+    return (
+      LocalDatabase.wasTypeSynced(type) ||
+      (!LocalDatabase.isLazyType(type) &&
+        SyncStream.syncCursor !== null &&
+        SyncStream.placeIsWhole)
+    );
+  }
+
   static isTypeSynced(type) {
     return (
       !LocalDatabase.isLazyType(type) &&
@@ -1354,6 +1409,20 @@ export default class LocalDatabase {
   // Whether the given row is held only on an earlier word of the server's (see #carried).
   static isCarried(type, id) {
     return LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // Whether a number of the given type is final here: at or below the point every type has, or the
+  // one its type's marker gave it in the fill running now. With a null type, only the point every type
+  // has counts.
+  static isFinal(type, number) {
+    if (number === null || number === undefined) {
+      return true;
+    }
+
+    return [
+      LocalDatabase.#finalSeq,
+      LocalDatabase.#typeFinalSeqs[type] ?? null,
+    ].some((point) => point !== null && BigInt(number) <= BigInt(point));
   }
 
   // Whether the given row is presented to the session with no number (see #refilled).
@@ -1422,8 +1491,11 @@ export default class LocalDatabase {
   }
 
   // A row no longer carried has been vouched for or is gone, so an answer's record of it has
-  // nothing left to spare from a sweep (see #promotedSeqs).
+  // nothing left to spare from a sweep (see #promotedSeqs). The seq a page kept of it goes too, since
+  // it's of an earlier copy (see PageAnswers.keepLogSeqs).
   static unmarkCarried(type, id) {
+    PageAnswers.forgetLogSeq(type, id);
+
     const key = `${type}${SEPARATOR}${id}`;
 
     LocalDatabase.#carried.delete(key);
@@ -1800,13 +1872,18 @@ export default class LocalDatabase {
   // by the point taken under their own digest, and those of rows a page naming another digest
   // brought go (see adoptSyncTokensDigest).
   //
-  // A row only the store holds is filed as stored. A row held already is one a page carried, and
-  // which of the two copies stays depends on what the tab is told after this. A copy is safe to
-  // keep when every change it lacks reaches the tab again. The stored record always is: it
-  // holds every frame up to the stored place, and what follows comes from the server to a leader,
-  // and as frames to a follower. A follower joins before it reads the store, and a frame is posted
-  // only once it is stored, so each is in what it read or held for it (see DataLayer.boot). The
-  // page's copy can lack changes the store holds, and is safe only when those come again:
+  // A row only the store holds is filed as stored, also one a page's render left out because it was
+  // deleted or changed since. The queries the page answered don't show such a row, since they are
+  // answered with the page's own rows until this tab has caught up with the render (see PageAnswers).
+  // A query no page answered does, until the stream brings the change.
+  //
+  // A row held already is one a page carried, and which of the two copies stays depends on what the
+  // tab is told after this. A copy is safe to keep when every change it lacks reaches the tab again.
+  // The stored record always is: it holds every frame up to the stored place, and what follows comes
+  // from the server to a leader, and as frames to a follower. A follower joins before it reads the
+  // store, and a frame is posted only once it is stored, so each is in what it read or held for it
+  // (see DataLayer.boot). The page's copy can lack changes the store holds, and is safe only when
+  // those come again:
   //
   // - a tab that leads from the stored place greets the server from it, and the server reads again
   //   every row that moved after it. Every save numbered at or below the point the page's render
@@ -2184,7 +2261,7 @@ export default class LocalDatabase {
       const above = SEQUENCE_FIELDS.filter(
         (field) =>
           (held[field] ?? null) !== null &&
-          !LocalDatabase.#isFinal(type, held[field]),
+          !LocalDatabase.isFinal(type, held[field]),
       );
 
       if (above.length === 0) {
@@ -2327,6 +2404,7 @@ export default class LocalDatabase {
   // copies goes with them (see forgetPageCopy).
   static reset() {
     Overlay.forgetAllIncluded();
+    PageAnswers.reset();
 
     LocalDatabase.dropCounts();
     LocalDatabase.syncCountsPeriod = null;
@@ -2404,6 +2482,7 @@ export default class LocalDatabase {
       if (!sources.has(sourceId)) {
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
+        PageAnswers.forgetUnchanged(inverse.type, targetId);
         sources.add(sourceId);
       } else if (LocalDatabase.#isAnswered(inverse.type, targetId)) {
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
@@ -2421,6 +2500,7 @@ export default class LocalDatabase {
       if (sources?.delete(sourceId)) {
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
+        PageAnswers.forgetUnchanged(inverse.type, targetId);
       } else if (
         sources !== undefined &&
         LocalDatabase.#isAnswered(inverse.type, targetId)
@@ -2638,6 +2718,7 @@ export default class LocalDatabase {
     if (added.length > 0 || lost.length > 0) {
       LocalDatabase.#forgetLogSeq(type, id);
       LocalDatabase.#movedInverseKeys.add(`${type} ${id}`);
+      PageAnswers.forgetUnchanged(type, id);
     }
   }
 
@@ -3154,7 +3235,7 @@ export default class LocalDatabase {
       for (const numbers of [entry.numbers, entry.shown ?? {}]) {
         const number = numbers[field];
 
-        if (number !== undefined && LocalDatabase.#isFinal(type, number)) {
+        if (number !== undefined && LocalDatabase.isFinal(type, number)) {
           delete numbers[field];
 
           if (filed === null || BigInt(number) > BigInt(filed)) {
@@ -3196,7 +3277,7 @@ export default class LocalDatabase {
     const above = SEQUENCE_FIELDS.filter(
       (field) =>
         (held[field] ?? null) !== null &&
-        !LocalDatabase.#isFinal(type, held[field]),
+        !LocalDatabase.isFinal(type, held[field]),
     );
 
     if (above.length === 0) {
@@ -3231,7 +3312,7 @@ export default class LocalDatabase {
         continue;
       }
 
-      if (LocalDatabase.#isFinal(type, number)) {
+      if (LocalDatabase.isFinal(type, number)) {
         filed[field] = number;
         continue;
       }
@@ -3272,19 +3353,6 @@ export default class LocalDatabase {
       b !== undefined &&
       BigInt(a) === BigInt(b)
     );
-  }
-
-  // Whether a number of the given type is final here: at or below the point every type has, or the
-  // one its type's marker gave it in the fill running now.
-  static #isFinal(type, number) {
-    if (number === null || number === undefined) {
-      return true;
-    }
-
-    return [
-      LocalDatabase.#finalSeq,
-      LocalDatabase.#typeFinalSeqs[type] ?? null,
-    ].some((point) => point !== null && BigInt(number) <= BigInt(point));
   }
 
   // A row whose created number is final is numbered, so it is no longer anybody's own, and an entry

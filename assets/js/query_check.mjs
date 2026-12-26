@@ -85,7 +85,7 @@ export default class QueryCheck {
   // quantifiers, derived fields and includes reach, each once. The walk unsyncedRefusal checks.
   static readTypes(term) {
     return Model.isEntityType(term.entity)
-      ? [...new Set(QueryCheck.#readTypes(term, new Set()))]
+      ? [...new Set(QueryCheck.#readTypes(term, QueryCheck.#newWalk()))]
       : [term.entity];
   }
 
@@ -96,17 +96,32 @@ export default class QueryCheck {
       return [];
     }
 
-    const seen = new Set();
+    const walk = QueryCheck.#newWalk();
 
     const derivedTypes = Object.keys(term.include).flatMap((name) =>
-      QueryCheck.#derivedTypes(term.entity, name, seen),
+      QueryCheck.#derivedTypes(term.entity, name, walk),
     );
 
     const subTermTypes = QueryCheck.#subTerms(term).flatMap((subTerm) =>
-      QueryCheck.#readTypes(subTerm, seen),
+      QueryCheck.#readTypes(subTerm, walk),
     );
 
     return [...new Set([...derivedTypes, ...subTermTypes])];
+  }
+
+  // The entity types the filter of the given derived field's query reaches through rows other than the
+  // ones it filters, each once: along its paths and its quantifiers' sources, and in what the derived
+  // fields it reads are computed from. The rows those fields only embed for display don't count, since
+  // they can't change a match. The type of the filtered rows is among them only when one of those
+  // leads back to it.
+  static filterTypes(term) {
+    const types = QueryCheck.#reachedTypes(
+      term.filter,
+      [term.entity, term.source.owner],
+      QueryCheck.#newWalk({countsEmbedded: false}),
+    );
+
+    return [...new Set(types)];
   }
 
   // Based on the chains Hologram.Query.Stage's relationship_chains/1 lists: the relationships each
@@ -141,7 +156,7 @@ export default class QueryCheck {
   // The types a derived field's definition reads, from the row of the given type it is computed for:
   // its queries' types and the rows along their sources, and what the names, conditions and
   // branches it is built from read on that row.
-  static #definitionTypes(definition, ownerType, seen) {
+  static #definitionTypes(definition, ownerType, walk) {
     // A definition's query is about the rows its source leads to from the row it is computed for,
     // and names that row one quantifier out, as Hologram.Query.Window reads it. Every definition's
     // query has a source (Hologram.Entity.Derived.lower/1).
@@ -150,27 +165,32 @@ export default class QueryCheck {
       const {chain, owner} = term.source;
 
       return [
-        ...QueryCheck.#hopTypes(owner, chain, seen),
-        ...QueryCheck.#readTypesFrom(term, owner, [chain, []], seen),
+        ...QueryCheck.#hopTypes(owner, chain, walk),
+        ...QueryCheck.#readTypesFrom(
+          walk.countsEmbedded ? term : {...term, include: {}},
+          owner,
+          [chain, []],
+          walk,
+        ),
       ];
     }
 
     if ("if" in definition) {
       return [
-        ...QueryCheck.#rowClauseTypes(definition.if, ownerType, seen),
-        ...QueryCheck.#definitionTypes(definition.then, ownerType, seen),
-        ...QueryCheck.#definitionTypes(definition.else, ownerType, seen),
+        ...QueryCheck.#rowClauseTypes(definition.if, ownerType, walk),
+        ...QueryCheck.#definitionTypes(definition.then, ownerType, walk),
+        ...QueryCheck.#definitionTypes(definition.else, ownerType, walk),
       ];
     }
 
     if ("concat" in definition) {
       return definition.concat.flatMap((operand) =>
-        QueryCheck.#definitionTypes(operand, ownerType, seen),
+        QueryCheck.#definitionTypes(operand, ownerType, walk),
       );
     }
 
     if ("condition" in definition) {
-      return QueryCheck.#rowClauseTypes(definition.condition, ownerType, seen);
+      return QueryCheck.#rowClauseTypes(definition.condition, ownerType, walk);
     }
 
     if ("name" in definition) {
@@ -182,8 +202,8 @@ export default class QueryCheck {
       const target = QueryCheck.#pathTarget(ownerType, hops);
 
       return [
-        ...QueryCheck.#hopTypes(ownerType, hops, seen),
-        ...QueryCheck.#derivedTypes(target, path[path.length - 1], seen),
+        ...QueryCheck.#hopTypes(ownerType, hops, walk),
+        ...QueryCheck.#derivedTypes(target, path[path.length - 1], walk),
       ];
     }
 
@@ -192,10 +212,10 @@ export default class QueryCheck {
 
   // What reading the named derived field of the given type reads: the rows it holds and what its
   // definition reads. Each field is walked once, so fields reading each other end.
-  static #derivedTypes(type, name, seen) {
+  static #derivedTypes(type, name, walk) {
     const key = `${type}/${name}`;
 
-    if (!Model.isEntityType(type) || seen.has(key)) {
+    if (!Model.isEntityType(type) || walk.seen.has(key)) {
       return [];
     }
 
@@ -205,12 +225,12 @@ export default class QueryCheck {
       return [];
     }
 
-    seen.add(key);
+    walk.seen.add(key);
 
     const rowTypes = derived.kind === "scalar" ? [] : [derived.entity];
 
     const definitionTypes = derived.definition
-      ? QueryCheck.#definitionTypes(derived.definition, type, seen)
+      ? QueryCheck.#definitionTypes(derived.definition, type, walk)
       : [];
 
     return [...rowTypes, ...definitionTypes];
@@ -218,7 +238,7 @@ export default class QueryCheck {
 
   // The types each relationship of the given chain leads to from the given type, and what a derived
   // field among them reads.
-  static #hopTypes(type, chain, seen) {
+  static #hopTypes(type, chain, walk) {
     const types = [];
 
     // A type the bundle's model doesn't hold leads nowhere it can tell.
@@ -227,7 +247,7 @@ export default class QueryCheck {
         return null;
       }
 
-      types.push(...QueryCheck.#derivedTypes(current, name, seen));
+      types.push(...QueryCheck.#derivedTypes(current, name, walk));
 
       const next = QueryCheck.#relatedType(current, name);
       types.push(next);
@@ -256,6 +276,12 @@ export default class QueryCheck {
     );
   }
 
+  // What one walk of the types a query reads keeps: the derived fields it went through, and whether
+  // the rows their definitions embed count.
+  static #newWalk({countsEmbedded = true} = {}) {
+    return {countsEmbedded, seen: new Set()};
+  }
+
   static #operandName(operand) {
     return operand !== null &&
       typeof operand === "object" &&
@@ -278,16 +304,16 @@ export default class QueryCheck {
   // The types the given normalized term reads - its own, the ones its paths and quantifiers' sets go
   // through, the ones the derived fields it reads, sorts on or includes are computed from, and the
   // ones of the terms it includes - as Hologram.Query.Window.entity_types/1 lists them.
-  static #readTypes(term, seen) {
-    return QueryCheck.#readTypesFrom(term, term.entity, [[]], seen);
+  static #readTypes(term, walk) {
+    return QueryCheck.#readTypesFrom(term, term.entity, [[]], walk);
   }
 
   // The same, with the term's names resolved from the given root through the given prefixes, as
   // #references resolves them: the relationships to the term's rows from the root, then to each row
   // above them.
-  static #readTypesFrom(term, root, prefixes, seen) {
+  static #readTypesFrom(term, root, prefixes, walk) {
     const hopTypes = QueryCheck.#chains(term.filter, prefixes).flatMap(
-      (chain) => QueryCheck.#hopTypes(root, chain, seen),
+      (chain) => QueryCheck.#hopTypes(root, chain, walk),
     );
 
     const derivedTypes = [
@@ -297,16 +323,65 @@ export default class QueryCheck {
       ]),
       ...term.sort.map(([name, _direction]) => [term.entity, name]),
       ...Object.keys(term.include).map((name) => [term.entity, name]),
-    ].flatMap(([type, name]) => QueryCheck.#derivedTypes(type, name, seen));
+    ].flatMap(([type, name]) => QueryCheck.#derivedTypes(type, name, walk));
 
     return [
       term.entity,
       ...hopTypes,
       ...derivedTypes,
       ...QueryCheck.#subTerms(term).flatMap((subTerm) =>
-        QueryCheck.#readTypes(subTerm, seen),
+        QueryCheck.#readTypes(subTerm, walk),
       ),
     ];
+  }
+
+  // The types the clauses reach from a row of the first given type, the others being the types of the
+  // rows above it, nearest first.
+  static #reachedTypes(clauses, rowTypes, walk) {
+    const start = (name) =>
+      name !== null && typeof name === "object" && !Array.isArray(name)
+        ? {path: [name.name].flat(), type: rowTypes[name.outer]}
+        : {path: [name].flat(), type: rowTypes[0]};
+
+    return clauses.flatMap((clause) => {
+      if (Array.isArray(clause)) {
+        const [name, _operator, operand] = clause;
+
+        return [name, QueryCheck.#operandName(operand)]
+          .filter((each) => each !== null)
+          .flatMap((each) => {
+            const {path, type} = start(each);
+            const hops = path.slice(0, -1);
+
+            return [
+              ...QueryCheck.#hopTypes(type, hops, walk),
+              ...QueryCheck.#derivedTypes(
+                QueryCheck.#pathTarget(type, hops),
+                path[path.length - 1],
+                walk,
+              ),
+            ];
+          });
+      }
+
+      if (Object.hasOwn(clause, "or")) {
+        return clause.or.flatMap((alternative) =>
+          QueryCheck.#reachedTypes(alternative, rowTypes, walk),
+        );
+      }
+
+      const {path, type} = start(clause.source);
+      const relatedType = QueryCheck.#pathTarget(type, path);
+
+      return [
+        ...QueryCheck.#hopTypes(type, path, walk),
+        ...QueryCheck.#reachedTypes(
+          clause.filter,
+          [relatedType, ...rowTypes],
+          walk,
+        ),
+      ];
+    });
   }
 
   // The names the clauses read, each as the relationships from the queried row to the row it is an
@@ -343,10 +418,10 @@ export default class QueryCheck {
 
   // What clauses read from a row of the given type, like a derived field's condition. The row itself
   // isn't counted: whatever led to it was.
-  static #rowClauseTypes(clauses, type, seen) {
+  static #rowClauseTypes(clauses, type, walk) {
     const [_rowType, ...types] = QueryCheck.#readTypes(
       {entity: type, filter: clauses, include: {}, sort: []},
-      seen,
+      walk,
     );
 
     return types;

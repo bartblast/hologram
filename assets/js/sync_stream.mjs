@@ -11,6 +11,7 @@ import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Model from "./model.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageAnswers from "./page_answers.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
@@ -192,6 +193,10 @@ export default class SyncStream {
       // Only here, past the return above: a tab that does not lead and a page that has not mounted
       // greet with nothing, and marking rows for a fill that never arrives would have the leader's
       // own completeness sweep take away rows this browser rightly holds.
+      //
+      // The pages' answers the cut fill has caught up with go first, while the marks that say so are
+      // still there (see PageAnswers.settle).
+      PageAnswers.settle();
       LocalDatabase.beginRefill();
 
       // The stored rows go too, the way a resync takes them: a row the cut fill stored and the new
@@ -420,8 +425,11 @@ export default class SyncStream {
   }
 
   // Drops the place, noting that the client held a whole pot when the place was one (see
-  // placeIsWhole and LocalDatabase.noteHeldPlace).
+  // placeIsWhole and LocalDatabase.noteHeldPlace). The place is what says which pages the tab has
+  // caught up with, so their answers go first (see PageAnswers.settle).
   static giveUpPlace() {
+    PageAnswers.settle();
+
     if ($.syncCursor !== null && $.placeIsWhole) {
       LocalDatabase.noteHeldPlace();
     }
@@ -501,9 +509,14 @@ export default class SyncStream {
   // bundle, or names none: its rows can be partial here, so the place held stops being a whole pot
   // before the frame is applied, and one the frame names isn't one either (see placeIsWhole). Only
   // the frames that bring rows or a place do that: a start-over, the rules or a reload leave the
-  // place held as whole as the frames before them left it.
+  // place held as whole as the frames before them left it. The pages' answers the whole place has
+  // caught up with go first, since a place that isn't one doesn't end them (see PageAnswers.settle).
   static receiveFrame(event, frame, ownLazyTypes = true) {
     if (!ownLazyTypes && (event === "sync_deltas" || event === "synced")) {
+      if ($.placeIsWhole) {
+        PageAnswers.settle();
+      }
+
       $.placeIsWhole = false;
     }
 
@@ -950,11 +963,14 @@ export default class SyncStream {
     // What a frame before it left (see LocalDatabase.discardUnstored).
     LocalDatabase.discardUnstored();
 
-    // Read before the links are filed, since filing one makes its row forget its seq.
+    // Read before the links are filed, since filing one makes its row forget its seq, and can change
+    // the copy.
+    const copies = new Map();
     const heldLogSeqs = new Map();
 
     for (const [type, ids] of Object.entries(idsByType)) {
       for (const id of ids) {
+        copies.set(`${type} ${id}`, PageAnswers.copyRead(type, id));
         heldLogSeqs.set(`${type} ${id}`, LocalDatabase.logSeq(type, id));
       }
     }
@@ -986,6 +1002,7 @@ export default class SyncStream {
             logSeq,
             heldLogSeqs.get(`${type} ${id}`),
           );
+          PageAnswers.noteTold(type, id, copies.get(`${type} ${id}`));
           written.push(`${type} ${id}`);
         }
       }
