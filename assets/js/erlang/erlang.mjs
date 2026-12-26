@@ -770,14 +770,22 @@ const Erlang = {
   // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
   // Returns the atom with the given name, a JS string, or JS null when the client has none. An atom
-  // exists on the client once it's in the atom table, or when it's an enum value of the data model the
-  // client has, which holds only the types it can use.
+  // exists on the client once it's in the atom table, when it's the node of a PID, port or reference
+  // seen so far, which holds it as text, or when it's an enum value of the data model the client has,
+  // which holds only the types it can use.
   // Start _existing_atom/1
   "_existing_atom/1": (name) => {
     const atom = Type.existingAtom(name);
 
     if (atom !== null) {
       return atom;
+    }
+
+    if (
+      name === ERTS.nodeTable.CLIENT_NODE ||
+      ERTS.nodeTable.knownNodes.has(name)
+    ) {
+      return Type.atom(name);
     }
 
     // The model has a module's name without the prefix, which a label starting with an uppercase
@@ -3705,26 +3713,16 @@ const Erlang = {
 
   // Start binary_to_term/1
   "binary_to_term/1": (binary) => {
-    try {
-      return Erlang["binary_to_term/2"](binary, Type.list());
-    } catch (error) {
-      if (error.struct) {
-        // Re-raise with this function's own identity - the BEAM reports the
-        // called function's frame, not the delegate's.
-        Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [
-          binary,
-        ]);
-      }
+    const raiseBadarg = () => {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_to_term", [binary]);
+    };
 
-      throw error;
-    }
+    return Erlang["_decode_external_term/3"](binary, Type.atom, raiseBadarg)
+      .term;
   },
   // End binary_to_term/1
-  // Deps: [:erlang.binary_to_term/2]
+  // Deps: [:erlang._decode_external_term/3]
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version accepts the safe option, but it doesn't refuse atoms that don't exist yet, or external funs
-  // whose function doesn't exist.
   // Start binary_to_term/2
   "binary_to_term/2": (binary, opts) => {
     const raiseBadarg = (cause = null) => {
@@ -3742,16 +3740,35 @@ const Erlang = {
       raiseBadarg("badopt");
     }
 
+    let isSafe = false;
     let returnsUsed = false;
 
     for (const opt of Type.listItems(opts)) {
       if (Interpreter.isStrictlyEqual(opt, Type.atom("used"))) {
         returnsUsed = true;
-      } else if (!Interpreter.isStrictlyEqual(opt, Type.atom("safe"))) {
+      } else if (Interpreter.isStrictlyEqual(opt, Type.atom("safe"))) {
+        isSafe = true;
+      } else {
         raiseBadarg("badopt");
       }
     }
 
+    const {term, usedBytes} = Erlang["_decode_external_term/3"](
+      binary,
+      isSafe ? Erlang["_existing_atom/1"] : Type.atom,
+      raiseBadarg,
+    );
+
+    return returnsUsed ? Type.tuple([term, Type.integer(usedBytes)]) : term;
+  },
+  // End binary_to_term/2
+  // Deps: [:erlang._decode_external_term/3, :erlang._existing_atom/1]
+
+  // Decodes the term that the binary holds. Returns {term, usedBytes}, with the number of the bytes
+  // read as a JS number. buildAtom takes an atom's name, a JS string, and returns the atom, or JS null
+  // to refuse it. raiseBadarg raises, since the error holds the caller's own arguments.
+  // Start _decode_external_term/3
+  "_decode_external_term/3": (binary, buildAtom, raiseBadarg) => {
     if (!Type.isBinary(binary)) {
       raiseBadarg();
     }
@@ -3793,6 +3810,13 @@ const Erlang = {
     const LOCAL_EXT = 121;
 
     const raiseInvalid = raiseBadarg;
+
+    const buildAtomOrRaise = (name) => {
+      const atom = buildAtom(name);
+      if (atom === null) raiseInvalid();
+
+      return atom;
+    };
 
     // Where the hash of the local form being decoded is, or null outside one.
     let localHashOffset = null;
@@ -4163,7 +4187,7 @@ const Erlang = {
       }
 
       return {
-        term: Type.atom(atomString),
+        term: buildAtomOrRaise(atomString),
         newOffset: offset + 2 + length,
       };
     };
@@ -4176,7 +4200,7 @@ const Erlang = {
       const atomString = decodeAtomBytes(atomBytes, isUtf8);
 
       return {
-        term: Type.atom(atomString),
+        term: buildAtomOrRaise(atomString),
         newOffset: offset + 1 + length,
       };
     };
@@ -4781,9 +4805,6 @@ const Erlang = {
       return container;
     };
 
-    const buildResult = (term, usedBytes) =>
-      returnsUsed ? Type.tuple([term, Type.integer(usedBytes)]) : term;
-
     try {
       const bytes = Bitstring.toBytes(binary);
 
@@ -4819,14 +4840,14 @@ const Erlang = {
 
         // Bytes past the first term are ignored here too, as in OTP, and the
         // used size counts the whole compressed payload.
-        return buildResult(term, 6 + bytesRead);
+        return {term, usedBytes: 6 + bytesRead};
       }
 
       // OTP silently ignores any bytes past the first term:
       // term_to_binary(42) <> "garbage" decodes to 42.
       const {term, newOffset} = decodeTerm(dataView, bytes, 1);
 
-      return buildResult(term, newOffset);
+      return {term, usedBytes: newOffset};
     } catch (err) {
       // RangeError is the only generic signal for malformed input we accept
       // here: DataView.getXxx throws it when reading past the end of the
@@ -4840,7 +4861,7 @@ const Erlang = {
       throw err;
     }
   },
-  // End binary_to_term/2
+  // End _decode_external_term/3
   // Deps: [:erlang._local_term_hash/1, :erlang._text_to_float/1, :zlib._inflate/2]
 
   // Start bit_size/1

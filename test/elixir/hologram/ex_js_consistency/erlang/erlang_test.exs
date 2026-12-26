@@ -5963,6 +5963,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe, :used]) == {42, 3}
     end
 
+    test "safe, atoms that exist" do
+      assert :erlang.binary_to_term(<<131, 119, 3, "abc">>, [:safe]) == :abc
+      assert :erlang.binary_to_term(<<131, 104, 2, 119, 3, "abc", 97, 1>>, [:safe]) == {:abc, 1}
+    end
+
+    test "safe, refuses names that don't exist as atoms, and doesn't make them" do
+      # No atom has the name of a new reference.
+      name = inspect(make_ref())
+      size = byte_size(name)
+      unknown = <<119, size, name::binary>>
+      known = <<119, 5, "lists">>
+
+      binaries = [
+        # each atom format
+        <<131, 100, size::16, name::binary>>,
+        <<131, 115, size, name::binary>>,
+        <<131, 118, size::16, name::binary>>,
+        <<131, unknown::binary>>,
+        # a tuple's item
+        <<131, 104, 2, 97, 1, unknown::binary>>,
+        # an external fun's module and function
+        <<131, 113, unknown::binary, known::binary, 97, 2>>,
+        <<131, 113, known::binary, unknown::binary, 97, 2>>,
+        # a fun's module
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, unknown::binary, 97, 0, 97, 0, 103,
+          known::binary, 1::32, 0::32, 0>>,
+        # the node of a PID, a port and a reference
+        <<131, 88, unknown::binary, 1::32, 0::32, 5::32>>,
+        <<131, 120, unknown::binary, 1::64, 5::32>>,
+        <<131, 90, 1::16, unknown::binary, 5::32, 1::32>>
+      ]
+
+      for binary <- binaries do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "invalid or unsafe external representation of a term"
+                     ),
+                     {:erlang, :binary_to_term, [binary, [:safe]]}
+      end
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "safe, refuses a native record whose module, name or field doesn't exist as an atom" do
+        name = inspect(make_ref())
+        unknown = <<119, byte_size(name), name::binary>>
+        known = <<119, 5, "lists">>
+
+        binaries = [
+          <<131, 67, 0::32, 0, unknown::binary, known::binary>>,
+          <<131, 67, 0::32, 0, known::binary, unknown::binary>>,
+          <<131, 67, 1::32, 0, known::binary, known::binary, unknown::binary, 97, 1>>
+        ]
+
+        for binary <- binaries do
+          assert_error ArgumentError,
+                       build_argument_error_msg(
+                         1,
+                         "invalid or unsafe external representation of a term"
+                       ),
+                       {:erlang, :binary_to_term, [binary, [:safe]]}
+        end
+      end
+    end
+
+    test "makes an atom that doesn't exist without safe" do
+      name = inspect(make_ref())
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+
+      result = :erlang.binary_to_term(<<131, 119, byte_size(name), name::binary>>, [])
+
+      assert :erlang.binary_to_existing_atom(name, :utf8) == result
+    end
+
+    test "safe, PIDs and references of this node" do
+      for term <- [self(), make_ref()] do
+        binary = :erlang.term_to_binary(term)
+
+        assert :erlang.binary_to_term(binary, [:safe]) == term
+      end
+    end
+
     # === errors ===
 
     test "raises ArgumentError if the options aren't a list" do

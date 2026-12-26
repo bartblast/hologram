@@ -1942,6 +1942,33 @@ describe("Erlang", () => {
       assert.isNull(Type.existingAtom(name));
     });
 
+    it("finds the client's own node", () => {
+      const node = ERTS.nodeTable.CLIENT_NODE;
+
+      assert.strictEqual(existingAtom(node), Type.atom(node));
+    });
+
+    it("finds the node of a PID, port or reference seen so far", () => {
+      const builders = [
+        (node) => Type.pid(node, [1, 0, 5]),
+        (node) => Type.port(node, [1, 5]),
+        (node) => Type.reference(node, 5, [1, 2, 3]),
+      ];
+
+      for (const buildIdentifier of builders) {
+        const node = `${freshAtomName()}@host`;
+        assert.isNull(existingAtom(node));
+
+        buildIdentifier(node);
+        assert.isNull(Type.existingAtom(node));
+
+        const result = existingAtom(node);
+
+        assert.isNotNull(result);
+        assert.strictEqual(result, Type.atom(node));
+      }
+    });
+
     it("returns null if there is no data model", () => {
       for (const sync of [undefined, null]) {
         globalThis.Hologram.sync = sync;
@@ -11960,6 +11987,197 @@ describe("Erlang", () => {
           decode([131, 97, 42], [safe, used]),
           Type.tuple([Type.integer(42), Type.integer(3)]),
         );
+      });
+
+      // SMALL_ATOM_UTF8_EXT
+      const atomBytes = (name) => {
+        const nameBytes = ERTS.utf8Encoder.encode(name);
+
+        return [119, nameBytes.length, ...nameBytes];
+      };
+
+      const assertRefused = (bytes, opts = [safe]) => {
+        assertError(
+          [Bitstring.fromBytes(bytes), Type.list(opts)],
+          buildArgumentErrorMsg(
+            1,
+            "invalid or unsafe external representation of a term",
+          ),
+        );
+      };
+
+      it("atoms that exist", () => {
+        const name = freshAtomName();
+        const atom = Type.atom(name);
+
+        assert.strictEqual(decode([131, ...atomBytes(name)], [safe]), atom);
+
+        assertBoxedStrictEqual(
+          decode([131, 104, 2, ...atomBytes(name), 97, 1], [safe]),
+          Type.tuple([atom, integer1]),
+        );
+      });
+
+      it("refuses an atom that doesn't exist, and doesn't make it", () => {
+        const name = freshAtomName();
+
+        assertRefused([131, ...atomBytes(name)]);
+        assertRefused([131, ...atomBytes(name)], [safe, used]);
+        assertRefused([131, 104, 2, 97, 1, ...atomBytes(name)]);
+
+        assert.isNull(Type.existingAtom(name));
+      });
+
+      it("refuses an atom that doesn't exist in each atom format", () => {
+        const name = freshAtomName();
+        const nameBytes = [...ERTS.utf8Encoder.encode(name)];
+
+        assertRefused([131, 100, 0, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 115, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 118, 0, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 119, nameBytes.length, ...nameBytes]);
+
+        assert.isNull(Type.existingAtom(name));
+      });
+
+      it("makes an atom that doesn't exist without the option", () => {
+        const name1 = freshAtomName();
+        const name2 = freshAtomName();
+
+        const result1 = decode([131, ...atomBytes(name1)], []);
+        const result2 = Erlang["binary_to_term/1"](
+          Bitstring.fromBytes([131, ...atomBytes(name2)]),
+        );
+
+        assert.strictEqual(result1, Type.existingAtom(name1));
+        assert.strictEqual(result2, Type.existingAtom(name2));
+      });
+
+      it("refuses an external fun whose module or function doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        assertRefused([131, 113, ...unknown, ...known, 97, 2]);
+        assertRefused([131, 113, ...known, ...unknown, 97, 2]);
+      });
+
+      // The BEAM refuses it, as no such function exists.
+      it("accepts an external fun of atoms that exist, whose function doesn't exist", () => {
+        Type.atom("lists");
+        Type.atom("map");
+
+        const result = decode(
+          [131, 113, ...atomBytes("lists"), ...atomBytes("map"), 97, 77],
+          [safe],
+        );
+
+        assert.equal(result.capturedModule, ":lists");
+        assert.equal(result.capturedFunction, "map");
+        assert.equal(result.arity, 77);
+      });
+
+      it("refuses a PID, port or reference whose node doesn't exist as an atom", () => {
+        const node = atomBytes(`${freshAtomName()}@host`);
+
+        assertRefused([131, 88, ...node, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5]);
+
+        assertRefused([
+          131,
+          120,
+          ...node,
+          ...[0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 5],
+        ]);
+
+        assertRefused([131, 90, 0, 1, ...node, 0, 0, 0, 5, 0, 0, 0, 1]);
+      });
+
+      it("accepts a PID of the client itself", () => {
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          1,
+          0,
+          ERTS.nodeTable.clientCreation,
+        ]);
+
+        const binary = Erlang["term_to_binary/1"](pid);
+
+        assertBoxedStrictEqual(binary_to_term(binary, Type.list([safe])), pid);
+      });
+
+      // The bytes are written by hand, as term_to_binary/1 would make the node's atom.
+      it("accepts a PID, port or reference whose node the client knows only from an identifier", () => {
+        const node1 = `${freshAtomName()}@host`;
+        const node2 = `${freshAtomName()}@host`;
+        const node3 = `${freshAtomName()}@host`;
+
+        const pid = Type.pid(node1, [1, 0, 5]);
+        const port = Type.port(node2, [1, 5]);
+        const ref = Type.reference(node3, 5, [1]);
+
+        for (const node of [node1, node2, node3]) {
+          assert.isNull(Type.existingAtom(node));
+        }
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 88, ...atomBytes(node1), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5],
+            [safe],
+          ),
+          pid,
+        );
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 120, ...atomBytes(node2), 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5],
+            [safe],
+          ),
+          port,
+        );
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 90, 0, 1, ...atomBytes(node3), 0, 0, 0, 5, 0, 0, 0, 1],
+            [safe],
+          ),
+          ref,
+        );
+      });
+
+      it("refuses a fun whose module doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        // NEW_FUN_EXT with no free vars, and a PID_EXT at the end
+        const funBytes = (module) => [
+          ...[131, 112, 0, 0, 0, 0, 1],
+          ...new Array(16).fill(0),
+          ...[0, 0, 0, 0, 0, 0, 0, 0],
+          ...module,
+          ...[97, 0, 97, 0],
+          ...[103, ...known, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+        ];
+
+        assert.equal(decode(funBytes(known), [safe]).arity, 1);
+        assertRefused(funBytes(unknown));
+      });
+
+      it("refuses a native record whose module, name or field doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        assertRefused([131, 67, 0, 0, 0, 0, 0, ...unknown, ...known]);
+        assertRefused([131, 67, 0, 0, 0, 0, 0, ...known, ...unknown]);
+
+        assertRefused([
+          ...[131, 67, 0, 0, 0, 1, 0],
+          ...known,
+          ...known,
+          ...unknown,
+          ...[97, 1],
+        ]);
       });
     });
 
