@@ -5,8 +5,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.MapSetTest do
   @moduletag :tmp_dir
 
   test "MapSet", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(MapSet, tmp_dir,
-      other_modules: elixir_modules(MapSet)
-    )
+    assert_module_runs_like_beam(MapSet, tmp_dir, other_modules: elixir_modules(MapSet))
   end
 end

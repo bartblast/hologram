@@ -15,12 +15,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
         do: %{{:count, 2} => "#2821"},
         else: %{}
 
-    assert_runs_like_beam_in_both_compilers(String, tmp_dir,
+    assert_module_runs_like_beam(String, tmp_dir,
       args: %{
         {:count, 2} => [["", %Regex{re_pattern: ~c")="}]],
         {:valid?, 1} => [[<<1::4>>]]
       },
-      ir: [known: %{{:valid?, 1} => "#2812"}],
       known: known,
       only: only,
       other_modules: elixir_modules(String)

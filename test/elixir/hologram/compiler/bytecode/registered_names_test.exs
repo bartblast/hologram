@@ -3,7 +3,6 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
   import Hologram.Test.BytecodeRunner
 
   alias Hologram.Compiler.CompiledErlang
-  alias Hologram.Compiler.IR
   alias Hologram.Reflection
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
@@ -12,6 +11,13 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
 
   # All calls of a test run in one VM, and names are global in it, so each call takes a name of its
   # own and leaves nobody registered.
+
+  defp object_codes(modules) do
+    for module <- modules do
+      {^module, binary, _file} = :code.get_object_code(module)
+      binary
+    end
+  end
 
   describe "sending to a name in pausable mode" do
     # Only in pausable mode, since a spawned process doesn't run during a plain call.
@@ -92,17 +98,6 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
   end
 
   describe "Process" do
-    # The hand port of Kernel.inspect/1,2 runs, as in a build.
-    defp without_inspect(module_def) do
-      expressions =
-        Enum.reject(
-          module_def.body.expressions,
-          &match?(%IR.FunctionDefinition{name: :inspect}, &1)
-        )
-
-      %{module_def | body: %{module_def.body | expressions: expressions}}
-    end
-
     test "register/2, whereis/1, registered/0 and unregister/1", %{tmp_dir: tmp_dir} do
       source = """
       -module(registered_names_test_process).
@@ -126,7 +121,7 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
       assert run_beam(compile_erlang(source), calls) ==
                [{:ok, {{true, true, true, :msg, true}, nil, false}}]
 
-      assert_runs_like_beam(source, calls, tmp_dir, setup_js: ir_js([Process]))
+      assert_runs_like_beam(source, calls, tmp_dir, other_modules: object_codes([Process]))
     end
 
     # The child gets its message before it runs in plain mode, where it couldn't wait for one.
@@ -155,13 +150,10 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
 
       assert message =~ "with name :registered_names_test_taken because"
 
-      setup_js = ir_js([ArgumentError, Enum, Kernel, Process], transform: &without_inspect/1)
-
-      {:lists, lists_binary, _file} = :code.get_object_code(:lists)
-
+      # The hand port of Kernel.inspect/1,2 runs, as in a build.
       assert_runs_like_beam(source, calls, tmp_dir,
-        setup_js: setup_js,
-        other_modules: [lists_binary]
+        other_modules: object_codes([:lists, ArgumentError, Enum, Kernel, Process]),
+        ported: [{Kernel, :inspect, 1}, {Kernel, :inspect, 2}]
       )
     end
   end
@@ -169,13 +161,11 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
   # These look up auth or net_kernel, which don't run on the client, as on a BEAM node without
   # distribution.
   describe "OTP functions that look a name up" do
-    # The hand ports of the OTP modules run, as in a build.
-    defp assert_runs_with_otp_like_beam(source, calls, tmp_dir, opts \\ []) do
+    # The hand ports of the OTP modules run, as in a build. The modules in more_modules run
+    # compiled too.
+    defp assert_runs_with_otp_like_beam(source, calls, tmp_dir, more_modules \\ []) do
       other_modules =
-        for module <- [:auth, :erlang, :erts_internal, :net_kernel] do
-          {^module, binary, _file} = :code.get_object_code(module)
-          binary
-        end
+        object_codes([:auth, :erlang, :erts_internal, :net_kernel] ++ more_modules)
 
       ported =
         for module <- [:erlang, :erts_internal],
@@ -183,12 +173,7 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
           {module, name, arity}
         end
 
-      assert_runs_like_beam(
-        source,
-        calls,
-        tmp_dir,
-        [other_modules: other_modules, ported: ported] ++ opts
-      )
+      assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules, ported: ported)
     end
 
     test "erlang:get_cookie/0 and erlang:get_cookie/1", %{tmp_dir: tmp_dir} do
@@ -259,7 +244,7 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
       assert run_beam(compile_erlang(source), calls) ==
                [{:ok, :ignored}, {:ok, :ignored}, {:ok, :nocookie}]
 
-      assert_runs_with_otp_like_beam(source, calls, tmp_dir, setup_js: ir_js([Node]))
+      assert_runs_with_otp_like_beam(source, calls, tmp_dir, [Node])
     end
   end
 end

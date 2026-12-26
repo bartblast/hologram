@@ -872,7 +872,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test "Integer", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(Integer, tmp_dir,
+    assert_module_runs_like_beam(Integer, tmp_dir,
       other_modules: [:erlang],
       skipped: [
         # every call that returns a value reaches Kernel.**/2, which this test's runtime doesn't load
@@ -882,13 +882,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test "Keyword", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(Keyword, tmp_dir,
+    assert_module_runs_like_beam(Keyword, tmp_dir,
       other_modules: [:lists, :maps, Enum, Enumerable, Enumerable.List]
     )
   end
 
   test "Tuple", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_compilers(Tuple, tmp_dir, other_modules: [:erlang])
+    assert_module_runs_like_beam(Tuple, tmp_dir, other_modules: [:erlang])
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see

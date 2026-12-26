@@ -324,9 +324,7 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       {results, printed} =
         source
         |> compile_erlang()
-        |> run_js_with_console(Enum.map(reasons, &{:f, [&1]}), tmp_dir,
-          setup_js: ir_js([Exception])
-        )
+        |> run_js_with_console(Enum.map(reasons, &{:f, [&1]}), tmp_dir, otp_modules: [Exception])
 
       assert results == Enum.map(reasons, &{:ok, &1})
 
@@ -344,7 +342,6 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
   # The expected results are written out instead of taken from the BEAM, whose own kernel_sup has
   # children and ends the whole node when it ends.
   describe "kernel_sup" do
-    # Node is compiled from its BEAM file too, since code compiled from IR can't wait.
     defp run_js_with_kernel_sup(source, calls, tmp_dir) do
       otp_modules = [Node, :erl_distribution, :hologram_kernel, :net_kernel, :supervisor]
 

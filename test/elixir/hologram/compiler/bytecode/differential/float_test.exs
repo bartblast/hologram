@@ -8,7 +8,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.FloatTest do
     # The last digit of a power depends on the C library the BEAM runs on.
     only = Float.module_info(:exports) -- [pow: 2, module_info: 0, module_info: 1]
 
-    assert_runs_like_beam_in_both_compilers(Float, tmp_dir,
+    assert_module_runs_like_beam(Float, tmp_dir,
       only: only,
       other_modules: elixir_modules(Float)
     )

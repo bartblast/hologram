@@ -6,7 +6,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.IR
   alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
@@ -299,74 +298,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       end
 
     assert_runs_like_beam(source, [{:version, []} | calls], tmp_dir)
-  end
-
-  describe "ir_js/2" do
-    @run_source """
-    -module(bytecode_runner_test_run).
-    -export([run/3]).
-    run(M, F, A) -> apply(M, F, A).
-    """
-
-    test "gives the JS of a module from its BEAM file on the code path", %{tmp_dir: tmp_dir} do
-      module = Hologram.Test.Fixtures.Compiler.Module26
-
-      assert run_js(compile_erlang(@run_source), [{:run, [module, :my_fun, []]}], tmp_dir,
-               setup_js: ir_js([module])
-             ) == [{:ok, :my_value}]
-    end
-
-    test "gives the JS of a module from its BEAM binary, as the transform returns it", %{
-      tmp_dir: tmp_dir
-    } do
-      module = random_module()
-
-      [{^module, binary}] =
-        Code.compile_string("""
-        defmodule #{inspect(module)} do
-          @compile :debug_info
-          def double(x), do: x * 2
-          def dropped, do: :dropped
-        end
-        """)
-
-      on_exit(fn ->
-        :code.purge(module)
-        :code.delete(module)
-      end)
-
-      transform = fn module_def ->
-        expressions =
-          Enum.reject(
-            module_def.body.expressions,
-            &match?(%IR.FunctionDefinition{name: :dropped}, &1)
-          )
-
-        %{module_def | body: %{module_def.body | expressions: expressions}}
-      end
-
-      setup_js = ir_js([{module, binary}], transform: transform)
-
-      assert run_js(
-               compile_erlang(@run_source),
-               [{:run, [module, :double, [2]]}, {:run, [module, :dropped, []]}],
-               tmp_dir,
-               setup_js: setup_js
-             ) == [{:ok, 4}, {:error, :error, :undef}]
-    end
-  end
-
-  test "the :main_js option runs the given JS in place of the compiled module", %{
-    tmp_dir: tmp_dir
-  } do
-    main_js = """
-    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x) => Type.tuple([x]));
-    """
-
-    binary = compile_erlang(@identity_source)
-
-    assert run_js(binary, [{:id, [:a]}], tmp_dir) == [{:ok, :a}]
-    assert run_js(binary, [{:id, [:a]}], tmp_dir, main_js: main_js) == [{:ok, {:a}}]
   end
 
   test "a timeout that isn't 1 to 4294967295 milliseconds raises before node starts", %{

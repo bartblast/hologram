@@ -30,15 +30,13 @@ defmodule Hologram.Compiler.Bytecode.Differential.EnumTest do
   end
 
   defp assert_enum_runs_like_beam(only, prepared_other_modules, tmp_dir) do
-    assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+    assert_module_runs_like_beam(Enum, tmp_dir,
       args: %{
         {:group_by, 2} => [[["a", "bc", "d"], MadeFun.build(1, {{:value, 1}, {:value, 2}})]],
         {:into, 2} => [[[a: 1, b: 2], %{}], [%{a: 1}, []]],
         {:into, 3} => [[[1, 2], [], MadeFun.build(1, {:args})]],
         {:map_reduce, 3} => [[[1], 0, 19]]
       },
-      # The BEAM runs a loop the Erlang compiler inlined, which doesn't check the function first.
-      ir: [known: %{{:map_reduce, 3} => "by design"}],
       only: only,
       prepared_other_modules: prepared_other_modules
     )

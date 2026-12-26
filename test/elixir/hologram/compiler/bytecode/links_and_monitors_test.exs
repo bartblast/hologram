@@ -648,9 +648,10 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         """)
 
       assert run_beam(compile_erlang(source), [{:itself, []}]) == [{:error, :exit, :boom}]
-      assert_runs_like_beam(source, [{:itself, []}], tmp_dir, setup_js: ir_js([Process]))
 
       {Process, process_binary, _file} = :code.get_object_code(Process)
+
+      assert_runs_like_beam(source, [{:itself, []}], tmp_dir, other_modules: [process_binary])
 
       assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: [process_binary]) ==
                [{:ok, {true, :boom}}]

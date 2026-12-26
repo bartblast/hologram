@@ -16,9 +16,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
-  alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
-  alias Hologram.Compiler.IR
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
@@ -227,9 +225,6 @@ defmodule Hologram.Test.BytecodeRunner do
       `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
       async set or to a copy is awaited, so it gives the value the function waits for. Any other
       function returning a promise crashes its call
-    * `:main_js` - JS used for the main module in place of compiling it, like the one `ir_js/2` gives
-      (default: compile it). The options for the main module's compile don't change it, so it's the
-      same in every run, but `:async_mfas` still decides which calls are awaited
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
@@ -380,7 +375,7 @@ defmodule Hologram.Test.BytecodeRunner do
         &Bytecode.compile(&1, @families, other_opts)
       )
 
-    main_js = opts[:main_js] || Bytecode.compile(beam_file, families, main_opts)
+    main_js = Bytecode.compile(beam_file, families, main_opts)
 
     {own_js, own_names} =
       made_fun_js
@@ -471,33 +466,6 @@ defmodule Hologram.Test.BytecodeRunner do
         not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
-  end
-
-  @doc """
-  Returns the JS the IR compiler gives for the Elixir modules, one after another, for the
-  `:setup_js` option of `run_js/4`, so the compiled code can call them, or so they can be run
-  through a main module that calls them, or for its `:main_js` option, so a module itself is the
-  main one. A module is read from its BEAM file on the code path, and
-  a `{module, binary}` pair from the BEAM binary, which needs debug info. Options:
-
-    * `:transform` - a function each module's `Hologram.Compiler.IR.ModuleDefinition` goes through
-      before it's encoded, like `Hologram.Compiler.hide_server_only_defaults/2` (default: none)
-  """
-  @spec ir_js([module | {module, binary}], keyword) :: String.t()
-  def ir_js(modules, opts \\ []) do
-    transform = Keyword.get(opts, :transform, &Function.identity/1)
-
-    Enum.map_join(modules, "\n", fn
-      {module, binary} -> module_ir_js(module, binary, transform)
-      module -> module_ir_js(module, nil, transform)
-    end)
-  end
-
-  defp module_ir_js(module, beam_source, transform) do
-    module
-    |> IR.for_module(beam_source)
-    |> transform.()
-    |> Encoder.encode_ir(%Context{module: module})
   end
 
   @doc """

@@ -196,7 +196,10 @@ defmodule Hologram.Compiler.Bytecode.TimersTest do
       calls = [{:f, [@long_time]}]
 
       assert run_beam(compile_erlang(source), calls) == [{:ok, {true, true, false, false}}]
-      assert_runs_like_beam(source, calls, tmp_dir, setup_js: ir_js([Process]))
+
+      {Process, process_binary, _file} = :code.get_object_code(Process)
+
+      assert_runs_like_beam(source, calls, tmp_dir, other_modules: [process_binary])
     end
   end
 end

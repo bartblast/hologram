@@ -7,8 +7,7 @@ defmodule Hologram.Regex.LiteralsTest do
   alias Hologram.Test.Fixtures.Regex.Module1
 
   # Runs the regex literals of an Elixir module on the client, with its JS compiled from its BEAM
-  # file and from its IR. The regex compiler is unset, so a literal that isn't parsed at build time
-  # fails.
+  # file. The regex compiler is unset, so a literal that isn't parsed at build time fails.
 
   @moduletag :tmp_dir
 
@@ -34,19 +33,9 @@ defmodule Hologram.Regex.LiteralsTest do
     }
   end
 
-  defp run(calls, build, tmp_dir, setup_js \\ @compiler_unset_js) do
-    opts =
-      case build do
-        :beam ->
-          {_module, binary, _path} = :code.get_object_code(Module1)
-          [other_modules: [binary, re_beam_file()], setup_js: setup_js]
-
-        :ir ->
-          [
-            other_modules: [re_beam_file()],
-            setup_js: BytecodeRunner.ir_js([Module1]) <> "\n" <> setup_js
-          ]
-      end
+  defp run(calls, tmp_dir, setup_js \\ @compiler_unset_js) do
+    {_module, binary, _path} = :code.get_object_code(Module1)
+    opts = [other_modules: [binary, re_beam_file()], setup_js: setup_js]
 
     calls = for {function, args} <- calls, do: {:call, [Module1, function, args]}
 
@@ -55,84 +44,75 @@ defmodule Hologram.Regex.LiteralsTest do
     |> BytecodeRunner.run_js(calls, tmp_dir, opts)
   end
 
-  for build <- [:beam, :ir] do
-    describe "module compiled from its #{String.upcase(to_string(build))}" do
-      @describetag build: build
+  test "matches like on the server", %{tmp_dir: tmp_dir} do
+    calls = [
+      exported_equal?: [],
+      run_exported: ["xAB"],
+      run_exported: ["x"],
+      run_exported_non_ascii: ["aé"],
+      run_exported_utf_verb: ["é"],
+      run_plain: ["xAB"],
+      run_plain_non_ascii: ["aé"]
+    ]
 
-      test "matches like on the server", %{build: build, tmp_dir: tmp_dir} do
-        calls = [
-          exported_equal?: [],
-          run_exported: ["xAB"],
-          run_exported: ["x"],
-          run_exported_non_ascii: ["aé"],
-          run_exported_utf_verb: ["é"],
-          run_plain: ["xAB"],
-          run_plain_non_ascii: ["aé"]
-        ]
+    expected = for {function, args} <- calls, do: {:ok, apply(Module1, function, args)}
 
-        expected = for {function, args} <- calls, do: {:ok, apply(Module1, function, args)}
+    assert run(calls, tmp_dir) == expected
+  end
 
-        assert run(calls, build, tmp_dir) == expected
-      end
+  test "gives exported patterns equal to the ones compiled from a string on the client", %{
+    tmp_dir: tmp_dir
+  } do
+    calls = [
+      exported_equal_to_compiled?: ["(a)b"],
+      exported_equal_to_compiled?: ["(a)c"]
+    ]
 
-      test "gives exported patterns equal to the ones compiled from a string on the client", %{
-        build: build,
-        tmp_dir: tmp_dir
-      } do
-        calls = [
-          exported_equal_to_compiled?: ["(a)b"],
-          exported_equal_to_compiled?: ["(a)c"]
-        ]
+    assert run(calls, tmp_dir, "") == [{:ok, true}, {:ok, false}]
+  end
 
-        assert run(calls, build, tmp_dir, "") == [{:ok, true}, {:ok, false}]
-      end
+  test "holds exported patterns in the client's form, which the server imports", %{
+    tmp_dir: tmp_dir
+  } do
+    functions = [
+      :exported_from_attribute,
+      :exported_inline,
+      :exported_non_ascii,
+      :exported_utf_verb
+    ]
 
-      test "holds exported patterns in the client's form, which the server imports", %{
-        build: build,
-        tmp_dir: tmp_dir
-      } do
-        functions = [
-          :exported_from_attribute,
-          :exported_inline,
-          :exported_non_ascii,
-          :exported_utf_verb
-        ]
+    results = run(Enum.map(functions, &{&1, []}), tmp_dir)
 
-        results = run(Enum.map(functions, &{&1, []}), build, tmp_dir)
+    for {function, result} <- Enum.zip(functions, results) do
+      assert {:ok, client_pattern} = result
 
-        for {function, result} <- Enum.zip(functions, results) do
-          assert {:ok, client_pattern} = result
+      exported = apply(Module1, function, [])
 
-          exported = apply(Module1, function, [])
+      assert client_pattern == HologramRegex.to_client_pattern(exported)
+      assert client_pattern != exported
 
-          assert client_pattern == HologramRegex.to_client_pattern(exported)
-          assert client_pattern != exported
-
-          for subject <- ["xAB", "aé", "é"] do
-            assert :re.run(subject, :re.import(client_pattern)) ==
-                     :re.run(subject, :re.import(exported))
-          end
-        end
-      end
-
-      test "raises like on the server where an exported pattern isn't taken", %{
-        build: build,
-        tmp_dir: tmp_dir
-      } do
-        calls = [
-          compile_exported: [],
-          inspect_exported: [],
-          replace_exported: ["ab"],
-          run_bare: ["ab"],
-          split_exported: ["ab"]
-        ]
-
-        for {function, args} <- calls do
-          assert_raise ArgumentError, fn -> apply(Module1, function, args) end
-        end
-
-        assert run(calls, build, tmp_dir) == List.duplicate({:error, :error, :badarg}, 5)
+      for subject <- ["xAB", "aé", "é"] do
+        assert :re.run(subject, :re.import(client_pattern)) ==
+                 :re.run(subject, :re.import(exported))
       end
     end
+  end
+
+  test "raises like on the server where an exported pattern isn't taken", %{
+    tmp_dir: tmp_dir
+  } do
+    calls = [
+      compile_exported: [],
+      inspect_exported: [],
+      replace_exported: ["ab"],
+      run_bare: ["ab"],
+      split_exported: ["ab"]
+    ]
+
+    for {function, args} <- calls do
+      assert_raise ArgumentError, fn -> apply(Module1, function, args) end
+    end
+
+    assert run(calls, tmp_dir) == List.duplicate({:error, :error, :badarg}, 5)
   end
 end
