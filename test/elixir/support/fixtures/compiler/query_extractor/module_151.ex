@@ -304,6 +304,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def nested_map_in_keywords(messages) do
+    options = [limit: 3, handlers: %{wrap(1) => 1, wrap(2) => 2}]
+    count = Keyword.get(options, :limit)
+
+    take(messages, ^count)
+  end
+
   def not_a_module(messages) do
     module = wrap_term("x")
     count = length([&module.not_a_module_fun/1])

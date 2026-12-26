@@ -809,6 +809,13 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert query.take == 2
     end
 
+    test "reads an option next to a map keyed by functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :nested_map_in_keywords, ir_plt)
+
+      assert query.take == 3
+    end
+
     test "sorts by a mapper and a sorter", %{ir_plt: ir_plt} do
       {{:query, query}, _read_modules} =
         derived_definition(Module152, :sorted_by_functions, ir_plt)
@@ -950,7 +957,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
             #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.missing_reader/0
             #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
             #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn/1
-            #{@app} lib/my_app/member.ex:66: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+            #{@app} lib/my_app/member.ex:67: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->

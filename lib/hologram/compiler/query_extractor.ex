@@ -1749,11 +1749,11 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   # Refuses a call whose result can depend on what the build doesn't know about the functions it's
-  # given: their order, or whether two of them are equal.
+  # given: their order, or whether two of them are equal. A call that compares keys only, none of them
+  # a function, passes its values on without reading them, so it can depend on neither.
   defp refuse_unknown_functions!(module, function, args, context) do
-    refuse_function_order!(module, function, args, context)
-
     if not value_blind_call?(module, function, args) do
+      refuse_function_order!(module, function, args, context)
       refuse_same_function!(args, "#{inspect(module)}.#{function}/#{length(args)}", context)
     end
 
@@ -2087,8 +2087,8 @@ defmodule Hologram.Compiler.QueryExtractor do
     )
   end
 
-  # Whether what a call does can't depend on whether two of the functions it's given are equal: it
-  # compares keys only, and no key holds a function.
+  # Whether what a call does can't depend on the functions it's given, neither on their order nor on
+  # whether two of them are equal: it compares keys only, and no key holds a function.
   defp value_blind_call?(module, function, args) do
     case Map.fetch(@key_comparing_calls, {module, function, length(args)}) do
       {:ok, kinds} ->
