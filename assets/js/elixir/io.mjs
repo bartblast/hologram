@@ -3,6 +3,7 @@
 import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
+import Stacktrace from "../stacktrace.mjs";
 import Type from "../type.mjs";
 
 // Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page.
@@ -31,52 +32,59 @@ const Elixir_IO = {
     return Elixir_IO["warn/2"](message, Type.list());
   },
 
-  // TODO: provide a more complete implementation.
-  // Simplified temporary implementation - prints the message as a warning of the console. Once the name
-  // standard_error isn't the browser's own device's, the text goes to that name instead, as on the BEAM.
-  // The second argument (stacktrace options) is ignored on the client side, so that text is always the
-  // one the BEAM sends for an empty stacktrace.
+  // Prints the message and where it's from as a warning of the console. Once the name standard_error
+  // isn't the browser's own device's, the text goes to that name instead, as on the BEAM.
+  // The browser can't read the source files, so the text is always the one the server prints when it
+  // can't read them either, without the line of the source.
   // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
   // that function.
-  // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
-  "warn/2": (message, _stacktraceOrOpts) => {
-    const chardata = toChardata(message);
+  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, :unicode.characters_to_binary/2]
+  "warn/2": (message, stacktraceInfo) => {
+    if (isEnv(stacktraceInfo)) {
+      const envValue = (key) =>
+        Erlang_Maps["get/2"](Type.atom(key), stacktraceInfo);
 
-    const binary = Erlang_Unicode["characters_to_binary/2"](
-      chardata,
-      Type.atom("unicode"),
-    );
+      const line = envValue("line");
 
-    // Chardata with an invalid part gives a tuple.
-    if (!Type.isBinary(binary)) {
-      Interpreter.raiseBifError("badarg", "unicode", "characters_to_binary", [
-        chardata,
-      ]);
+      return warnAtLocation(message, line, line, envValue);
     }
 
-    const text = Bitstring.toText(binary);
-    const device = Type.atom("standard_error");
-    const pid = ERTS.lookupName(device);
+    const isListStartingWithTuple = (size) =>
+      Type.isNonemptyList(stacktraceInfo) &&
+      Type.isTupleOfSize(Type.listHead(stacktraceInfo), size);
 
-    if (
-      pid !== null &&
-      Interpreter.isStrictlyEqual(pid, ERTS.standardDevices.standardErrorPid)
-    ) {
-      ERTS.standardDevices.warn(text);
-    } else {
-      // The same nesting as on the BEAM, since an error carries it. The empty list is the stacktrace.
-      putChars(
-        device,
-        Type.list([
-          Type.bitstring(`warning: ${text}`),
-          Type.list(),
-          Type.integer(10),
-          Type.integer(10),
-        ]),
+    if (isListStartingWithTuple(2)) {
+      const keywordValue = (key) =>
+        Stacktrace.locationValue(stacktraceInfo, key);
+
+      if (Type.isFalsy(keywordValue("file"))) {
+        return Elixir_IO["warn/2"](message, Type.list());
+      }
+
+      const line = keywordValue("line");
+      const column = keywordValue("column");
+
+      const position =
+        Type.isFalsy(line) || Type.isFalsy(column)
+          ? line
+          : Type.tuple([line, column]);
+
+      return warnAtLocation(message, position, line, keywordValue);
+    }
+
+    if (Type.isEmptyList(stacktraceInfo) || isListStartingWithTuple(4)) {
+      return emitWarning(
+        Type.integer(0),
+        Type.nil(),
+        toChardata(message),
+        stacktraceInfo,
       );
     }
 
-    return Type.atom("ok");
+    Interpreter.raiseFunctionClauseError("IO", "warn", 2, [
+      message,
+      stacktraceInfo,
+    ]);
   },
 
   // TODO: provide a more complete implementation.
@@ -106,6 +114,50 @@ function browserDevicePid(device) {
   return pid !== null && ERTS.standardDevices.isDevice(pid) ? pid : null;
 }
 
+// Based on: :elixir_errors.emit_diagnostic/6
+// The text shows the file and the line as the stacktrace has them, so the position, which can have a
+// column too, isn't in it.
+function emitWarning(_position, file, chardata, stacktrace) {
+  // Gives a tuple for chardata with an invalid part.
+  const message = Erlang_Unicode["characters_to_binary/2"](
+    chardata,
+    Type.atom("unicode"),
+  );
+
+  printWarning(file, message, stacktrace);
+
+  return Type.atom("ok");
+}
+
+// Based on: String.to_charlist/1 of Path.relative_to_cwd/1
+// The browser has no working directory, so the path stays as it is.
+function fileToCharlist(file) {
+  if (!Type.isBinary(file) && !Type.isList(file)) {
+    Interpreter.raiseFunctionClauseError(
+      "IO",
+      "chardata_to_string",
+      1,
+      [file],
+      null,
+      {module: "IO", function: "warn", arityOrArgs: 2},
+    );
+  }
+
+  const text = Type.isBinary(file) ? Bitstring.toText(file) : false;
+
+  if (text !== false) {
+    return Type.charlist(text);
+  }
+
+  // A list is turned into text or raises here. Invalid UTF-8 raises with the same message inside a
+  // list.
+  const chardata = Type.isList(file) ? file : Type.list([file]);
+
+  return Type.charlist(
+    Bitstring.toText(Elixir_String_Chars["to_string/1"](chardata)),
+  );
+}
+
 function inspect(device, term, opts) {
   if ((!Type.isAtom(device) && !Type.isPid(device)) || !Type.isList(opts)) {
     Interpreter.raiseFunctionClauseError("IO", "inspect", 3, [
@@ -133,6 +185,42 @@ function inspect(device, term, opts) {
   return term;
 }
 
+function isEnv(term) {
+  return (
+    Type.isStruct(term, "Macro.Env") &&
+    Type.mapHas(term, Type.atom("line")) &&
+    Type.mapHas(term, Type.atom("file"))
+  );
+}
+
+// Based on: Macro.Env.stacktrace/1
+function locationToStacktrace(module, fun, file, line) {
+  let mfa;
+
+  if (Type.isNil(module)) {
+    mfa = [
+      Type.atom("elixir_compiler"),
+      Type.atom("__FILE__"),
+      Type.integer(1),
+    ];
+  } else if (Type.isNil(fun)) {
+    mfa = [module, Type.atom("__MODULE__"), Type.integer(0)];
+  } else {
+    if (!Type.isTupleOfSize(fun, 2)) {
+      Interpreter.raiseMatchError(fun);
+    }
+
+    mfa = [module, ...Type.tupleToArray(fun)];
+  }
+
+  const location = Type.keywordList([
+    [Type.atom("file"), fileToCharlist(file)],
+    [Type.atom("line"), line],
+  ]);
+
+  return Type.list([Type.tuple([...mfa, location])]);
+}
+
 // Based on: IO.map_dev/1
 function mapDevice(device) {
   const name = Type.isAtom(device) ? Type.atomToString(device) : null;
@@ -142,6 +230,54 @@ function mapDevice(device) {
   }
 
   return name === "stderr" ? Type.atom("standard_error") : device;
+}
+
+// Based on: :elixir_errors.print_diagnostic/2
+// The console marks a warning itself, so the text for it has no "warning: " and no line breaks at the
+// end.
+function printWarning(file, message, stacktrace) {
+  const locationEntry = Type.isNil(file)
+    ? null
+    : Stacktrace.formatEntry(Type.listHead(stacktrace));
+
+  if (!Type.isBinary(message)) {
+    raiseInvalidMessage(message, locationEntry);
+  }
+
+  const messageText = Bitstring.toText(message);
+
+  const text =
+    locationEntry === null
+      ? messageText
+      : `${messageText}\n└─ ${locationEntry}`;
+
+  const entries = locationEntry === null ? stacktraceToEntries(stacktrace) : [];
+
+  const device = Type.atom("standard_error");
+  const pid = ERTS.lookupName(device);
+
+  if (
+    pid !== null &&
+    Interpreter.isStrictlyEqual(pid, ERTS.standardDevices.standardErrorPid)
+  ) {
+    ERTS.standardDevices.warn([text, ...entries].join("\n  "));
+    return;
+  }
+
+  // The same nesting as on the BEAM, since an error carries it.
+  putChars(
+    device,
+    Type.list([
+      Type.bitstring(`warning: ${text}`),
+      Type.list(
+        entries.map((entry) =>
+          Type.list([Type.bitstring("\n  "), Type.bitstring(entry)]),
+        ),
+      ),
+      Type.integer(10),
+      Type.integer(10),
+    ]),
+  );
 }
 
 // Does what :io.put_chars/2 does. The browser's own devices are asked directly, so that the
@@ -178,9 +314,67 @@ function putChars(device, chardata) {
   }
 }
 
+// The server puts the message into the text with another function when it has a location, which
+// raises without an explanation.
+function raiseInvalidMessage(message, locationEntry) {
+  if (locationEntry === null) {
+    Interpreter.raiseBifError("badarg", "unicode", "characters_to_binary", [
+      Type.list([Type.bitstring("warning:"), Type.charlist(" "), message]),
+    ]);
+  }
+
+  Interpreter.raiseBifError(
+    "badarg",
+    "io_lib",
+    "format",
+    [
+      Type.charlist("~ts ~ts\n└─ ~ts"),
+      Type.list([
+        Type.bitstring("warning:"),
+        message,
+        Type.bitstring(locationEntry),
+      ]),
+    ],
+    null,
+  );
+}
+
+// The text of each entry. An improper tail raises only after the entries before it, as a list
+// comprehension does.
+function stacktraceToEntries(stacktrace) {
+  const entries = [];
+  let rest = stacktrace;
+
+  while (Type.isNonemptyList(rest)) {
+    entries.push(Stacktrace.formatEntry(Type.listHead(rest)));
+    rest = Type.listTail(rest);
+  }
+
+  if (!Type.isList(rest)) {
+    Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), rest]));
+  }
+
+  return entries;
+}
+
 // Based on: IO.to_chardata/1
 function toChardata(term) {
   return Type.isList(term) ? term : Elixir_String_Chars["to_string/1"](term);
+}
+
+// Warns with the place that value() gives for :module, :function and :file.
+function warnAtLocation(message, position, line, value) {
+  const file = value("file");
+  const chardata = toChardata(message);
+
+  const stacktrace = locationToStacktrace(
+    value("module"),
+    value("function"),
+    file,
+    line,
+  );
+
+  return emitWarning(position, file, chardata, stacktrace);
 }
 
 export default Elixir_IO;

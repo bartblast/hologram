@@ -96,28 +96,10 @@ function formatLocation(location) {
     raiseNoClause("format_location", [location]);
   }
 
-  const value = (key) => {
-    const entry = Erlang_Lists["keyfind/3"](
-      Type.atom(key),
-      Type.integer(1),
-      location,
-    );
-
-    if (!Type.isTuple(entry)) {
-      return Type.nil();
-    }
-
-    if (Type.tupleSize(entry) !== 2) {
-      Interpreter.raiseCaseClauseError(entry);
-    }
-
-    return Type.tupleGet(entry, 1);
-  };
-
   // Read first, as Elixir does, so an improper list raises for the same key.
-  const column = value("column");
-  const file = value("file");
-  const line = value("line");
+  const column = $.locationValue(location, "column");
+  const file = $.locationValue(location, "file");
+  const line = $.locationValue(location, "line");
 
   if (Type.isNil(file)) {
     return "";
@@ -315,6 +297,26 @@ export default class Stacktrace {
       appName,
       running: formatMfa(moduleTerm, functionTerm, arityOrArgs),
     };
+  }
+
+  // What location[key] gives, for the location of a frame or the keyword list
+  // given to IO.warn/2. Both can hold entries an app built wrong.
+  static locationValue(location, key) {
+    const entry = Erlang_Lists["keyfind/3"](
+      Type.atom(key),
+      Type.integer(1),
+      location,
+    );
+
+    if (!Type.isTuple(entry)) {
+      return Type.nil();
+    }
+
+    if (Type.tupleSize(entry) !== 2) {
+      Interpreter.raiseCaseClauseError(entry);
+    }
+
+    return Type.tupleGet(entry, 1);
   }
 }
 

@@ -13,7 +13,7 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
   @moduletag :tmp_dir
 
   # Runs the function while a process of its own has the name standard_error, and returns the requests
-  # the process got.
+  # the process got, without the color codes the text has when the tests run in a terminal.
   defp standard_error_requests(fun) do
     device = Process.whereis(:standard_error)
     test_pid = self()
@@ -33,7 +33,9 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
       send(pid, {:stop, test_pid})
       assert_receive {:requests, requests}
 
-      requests
+      Enum.map(requests, fn {:put_chars, encoding, text} ->
+        {:put_chars, encoding, String.replace(text, ~r/\e\[\d+m/, "")}
+      end)
     after
       Process.unregister(:standard_error)
       Process.register(device, :standard_error)
@@ -174,6 +176,23 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
     test "what a process that took the name gets on the BEAM" do
       assert standard_error_requests(fn -> assert IO.warn("my warning", []) == :ok end) == [
                {:put_chars, :unicode, "warning: my warning\n\n"}
+             ]
+
+      stacktrace = [
+        {MyModule, :my_fun, 1, [file: ~c"lib/my_module.ex", line: 11]},
+        {MyModule, :my_fun, [1], []}
+      ]
+
+      assert standard_error_requests(fn -> IO.warn("my warning", stacktrace) end) == [
+               {:put_chars, :unicode,
+                "warning: my warning\n  lib/my_module.ex:11: MyModule.my_fun/1\n  MyModule.my_fun(1)\n\n"}
+             ]
+
+      assert standard_error_requests(fn ->
+               IO.warn("my warning", file: "lib/my_module.ex", line: 7, module: MyModule)
+             end) == [
+               {:put_chars, :unicode,
+                "warning: my warning\n└─ lib/my_module.ex:7: MyModule (module)\n\n"}
              ]
 
       # The lines after the message are the ones of the stacktrace, which the client leaves out.

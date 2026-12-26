@@ -10,6 +10,37 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
   @moduletag :consistency
 
+  @file_path "lib/my_module.ex"
+  @frame {MyModule, :my_fun, 1, [file: ~c"lib/my_module.ex", line: 11]}
+
+  # Compares the message without the attempted clauses, which the JavaScript twin doesn't have.
+  defp assert_no_warn_clause(message, stacktrace_info, fun_name, args) do
+    error =
+      try do
+        IO.warn(message, wrap_term(stacktrace_info))
+      rescue
+        error in FunctionClauseError ->
+          {blamed_error, _stacktrace} = Exception.blame(:error, error, __STACKTRACE__)
+          blamed_error
+      end
+
+    assert Exception.message(%{error | clauses: nil}) ==
+             build_function_clause_error_msg(fun_name, args)
+  end
+
+  # Checks the whole text, without the color codes it has when the tests run in a terminal. Other
+  # tests can write to the same device in the meantime.
+  defp assert_warning(message \\ "my warning", stacktrace_info, expected) do
+    output =
+      capture_io(:stderr, fn -> assert IO.warn(message, wrap_term(stacktrace_info)) == :ok end)
+
+    assert String.replace(output, ~r/\e\[\d+m/, "") =~ "warning: #{expected}\n\n"
+  end
+
+  defp env(data) do
+    struct!(%{__ENV__ | module: nil, function: nil, file: @file_path, line: 7}, data)
+  end
+
   describe "inspect/1" do
     # The client-only test has no counterpart here:
     # "goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader"
@@ -191,6 +222,201 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
 
       assert_error ArgumentError, expected_msg, fn -> IO.warn(<<255>>, []) end
+    end
+
+    # The client-only test has no counterpart here:
+    # "name standard_error held by another process"
+
+    test "with a location or a stacktrace, stacktrace" do
+      stacktrace = [
+        @frame,
+        {MyModule, :my_fun, [1, :abc], []},
+        {&String.length/1, 1, []}
+      ]
+
+      assert_warning(
+        stacktrace,
+        "my warning\n" <>
+          "  lib/my_module.ex:11: MyModule.my_fun/1\n" <>
+          "  MyModule.my_fun(1, :abc)\n" <>
+          "  &String.length/1/1"
+      )
+    end
+
+    test "with a location or a stacktrace, stacktrace with a module of an app" do
+      {:ok, vsn} = :application.get_key(:elixir, :vsn)
+
+      assert_warning(
+        [{Enum, :map, 2, [file: ~c"lib/enum.ex", line: 11]}],
+        "my warning\n  (elixir #{vsn}) lib/enum.ex:11: Enum.map/2"
+      )
+    end
+
+    test "with a location or a stacktrace, keyword list" do
+      for {keyword, expected} <- [
+            {[file: @file_path, line: 7, column: 3, module: MyModule, function: {:my_fun, 2}],
+             "lib/my_module.ex:7: MyModule.my_fun/2"},
+            {[file: @file_path, line: 7, module: MyModule],
+             "lib/my_module.ex:7: MyModule (module)"},
+            {[file: @file_path, line: 7, function: {:my_fun, 2}], "lib/my_module.ex:7: (file)"},
+            {[file: @file_path], "lib/my_module.ex: (file)"}
+          ] do
+        assert_warning(keyword, "my warning\n└─ #{expected}")
+      end
+    end
+
+    test "with a location or a stacktrace, keyword list without a file" do
+      assert_warning([line: 7, module: MyModule], "my warning")
+      assert_warning([file: nil, module: MyModule], "my warning")
+    end
+
+    test "with a location or a stacktrace, keyword list with a charlist file" do
+      assert_warning([file: ~c"lib/żó.ex", line: 7], "my warning\n└─ lib/żó.ex:7: (file)")
+    end
+
+    test "with a location or a stacktrace, Macro.Env" do
+      for {data, expected} <- [
+            {[module: MyModule, function: {:my_fun, 2}], "MyModule.my_fun/2"},
+            {[module: MyModule], "MyModule (module)"},
+            {[], "(file)"}
+          ] do
+        assert_warning(env(data), "my warning\n└─ lib/my_module.ex:7: #{expected}")
+      end
+    end
+
+    test "with a location or a stacktrace, multi-line message" do
+      message = "line 1\nline 2"
+
+      assert_warning(
+        message,
+        [@frame],
+        "line 1\nline 2\n  lib/my_module.ex:11: MyModule.my_fun/1"
+      )
+
+      assert_warning(
+        message,
+        [file: @file_path, line: 7],
+        "line 1\nline 2\n└─ lib/my_module.ex:7: (file)"
+      )
+    end
+
+    test "with a location or a stacktrace, raises FunctionClauseError for another term" do
+      for term <- [:abc, [:abc], [{MyModule, 1, []}], %{}] do
+        assert_no_warn_clause("my warning", term, "IO.warn/2", ["my warning", term])
+      end
+    end
+
+    test "with a location or a stacktrace, raises FunctionClauseError for a file that isn't chardata" do
+      fun_name = "IO.chardata_to_string/1"
+
+      assert_no_warn_clause("my warning", [file: :abc], fun_name, [:abc])
+      assert_no_warn_clause("my warning", env(file: 1), fun_name, [1])
+    end
+
+    test "with a location or a stacktrace, raises MatchError for a function that isn't a pair" do
+      assert_error MatchError, build_match_error_msg(:abc), fn ->
+        IO.warn("my warning", file: @file_path, module: MyModule, function: wrap_term(:abc))
+      end
+    end
+
+    test "with a location or a stacktrace, raises for a keyword list entry that isn't a pair" do
+      expected_msg = ~s'no case clause matching:\n\n    {:file, "lib/my_module.ex", :abc}\n'
+
+      assert_error CaseClauseError, expected_msg, fn ->
+        IO.warn("my warning", wrap_term([{:line, :abc}, {:file, @file_path, :abc}]))
+      end
+    end
+
+    test "with a location or a stacktrace, raises for a malformed stacktrace entry" do
+      assert_no_warn_clause(
+        "my warning",
+        [@frame, :abc],
+        "Exception.format_stacktrace_entry/1",
+        [:abc]
+      )
+
+      assert_no_warn_clause(
+        "my warning",
+        [{MyModule, :my_fun, 1, :abc}],
+        "Exception.format_location/1",
+        [:abc]
+      )
+    end
+
+    test "with a location or a stacktrace, raises for an improper stacktrace" do
+      assert_error ErlangError, build_erlang_error_msg("{:bad_generator, :abc}"), fn ->
+        IO.warn("my warning", wrap_term([@frame | :abc]))
+      end
+    end
+
+    test "with a location or a stacktrace, raises ArgumentError for invalid UTF-8 in the message with a file" do
+      assert_error ArgumentError, "argument error", fn ->
+        IO.warn([<<255>>], file: @file_path)
+      end
+    end
+
+    # The JavaScript twin is "gives a file with invalid UTF-8 to String.Chars", since the protocol is a
+    # stand-in there.
+    test "with a location or a stacktrace, raises UnicodeConversionError for a file with invalid UTF-8" do
+      expected_msg = "invalid encoding starting at <<255>>"
+
+      # What the client calls gives the same error.
+      assert_error UnicodeConversionError, expected_msg, fn -> to_string([<<255>>]) end
+
+      assert_error UnicodeConversionError, expected_msg, fn ->
+        IO.warn([], file: <<255>>)
+      end
+    end
+
+    test "with a location or a stacktrace, raises for the message that has no text first" do
+      assert_error Protocol.UndefinedError, ~r/^protocol String.Chars not implemented/, fn ->
+        {:abc}
+        |> wrap_term()
+        |> IO.warn(file: wrap_term(:abc))
+      end
+    end
+
+    test "with a location or a stacktrace, raises for the function before the file" do
+      assert_error MatchError, build_match_error_msg(:abc), fn ->
+        IO.warn("my warning",
+          file: wrap_term(:abc),
+          module: MyModule,
+          function: wrap_term(:abc)
+        )
+      end
+    end
+
+    test "with a location or a stacktrace, raises for the file before an invalid message" do
+      assert_no_warn_clause([<<255>>], [file: :abc], "IO.chardata_to_string/1", [:abc])
+    end
+
+    test "with a location or a stacktrace, raises for an invalid message before a malformed entry" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        IO.warn([<<255>>], wrap_term([@frame, :abc]))
+      end
+
+      stacktrace =
+        try do
+          IO.warn([<<255>>], wrap_term([@frame, :abc]))
+        rescue
+          _error -> __STACKTRACE__
+        end
+
+      assert [{:unicode, :characters_to_binary, [chardata], _location} | _rest] = stacktrace
+
+      # The prefix has color codes when the tests run in a terminal.
+      assert [_prefix, ~c" ", {:error, "", <<255>>}] = chardata
+    end
+
+    test "with a location or a stacktrace, raises for a function name that isn't an atom before an invalid message" do
+      assert_no_warn_clause(
+        [<<255>>],
+        [file: @file_path, module: MyModule, function: {"my warning", 2}],
+        "Exception.format_mfa/3",
+        [MyModule, "my warning", 2]
+      )
     end
   end
 

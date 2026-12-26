@@ -15,6 +15,7 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -44,13 +45,17 @@ describe("Elixir_IO", () => {
     }
   };
 
-  const assertWarningPutToStandardError = (putChars, text) => {
+  const assertWarningPutToStandardError = (putChars, text, entries = []) => {
     sinon.assert.calledOnceWithExactly(
       putChars,
       Type.atom("standard_error"),
       Type.list([
         Type.bitstring(`warning: ${text}`),
-        Type.list(),
+        Type.list(
+          entries.map((entry) =>
+            Type.list([Type.bitstring("\n  "), Type.bitstring(entry)]),
+          ),
+        ),
         Type.integer(10),
         Type.integer(10),
       ]),
@@ -433,6 +438,336 @@ describe("Elixir_IO", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
       );
+    });
+
+    describe("with a location or a stacktrace", () => {
+      const {atom, bitstring, charlist, integer, list, tuple} = Type;
+
+      const message = bitstring("my warning");
+      const module = Type.alias("MyModule");
+      const file = bitstring("lib/my_module.ex");
+      const funArity = tuple([atom("my_fun"), integer(2)]);
+      const abc = atom("abc");
+
+      const invalidMessage = list([Bitstring.fromBytes([255])]);
+
+      const keyword = (data) =>
+        Type.keywordList(
+          Object.entries(data).map(([key, value]) => [atom(key), value]),
+        );
+
+      const env = (data) =>
+        Type.struct("Macro.Env", [
+          ...Object.entries({
+            module: Type.nil(),
+            function: Type.nil(),
+            file,
+            line: integer(7),
+            ...data,
+          }).map(([key, value]) => [atom(key), value]),
+        ]);
+
+      const frame = tuple([
+        module,
+        atom("my_fun"),
+        integer(1),
+        keyword({file: charlist("lib/my_module.ex"), line: integer(11)}),
+      ]);
+
+      const assertWarning = (stacktraceInfo, expected) => {
+        consoleWarnStub.resetHistory();
+
+        assert.deepStrictEqual(warn(message, stacktraceInfo), atom("ok"));
+        sinon.assert.calledOnceWithExactly(consoleWarnStub, expected);
+      };
+
+      const assertNoClause = (args, funName, clauseArgs) => {
+        assertBoxedError(
+          () => warn(...args),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(funName, clauseArgs),
+        );
+      };
+
+      afterEach(() => {
+        ERTS.appVersions = {};
+        ERTS.moduleMetadata = {};
+      });
+
+      // Unit tests run with client stacktraces off, where the bundle has no apps of modules, so no
+      // entry has one. On the server MyModule has none either.
+      it("stacktrace", () => {
+        const fun = Type.functionCapture("String", "length", 1, [], {});
+
+        const stacktrace = list([
+          frame,
+          tuple([module, atom("my_fun"), list([integer(1), abc]), list()]),
+          tuple([fun, integer(1), list()]),
+        ]);
+
+        assertWarning(
+          stacktrace,
+          "my warning\n" +
+            "  lib/my_module.ex:11: MyModule.my_fun/1\n" +
+            "  MyModule.my_fun(1, :abc)\n" +
+            "  &String.length/1/1",
+        );
+      });
+
+      // The app and its version differ from the Elixir twin, where the module has to be a real one.
+      it("stacktrace with a module of an app", () => {
+        ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
+        ERTS.appVersions = {my_app: "1.2.3"};
+
+        assertWarning(
+          list([frame]),
+          "my warning\n  (my_app 1.2.3) lib/my_module.ex:11: MyModule.my_fun/1",
+        );
+      });
+
+      it("keyword list", () => {
+        const line = integer(7);
+
+        for (const [data, expected] of [
+          [
+            {file, line, column: integer(3), module, function: funArity},
+            "lib/my_module.ex:7: MyModule.my_fun/2",
+          ],
+          [{file, line, module}, "lib/my_module.ex:7: MyModule (module)"],
+          [{file, line, function: funArity}, "lib/my_module.ex:7: (file)"],
+          [{file}, "lib/my_module.ex: (file)"],
+        ]) {
+          assertWarning(keyword(data), `my warning\n└─ ${expected}`);
+        }
+      });
+
+      it("keyword list without a file", () => {
+        assertWarning(keyword({line: integer(7), module}), "my warning");
+        assertWarning(keyword({file: Type.nil(), module}), "my warning");
+      });
+
+      // The protocol turns a list into text on the server, and is a stand-in here.
+      it("keyword list with a charlist file", () => {
+        const charlistFile = charlist("lib/żó.ex");
+
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callThrough()
+          .withArgs(charlistFile)
+          .returns(bitstring("lib/żó.ex"));
+
+        try {
+          assertWarning(
+            keyword({file: charlistFile, line: integer(7)}),
+            "my warning\n└─ lib/żó.ex:7: (file)",
+          );
+
+          sinon.assert.calledOnce(toString);
+        } finally {
+          globalThis.Elixir_String_Chars["to_string/1"].restore();
+        }
+      });
+
+      it("Macro.Env", () => {
+        for (const [data, expected] of [
+          [{module, function: funArity}, "MyModule.my_fun/2"],
+          [{module}, "MyModule (module)"],
+          [{}, "(file)"],
+        ]) {
+          assertWarning(
+            env(data),
+            `my warning\n└─ lib/my_module.ex:7: ${expected}`,
+          );
+        }
+      });
+
+      it("multi-line message", () => {
+        const multiLine = bitstring("line 1\nline 2");
+
+        warn(multiLine, list([frame]));
+        warn(multiLine, keyword({file, line: integer(7)}));
+
+        assert.deepStrictEqual(consoleWarnStub.args, [
+          ["line 1\nline 2\n  lib/my_module.ex:11: MyModule.my_fun/1"],
+          ["line 1\nline 2\n└─ lib/my_module.ex:7: (file)"],
+        ]);
+      });
+
+      // Client-only: on the BEAM it would take the name from the test VM's own device.
+      it("name standard_error held by another process", () => {
+        withScheduler((putChars) => {
+          Scheduler.unregister(atom("standard_error"));
+          Scheduler.register(atom("standard_error"), Scheduler.current());
+
+          warn(message, list([frame, frame]));
+
+          assertWarningPutToStandardError(putChars, "my warning", [
+            "lib/my_module.ex:11: MyModule.my_fun/1",
+            "lib/my_module.ex:11: MyModule.my_fun/1",
+          ]);
+
+          putChars.resetHistory();
+          warn(message, keyword({file, line: integer(7)}));
+
+          assertWarningPutToStandardError(
+            putChars,
+            "my warning\n└─ lib/my_module.ex:7: (file)",
+          );
+
+          sinon.assert.notCalled(consoleWarnStub);
+        });
+      });
+
+      it("raises FunctionClauseError for another term", () => {
+        for (const term of [
+          abc,
+          list([abc]),
+          list([tuple([module, integer(1), list()])]),
+          Type.map(),
+        ]) {
+          assertNoClause([message, term], "IO.warn/2", [message, term]);
+        }
+      });
+
+      it("raises FunctionClauseError for a file that isn't chardata", () => {
+        const args = [message, keyword({file: abc})];
+        assertNoClause(args, "IO.chardata_to_string/1", [abc]);
+
+        const envArgs = [message, env({file: integer(1)})];
+        assertNoClause(envArgs, "IO.chardata_to_string/1", [integer(1)]);
+      });
+
+      it("raises MatchError for a function that isn't a pair", () => {
+        assertBoxedError(
+          () => warn(message, keyword({file, module, function: abc})),
+          "MatchError",
+          "no match of right hand side value:\n\n    :abc\n",
+        );
+      });
+
+      it("raises for a keyword list entry that isn't a pair", () => {
+        const entry = tuple([atom("file"), file, abc]);
+
+        assertBoxedError(
+          () => warn(message, list([tuple([atom("line"), abc]), entry])),
+          "CaseClauseError",
+          'no case clause matching:\n\n    {:file, "lib/my_module.ex", :abc}\n',
+        );
+      });
+
+      it("raises for a malformed stacktrace entry", () => {
+        const args = [message, list([frame, abc])];
+        assertNoClause(args, "Exception.format_stacktrace_entry/1", [abc]);
+
+        const noLocation = tuple([module, atom("my_fun"), integer(1), abc]);
+
+        assertNoClause(
+          [message, list([noLocation])],
+          "Exception.format_location/1",
+          [abc],
+        );
+      });
+
+      it("raises for an improper stacktrace", () => {
+        assertBoxedError(
+          () => warn(message, Type.improperList([frame, abc])),
+          "ErlangError",
+          "Erlang error: {:bad_generator, :abc}",
+        );
+      });
+
+      it("raises ArgumentError for invalid UTF-8 in the message with a file", () => {
+        assertBoxedError(
+          () => warn(invalidMessage, keyword({file})),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      // The protocol raises UnicodeConversionError on the server, and is a stand-in here.
+      it("gives a file with invalid UTF-8 to String.Chars", () => {
+        const invalidFile = Bitstring.fromBytes([255]);
+
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .returns(message);
+
+        try {
+          warn(list(), keyword({file: invalidFile}));
+          sinon.assert.calledOnceWithExactly(toString, list([invalidFile]));
+        } finally {
+          toString.restore();
+        }
+      });
+
+      it("raises for the message that has no text first", () => {
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callsFake(() => Interpreter.raiseArgumentError("no text"));
+
+        try {
+          assertBoxedError(
+            () => warn(tuple([abc]), keyword({file: abc})),
+            "ArgumentError",
+            "no text",
+          );
+        } finally {
+          toString.restore();
+        }
+      });
+
+      it("raises for the function before the file", () => {
+        assertBoxedError(
+          () => warn(message, keyword({file: abc, module, function: abc})),
+          "MatchError",
+          "no match of right hand side value:\n\n    :abc\n",
+        );
+      });
+
+      it("raises for the file before an invalid message", () => {
+        const args = [invalidMessage, keyword({file: abc})];
+        assertNoClause(args, "IO.chardata_to_string/1", [abc]);
+      });
+
+      it("raises for an invalid message before a malformed entry", () => {
+        const callable = () => warn(invalidMessage, list([frame, abc]));
+
+        assertBoxedError(
+          callable,
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+        );
+
+        const reason = tuple([
+          atom("error"),
+          bitstring(""),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const chardata = list([bitstring("warning:"), charlist(" "), reason]);
+
+        try {
+          callable();
+        } catch (error) {
+          // Bitstrings cache their text and bytes, so the terms are compared, not the objects.
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              error.stacktrace[0].arityOrArgs,
+              list([chardata]),
+            ),
+          );
+        }
+      });
+
+      it("raises for a function name that isn't an atom before an invalid message", () => {
+        const badFunction = tuple([message, integer(2)]);
+
+        assertNoClause(
+          [invalidMessage, keyword({file, module, function: badFunction})],
+          "Exception.format_mfa/3",
+          [module, message, integer(2)],
+        );
+      });
     });
 
     // Client-only: on the BEAM these would take the name from the test VM's own device.
