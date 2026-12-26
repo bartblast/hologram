@@ -187,13 +187,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       does the higher of the two numbers.
 
     * **Prior entry of another session**: supersede the prior `sse_pid` the
-      same way, and create a fresh entry as if there was no prior one. The prior
-      bindings were granted to the other session, so they don't carry over.
+      same way, and create an entry with the supplied `validated_bindings` and
+      `switch_number`. The prior bindings were granted to the other session, so
+      they don't carry over. The time of the prior entry's last switch does, so
+      that a command which started before it is still refused.
 
   `switch_number` is the latest number the client gave to a request that switches
-  its subscriptions, or `nil` when it gave none. A fresh entry records it, so that
-  after a reconnect `replace_bindings/5` still refuses the switch of a page the tab
-  left before the stream dropped. An entry attached onto a prior one of the same
+  its subscriptions, or `nil` when it gave none. An entry with no prior one, or with
+  one of another session, records it, so that after a reconnect `replace_bindings/5`
+  still refuses the switch of a page the tab left before the stream dropped. An entry attached onto a prior one of the same
   session and user keeps the prior number and takes the given one only when the
   prior has none.
 
@@ -806,8 +808,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   # What a new stream's entry takes over from the prior one: its bindings, the time of its
-  # last switch and that switch's number. A fresh entry has no replaced_at, so commands
-  # parked during page boot drain normally.
+  # last switch and that switch's number. An entry with no prior one has no replaced_at, so
+  # commands parked during page boot drain normally.
   defp attached_state(
          %{session_id: session_id, user_id: user_id} = prior_entry,
          session_id,
@@ -847,8 +849,14 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end
   end
 
-  defp attached_state(_prior_entry, _session_id, _user_id, validated_bindings, switch_number) do
+  defp attached_state(nil, _session_id, _user_id, validated_bindings, switch_number) do
     {Map.new(validated_bindings), nil, switch_number}
+  end
+
+  # The time of the switch carries over from another session's entry too, so that a command which
+  # started on a page the tab left before its session changed is still refused.
+  defp attached_state(prior_entry, _session_id, _user_id, validated_bindings, switch_number) do
+    {Map.new(validated_bindings), Map.get(prior_entry, :replaced_at), switch_number}
   end
 
   defp channels_of(bindings) do

@@ -798,7 +798,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert switch_number_of("test-instance-id") == 20
     end
 
-    test "starts a fresh entry when the prior one belongs to another session" do
+    test "takes over only the time of the last switch when the prior entry belongs to another session" do
       test_pid = self()
 
       prior_pid =
@@ -815,6 +815,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       ])
 
       replace_bindings("test-instance-id", [{:room_b, "page"}], "user-1")
+      replaced_at = replaced_at_of("test-instance-id")
 
       attach_connection("test-instance-id", "session-2", "user-2", new_pid, [
         {{:room_c, "page"}, "user-2"}
@@ -826,9 +827,35 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert entry.session_id == "session-2"
       assert entry.sse_pid == new_pid
       assert entry.user_id == "user-2"
-      assert replaced_at_of("test-instance-id") == nil
+      assert is_integer(replaced_at)
+      assert replaced_at_of("test-instance-id") == replaced_at
 
       assert_receive {:prior_received, {:close, :superseded}}
+    end
+
+    test "keeps refusing a command that started before a switch made under another session" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [])
+
+      started_at = System.system_time(:millisecond) - 1
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "user-1")
+
+      attach_connection("test-instance-id", "session-2", "user-2", self(), [
+        {{:room_b, "page"}, "user-2"}
+      ])
+
+      {result, _log} =
+        with_log(fn ->
+          apply_deltas(
+            "test-instance-id",
+            [{:room_c, "page"}],
+            [{:room_b, "page"}],
+            "user-1",
+            started_at
+          )
+        end)
+
+      assert result == :stale
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
     end
 
     test "starts a fresh entry with no replaced_at" do
