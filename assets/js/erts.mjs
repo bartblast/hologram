@@ -4,6 +4,7 @@ import ApplicationEnv from "./erts/application_env.mjs";
 import BinaryPatternRegistry from "./erts/binary_pattern_registry.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import EtsTables from "./erts/ets_tables.mjs";
+import MatchSpecRegistry from "./erts/match_spec_registry.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import OsEnv from "./erts/os_env.mjs";
@@ -75,6 +76,9 @@ export default class ERTS {
   static get etsTables() {
     return EtsTables;
   }
+
+  // Entries are released once no ref for them is in memory (see RefTable).
+  static matchSpecRegistry = MatchSpecRegistry;
 
   // Entries are released once no ref for them is in memory (see RefTable), so an object survives page
   // navigation as long as a term that is kept, like the state of a page, holds its ref.
@@ -213,6 +217,7 @@ export default class ERTS {
       const key = Type.encodeMapKey(ref);
 
       $.binaryPatternRegistry.link(ref, key);
+      $.matchSpecRegistry.link(ref, key);
       $.nativeObjectRegistry.link(ref, key);
       $.promiseRegistry.link(ref, key);
       $.regexPatternRegistry.link(ref, key);

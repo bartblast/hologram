@@ -8,12 +8,14 @@ import {
   assertPortOnceInTrace,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
+  collectGarbage,
   defineRuntimeGlobals,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
@@ -42,6 +44,7 @@ describe("Erlang_Ets", () => {
   const ets_insert_new = Erlang_Ets["insert_new/2"];
   const ets_internal_delete_all = Erlang_Ets["internal_delete_all/2"];
   const ets_internal_select_delete = Erlang_Ets["internal_select_delete/2"];
+  const ets_is_compiled_ms = Erlang_Ets["is_compiled_ms/1"];
   const ets_last = Erlang_Ets["last/1"];
   const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
@@ -49,6 +52,7 @@ describe("Erlang_Ets", () => {
   const ets_lookup_element_4 = Erlang_Ets["lookup_element/4"];
   const ets_match = Erlang_Ets["match/2"];
   const ets_match_object = Erlang_Ets["match_object/2"];
+  const ets_match_spec_compile = Erlang_Ets["match_spec_compile/1"];
   const ets_member = Erlang_Ets["member/2"];
   const ets_new = Erlang_Ets["new/2"];
   const ets_next = Erlang_Ets["next/2"];
@@ -2519,6 +2523,44 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  describe("is_compiled_ms/1", () => {
+    const spec = Type.list([
+      tuple([atom("$1"), Type.list(), Type.list([atom("$1")])]),
+    ]);
+
+    it("is true for a compiled match spec", () => {
+      assertBoxedTrue(ets_is_compiled_ms(ets_match_spec_compile(spec)));
+    });
+
+    it("is true for a copy of a compiled match spec", () => {
+      const compiled = ets_match_spec_compile(spec);
+
+      const copy = Erlang["binary_to_term/1"](
+        Erlang["term_to_binary/1"](compiled),
+      );
+
+      assertBoxedTrue(ets_is_compiled_ms(copy));
+      assertBoxedTrue(ets_is_compiled_ms(compiled));
+    });
+
+    it("is false for any other term", () => {
+      const compiledPattern = Erlang_Binary["compile_pattern/1"](
+        Type.bitstring("a"),
+      );
+
+      for (const term of [
+        Erlang["make_ref/0"](),
+        Type.tupleGet(compiledPattern, 1),
+        newTable(),
+        spec,
+        Type.list(),
+        a,
+      ]) {
+        assertBoxedFalse(ets_is_compiled_ms(term));
+      }
+    });
+  });
+
   describe("last/1", () => {
     it("empty table", () => {
       for (const type of TABLE_TYPES) {
@@ -3277,6 +3319,78 @@ describe("Erlang_Ets", () => {
           4,
         );
       }
+    });
+  });
+
+  describe("match_spec_compile/1", () => {
+    const any = atom("_");
+    const one = integer(1);
+
+    const bodySpec = (...body) =>
+      Type.list([tuple([any, Type.list(), Type.list(body)])]);
+
+    it("gives a new reference each time", () => {
+      const ref1 = ets_match_spec_compile(bodySpec(one));
+      const ref2 = ets_match_spec_compile(bodySpec(one));
+
+      assert.isTrue(Type.isReference(ref1));
+      assert.isTrue(Type.isReference(ref2));
+      assert.isFalse(Interpreter.isStrictlyEqual(ref1, ref2));
+    });
+
+    it("raises ArgumentError if the match spec is not valid", () => {
+      const validClause = Type.listHead(bodySpec(one));
+
+      for (const spec of [
+        Type.list(),
+        a,
+        Type.improperList([validClause, a]),
+        Type.list([tuple([any, Type.list()])]),
+        bodySpec(tuple([one])),
+        ets_match_spec_compile(bodySpec(one)),
+      ]) {
+        assertBoxedError(
+          () => ets_match_spec_compile(spec),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a valid match specification"),
+        );
+      }
+    });
+
+    it("raises SystemLimitError if the match spec is nested too deep", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 20_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const message = buildArgumentErrorMsg(
+        1,
+        "not a valid match specification",
+      ).replace("were found ", "");
+
+      assertBoxedError(
+        () => ets_match_spec_compile(bodySpec(deep)),
+        "SystemLimitError",
+        `a system limit has been reached due to ${message}`,
+      );
+    });
+
+    // Client-only
+    it("releases the compiled match specs that are no longer in memory", async () => {
+      ERTS.matchSpecRegistry.clear();
+      const held = ets_match_spec_compile(bodySpec(one));
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          ets_match_spec_compile(bodySpec(one));
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.matchSpecRegistry.size, 1);
+      assertBoxedTrue(ets_is_compiled_ms(held));
     });
   });
 
@@ -4835,6 +4949,7 @@ describe("Erlang_Ets", () => {
 
           for (const [spec, errorType, errorMessage] of [
             badargCase(a),
+            badargCase(ets_match_spec_compile(Type.list([clause(any)]))),
             badargCase(Type.improperList([clause(any), a])),
             badargCase(Type.list([tuple([any, Type.list()])])),
             badargCase(Type.list([clause(any, one, [badExpression])])),

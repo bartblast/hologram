@@ -58,6 +58,7 @@ describe("ERTS", () => {
 
     for (const registryName of [
       "binaryPatternRegistry",
+      "matchSpecRegistry",
       "nativeObjectRegistry",
       "promiseRegistry",
       "regexPatternRegistry",

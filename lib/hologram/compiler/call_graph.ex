@@ -698,6 +698,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
     {{:ets, :match, 2}, {:ets, :_select, 4}},
     {{:ets, :match_object, 2}, {:ets, :_select, 4}},
+    {{:ets, :match_spec_compile, 1}, {:erlang, :make_ref, 0}},
+    {{:ets, :match_spec_compile, 1}, {:ets, :_ms_compile, 1}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :monotonic_time, 0}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :timestamp, 0}},
     {{:ets, :select, 2}, {:ets, :_select, 4}},

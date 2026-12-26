@@ -2750,6 +2750,14 @@ const Erlang_Ets = {
   // End internal_select_delete/2
   // Deps: [:ets._select/4]
 
+  // Start is_compiled_ms/1
+  "is_compiled_ms/1": (term) =>
+    Type.boolean(
+      Type.isReference(term) && ERTS.matchSpecRegistry.get(term) !== null,
+    ),
+  // End is_compiled_ms/1
+  // Deps: []
+
   // Start last/1
   "last/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "read");
@@ -2853,6 +2861,22 @@ const Erlang_Ets = {
   },
   // End match_object/2
   // Deps: [:ets._select/4]
+
+  // Start match_spec_compile/1
+  "match_spec_compile/1": (spec) => {
+    const {errors, program, reason} = Erlang_Ets["_ms_compile/1"](spec);
+
+    if (errors) {
+      Interpreter.raiseBifError(reason, "ets", "match_spec_compile", [spec]);
+    }
+
+    const ref = Erlang["make_ref/0"]();
+    ERTS.matchSpecRegistry.put(ref, program);
+
+    return ref;
+  },
+  // End match_spec_compile/1
+  // Deps: [:erlang.make_ref/0, :ets._ms_compile/1]
 
   // Start member/2
   "member/2": (tableId, key) => {

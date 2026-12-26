@@ -1875,6 +1875,41 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "is_compiled_ms/1" do
+    test "is true for a compiled match spec" do
+      compiled = :ets.match_spec_compile([{:"$1", [], [:"$1"]}])
+
+      assert :ets.is_compiled_ms(compiled) === true
+    end
+
+    test "is true for a copy of a compiled match spec" do
+      compiled = :ets.match_spec_compile([{:"$1", [], [:"$1"]}])
+
+      copy =
+        compiled
+        |> :erlang.term_to_binary()
+        |> :erlang.binary_to_term()
+
+      assert :ets.is_compiled_ms(copy) === true
+      assert :ets.is_compiled_ms(compiled) === true
+    end
+
+    test "is false for any other term" do
+      {:bm, pattern_ref} = :binary.compile_pattern("a")
+
+      for term <- [
+            make_ref(),
+            pattern_ref,
+            new_table(),
+            [{:"$1", [], [:"$1"]}],
+            [],
+            :a
+          ] do
+        assert :ets.is_compiled_ms(term) === false
+      end
+    end
+  end
+
   describe "last/1" do
     test "empty table" do
       for type <- @table_types do
@@ -2377,6 +2412,45 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
                      build_argument_error_msg(1, message),
                      {:ets, fun, [table, {:_, %{:"$1" => 1}}]}
       end
+    end
+  end
+
+  describe "match_spec_compile/1" do
+    # The client-only test has no counterpart here:
+    # "releases the compiled match specs that are no longer in memory"
+
+    test "gives a new reference each time" do
+      ref_1 = :ets.match_spec_compile([{:_, [], [1]}])
+      ref_2 = :ets.match_spec_compile([{:_, [], [1]}])
+
+      assert is_reference(ref_1)
+      assert is_reference(ref_2)
+      assert ref_1 !== ref_2
+    end
+
+    test "raises ArgumentError if the match spec is not valid" do
+      for spec <- [
+            [],
+            :a,
+            [{:_, [], [1]} | :a],
+            [{:_, []}],
+            [{:_, [], [{1}]}],
+            :ets.match_spec_compile([{:_, [], [1]}])
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a valid match specification"),
+                     {:ets, :match_spec_compile, [spec]}
+      end
+    end
+
+    test "raises SystemLimitError if the match spec is nested too deep" do
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
+      message = build_argument_error_msg(1, "not a valid match specification")
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached due to " <>
+                     String.replace(message, "were found ", ""),
+                   {:ets, :match_spec_compile, [[{:_, [], [deep]}]]}
     end
   end
 
@@ -3499,6 +3573,7 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
         for spec <- [
               :a,
+              :ets.match_spec_compile([{:_, [], [:"$_"]}]),
               [{:_, [], [:"$_"]} | :a],
               [{:_, []}],
               [{:_, [{1}], [1]}],
