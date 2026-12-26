@@ -389,11 +389,21 @@ defmodule Hologram.Regex.AutoPossessifier do
     write_group(:capture, content, [3 | path], repeat, state)
   end
 
-  defp write_group_node({:lookaround, "ahead", _negated?, true, content}, path, _repeat, state) do
+  defp write_group_node(
+         {:lookaround, "ahead", _negated?, true, content, _lengths},
+         path,
+         _repeat,
+         state
+       ) do
     write_group(:lookahead, content, [4 | path], %{}, state)
   end
 
-  defp write_group_node({:lookaround, _dir, _negated?, _atomic?, content}, path, _repeat, state) do
+  defp write_group_node(
+         {:lookaround, _dir, _negated?, _atomic?, content, _lengths},
+         path,
+         _repeat,
+         state
+       ) do
     write_group(:lookaround, content, [4 | path], %{}, state)
   end
 
@@ -526,7 +536,7 @@ defmodule Hologram.Regex.AutoPossessifier do
     must_consume?(yes) and must_consume?(no)
   end
 
-  defp must_consume?({:lookaround, _dir, _negated?, _atomic?, _content}), do: false
+  defp must_consume?({:lookaround, _dir, _negated?, _atomic?, _content, _lengths}), do: false
 
   defp must_consume?({:quantifier, min, _max, _mode, item}), do: min > 0 and must_consume?(item)
 

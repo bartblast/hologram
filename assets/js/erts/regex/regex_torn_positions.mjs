@@ -41,6 +41,14 @@ export function nextBytePosition(text, position) {
     : position + 0.25;
 }
 
+// Returns the start of the character that the position is inside of, or of the
+// one before it.
+export function previousCharacterStart(text, position) {
+  const index = Math.ceil(position) - 1;
+
+  return index > 0 && text.codePointAt(index - 1) > 0xffff ? index - 1 : index;
+}
+
 function utf8Length(codePoint) {
   if (codePoint <= 0x7f) return 1;
   if (codePoint <= 0x7ff) return 2;

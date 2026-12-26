@@ -584,11 +584,15 @@ export default class RegexParser {
 
   // Enforces PCRE2 lookbehind length limits. A lookbehind with a variable-length
   // branch caps every branch at 255 chars, an all-fixed one at 65535.
+  //
+  // Sets the lengths field, which tells the interpreter how many characters each
+  // branch goes back: a number, or [min, max] when it varies. Like in PCRE2, the
+  // branches of a variable-length lookbehind all have the min of the shortest.
   *#checkLookbehind(node) {
     const position = this.#lookbehindPositions.get(node);
+    const maxLengths = [];
     let isVariable = false;
     let minLength = Infinity;
-    let maxLength = 0;
 
     for (const branch of this.#listBranches(node.content)) {
       const {min, max} = yield this.#calculateBranchLengthRange(
@@ -598,15 +602,22 @@ export default class RegexParser {
 
       if (min !== max) isVariable = true;
       minLength = Math.min(minLength, min);
-      maxLength = Math.max(maxLength, max);
+      maxLengths.push(max);
     }
 
-    if (isVariable && maxLength > MAX_VARIABLE_LOOKBEHIND_LENGTH) {
+    if (
+      isVariable &&
+      maxLengths.some((length) => length > MAX_VARIABLE_LOOKBEHIND_LENGTH)
+    ) {
       throw new RegexParseError(
         "branch too long in variable-length lookbehind assertion",
         position,
       );
     }
+
+    node.lengths = maxLengths.map((length) =>
+      isVariable && length > minLength ? [minLength, length] : length,
+    );
 
     // PCRE2 writes the measured length over the high 32 bits of the lookbehind's
     // position, so an error raised when it's measured again has that position.
@@ -774,6 +785,11 @@ export default class RegexParser {
 
   // Returns the branches of a conditional group. Like in PCRE2, an assertion
   // condition is the first item of the first branch.
+  //
+  // PCRE2 bug, copied on purpose to match the server: a missing second branch
+  // should count as an empty one, but PCRE2 leaves it out. So the lookbehind in
+  // (z)?(?<=(?(1)ab))c always goes back 2 characters, and doesn't match on "qc",
+  // where there's only one. (z)?(?<=(?(1)ab|))c matches.
   #listConditionalBranches({condition, yes, no}) {
     const firstBranch =
       condition.kind === "assertion"
@@ -1865,6 +1881,7 @@ export default class RegexParser {
       negated: negated,
       atomic: atomic,
       content: content,
+      lengths: null,
     };
 
     if (direction === "behind") this.#lookbehindPositions.set(node, start);
@@ -2951,6 +2968,7 @@ export default class RegexParser {
       content: this.#ucp
         ? {type: "unicodeProperty", name: "Xwd", negated: false}
         : this.#buildShorthand("w"),
+      lengths: null,
     };
 
     // PCRE2 reports a problem with this lookbehind at the start of the pattern

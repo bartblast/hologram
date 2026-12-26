@@ -649,6 +649,148 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("(?<=(?=ab)a)b", "ab"), {start: 1, end: 2});
       });
 
+      it("matches a lookbehind near the subject start", () => {
+        assert.deepEqual(match("(?<=a{1,3})b", "ab"), {start: 1, end: 2});
+        assert.isNull(match("(?<=a{2})b", "ab"));
+        assert.isNull(match("(?<=a{2,3})b", "ab"));
+      });
+
+      it("matches a lookbehind longer than 510 characters", () => {
+        const subject = `x${"a".repeat(600)}b`;
+
+        assert.deepEqual(match("(?<=xa{600})b", subject), {
+          start: 601,
+          end: 602,
+        });
+      });
+
+      it("doesn't try the starts that a lookbehind can't have", () => {
+        const manyChars = `${"a".repeat(600)}b`;
+        const manyMatches = `${"ab".repeat(20000)}aab`;
+
+        assert.deepEqual(match("(?<=a{100})b", manyChars), {
+          start: 600,
+          end: 601,
+        });
+
+        assert.deepEqual(matchFull("(?<=(a)\\1)b", manyMatches), {
+          start: 40002,
+          end: 40003,
+          captures: [null, {start: 40000, end: 40001}],
+        });
+      });
+
+      it("goes back by whole characters at each position in unicode mode", () => {
+        const opts = {unicode: true};
+
+        assert.deepEqual(match("(?<=.{3})[bc]", "é😀b😀c", opts), {
+          start: 6,
+          end: 7,
+        });
+
+        assert.deepEqual(match("(?<=^😀a.{0,2})b", "😀a😀b", opts), {
+          start: 5,
+          end: 6,
+        });
+
+        assert.deepEqual(match("(?<=bé)c", "😀béc", opts), {start: 4, end: 5});
+        assert.isNull(match("(?<=b)b", "aab", opts));
+        assert.deepEqual(match("b(?<=ab)", "bcab", opts), {start: 3, end: 4});
+      });
+
+      it("tries the branches of a lookbehind in order", () => {
+        assert.deepEqual(matchFull("(?<=(a)|(ba))c", "bac"), {
+          start: 2,
+          end: 3,
+          captures: [null, {start: 1, end: 2}, null],
+        });
+
+        assert.deepEqual(matchFull("(?<=(ba)|(a))c", "bac"), {
+          start: 2,
+          end: 3,
+          captures: [null, {start: 0, end: 2}, null],
+        });
+      });
+
+      it("tries the longest length of a lookbehind branch first", () => {
+        for (const source of ["(?<=(a|ba))c", "(?<=(b??a))c"]) {
+          assert.deepEqual(matchFull(source, "bac"), {
+            start: 2,
+            end: 3,
+            captures: [null, {start: 0, end: 2}],
+          });
+        }
+      });
+
+      it("backtracks into the starts of a non-atomic lookbehind", () => {
+        assert.deepEqual(matchFull("(?<*(b??a))c\\1b", "bacbab"), {
+          start: 2,
+          end: 6,
+          captures: [null, {start: 0, end: 2}],
+        });
+
+        assert.deepEqual(matchFull("(?<*(a)|(ba))c\\2", "bacba"), {
+          start: 2,
+          end: 5,
+          captures: [null, null, {start: 0, end: 2}],
+        });
+      });
+
+      it("skips to the next branch of a lookbehind with (*THEN)", () => {
+        for (const source of [
+          "(?<=a(*THEN)x|(ba))c",
+          "(?<=b?a(*THEN)x|(ba))c",
+        ]) {
+          assert.deepEqual(matchFull(source, "bac"), {
+            start: 2,
+            end: 3,
+            captures: [null, {start: 0, end: 2}],
+          });
+        }
+      });
+
+      it("applies an option set in a lookbehind branch to the next ones", () => {
+        assert.deepEqual(match("(?<=(?i)A|B)c", "bc"), {start: 1, end: 2});
+      });
+
+      it("doesn't check where a fixed-length lookbehind ends", () => {
+        assert.deepEqual(match("(z)?(?<=(?(1)ab))c", "qqc"), {
+          start: 2,
+          end: 3,
+        });
+
+        assert.isNull(match("(z)?(?<=(?(1)ab))c", "qc"));
+      });
+
+      it("matches a lookbehind without lengths forward", () => {
+        const source = "(?<=(?(DEFINE)(?<n>(?<=ab))))(?&n)ab";
+
+        assert.deepEqual(match(source, "xab"), {start: 1, end: 3});
+      });
+
+      it("goes back by whole characters in unicode mode", () => {
+        const opts = {unicode: true};
+
+        assert.deepEqual(match("(?<=.{2})b", "😀😀b", opts), {
+          start: 4,
+          end: 5,
+        });
+
+        assert.isNull(match("(?<=.{3})b", "😀😀b", opts));
+
+        assert.deepEqual(matchFull("(?<=(.{1,2}?))b", "a😀😀b", opts), {
+          start: 5,
+          end: 6,
+          captures: [null, {start: 1, end: 5}],
+        });
+
+        assert.deepEqual(matchFull("(?<=(😀|x😀))b", "a😀b", opts), {
+          start: 3,
+          end: 4,
+          captures: [null, {start: 1, end: 3}],
+        });
+      });
+
       it("matches non-atomic lookahead", () => {
         assert.deepEqual(match("(?*a)a", "a"), {start: 0, end: 1});
       });

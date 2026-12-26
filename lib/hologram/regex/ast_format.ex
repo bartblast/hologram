@@ -26,8 +26,8 @@ defmodule Hologram.Regex.AstFormat do
   @verbs ["accept", "commit", "fail", "mark", "prune", "skip", "then"]
 
   # A node's tag is its index here. Field kinds: :node is a node or nil, :list a list of nodes,
-  # :bool a boolean written 0 or 1, :value a value written as is, and a list of enumerated strings
-  # is written as the value's index in it.
+  # :bool a boolean written 0 or 1, :value a value written as is, which can be a list, and a list of
+  # enumerated strings is written as the value's index in it.
   @node_specs [
     concatenation: [:list],
     alternation: [:list],
@@ -49,7 +49,7 @@ defmodule Hologram.Regex.AstFormat do
     script_run: [:bool, :node],
     option_group: [:bool, :value, :value, :node],
     option_setting: [:bool, :value, :value],
-    lookaround: [@lookaround_directions, :bool, :bool, :node],
+    lookaround: [@lookaround_directions, :bool, :bool, :node, :value],
     backreference: [:value, :value],
     subroutine: [:value, :value],
     conditional: [:node, :node, :node],
@@ -143,6 +143,10 @@ defmodule Hologram.Regex.AstFormat do
     value
     |> String.to_charlist()
     |> encode_string()
+  end
+
+  defp encode_value(values, :value) when is_list(values) do
+    ["[", Enum.map_intersperse(values, ",", &encode_value(&1, :value)), "]"]
   end
 
   defp encode_value(value, values) when is_list(values) do

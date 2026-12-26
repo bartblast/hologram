@@ -6,6 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
+import {walkAst} from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
@@ -57,6 +58,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -67,6 +69,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -77,6 +80,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -87,6 +91,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -97,6 +102,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -107,6 +113,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -117,6 +124,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -127,6 +135,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -137,6 +146,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: false,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -1771,6 +1781,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "shorthand", letter: "w", negated: false},
+              lengths: null,
             },
           ),
         );
@@ -1787,6 +1798,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "shorthand", letter: "w", negated: false},
+              lengths: [1],
             },
           ),
         );
@@ -1804,6 +1816,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "shorthand", letter: "w", negated: false},
+              lengths: null,
             }),
             lit("b"),
           ),
@@ -1821,6 +1834,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "unicodeProperty", name: "Xwd", negated: false},
+              lengths: null,
             },
           ),
         );
@@ -1838,6 +1852,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "unicodeProperty", name: "Xwd", negated: false},
+              lengths: [1],
             },
           ),
         );
@@ -2019,6 +2034,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: lit("a"),
+              lengths: null,
             },
           },
           yes: concat(lit("a"), lit("b")),
@@ -3151,6 +3167,7 @@ describe("RegexParser", () => {
                 {type: "optionSetting", reset: false, set: "x", unset: ""},
                 lit("a"),
               ),
+              lengths: null,
             },
           },
           yes: concat(lit(" "), lit("b")),
@@ -3262,6 +3279,134 @@ describe("RegexParser", () => {
       });
     });
 
+    describe("lookbehind lengths", () => {
+      const lookbehindLengths = (source) => {
+        const lengths = [];
+
+        walkAst(RegexParser.parse(source), (node) => {
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          if (node.type === "lookaround" && node.direction === "behind") {
+            lengths.push(node.lengths);
+          }
+        });
+
+        return lengths;
+      };
+
+      it("branches of fixed length", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a|bcd)"), [[1, 3]]);
+      });
+
+      it("an empty branch", () => {
+        assert.deepEqual(lookbehindLengths("(?<=|a)"), [[0, 1]]);
+      });
+
+      it("a branch of variable length", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a{1,3}|b)"), [[[1, 3], 1]]);
+      });
+
+      it("the min of the shortest branch", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a?|bc)"), [
+          [
+            [0, 1],
+            [0, 2],
+          ],
+        ]);
+      });
+
+      it("branches of a group", () => {
+        assert.deepEqual(lookbehindLengths("(?<=x(?:a|bc))"), [[[2, 3]]]);
+      });
+
+      it("a repeated item", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?:ab){2}c{0})"), [[4]]);
+      });
+
+      it("a line break sequence", () => {
+        assert.deepEqual(lookbehindLengths("(?<=\\R)"), [[[1, 2]]]);
+      });
+
+      it("an item without a length", () => {
+        assert.deepEqual(lookbehindLengths("(?<=^(?i)(?=abc){2}a)"), [[1]]);
+      });
+
+      it("a conditional group without a no branch", () => {
+        assert.deepEqual(lookbehindLengths("(a)?(?<=(?(1)bc))"), [[2]]);
+      });
+
+      it("a conditional group with an assertion", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?(?<=ab)c|de))"), [
+          [[1, 2]],
+          [2],
+        ]);
+      });
+
+      it("a DEFINE group", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?(DEFINE)abc)d)"), [[1]]);
+      });
+
+      it("a branch that (*ACCEPT) ends", () => {
+        assert.deepEqual(lookbehindLengths("(?<=ab(*ACCEPT)c)"), [[2]]);
+      });
+
+      it("a branch that (*FAIL) ends", () => {
+        assert.deepEqual(lookbehindLengths("(?<=a(*FAIL)c|b)"), [[1, 1]]);
+      });
+
+      it("a forward reference to a name", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?&n))(?<n>ab)"), [[2]]);
+      });
+
+      it("a backreference", () => {
+        assert.deepEqual(lookbehindLengths("(ab?)(?<=\\1)"), [[[1, 2]]]);
+      });
+
+      it("a call to a number that several groups have", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?1))(?|(a)|(bc))"), [[1]]);
+      });
+
+      it("nested lookbehinds", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?<=ab)(?=(?<=c?))d)"), [
+          [1],
+          [2],
+          [[0, 1]],
+        ]);
+      });
+
+      it("a lookbehind in a group and in a condition", () => {
+        assert.deepEqual(lookbehindLengths("((?<=a))(?(?<=bc)d|(?<=e?))"), [
+          [1],
+          [2],
+          [[0, 1]],
+        ]);
+      });
+
+      it("a repeated lookbehind", () => {
+        assert.deepEqual(lookbehindLengths("(?<=ab)?c"), [[2]]);
+      });
+
+      it("no lengths for a lookbehind in a DEFINE group of another", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(?(DEFINE)(?<=a)))"), [
+          [0],
+          null,
+        ]);
+      });
+
+      it("no lengths for a lookbehind after (*ACCEPT) in another", () => {
+        assert.deepEqual(lookbehindLengths("(?<=(*ACCEPT)(?<=a))"), [
+          [0],
+          null,
+        ]);
+      });
+
+      it("lengths for a called lookbehind in a DEFINE group", () => {
+        assert.deepEqual(
+          lookbehindLengths("(?<=(?(DEFINE)(?<n>(?<=ab)))(?&n))"),
+          [[0], [2]],
+        );
+      });
+    });
+
     describe("lookarounds", () => {
       it("parses positive lookahead", () => {
         assert.deepEqual(RegexParser.parse("(?=a)"), {
@@ -3270,6 +3415,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -3280,6 +3426,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: null,
         });
       });
 
@@ -3290,6 +3437,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -3300,6 +3448,7 @@ describe("RegexParser", () => {
           negated: true,
           atomic: true,
           content: lit("a"),
+          lengths: [1],
         });
       });
 
@@ -3310,6 +3459,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: grp(1, lit("a")),
+          lengths: null,
         });
       });
 
@@ -3322,6 +3472,7 @@ describe("RegexParser", () => {
             negated: false,
             atomic: true,
             content: lit("a"),
+            lengths: null,
           }),
         );
       });
@@ -3333,6 +3484,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: quant(0, 255, "greedy", lit("a")),
+          lengths: [[0, 255]],
         });
       });
 
@@ -3346,6 +3498,7 @@ describe("RegexParser", () => {
             type: "alternation",
             branches: [lit("a"), concat(lit("b"), lit("c"))],
           }),
+          lengths: [[1, 2]],
         });
       });
 
@@ -3362,9 +3515,11 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: quant(0, null, "greedy", lit("a")),
+              lengths: null,
             },
             lit("b"),
           ),
+          lengths: [1],
         });
       });
 
@@ -3375,6 +3530,7 @@ describe("RegexParser", () => {
           negated: false,
           atomic: true,
           content: quant(300, 300, "greedy", lit("a")),
+          lengths: [300],
         });
       });
 
@@ -3387,6 +3543,7 @@ describe("RegexParser", () => {
             negated: false,
             atomic: true,
             content: {type: "backreference", number: 1, name: null},
+            lengths: [5],
           }),
         );
       });
@@ -3401,6 +3558,7 @@ describe("RegexParser", () => {
               negated: false,
               atomic: true,
               content: {type: "backreference", number: 1, name: null},
+              lengths: [1],
             },
             grp(1, lit("a")),
           ),
@@ -3416,6 +3574,7 @@ describe("RegexParser", () => {
             negated: false,
             atomic: true,
             content: {type: "subroutine", number: 1, name: null},
+            lengths: [5],
           }),
         );
       });

@@ -32,13 +32,10 @@ import {
   characterEnd,
   isTorn,
   nextBytePosition,
+  previousCharacterStart,
 } from "./regex_torn_positions.mjs";
 
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
-
-// How far a lookbehind scans back for its content start: parsing limits
-// lookbehind branches to 255 chars, each at most 2 UTF-16 units.
-const LOOKBEHIND_MAX_UNITS = 510;
 
 // The AST nodes that PCRE2 repeats without a group when a quantifier follows.
 const SINGLE_CHARACTER_TYPES = new Set([
@@ -161,6 +158,8 @@ export default class RegexInterpreter {
       notbol: opts.notbol === true,
       noteol: opts.noteol === true,
       openGroups: [],
+      // The last start of each lookbehind branch, see #matchLookbehind()
+      lookbehindStarts: new Map(),
       // Mutable scalars boxed to stay shared by reference when option
       // settings copy the state, like the capture and mark containers
       shared: {depth: 0, reportedStart: null, steps: 0},
@@ -670,6 +669,27 @@ export default class RegexInterpreter {
     return false;
   }
 
+  // Tries the branches of an alternation in order. The matcher receives a branch,
+  // the state it runs with and its index.
+  static #matchBranches(branches, state, matcher) {
+    let branchState = state;
+
+    for (const [index, branch] of branches.entries()) {
+      try {
+        if (matcher(branch, branchState, index)) return true;
+      } catch (signal) {
+        // (*THEN) skips to the next branch of the innermost alternation
+        if (!(signal instanceof ThenSignal)) throw signal;
+      }
+
+      // Option settings leak lexically into subsequent branches, matching PCRE2
+      // behavior
+      branchState = $.#stateAfterBranchOptions(branch, branchState);
+    }
+
+    return false;
+  }
+
   // Matches the UTF-8 bytes of a capture at the given position. Returns the end
   // position, or null without a match.
   static #matchCapturedBytes(state, capture, position) {
@@ -736,31 +756,7 @@ export default class RegexInterpreter {
         return $.#matchNode(node.content, state, position, innerContinuation);
       }
 
-      const matchBetween = (from, to) =>
-        $.#matchNode(
-          node.content,
-          state,
-          from,
-          (endPosition) => endPosition === to && innerContinuation(endPosition),
-        );
-
-      // Lookbehind: the content must match ending exactly at the position, or
-      // at the end of the character that the position is inside of, as PCRE2
-      // goes back by whole characters
-      const lastIndex = Math.floor(position);
-
-      const contentEnd = isTorn(position)
-        ? characterEnd(state.subject, position)
-        : position;
-
-      const lowerBound = Math.max(0, lastIndex - LOOKBEHIND_MAX_UNITS);
-
-      for (let from = lowerBound; from <= lastIndex; from++) {
-        if (matchBetween(from, contentEnd)) return true;
-      }
-
-      // Empty content goes back by no characters
-      return isTorn(position) && matchBetween(position, position);
+      return $.#matchLookbehind(node, state, position, innerContinuation);
     };
 
     // Verb signals act only within the assertion: (*ACCEPT) makes it
@@ -807,6 +803,77 @@ export default class RegexInterpreter {
     return result.accepted === true ? continuation(position) : result.found;
   }
 
+  // Matches the content of a lookbehind. Each of its top-level branches goes
+  // back by its own number of whole characters, and one of variable length tries
+  // the longest first.
+  static #matchLookbehind(node, state, position, continuation) {
+    const {subject, unicode} = state;
+
+    const branches =
+      node.content.type === "alternation"
+        ? node.content.branches
+        : [node.content];
+
+    return $.#matchBranches(branches, state, (branch, branchState, index) => {
+      // PCRE2 bug, copied on purpose to match the server: it doesn't measure a
+      // lookbehind after (*ACCEPT) or in a DEFINE group that is inside another
+      // lookbehind. When a subroutine runs it, it goes back by nothing and
+      // matches the text after the position. So (?<=(*ACCEPT)(?<n>(?<=a)))(?&n)a
+      // matches the "a" of "xa", which has no "a" before it.
+      const length = node.lengths?.[index] ?? 0;
+      const isVariable = Array.isArray(length);
+      const [min, max] = isVariable ? length : [length, length];
+
+      // Outside of unicode mode each character is one unit
+      let count = unicode ? 0 : Math.min(max, position);
+      let from = position - count;
+
+      if (unicode && max > 0 && position > 0) {
+        const last = state.lookbehindStarts.get(branch);
+
+        from = previousCharacterStart(subject, position);
+        count = 1;
+
+        // One character further than the last time, the start is known. Going
+        // back all the way at every position is slow for a long lookbehind.
+        if (last?.position === from) {
+          count = Math.min(last.count + 1, max);
+          from = last.count < max ? 0 : characterEnd(subject, last.from);
+        }
+
+        while (count < max && from > 0) {
+          from = previousCharacterStart(subject, from);
+          count++;
+        }
+
+        state.lookbehindStarts.set(branch, {count, from, position});
+      }
+
+      for (; count >= min; count--) {
+        // PCRE2 checks where the content ends only when its length varies.
+        //
+        // PCRE2 bug, copied on purpose to match the server: the starts move by
+        // whole characters, so when \C stopped inside a character, a branch of
+        // variable length never ends at the position. On "é" in unicode mode
+        // \C(?<=é?) doesn't match, though é? can be empty and \C(?<=é) matches.
+        const matched = $.#matchNode(
+          branch,
+          branchState,
+          from,
+          (endPosition) =>
+            (!isVariable || endPosition === position) &&
+            continuation(endPosition),
+        );
+
+        if (matched) return true;
+
+        from = unicode ? characterEnd(subject, from) : from + 1;
+      }
+
+      return false;
+    });
+  }
+
   static #matchNode(node, state, position, continuation) {
     if (++state.shared.steps > state.matchLimit) {
       throw new LimitSignal("match_limit");
@@ -827,26 +894,10 @@ export default class RegexInterpreter {
 
   static #matchNodeDispatch(node, state, position, continuation) {
     switch (node.type) {
-      case "alternation": {
-        let branchState = state;
-
-        for (const branch of node.branches) {
-          try {
-            if ($.#matchNode(branch, branchState, position, continuation)) {
-              return true;
-            }
-          } catch (signal) {
-            // (*THEN) skips to the next branch of the innermost alternation
-            if (!(signal instanceof ThenSignal)) throw signal;
-          }
-
-          // Option settings leak lexically into subsequent branches,
-          // matching PCRE2 behavior
-          branchState = $.#stateAfterBranchOptions(branch, branchState);
-        }
-
-        return false;
-      }
+      case "alternation":
+        return $.#matchBranches(node.branches, state, (branch, branchState) =>
+          $.#matchNode(branch, branchState, position, continuation),
+        );
 
       case "anchor":
         return $.#matchAnchor(node, state, position, continuation);
@@ -1399,12 +1450,13 @@ export default class RegexInterpreter {
       );
     }
 
-    const isPair =
-      item.type === "newlineSequence"
-        ? index > start && subject.startsWith("\r\n", index - 1)
-        : index > 0 && subject.codePointAt(index - 1) > 0xffff;
+    if (item.type === "newlineSequence") {
+      const isPair = index > start && subject.startsWith("\r\n", index - 1);
 
-    return isPair ? index - 1 : index;
+      return isPair ? index - 1 : index;
+    }
+
+    return previousCharacterStart(subject, position);
   }
 
   // Restores a capture snapshot in place, because the captures array is

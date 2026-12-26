@@ -70,6 +70,8 @@ defmodule Hologram.Compiler.CompiledErlang do
     NativeRecord,
     HologramRegex,
     HologramRegex.AstFormat,
+    HologramRegex.AutoPossessifier,
+    HologramRegex.LookbehindLengths,
     HologramRegex.Parser,
     StringUnicode,
     UnicodeDifferences,

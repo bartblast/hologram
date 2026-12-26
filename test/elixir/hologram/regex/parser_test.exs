@@ -627,7 +627,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                  {:lookaround, "ahead", false, true, {:shorthand, "w", false}, nil}
                 ])}
     end
 
@@ -636,7 +636,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "behind", false, true, {:shorthand, "w", false}}
+                  {:lookaround, "behind", false, true, {:shorthand, "w", false}, [1]}
                 ])}
     end
 
@@ -650,7 +650,7 @@ defmodule Hologram.Regex.ParserTest do
                     0,
                     1,
                     "greedy",
-                    {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                    {:lookaround, "ahead", false, true, {:shorthand, "w", false}, nil}
                   ),
                   lit(?b)
                 ])}
@@ -661,7 +661,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "ahead", false, true, {:unicode_property, "Xwd", false}}
+                  {:lookaround, "ahead", false, true, {:unicode_property, "Xwd", false}, nil}
                 ])}
     end
 
@@ -671,7 +671,7 @@ defmodule Hologram.Regex.ParserTest do
                 concat([
                   {:start_option, "UCP", nil},
                   {:anchor, "wordBoundary"},
-                  {:lookaround, "behind", false, true, {:unicode_property, "Xwd", false}}
+                  {:lookaround, "behind", false, true, {:unicode_property, "Xwd", false}, [1]}
                 ])}
     end
   end
@@ -727,7 +727,7 @@ defmodule Hologram.Regex.ParserTest do
                {:ok,
                 concat([
                   {:lookaround, "ahead", false, true,
-                   concat([{:option_setting, false, "x", ""}, lit(?a)])},
+                   concat([{:option_setting, false, "x", ""}, lit(?a)]), nil},
                   lit(?\s),
                   lit(?b)
                 ])}
@@ -739,7 +739,7 @@ defmodule Hologram.Regex.ParserTest do
                 {:conditional,
                  {:assertion_condition,
                   {:lookaround, "ahead", false, true,
-                   concat([{:option_setting, false, "x", ""}, lit(?a)])}},
+                   concat([{:option_setting, false, "x", ""}, lit(?a)]), nil}},
                  concat([lit(?\s), lit(?b)]), nil}}
     end
 
@@ -802,37 +802,37 @@ defmodule Hologram.Regex.ParserTest do
 
   describe "lookarounds" do
     test "positive lookahead" do
-      assert parse("(?=a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+      assert parse("(?=a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a), nil}}
     end
 
     test "negative lookahead" do
-      assert parse("(?!a)", []) == {:ok, {:lookaround, "ahead", true, true, lit(?a)}}
+      assert parse("(?!a)", []) == {:ok, {:lookaround, "ahead", true, true, lit(?a), nil}}
     end
 
     test "non-atomic positive lookahead" do
-      assert parse("(?*a)", []) == {:ok, {:lookaround, "ahead", false, false, lit(?a)}}
+      assert parse("(?*a)", []) == {:ok, {:lookaround, "ahead", false, false, lit(?a), nil}}
     end
 
     test "positive lookbehind" do
-      assert parse("(?<=a)", []) == {:ok, {:lookaround, "behind", false, true, lit(?a)}}
+      assert parse("(?<=a)", []) == {:ok, {:lookaround, "behind", false, true, lit(?a), [1]}}
     end
 
     test "negative lookbehind" do
-      assert parse("(?<!a)", []) == {:ok, {:lookaround, "behind", true, true, lit(?a)}}
+      assert parse("(?<!a)", []) == {:ok, {:lookaround, "behind", true, true, lit(?a), [1]}}
     end
 
     test "non-atomic positive lookbehind" do
-      assert parse("(?<*a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+      assert parse("(?<*a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a), [1]}}
     end
   end
 
   describe "alpha assertions" do
     test "a lookaround" do
-      assert parse("(*pla:a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+      assert parse("(*pla:a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a), nil}}
     end
 
     test "a non-atomic lookbehind" do
-      assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+      assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a), [1]}}
     end
 
     test "an atomic group" do
@@ -1081,7 +1081,7 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(?(?=a)ab|c)", []) ==
                {:ok,
                 {:conditional,
-                 {:assertion_condition, {:lookaround, "ahead", false, true, lit(?a)}},
+                 {:assertion_condition, {:lookaround, "ahead", false, true, lit(?a), nil}},
                  concat([lit(?a), lit(?b)]), lit(?c)}}
     end
 

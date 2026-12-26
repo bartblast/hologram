@@ -421,6 +421,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                NativeRecord,
                Hologram.Regex,
                Hologram.Regex.AstFormat,
+               Hologram.Regex.AutoPossessifier,
+               Hologram.Regex.LookbehindLengths,
                Hologram.Regex.Parser,
                StringUnicode,
                UnicodeDifferences,

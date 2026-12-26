@@ -13,6 +13,7 @@ defmodule Hologram.Regex.Parser do
   """
 
   alias Hologram.Regex.AutoPossessifier
+  alias Hologram.Regex.LookbehindLengths
 
   defmodule State do
     @moduledoc false
@@ -20,6 +21,7 @@ defmodule Hologram.Regex.Parser do
     defstruct extended: false,
               extended_more: false,
               group_count: 0,
+              lookbehind_count: 0,
               newline: :lf,
               no_auto_capture: false,
               ucp: false,
@@ -29,6 +31,7 @@ defmodule Hologram.Regex.Parser do
             extended: boolean,
             extended_more: boolean,
             group_count: non_neg_integer,
+            lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
             ucp: boolean,
@@ -173,7 +176,12 @@ defmodule Hologram.Regex.Parser do
         unicode: unicode?
       }
 
-      {ast, _state} = parse_pattern(chars, state)
+      {parsed_ast, end_state} = parse_pattern(chars, state)
+
+      ast =
+        if end_state.lookbehind_count > 0,
+          do: LookbehindLengths.put(parsed_ast),
+          else: parsed_ast
 
       if unicode? and "NO_AUTO_POSSESS" not in start_option_names and source =~ "\\C" do
         {:ok, AutoPossessifier.run(ast, opts, state.ucp)}
@@ -231,10 +239,14 @@ defmodule Hologram.Regex.Parser do
 
   # Parses the content of a (*name:...) alpha assertion, with the chars past the colon.
   defp parse_alpha_assertion(word, chars, state) do
-    {content, rest, state} = parse_delimited_content(chars, state)
-    node = @alpha_assertions[word]
+    case @alpha_assertions[word] do
+      {:lookaround, direction, negated?, atomic?} ->
+        parse_lookaround(chars, state, direction, negated?, atomic?)
 
-    {Tuple.insert_at(node, tuple_size(node), content), rest, state}
+      node ->
+        {content, rest, state} = parse_delimited_content(chars, state)
+        {Tuple.insert_at(node, tuple_size(node), content), rest, state}
+    end
   end
 
   defp parse_alternation(chars, state) do
@@ -357,7 +369,8 @@ defmodule Hologram.Regex.Parser do
   # Parses the condition of a conditional group, with the chars past the condition's (.
   defp parse_condition([?? | rest], state) do
     case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
-      {{:lookaround, _direction, _negated?, _atomic?, _content} = assertion, rest, state} ->
+      {{:lookaround, _direction, _negated?, _atomic?, _content, _lengths} = assertion, rest,
+       state} ->
         {{:assertion_condition, assertion}, rest, state}
 
       _other ->
@@ -540,7 +553,8 @@ defmodule Hologram.Regex.Parser do
 
       # [[:<:]] (word start) and [[:>:]] (word end)
       [?[, ?[, ?:, char, ?:, ?], ?] | rest] when char in [?<, ?>] ->
-        parse_concatenation(rest, state, add_word_edge_items(char, state, items))
+        {items, state} = add_word_edge_items(char, state, items)
+        parse_concatenation(rest, state, items)
 
       chars ->
         parse_concatenation_item(chars, state, items)
@@ -809,8 +823,9 @@ defmodule Hologram.Regex.Parser do
   defp parse_k_reference(_chars, _state), do: unsupported()
 
   defp parse_lookaround(chars, state, direction, negated?, atomic?) do
-    {content, rest, state} = parse_delimited_content(chars, state)
-    {{:lookaround, direction, negated?, atomic?, content}, rest, state}
+    {content, rest, content_state} = parse_delimited_content(chars, state)
+    {node, new_state} = build_lookaround(direction, negated?, atomic?, content, content_state)
+    {node, rest, new_state}
   end
 
   # Parses a named capturing group, with the chars at the name start.
@@ -1083,12 +1098,14 @@ defmodule Hologram.Regex.Parser do
   # Adds the items [[:<:]] or [[:>:]] stands for to the items, which are in reverse order. Like in
   # PCRE2, they are a \b and a lookaround for one word char, and a quantifier after them applies to
   # the lookaround only. The word char is a property with ucp, because the options that limit \w to
-  # ASCII don't limit it.
+  # ASCII don't limit it. Returns the state too, which counts the lookbehinds.
   defp add_word_edge_items(char, state, items) do
     direction = if char == ?<, do: "ahead", else: "behind"
     word_char = if state.ucp, do: {:unicode_property, "Xwd", false}, else: build_shorthand(?w)
 
-    [{:lookaround, direction, false, true, word_char}, {:anchor, "wordBoundary"} | items]
+    {lookaround, state} = build_lookaround(direction, false, true, word_char, state)
+
+    {[lookaround, {:anchor, "wordBoundary"} | items], state}
   end
 
   defp require_group_close([?) | rest]), do: rest
@@ -1341,6 +1358,19 @@ defmodule Hologram.Regex.Parser do
       end
 
     {{:version_condition, gte?, major, minor}, require_group_close(rest), state}
+  end
+
+  # Builds a lookaround. A lookbehind gets a unique id in the place of its lengths, which
+  # LookbehindLengths replaces after the parse, since a reference in it can point forward.
+  defp build_lookaround("behind", negated?, atomic?, content, state) do
+    id = state.lookbehind_count
+    node = {:lookaround, "behind", negated?, atomic?, content, id}
+
+    {node, %{state | lookbehind_count: id + 1}}
+  end
+
+  defp build_lookaround("ahead", negated?, atomic?, content, state) do
+    {{:lookaround, "ahead", negated?, atomic?, content, nil}, state}
   end
 
   defp build_shorthand(letter) do
