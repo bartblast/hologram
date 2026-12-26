@@ -20,7 +20,7 @@ Benchee.run(
   },
   before_scenario: fn _input ->
     ir_plt = Compiler.build_ir_plt()
-    call_graph = Compiler.build_call_graph(ir_plt)
+    call_graph = Compiler.build_bundle_call_graph!(ir_plt, Reflection.list_pages())
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
@@ -48,6 +48,7 @@ Benchee.run(
       |> MapSet.new()
 
     opts = [
+      erlang_info_plt: call_graph.erlang_info_plt,
       js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
       module_info_plt: module_info_plt,
       module_metadata: Compiler.build_module_metadata(module_info_plt),

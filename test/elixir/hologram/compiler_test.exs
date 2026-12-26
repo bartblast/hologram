@@ -551,7 +551,7 @@ defmodule Hologram.CompilerTest do
   # A dynamic call gate that opens no reflection function of its own.
   defp closed_gate do
     %{
-      beam_elixir_modules: MapSet.new(),
+      beam_elixir_modules: :all,
       held_types: MapSet.new(),
       ir_plt: PLT.start(),
       runtime: %{
@@ -860,10 +860,8 @@ defmodule Hologram.CompilerTest do
   setup_all do
     ir_plt = build_ir_plt()
 
-    # The build_call_graph/1 tests check this graph, so it has to be built with that arity.
-    call_graph = build_call_graph(ir_plt)
-
-    module_info_plt = CallGraph.module_info_plt(call_graph)
+    module_info_plt = build_module_info_plt!(PLT.start(), nil)
+    call_graph = build_project_call_graph(ir_plt, module_info_plt)
 
     derived_definitions =
       Reflection.list_entities()
@@ -1471,6 +1469,13 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_bundle_call_graph!/2" do
+    test "adds non-discoverable edges", %{ir_plt: ir_plt} do
+      call_graph = build_bundle_call_graph!(ir_plt)
+
+      assert CallGraph.has_edge?(call_graph, {:binary, :match, 2}, {:binary, :match, 3})
+      assert CallGraph.has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
+    end
+
     test "builds the Elixir and Erlang modules the runtime reaches", %{ir_plt: ir_plt} do
       call_graph = build_bundle_call_graph!(ir_plt)
       erlang_info_plt = call_graph.erlang_info_plt
@@ -1521,7 +1526,7 @@ defmodule Hologram.CompilerTest do
     test "builds no module that is not reached", %{ir_plt: ir_plt} do
       call_graph = build_bundle_call_graph!(ir_plt)
 
-      refute CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
+      refute CallGraph.has_vertex?(call_graph, {Compiler, :build_graph_modules!, 3})
       refute PLT.member?(call_graph.erlang_info_plt, Compiler)
     end
 
@@ -1722,12 +1727,6 @@ defmodule Hologram.CompilerTest do
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
-  end
-
-  test "build_call_graph/0" do
-    assert %CallGraph{} = call_graph = build_call_graph()
-
-    assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
   end
 
   describe "build_sync_constants/3 page types" do
@@ -4893,26 +4892,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  test "build_call_graph/2", %{ir_plt: ir_plt} do
-    module_info_plt = PLT.put(PLT.start(), Module14, %{page?: true})
-
-    assert %CallGraph{} = call_graph = build_call_graph(ir_plt, module_info_plt)
-    assert CallGraph.module_info_plt(call_graph) == module_info_plt
-    assert CallGraph.has_edge?(call_graph, Module14, {Module14, :__route__, 0})
-  end
-
-  describe "build_call_graph/1" do
-    test "builds call graph from IR PLT", %{call_graph: call_graph} do
-      assert %CallGraph{} = call_graph
-      assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
-    end
-
-    test "adds non-discoverable edges", %{call_graph: call_graph} do
-      assert CallGraph.has_edge?(call_graph, {:binary, :match, 2}, {:binary, :match, 3})
-      assert CallGraph.has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
-    end
-  end
-
   test "build_ir_plt/0" do
     assert %PLT{} = ir_plt = build_ir_plt()
 
@@ -6698,6 +6677,63 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_graph_modules!/3" do
+    setup %{module_info_plt: module_info_plt} do
+      start_graph = fn beam_elixir_modules ->
+        CallGraph.start(
+          beam_elixir_modules: beam_elixir_modules,
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+      end
+
+      [start_graph: start_graph]
+    end
+
+    test "builds Elixir modules from their BEAM files", %{start_graph: start_graph} do
+      call_graph = start_graph.(:all)
+      ir_plt = PLT.start()
+
+      assert build_graph_modules!(call_graph, ir_plt, [Enum]) == call_graph
+
+      assert CallGraph.has_edge?(call_graph, {Enum, :into, 2}, {Enum, :into_protocol, 2})
+      assert PLT.member?(call_graph.erlang_info_plt, Enum)
+      assert PLT.member?(ir_plt, Enum)
+    end
+
+    test "builds Elixir modules that aren't BEAM-built from their IR", %{start_graph: start_graph} do
+      call_graph = start_graph.(MapSet.new())
+      ir_plt = PLT.start()
+
+      build_graph_modules!(call_graph, ir_plt, [Enum])
+
+      assert CallGraph.has_edge?(call_graph, {Enum, :into, 2}, {Enum, :into_protocol, 2})
+      refute PLT.member?(call_graph.erlang_info_plt, Enum)
+      assert PLT.member?(ir_plt, Enum)
+    end
+
+    test "builds Erlang modules from their BEAM files", %{start_graph: start_graph} do
+      call_graph = start_graph.(:all)
+      ir_plt = PLT.start()
+
+      build_graph_modules!(call_graph, ir_plt, [:code])
+
+      assert CallGraph.has_edge?(call_graph, {:code, :get_object_code, 1}, {:code, :call, 1})
+      assert PLT.member?(call_graph.erlang_info_plt, :code)
+      refute PLT.member?(ir_plt, :code)
+    end
+
+    test "doesn't build the modules they reach", %{start_graph: start_graph} do
+      call_graph = start_graph.(:all)
+
+      build_graph_modules!(call_graph, PLT.start(), [Enum])
+
+      assert CallGraph.has_vertex?(call_graph, {Enumerable, :reduce, 3})
+      refute PLT.member?(call_graph.erlang_info_plt, Enumerable)
+    end
+  end
+
   describe "build_index_needs/3" do
     @entity2_table "test_fixtures_entity_module2"
     @entity41_table "test_fixtures_entity_module41"
@@ -7859,6 +7895,7 @@ defmodule Hologram.CompilerTest do
     end
 
     test "renders reachable function defs", %{
+      call_graph: call_graph,
       encode_plt: encode_plt,
       ir_plt: ir_plt,
       runtime_mfas: runtime_mfas
@@ -7870,41 +7907,34 @@ defmodule Hologram.CompilerTest do
           encode_plt,
           @mfa_sets,
           [],
+          erlang_info_plt: call_graph.erlang_info_plt,
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
 
+      enum_functions = defined_erlang_functions(js, Enum)
+      assert "into/2" in enum_functions
+      assert "into_protocol/2" in enum_functions
+
       assert String.contains?(
                js,
-               ~s/Interpreter.defineElixirFunction("Enum", "into", 2, "public"/
+               ~s/Interpreter.defineFunctionClauseHeads("Enum", "into", 2, "public"/
              )
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineElixirFunction("Enum", "into_protocol", 2, "private"/
+               ~s/Interpreter.defineFunctionClauseHeads("Enum", "into_protocol", 2, "private"/
              )
 
-      assert String.contains?(
-               js,
-               ~s/Interpreter.defineElixirFunction("String.Chars", "to_string", 1, "public"/
-             )
-
-      assert String.contains?(
-               js,
-               ~s/Interpreter.defineElixirFunction("String.Chars", "impl_for!", 1, "public"/
-             )
+      string_chars_functions = defined_erlang_functions(js, String.Chars)
+      assert "to_string/1" in string_chars_functions
+      assert "impl_for!/1" in string_chars_functions
 
       # The implementation for a struct type is not in the runtime, and the dispatcher names it:
       # it is loaded in a chunk.
-      refute String.contains?(
-               js,
-               ~s/Interpreter.defineElixirFunction("String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12"/
-             )
-
-      assert String.contains?(
-               js,
-               ~s/Type.atom("Elixir.String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12")/
-             )
+      implementation = "Elixir.String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12"
+      refute String.contains?(js, ~s/const m = "#{implementation}"/)
+      assert String.contains?(js, ~s/$Type_atom("#{implementation}")/)
 
       assert String.contains?(js, ~s/Interpreter.defineErlangFunction("erlang", "error", 1/)
 
@@ -13157,7 +13187,7 @@ defmodule Hologram.CompilerTest do
 
       opts = [
         gate: %{
-          beam_elixir_modules: MapSet.new(),
+          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -13305,7 +13335,7 @@ defmodule Hologram.CompilerTest do
     } do
       opts = [
         gate: %{
-          beam_elixir_modules: MapSet.new(),
+          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -16139,8 +16169,8 @@ defmodule Hologram.CompilerTest do
       assert validate_operations!([Entity1], graph, single_ask_plt(":read")) == :ok
     end
 
-    # An app with no entity type at all - the umbrella test app's shape - still has the
-    # framework's own asks in its call graph, Diff.deltas/4 asking :read among them.
+    # An app with no entity type at all - the umbrella test app's shape - can still
+    # ask about a framework operation.
     test "doesn't raise for a framework operation when the build has no entity type" do
       graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
 

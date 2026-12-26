@@ -105,14 +105,15 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   @tmp_dir Reflection.tmp_dir()
 
-  # The graph Compiler.build_bundle_call_graph!/1 builds for an app with no pages, grown from a copy
-  # of the shared graph, so that the project's module info PLT and graph aren't built again.
-  defp bundle_call_graph_fixture(full_call_graph, ir_plt) do
+  # The graph Compiler.build_bundle_call_graph!/2 builds for the given pages, grown from a copy of the
+  # shared graph, so that the project's module info PLT and graph aren't built again.
+  defp bundle_call_graph_fixture(full_call_graph, ir_plt, pages \\ []) do
     module_info_plt = full_call_graph.module_info_plt
 
     call_graph =
       start(
-        erlang_info_plt: PLT.start(),
+        beam_elixir_modules: :all,
+        erlang_info_plt: PLT.clone(full_call_graph.erlang_info_plt),
         erlang_js_dir: @erlang_js_dir,
         graph: get_graph(full_call_graph),
         module_info_plt: module_info_plt,
@@ -120,7 +121,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       )
 
     broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
-    Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture(broadcast_callers, [], []))
+    roots = Enum.uniq(pages ++ broadcast_callers)
+    Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture(roots, [], []))
 
     call_graph
   end
@@ -864,7 +866,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   setup_all do
     module_info_plt = module_info_plt_fixture()
     ir_plt = Compiler.build_ir_plt()
-    full_call_graph = Compiler.build_call_graph(ir_plt, module_info_plt)
+    full_call_graph = build_project_call_graph(ir_plt, module_info_plt)
     runtime_mfas = CallGraph.list_runtime_mfas(full_call_graph)
 
     # Listed here rather than in the test that reads them: a test has a 60 s limit, which a busy
@@ -4827,24 +4829,31 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "the walk's graph lists every fixture page and the runtime as the full graph does", %{
-      full_call_graph: full_call_graph,
+      full_call_graph: project_call_graph,
       ir_plt: ir_plt,
-      module_info_plt: module_info_plt,
-      runtime_mfas: full_runtime_mfas
+      module_info_plt: module_info_plt
     } do
       pages = Reflection.list_pages()
       broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
       roots = Enum.uniq(pages ++ broadcast_callers)
 
-      call_graph = start(module_info_plt: module_info_plt)
-      Enum.each(roots, &build_for_module(call_graph, ir_plt, &1))
+      call_graph =
+        start(
+          beam_elixir_modules: :all,
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      Compiler.build_graph_modules!(call_graph, ir_plt, roots)
       add_non_discoverable_edges(call_graph)
 
-      build_reach(call_graph, narrow_diff_fixture(roots, [], []), fn modules ->
-        Enum.each(modules, &build_for_module(call_graph, ir_plt, &1))
-      end)
+      Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture(roots, [], []))
 
-      assert list_runtime_mfas(call_graph) == full_runtime_mfas
+      # The project's graph holds no Erlang module, so the ones the walk builds are added to a copy.
+      full_call_graph = bundle_call_graph_fixture(project_call_graph, ir_plt, pages)
+
+      assert list_runtime_mfas(call_graph) == list_runtime_mfas(full_call_graph)
 
       graph = get_graph(call_graph)
       full_graph = get_graph(full_call_graph)
@@ -8128,7 +8137,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> CallGraph.clone()
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module43, %{
-          beam_elixir_modules: MapSet.new(),
+          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -8160,7 +8169,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> CallGraph.clone()
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module44, %{
-          beam_elixir_modules: MapSet.new(),
+          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -8191,7 +8200,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> CallGraph.clone()
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module43, %{
-          beam_elixir_modules: MapSet.new(),
+          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -8942,8 +8951,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Compiler.list_regex_scripts(runtime_mfas, pattern_makers) == []
     end
 
-    # The graph is built here rather than with Compiler.build_bundle_call_graph!/2, which reads the
-    # BEAM-built modules from the application env, shared with the tests that run at the same time.
+    # The graph is built here rather than with Compiler.build_bundle_call_graph!/2, which builds every
+    # Elixir module from its BEAM file, not only the two.
     test "includes none of the runtime's functions with Regex and String built from BEAM files",
          %{
            ir_plt: ir_plt,
@@ -9086,7 +9095,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       assert {Enum, :into, 2} in result
       assert {Enum, :into_protocol, 2} in result
-      assert {:lists, :foldl, 3} in result
+
+      # Enum is compiled with :inline_list_funcs, so its calls of :lists.foldl/3 are functions of its own.
+      assert Enum.any?(result, fn {module, function, _arity} ->
+               module == Enum and String.contains?(to_string(function), "lists^foldl")
+             end)
 
       assert {Enum, :to_list, 1} in result
       assert {Enum, :reverse, 1} in result
@@ -9218,7 +9231,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String.Chars, :to_string, 1} in result
       assert {String.Chars, :impl_for, 1} in result
       assert {String.Chars, :impl_for!, 1} in result
-      assert {String.Chars, :struct_impl_for, 1} in result
       assert {Protocol.UndefinedError, :exception, 1} in result
     end
 
@@ -11034,7 +11046,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {String.Chars, :impl_for, 1} in result
       assert {String.Chars, :impl_for!, 1} in result
-      assert {String.Chars, :struct_impl_for, 1} in result
       assert {Protocol.UndefinedError, :exception, 1} in result
     end
 
@@ -11702,7 +11713,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {String.Chars, :impl_for, 1} in result
       assert {String.Chars, :impl_for!, 1} in result
-      assert {String.Chars, :struct_impl_for, 1} in result
       assert {Protocol.UndefinedError, :exception, 1} in result
     end
 

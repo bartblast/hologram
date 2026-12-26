@@ -29,18 +29,18 @@ Benchee.run(
     # The entry files are built here, outside the measured region, so one PLT for both calls.
     encode_plt = PLT.start()
 
-    call_graph = Compiler.build_call_graph(ir_plt)
+    page_modules = Reflection.list_pages()
+    call_graph = Compiler.build_bundle_call_graph!(ir_plt, page_modules)
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
     # The entry files are built with the options the compile task gives them.
     entry_file_opts =
       Keyword.merge(opts,
+        erlang_info_plt: call_graph.erlang_info_plt,
         module_info_plt: module_info_plt,
         module_metadata: Compiler.build_module_metadata(module_info_plt),
         subsystems: [:data_layer]
       )
-
-    page_modules = Reflection.list_pages()
 
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
     async_mfas = CallGraph.list_async_mfas(call_graph)

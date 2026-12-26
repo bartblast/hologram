@@ -375,6 +375,8 @@ defmodule Hologram.Compiler do
   Erlang modules the runtime, the broadcast callers and the given pages reach, each built from its
   BEAM file, as the compile task grows its graph. The IR of the Elixir ones is built into the given
   IR PLT when it doesn't hold it.
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_bundle_call_graph!_2/README.md
   """
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
@@ -659,36 +661,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Builds the call graph of all modules in the project.
-  """
-  @spec build_call_graph :: CallGraph.t()
-  def build_call_graph do
-    build_call_graph(build_ir_plt())
-  end
-
-  @doc """
-  Builds the call graph of all modules in the given IR PLT, reading its module facts from a module info
-  PLT built on the spot. That PLT stays up for as long as the call graph is used (it is linked to the
-  calling process, like every PLT).
-
-  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_call_graph_1/README.md
-  """
-  @spec build_call_graph(PLT.t()) :: CallGraph.t()
-  def build_call_graph(ir_plt) do
-    build_call_graph(ir_plt, build_module_info_plt!(PLT.start(), nil))
-  end
-
-  @doc """
-  Builds the call graph of all modules in the given IR PLT with the given module info PLT as its module facts.
-  """
-  @spec build_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
-  def build_call_graph(ir_plt, module_info_plt) do
-    [module_info_plt: module_info_plt]
-    |> CallGraph.start()
-    |> build_ir_modules(ir_plt)
-  end
-
-  @doc """
   Builds JavaScript code for a chunk: a script holding the given MFAs, which are the code a set of
   struct types shares, of their struct functions, an exception type's `message/1` and their
   protocol implementations (see `group_mfas_by_signature/1`).
@@ -856,6 +828,40 @@ defmodule Hologram.Compiler do
 
     document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
+  end
+
+  @doc """
+  Builds the given modules into the call graph and returns it: the Erlang ones and the call graph's
+  BEAM-built Elixir modules (see `CallGraph.start/1`) from their BEAM files, the other Elixir ones from
+  their IR. It builds only them, not the modules they reach (see `build_reach!/3`), and needs an Erlang
+  info PLT on the call graph, where the infos of the modules built from BEAM files go.
+
+  The IR of every given Elixir module is built into the IR PLT when it doesn't hold it, since a BEAM-built
+  one takes its dynamic calls from it. Raises `Hologram.CompileError` naming the module when a module has
+  no debug info.
+  """
+  @spec build_graph_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
+  # The BEAM files are read before the IR is built, so that a module without debug info fails with the
+  # error that says how to compile it (see ServerOnlyDefaults.hide/1), not with the one of the IR build.
+  def build_graph_modules!(call_graph, ir_plt, modules) do
+    {beam_modules, ir_modules} = Enum.split_with(modules, &built_from_beam?(&1, call_graph))
+    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
+
+    infos =
+      TaskUtils.map_concurrently(
+        beam_modules,
+        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
+      )
+
+    build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
+
+    TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
+
+    TaskUtils.map_concurrently(infos, fn {module, info} ->
+      build_erlang_graph_module!(call_graph, ir_plt, module, info)
+    end)
+
+    call_graph
   end
 
   @doc """
@@ -3782,7 +3788,7 @@ defmodule Hologram.Compiler do
   def validate_operations!(entity_types, call_graph, ir_plt, opts \\ []) do
     # Seeded with the framework's own rather than left to the types to carry: every type's
     # operations include them, but an app with NO entity type contributes nothing at all, and the
-    # framework's own asks (Diff.carried/2 asks :read) are in every build's call graph.
+    # app can still ask about a framework operation.
     vocabulary =
       entity_types
       |> Enum.flat_map(&Policy.operations/1)
@@ -4452,42 +4458,6 @@ defmodule Hologram.Compiler do
 
     CallGraph.build_beam_module(call_graph, module, info, module_def)
     PLT.put(call_graph.erlang_info_plt, module, info)
-  end
-
-  # Builds the given modules into the call graph: the Elixir ones from their IR, the Erlang ones and
-  # the call graph's BEAM-built Elixir modules from their BEAM files. The IR of every Elixir module is
-  # built into the IR PLT first, since a BEAM-built one takes its dynamic calls from it. The BEAM files
-  # are read before that, so that a module without debug info fails with the error that says how to
-  # compile it (see ServerOnlyDefaults.hide/1), not with the one of the IR build.
-  defp build_graph_modules!(call_graph, ir_plt, modules) do
-    {beam_modules, ir_modules} = Enum.split_with(modules, &built_from_beam?(&1, call_graph))
-    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
-
-    infos =
-      TaskUtils.map_concurrently(
-        beam_modules,
-        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
-      )
-
-    build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
-
-    TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
-
-    TaskUtils.map_concurrently(infos, fn {module, info} ->
-      build_erlang_graph_module!(call_graph, ir_plt, module, info)
-    end)
-  end
-
-  # Builds the modules of the IR PLT into the started call graph, which has no BEAM-built Elixir
-  # modules, from their IR, and adds the edges that can't be discovered.
-  defp build_ir_modules(call_graph, ir_plt) do
-    # Each module's IR is read where it is built: a caller holding every module's IR can stall while
-    # erased persistent terms are being freed, since the VM checks each process before freeing them.
-    ir_plt
-    |> PLT.keys()
-    |> TaskUtils.map_concurrently(&CallGraph.build_for_module(call_graph, ir_plt, &1))
-
-    CallGraph.add_non_discoverable_edges(call_graph)
   end
 
   # Whether the module is built into the call graph from its BEAM file, like every Erlang module and

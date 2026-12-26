@@ -28,12 +28,9 @@ build_app_versions/1         14.40       69.47 ms     ±1.86%       69.16 ms    
 ```
 
 
-### ✅ compiler » build_call_graph_1
+### compiler » build_bundle_call_graph!_2
 
-```
-Name                         ips        average  deviation         median         99th %
-build_call_graph/1          1.40      712.53 ms     ±4.91%      719.47 ms      746.02 ms
-```
+No result yet, run `benchmarks/elixir/compiler/build_bundle_call_graph!_2/run.exs`.
 
 
 ### ✅ compiler » build_ir_plt_0

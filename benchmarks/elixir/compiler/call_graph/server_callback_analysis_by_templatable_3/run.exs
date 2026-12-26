@@ -11,7 +11,8 @@ Benchee.run(
   before_scenario: fn _input ->
     pages = Reflection.list_pages()
 
-    call_graph = Compiler.build_call_graph()
+    call_graph = Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), pages)
+
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
     call_graph_for_pages = CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
 

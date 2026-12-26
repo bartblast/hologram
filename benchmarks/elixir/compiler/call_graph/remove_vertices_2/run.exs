@@ -1,5 +1,6 @@
 alias Hologram.Compiler
 alias Hologram.Compiler.CallGraph
+alias Hologram.Reflection
 
 # The removal is queued in the graph's process and the call returns at once, so the measured
 # function also reads from the graph: the process answers the read after the removal, which makes
@@ -83,7 +84,9 @@ Benchee.run(
        end}
   },
   before_scenario: fn _input ->
-    call_graph = Compiler.build_call_graph()
+    call_graph =
+      Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), Reflection.list_pages())
+
     vertices = CallGraph.vertices(call_graph)
     {call_graph, vertices}
   end,

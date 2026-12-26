@@ -14,9 +14,9 @@ defmodule Hologram.Benchmarks.DataLayer do
   @spec kept_inputs() :: {%{module => Compiler.kept_page_reach()}, PLT.t()}
   def kept_inputs do
     ir_plt = Compiler.build_ir_plt()
-    call_graph = Compiler.build_call_graph(ir_plt)
-    module_info_plt = CallGraph.module_info_plt(call_graph)
     page_modules = Reflection.list_pages()
+    call_graph = Compiler.build_bundle_call_graph!(ir_plt, page_modules)
+    module_info_plt = CallGraph.module_info_plt(call_graph)
 
     # Kept for the permission checks: they are manually ported, so the graph the reach below is
     # listed on no longer holds the vertices to ask about.

@@ -7,9 +7,12 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.ETS
   alias Hologram.Commons.FileUtils
+  alias Hologram.Commons.PLT
   alias Hologram.Commons.ProcessUtils
   alias Hologram.Commons.StringUtils
+  alias Hologram.Compiler
   alias Hologram.Compiler.AST
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
@@ -29,6 +32,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Query
   alias Hologram.Query.Stage
   alias Hologram.Realtime
+  alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Rules
@@ -113,6 +117,24 @@ defmodule Hologram.Test.Helpers do
   @spec build_component_struct() :: Component.t()
   def build_component_struct do
     %Component{}
+  end
+
+  @doc """
+  Builds the call graph of every module the given IR PLT holds from their BEAM files, as a build
+  does, with the given module info PLT as its module facts. A build grows its graph only by the
+  modules the pages and the runtime reach, and by the Erlang ones among them, which this one lacks.
+  """
+  @spec build_project_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
+  def build_project_call_graph(ir_plt, module_info_plt) do
+    [
+      beam_elixir_modules: :all,
+      erlang_info_plt: PLT.start(),
+      erlang_js_dir: Path.join([Reflection.root_dir(), "assets", "js", "erlang"]),
+      module_info_plt: module_info_plt
+    ]
+    |> CallGraph.start()
+    |> CallGraph.add_non_discoverable_edges()
+    |> Compiler.build_graph_modules!(ir_plt, PLT.keys(ir_plt))
   end
 
   @doc """
