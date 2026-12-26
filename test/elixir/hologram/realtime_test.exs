@@ -6,6 +6,7 @@ defmodule Hologram.RealtimeTest do
   alias Hologram.Component.Action
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Server
@@ -814,6 +815,21 @@ defmodule Hologram.RealtimeTest do
     end
   end
 
+  describe "subscribe/3, after unsubscribe/3" do
+    test "purges the tombstone that marks an instance's subscription as removed" do
+      identity = {:instance, "instance-1"}
+      revoked_key = Tombstone.revoked_key({identity, :notifications, "c1"})
+
+      unsubscribe(identity, :notifications, "c1")
+      assert :ets.member(Tombstone.ets_table_name(), revoked_key)
+
+      subscribe(identity, :notifications, "c1")
+      :sys.get_state(Tombstone)
+
+      refute :ets.member(Tombstone.ets_table_name(), revoked_key)
+    end
+  end
+
   describe "subscribe/3, in several instances" do
     setup do
       start_supervised!(Store)
@@ -863,6 +879,47 @@ defmodule Hologram.RealtimeTest do
 
       assert [{^tombstone_key, _created_at}] =
                :ets.lookup(Tombstone.ets_table_name(), tombstone_key)
+    end
+
+    test "writes a second tombstone, with the same time, that marks an instance's subscription as removed" do
+      binding_key = {{:instance, "i-1"}, :notifications, "c1"}
+      revoked_key = Tombstone.revoked_key(binding_key)
+
+      unsubscribe({:instance, "i-1"}, :notifications, "c1")
+
+      table = Tombstone.ets_table_name()
+
+      assert [{^binding_key, removed_at}] = :ets.lookup(table, binding_key)
+      assert :ets.lookup(table, revoked_key) == [{revoked_key, removed_at}]
+    end
+
+    test "writes a single tombstone for a session and a user" do
+      unsubscribe({:session, "s-1"}, :notifications, "c1")
+      unsubscribe({:user, 7}, :notifications, "c1")
+
+      keys =
+        Tombstone.ets_table_name()
+        |> :ets.tab2list()
+        |> Enum.map(fn {key, _created_at} -> key end)
+
+      assert Enum.sort(keys) == [
+               {{:session, "s-1"}, :notifications, "c1"},
+               {{:user, 7}, :notifications, "c1"}
+             ]
+    end
+
+    test "notes the removal while a request runs" do
+      sub_key = {:notifications, "c1"}
+
+      unsubscribe({:user, 7}, :notifications, "c1")
+      assert RemovalNotes.get(sub_key) == %{}
+
+      RemovalNotes.start()
+      unsubscribe({:user, 7}, :notifications, "c1")
+
+      assert RemovalNotes.get(sub_key) == %{
+               {{:user, 7}, :notifications, "c1"} => Tombstone.newest(sub_key, user: 7)
+             }
     end
 
     test "broadcasts {:drop_sub_receipts, ...} on the instance announce topic for {:instance, _}" do
@@ -978,6 +1035,20 @@ defmodule Hologram.RealtimeTest do
       assert_raise ArgumentError, fn ->
         unsubscribe_all({:user, 7}, "string-channel")
       end
+    end
+  end
+
+  describe "unsubscribe_all/2, during a request" do
+    test "notes the removal" do
+      sub_key = {:notifications, "c1"}
+
+      RemovalNotes.start()
+      unsubscribe_all({:user, 7}, :notifications)
+
+      removed_at = Tombstone.newest(sub_key, user: 7)
+
+      assert is_integer(removed_at)
+      assert RemovalNotes.get(sub_key) == %{{{:user, 7}, :notifications} => removed_at}
     end
   end
 

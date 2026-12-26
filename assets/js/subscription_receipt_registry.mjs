@@ -20,6 +20,8 @@ export default class SubscriptionReceiptRegistry {
   // What is known of each claim besides its receipts:
   // - claimedKeys: the keys it held when it was taken, which the page request's adds and drops were
   //   worked out from (see `mergeReply/2`)
+  // - droppedKeys: the keys the live connection dropped since, whose receipts in the page's answer
+  //   can be dead (see `mount/3`)
   // - grantedKeys: the keys the live connection granted since, which the page's switch leaves bound
   //   on the server (see `mount/3`)
   // - lastGrant: the last grant the tab had heard of when it was taken (see `lastGrant/0`)
@@ -31,11 +33,11 @@ export default class SubscriptionReceiptRegistry {
   // `mergeStreamed/2` and `refreshStreamed/1`).
   //
   // A request that goes on with the navigation of an earlier one, as after a redirect, gives that
-  // one's claim, which is released here. What was granted during the earlier request counts as
-  // granted during this one, unless the stream was opened again since. Its receipts are taken over
-  // too, since the entries can have lost one to a drop that the server refused (see `mergeReply/3`).
-  // A key with no receipt left in that claim is left out: a handshake removed it after a change of
-  // user (see Sse.#dropRefusedReceipts).
+  // one's claim, which is released here. What was granted or dropped during the earlier request
+  // counts as granted or dropped during this one, unless the stream was opened again since. The
+  // receipts of the granted keys are taken over too, since the entries can have lost one to a drop
+  // that the server refused (see `mergeReply/3`). A granted key with no receipt left in that claim
+  // is left out: a handshake removed it after a change of user (see Sse.#dropRefusedReceipts).
   static claim(previousClaim = null) {
     const claim = new Map($.entries);
     const previous = $.#claimStates.get(previousClaim);
@@ -50,6 +52,7 @@ export default class SubscriptionReceiptRegistry {
 
     $.#claimStates.set(claim, {
       claimedKeys: new Set(claim.keys()),
+      droppedKeys: new Set(continues ? previous.droppedKeys : []),
       grantedKeys: new Set(grantedKeys),
       lastGrant: continues ? previous.lastGrant : $.lastGrant(),
     });
@@ -132,10 +135,17 @@ export default class SubscriptionReceiptRegistry {
       $.#mergeInto(claim, adds, drops);
       $.#forgetGrants(claim, drops);
 
-      const {grantedKeys} = $.#claimStates.get(claim);
+      const {droppedKeys, grantedKeys} = $.#claimStates.get(claim);
+
+      for (const drop of drops.data) {
+        droppedKeys.add(Type.encodeMapKey(drop));
+      }
 
       for (const triple of adds.data) {
-        grantedKeys.add($.#encodeKey(triple));
+        const encodedKey = $.#encodeKey(triple);
+
+        droppedKeys.delete(encodedKey);
+        grantedKeys.add(encodedKey);
       }
     }
   }
@@ -144,13 +154,19 @@ export default class SubscriptionReceiptRegistry {
   // drops. A drop of a key granted since the claim is left out: the page's answer was worked out
   // before the grant, and the server keeps the subscription. A page that comes with no claim, as on
   // a document load, merges into the entries there are.
+  //
+  // Returns whether the page added a receipt for a key the live connection dropped since the claim.
+  // The receipt is dead when the page's answer was worked out before the subscription was removed,
+  // and valid when the page subscribed after that. Only the server can tell.
   static mount(claim, adds, drops) {
     if (!claim) {
       $.merge(adds, drops);
-      return;
+      return false;
     }
 
-    const grantedKeys = $.#claimStates.get(claim)?.grantedKeys;
+    const claimState = $.#claimStates.get(claim);
+    const droppedKeys = claimState?.droppedKeys;
+    const grantedKeys = claimState?.grantedKeys;
 
     const keptDrops = drops.data.filter(
       (drop) => !grantedKeys?.has(Type.encodeMapKey(drop)),
@@ -158,6 +174,10 @@ export default class SubscriptionReceiptRegistry {
 
     $.populate(claim);
     $.merge(adds, Type.list(keptDrops));
+
+    return adds.data.some(
+      (triple) => droppedKeys?.has($.#encodeKey(triple)) === true,
+    );
   }
 
   // Puts the receipts the live connection renewed into the entries, and into every claim that
@@ -209,7 +229,8 @@ export default class SubscriptionReceiptRegistry {
   }
 
   // Called once a new stream has opened. The server keeps nothing of what the previous stream
-  // granted, so the claims don't either.
+  // granted, so the claims don't either. The dropped keys stay: a receipt that is dead is so on
+  // every stream.
   static startStream(handshakeId) {
     $.lastGrantId = 0;
     $.streamHandshakeId = handshakeId;

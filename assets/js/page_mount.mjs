@@ -295,7 +295,7 @@ export default class PageMount {
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
       // one made after a prefetch - and the page mounted now holds none of it.
-      App.subscriptionReceiptRegistry.mount(
+      const hasDoubtfulReceipt = App.subscriptionReceiptRegistry.mount(
         mountData.claimedSubReceipts,
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
@@ -304,9 +304,10 @@ export default class PageMount {
       // The request of a prefetched page left the tab's subscriptions as they were. A page whose
       // request's switch can be refused is marked the same: one a click came back to while it was
       // pending (see PagePrefetch.load), or one that answered for a newer fetch of the same link
-      // (see PagePrefetch.prefetch). Before any action of the page runs, so that the commands they
-      // send wait for it.
-      if (mountData.isPrefetched) {
+      // (see PagePrefetch.prefetch). A receipt the page adds for a subscription the live connection
+      // dropped meanwhile can be dead: the server then refuses it and tells the tab to drop it.
+      // Before any action of the page runs, so that the commands they send wait for it.
+      if (mountData.isPrefetched || hasDoubtfulReceipt) {
         Client.bindSubscriptions(epoch);
       }
     } else {
