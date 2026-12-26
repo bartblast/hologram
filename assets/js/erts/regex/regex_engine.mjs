@@ -245,7 +245,8 @@ export default class RegexEngine {
   // matchLimitRecursion bound the matching work - a limit verb in the
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
   // with the limit's name when reportErrors is true. The native route has no
-  // limits to exceed.
+  // limits to exceed. A match that PCRE2 fails on returns {internalError: true},
+  // see RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
@@ -329,9 +330,10 @@ export default class RegexEngine {
   // rejected - a successful retry counts as an additional match, a failed
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
+  // An empty match past the attempt's position is searched for again from its
+  // own start first, and counts once when the same match comes back.
   // Returns an array of match results, empty when there is no match, or
-  // {limitError} when an attempt reports an exceeded limit. A result that ends
-  // before its start is the last one.
+  // {limitError} or {internalError} when an attempt returns one.
   // Scan flags in runOpts apply to every attempt.
   static matchGlobal(compiled, subject, runOpts = {}) {
     const results = [];
@@ -377,25 +379,39 @@ export default class RegexEngine {
       return opts;
     };
 
+    // Without \K, \G and notemptyAtStart a search from the start of an empty
+    // match finds the same match again. A native pattern has no \K or \G.
+    const findsSameMatchAgain =
+      compiled.strategy === "native" && runOpts.notemptyAtStart !== true;
+
+    // The empty match that is searched for again from its own start
+    let revisited = null;
+
     while (position <= subject.length) {
       const result = $.match(compiled, subject, attemptOpts(position));
 
       if (result === null) break;
-      if (result.limitError !== undefined) return result;
+      if ($.#isError(result)) return result;
 
-      results.push(result);
+      if (revisited === null || !$.#isSameResult(result, revisited)) {
+        results.push(result);
+      }
 
-      // Erlang gives up on a match that ends before its start, which a repeat
-      // that starts inside a character can give
-      if (result.end < result.start) break;
+      revisited = null;
 
       if (result.end > result.start) {
         position = result.end;
         continue;
       }
 
-      // With \K the reported start can be past the kept newline, so the
-      // retry checks the kept newline against its own start too.
+      if (result.start !== position && !findsSameMatchAgain) {
+        if (result.start === subject.length) break;
+
+        position = result.start;
+        revisited = result;
+        continue;
+      }
+
       // A limit exceeded in the retry is reported like any other, while
       // Erlang/OTP 29.2 crashes on it with a case clause error.
       const retry = $.match(
@@ -404,17 +420,16 @@ export default class RegexEngine {
         attemptOpts(result.start, {anchored: true, notemptyAtStart: true}),
       );
 
-      if (retry?.limitError !== undefined) return retry;
-
       if (retry !== null) {
+        if ($.#isError(retry)) return retry;
         results.push(retry);
-        if (retry.end < retry.start) break;
-
-        position = retry.end;
-      } else {
-        position =
-          result.start + $.#scanAdvance(compiled, subject, result.start);
       }
+
+      // With \K the retry can match empty past the start position
+      position =
+        retry === null || retry.end === retry.start
+          ? result.start + $.#scanAdvance(compiled, subject, result.start)
+          : $.#positionAfterRetry(compiled, subject, result.start, retry);
     }
 
     return results;
@@ -625,6 +640,15 @@ export default class RegexEngine {
     return Infinity;
   }
 
+  static #isError(result) {
+    return result.limitError !== undefined || result.internalError === true;
+  }
+
+  // Returns true when the two match results have the same spans.
+  static #isSameResult(result1, result2) {
+    return JSON.stringify(result1) === JSON.stringify(result2);
+  }
+
   // One char per byte. An ASCII binary's text is the same in both modes, so
   // it's the one the binary holds.
   static #latin1TextFromBinary(binary) {
@@ -650,6 +674,32 @@ export default class RegexEngine {
     if (isCached) $.#latin1Texts.set(binary, text);
 
     return text;
+  }
+
+  // Returns the position where the global scan goes on after a non-empty retry
+  // at the start of an empty match.
+  //
+  // Erlang adds the retry's length in bytes to the start of the empty match,
+  // though with \K the retry can start later: |a\Kb on "ab" matches at 0, then
+  // "b" at 1, and goes on from 1 instead of 2. Copied on purpose to match the
+  // server.
+  static #positionAfterRetry(compiled, subject, position, retry) {
+    if (retry.start === position) return retry.end;
+
+    const nextPosition = (current) =>
+      compiled.opts.unicode === true
+        ? nextBytePosition(subject, current)
+        : current + 1;
+
+    for (
+      let current = retry.start;
+      current < retry.end;
+      current = nextPosition(current)
+    ) {
+      position = nextPosition(position);
+    }
+
+    return position;
   }
 
   // Returns how many UTF-16 units the global scan advances over the

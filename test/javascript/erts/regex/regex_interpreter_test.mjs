@@ -722,6 +722,11 @@ describe("RegexInterpreter", () => {
         }
       });
 
+      it("lets a later (*THEN) go on inside a non-atomic lookahead", () => {
+        assert.deepEqual(match("a??(?*a)(*THEN)ab", "aab"), {start: 0, end: 3});
+        assert.deepEqual(match("(?:(?*)(*THEN)x)?b", "ab"), {start: 1, end: 2});
+      });
+
       it("backtracks into the starts of a non-atomic lookbehind", () => {
         assert.deepEqual(matchFull("(?<*(b??a))c\\1b", "bacbab"), {
           start: 2,
@@ -811,6 +816,105 @@ describe("RegexInterpreter", () => {
 
       it("keeps \\K applied from inside an option scope", () => {
         assert.deepEqual(match("(?i)a\\Kb", "ab"), {start: 1, end: 2});
+      });
+
+      it("discards \\K from an abandoned atomic group", () => {
+        assert.deepEqual(match("(?>a\\Kb)c|ab", "ab"), {start: 0, end: 2});
+        assert.deepEqual(match("(?:a\\K)++b|ac", "ac"), {start: 0, end: 2});
+      });
+
+      it("discards \\K from an abandoned lookaround", () => {
+        assert.deepEqual(match("(a\\K){0}(?=(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?*(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}a(?<=(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("keeps \\K run in a positive lookaround", () => {
+        assert.deepEqual(match("(a\\K){0}(?=(?1))ab", "ab"), {
+          start: 1,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a negative lookaround", () => {
+        assert.deepEqual(match("(a\\K){0}(?!(?1))x|ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?!(?!(?1)))ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in an assertion condition", () => {
+        assert.deepEqual(match("(a\\K){0}(?(?=(?1))ab|x)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?(?!(?1))x|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("keeps \\K run in a non-atomic lookaround before a later (*ACCEPT)", () => {
+        assert.deepEqual(match("(a\\K){0}(?*(?1))ab(*ACCEPT)", "ab"), {
+          start: 1,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}a(?<*(?1))b(*ACCEPT)", "ab"), {
+          start: 1,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a group call that a verb fails", () => {
+        for (const verb of ["PRUNE", "SKIP", "COMMIT", "THEN"]) {
+          assert.deepEqual(
+            match(`(a\\K(*${verb})x){0}(?:(?1)|ab)`, "ab"),
+            {start: 0, end: 2},
+            verb,
+          );
+        }
+      });
+
+      it("discards \\K run in an abandoned group call that (*ACCEPT) ends", () => {
+        assert.deepEqual(match("(a\\K(*ACCEPT)){0}(?:(?1)x|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a lookaround that a verb fails", () => {
+        assert.deepEqual(match("(a\\K){0}(?:(?=(?1)(*THEN)x)|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?:(?*(?1)(*THEN)x)|ab)", "ab"), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("discards \\K run in a lookaround that (*ACCEPT) ends", () => {
+        assert.deepEqual(match("(a\\K){0}(?=(?1)(*ACCEPT))ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
+        assert.deepEqual(match("(a\\K){0}(?*(?1)(*ACCEPT))ab", "ab"), {
+          start: 0,
+          end: 2,
+        });
       });
     });
 
@@ -1304,6 +1408,14 @@ describe("RegexInterpreter", () => {
     });
 
     describe("subroutine calls", () => {
+      it("discards captures set in a call that a verb fails", () => {
+        assert.deepEqual(matchFull("((a)(*PRUNE)x){0}(?:(?1)|ab)", "ab"), {
+          start: 0,
+          end: 2,
+          captures: [null, null, null],
+        });
+      });
+
       it("matches the called group content", () => {
         assert.deepEqual(match("(a)(?1)", "aa"), {start: 0, end: 2});
       });

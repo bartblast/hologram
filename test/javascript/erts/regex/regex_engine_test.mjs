@@ -641,6 +641,32 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("notemptyAtStart allows an empty match reported past the start position after \\K", () => {
+      assert.deepEqual(match("a\\K", "aa", {}, {notemptyAtStart: true}), {
+        start: 1,
+        end: 1,
+        captures: [null],
+      });
+    });
+
+    it("notemptyAtStart allows an empty accepted match reported past the start position", () => {
+      assert.deepEqual(
+        match("a\\K(*ACCEPT)", "aa", {}, {notemptyAtStart: true}),
+        {start: 1, end: 1, captures: [null]},
+      );
+    });
+
+    it("fails on a match that \\K starts before the start position", () => {
+      assert.deepEqual(
+        match("(?<=(?1)b)|(a\\K)", "ab", {}, {startPosition: 2}),
+        {internalError: true},
+      );
+    });
+
+    it("fails on a match that \\K starts after its end", () => {
+      assert.deepEqual(match("(?=(?1))a|(ab\\K)", "ab"), {internalError: true});
+    });
+
     it("firstline rejects a match past the first newline", () => {
       assert.isNull(match("b", "a\nb", {}, {firstline: true}));
     });
@@ -932,13 +958,80 @@ describe("RegexEngine", () => {
       ]);
     });
 
-    it("stops at a match that ends before its start", () => {
-      const results = matchGlobal("\\C[^x]*\\C", "😀", {unicode: true});
+    it("fails on a match that ends before its start", () => {
+      assert.deepEqual(matchGlobal("\\C[^x]*\\C", "😀", {unicode: true}), {
+        internalError: true,
+      });
+    });
 
-      assert.deepEqual(results, [
-        {start: 0, end: 0.25, captures: [null]},
+    it("fails on a match that \\K starts before the previous match end", () => {
+      assert.deepEqual(matchGlobal(".?\\K\\C", "é", {unicode: true}), {
+        internalError: true,
+      });
+    });
+
+    it("finds every empty match reported after \\K", () => {
+      assert.deepEqual(matchGlobal("a\\K", "aaaa"), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+        {start: 3, end: 3, captures: [null]},
+        {start: 4, end: 4, captures: [null]},
+      ]);
+    });
+
+    it("stops at an empty match reported at the subject's end after \\K", () => {
+      assert.deepEqual(matchGlobal("(a)?\\K", "aa"), [
+        {start: 1, end: 1, captures: [null, {start: 0, end: 1}]},
+        {start: 2, end: 2, captures: [null, {start: 1, end: 2}]},
+      ]);
+    });
+
+    it("advances over a CRLF pair after an empty match reported after \\K", () => {
+      assert.deepEqual(matchGlobal("a?\\K", "aa\r\n", {newline: "crlf"}), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+        {start: 4, end: 4, captures: [null]},
+      ]);
+    });
+
+    it("counts an empty match found again from its own start once", () => {
+      assert.deepEqual(matchGlobal("a\\K|(?!a)", "ab"), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("counts an empty match found again with other captures twice", () => {
+      assert.deepEqual(matchGlobal("(a)\\K|(?!a)", "ab"), [
+        {start: 1, end: 1, captures: [null, {start: 0, end: 1}]},
+        {start: 1, end: 1, captures: [null, null]},
+        {start: 2, end: 2, captures: [null, null]},
+      ]);
+    });
+
+    it("moves on by the length of a retry reported later after \\K", () => {
+      assert.deepEqual(matchGlobal("|a\\Kb", "ab"), [
+        {start: 0, end: 0, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("moves on by the length in bytes of a retry reported later after \\K", () => {
+      assert.deepEqual(matchGlobal("|é\\Ka", "éa", {unicode: true}), [
+        {start: 0, end: 0, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
         {start: 0.25, end: 0.25, captures: [null]},
-        {start: 0.5, end: 0.25, captures: [null]},
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("notemptyAtStart searches on from the start of an empty match", () => {
+      assert.deepEqual(matchGlobal("", "aa", {}, {notemptyAtStart: true}), [
+        {start: 1, end: 1, captures: [null]},
+        {start: 2, end: 2, captures: [null]},
       ]);
     });
 

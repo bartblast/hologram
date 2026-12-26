@@ -119,6 +119,11 @@ export default class RegexInterpreter {
   // is true. A recursion loop always returns null, as PCRE has a separate
   // error for it, which Erlang reports as no match.
   //
+  // A match that starts before the start position or after its own end returns
+  // {internalError: true}, as PCRE2 fails on it. A repeat after \C can give back
+  // the start of the character it started inside of, which moves the end or a \K
+  // back, and \K can run inside a lookaround through a group call.
+  //
   // Matching uses continuation-passing style: each node matcher calls the
   // continuation with the position after itself, and returning false makes
   // the caller backtrack to its next alternative.
@@ -180,10 +185,18 @@ export default class RegexInterpreter {
       state.openGroups = [];
       state.shared.reportedStart = null;
 
-      // An empty match is one whose reported region has zero length
-      const rejectEmpty =
-        opts.notempty === true ||
-        (opts.notemptyAtStart === true && start === startPosition);
+      // An empty match is one whose reported region has zero length. The start
+      // that notemptyAtStart looks at is the reported one too, so with \K an
+      // attempt from the start position can still match empty further on.
+      const isRejected = (position) => {
+        const reportedStart = state.shared.reportedStart ?? start;
+
+        return (
+          position === reportedStart &&
+          (opts.notempty === true ||
+            (opts.notemptyAtStart === true && reportedStart === startPosition))
+        );
+      };
 
       let matched = false;
       let matchEnd = null;
@@ -191,22 +204,14 @@ export default class RegexInterpreter {
 
       try {
         matched = $.#matchNode(ast, state, start, (position) => {
-          if (
-            rejectEmpty &&
-            position === (state.shared.reportedStart ?? start)
-          ) {
-            return false;
-          }
+          if (isRejected(position)) return false;
 
           matchEnd = position;
           return true;
         });
       } catch (signal) {
         if (signal instanceof AcceptSignal) {
-          if (
-            !rejectEmpty ||
-            signal.position !== (state.shared.reportedStart ?? start)
-          ) {
+          if (!isRejected(signal.position)) {
             matched = true;
             matchEnd = signal.position;
           }
@@ -238,8 +243,14 @@ export default class RegexInterpreter {
           captures.push(state.captures[number] ?? null);
         }
 
+        const reportedStart = state.shared.reportedStart ?? start;
+
+        if (reportedStart < startPosition || reportedStart > matchEnd) {
+          return {internalError: true};
+        }
+
         return {
-          start: state.shared.reportedStart ?? start,
+          start: reportedStart,
           end: matchEnd,
           captures: captures,
         };
@@ -648,11 +659,12 @@ export default class RegexInterpreter {
   }
 
   // Runs a matcher once and locks its first match in: the match is never
-  // backtracked into, and captures set inside are rolled back when the
-  // continuation fails. The matcher receives the continuation to call with
-  // its end position.
+  // backtracked into, and captures and a \K start set inside are rolled back
+  // when the continuation fails. The matcher receives the continuation to call
+  // with its end position.
   static #matchAtomically(matcher, state, continuation) {
     const savedCaptures = $.#saveCaptures(state);
+    const savedReportedStart = state.shared.reportedStart;
     let lockedPosition = null;
 
     const found = matcher((endPosition) => {
@@ -665,6 +677,7 @@ export default class RegexInterpreter {
     if (continuation(lockedPosition)) return true;
 
     $.#restoreCaptures(state, savedCaptures);
+    state.shared.reportedStart = savedReportedStart;
 
     return false;
   }
@@ -774,12 +787,16 @@ export default class RegexInterpreter {
       }
     };
 
+    const savedReportedStart = state.shared.reportedStart;
+
     if (node.negated) {
-      // A negative assertion retains no captures from its content
+      // A negative assertion retains no captures and no \K start from its
+      // content
       const savedCaptures = $.#saveCaptures(state);
       const {found} = runConfined(() => assertionMatcher(() => true));
 
       $.#restoreCaptures(state, savedCaptures);
+      state.shared.reportedStart = savedReportedStart;
 
       return !found && continuation(position);
     }
@@ -787,18 +804,43 @@ export default class RegexInterpreter {
     if (node.atomic) {
       const savedCaptures = $.#saveCaptures(state);
 
-      if (!runConfined(() => assertionMatcher(() => true)).found) return false;
+      const {accepted, found} = runConfined(() => assertionMatcher(() => true));
+
+      // An assertion that (*ACCEPT) ends keeps its captures, but no \K start
+      if (!found || accepted) state.shared.reportedStart = savedReportedStart;
+
+      if (!found) return false;
 
       if (continuation(position)) return true;
 
       $.#restoreCaptures(state, savedCaptures);
+      state.shared.reportedStart = savedReportedStart;
 
       return false;
     }
 
+    // The rest of the pattern runs inside the assertion here, but its verbs
+    // aren't the assertion's, so their signals pass through. Only (*THEN) makes
+    // the assertion try its next branch or fail, matching PCRE2 behavior.
+    let outerSignal = null;
+
     const result = runConfined(() =>
-      assertionMatcher(() => continuation(position)),
+      assertionMatcher(() => {
+        try {
+          return continuation(position);
+        } catch (signal) {
+          if (!(signal instanceof ThenSignal)) outerSignal = signal;
+
+          throw signal;
+        }
+      }),
     );
+
+    if (outerSignal !== null) throw outerSignal;
+
+    if (!result.found || result.accepted) {
+      state.shared.reportedStart = savedReportedStart;
+    }
 
     return result.accepted === true ? continuation(position) : result.found;
   }
@@ -950,7 +992,12 @@ export default class RegexInterpreter {
 
       case "conditional": {
         const savedCaptures = $.#saveCaptures(state);
+        const savedReportedStart = state.shared.reportedStart;
         const holds = $.#conditionHolds(node.condition, state, position);
+
+        // An assertion condition retains its captures, but no \K start
+        state.shared.reportedStart = savedReportedStart;
+
         const branch = holds ? node.yes : node.no;
 
         // Option settings leak lexically from the yes branch into the no
@@ -1128,6 +1175,7 @@ export default class RegexInterpreter {
         const number = resolveGroupNumbers(node, state.groupNames)[0];
         const target = state.subroutines.get(number);
         const savedCaptures = $.#saveCaptures(state);
+        const savedReportedStart = state.shared.reportedStart;
         const call = {number: number, position: position};
 
         state.callStack.push(call);
@@ -1165,7 +1213,13 @@ export default class RegexInterpreter {
           }
         }
 
-        if (!matched) state.callStack.pop();
+        if (!matched) {
+          state.callStack.pop();
+
+          // A verb signal that ends the call skips the restores inside it
+          $.#restoreCaptures(state, savedCaptures);
+          state.shared.reportedStart = savedReportedStart;
+        }
 
         return matched;
       }

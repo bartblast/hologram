@@ -1030,14 +1030,9 @@ const Erlang_Re = {
       return Type.tuple([Type.atom("error"), Type.atom(outcome.limitError)]);
     }
 
-    const matchResults = isGlobal ? outcome : [outcome];
-
-    if (matchResults.length === 0) return Type.atom("nomatch");
-
-    // A greedy repeat after \C can give back the start of the character that it
-    // started inside of, so a match can end before its start. The server's
-    // process exits with internal_error then, which no code can catch.
-    if (matchResults.some(({start, end}) => end < start)) {
+    // The server's process exits with internal_error here, which no code can
+    // catch
+    if (outcome.internalError === true) {
       Interpreter.raiseBifError(
         "internal_error",
         "re",
@@ -1046,6 +1041,10 @@ const Erlang_Re = {
         null,
       );
     }
+
+    const matchResults = isGlobal ? outcome : [outcome];
+
+    if (matchResults.length === 0) return Type.atom("nomatch");
 
     // --- Captures ---
 

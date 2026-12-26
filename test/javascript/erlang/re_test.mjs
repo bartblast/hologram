@@ -3061,6 +3061,22 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[2, 0]]);
     });
 
+    it("notempty rejects an empty match reported after \\K", () => {
+      const result = run(Type.bitstring("aa"), Type.bitstring("a\\K"), [
+        Type.atom("notempty"),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("notempty_atstart allows an empty match reported past the offset after \\K", () => {
+      const result = run(Type.bitstring("aa"), Type.bitstring("a\\K"), [
+        Type.atom("notempty_atstart"),
+      ]);
+
+      assertMatchResult(result, [[1, 0]]);
+    });
+
     it("firstline rejects a match past the first newline", () => {
       const result = run(Type.bitstring("a\nb"), Type.bitstring("b"), [
         Type.atom("firstline"),
@@ -3577,6 +3593,31 @@ describe("Erlang_Re", () => {
       ]);
 
       assertGlobalMatchResult(result, [[[0, 1]]]);
+    });
+
+    it("global finds every empty match reported after \\K", () => {
+      const result = run(Type.bitstring("aaaa"), Type.bitstring("a\\K"), [
+        Type.atom("global"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[1, 0]], [[2, 0]], [[3, 0]], [[4, 0]]]);
+    });
+
+    it("global advances over a CRLF pair after an empty match reported after \\K", () => {
+      const result = run(Type.bitstring("aa\r\n"), Type.bitstring("a?\\K"), [
+        Type.atom("global"),
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertGlobalMatchResult(result, [[[1, 0]], [[2, 0]], [[4, 0]]]);
+    });
+
+    it("global moves on by the length of a retry reported later after \\K", () => {
+      const result = run(Type.bitstring("ab"), Type.bitstring("|a\\Kb"), [
+        Type.atom("global"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[1, 1]], [[1, 0]], [[2, 0]]]);
     });
 
     it("global returns nomatch without a match", () => {
@@ -4664,6 +4705,18 @@ describe("Erlang_Re", () => {
         assertBoxedError(
           () =>
             run(Type.bitstring("😀"), Type.bitstring("\\C\\K[^x]*(?=😀)"), [
+              Type.atom("unicode"),
+            ]),
+          "ErlangError",
+          "Erlang error: :internal_error",
+        );
+      });
+
+      it("raises when a global match starts before the previous match end", () => {
+        assertBoxedError(
+          () =>
+            run(Type.bitstring("é"), Type.bitstring(".?\\K\\C"), [
+              Type.atom("global"),
               Type.atom("unicode"),
             ]),
           "ErlangError",

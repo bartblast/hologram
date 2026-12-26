@@ -1327,6 +1327,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("ba", "b*", [:notempty_atstart, {:offset, 1}]) == {:match, [{2, 0}]}
     end
 
+    test "notempty rejects an empty match reported after \\K" do
+      assert :re.run("aa", "a\\K", [:notempty]) == :nomatch
+    end
+
+    test "notempty_atstart allows an empty match reported past the offset after \\K" do
+      assert :re.run("aa", "a\\K", [:notempty_atstart]) == {:match, [{1, 0}]}
+    end
+
     test "firstline rejects a match past the first newline" do
       assert :re.run("a\nb", "b", [:firstline]) == :nomatch
     end
@@ -1519,6 +1527,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "global applies scan flags to every attempt" do
       assert :re.run("ab", "a*", [:global, :notempty]) == {:match, [[{0, 1}]]}
+    end
+
+    test "global finds every empty match reported after \\K" do
+      assert :re.run("aaaa", "a\\K", [:global]) ==
+               {:match, [[{1, 0}], [{2, 0}], [{3, 0}], [{4, 0}]]}
+    end
+
+    test "global advances over a CRLF pair after an empty match reported after \\K" do
+      assert :re.run("aa\r\n", "a?\\K", [:global, {:newline, :crlf}]) ==
+               {:match, [[{1, 0}], [{2, 0}], [{4, 0}]]}
+    end
+
+    test "global moves on by the length of a retry reported later after \\K" do
+      assert :re.run("ab", "|a\\Kb", [:global]) ==
+               {:match, [[{0, 0}], [{1, 1}], [{1, 0}], [{2, 0}]]}
     end
 
     test "global returns nomatch without a match" do
