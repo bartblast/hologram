@@ -167,6 +167,50 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test "deletes objects from ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_deletes).
+    -export([delete/3, delete_missing/2]).
+
+    delete(Type, Objects, {Function, Args}) ->
+        Table = ets:new(ets_deletes, [Type]),
+        ets:insert(Table, Objects),
+        Result = apply(ets, Function, [Table | Args]),
+        Left = lists:sort(ets:select(Table, [{'_', [], ['$_']}])),
+        {Result, ets:info(Table, size), Left}.
+
+    delete_missing(Function, Args) -> apply(ets, Function, [ets_deletes_missing | Args]).
+    """
+
+    deletes = [
+      delete_all_objects: [],
+      match_delete: [:_],
+      match_delete: [{2, :b}],
+      match_delete: [{:_, :x}],
+      select_delete: [[{:_, [], [true]}]],
+      select_delete: [[{{:"$1", :"$2"}, [{:>, :"$1", 1}], [{:"/=", :"$2", :c}]}]],
+      select_delete: [[]],
+      select_delete: [:bad_spec]
+    ]
+
+    delete_calls =
+      for type <- [:set, :ordered_set, :bag, :duplicate_bag],
+          objects <- [[], [{2, :b}, {1, :a}, {2, :c}, {2, :b}]],
+          delete <- deletes,
+          do: {:delete, [type, objects, delete]}
+
+    missing_calls = for {function, args} <- deletes, do: {:delete_missing, [function, args]}
+
+    calls = delete_calls ++ missing_calls
+
+    {:ets, ets_binary, _path} = :code.get_object_code(:ets)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [ets_binary],
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
   # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
   # true for any value, so that it fails only when the call does. With three operands, the forms take

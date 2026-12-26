@@ -771,6 +771,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets internal_delete_all: the table's cause" do
+      for {cause, message} <- [
+            access: "the table identifier refers to an ETS table with insufficient access rights",
+            id: "the table identifier does not refer to an existing ETS table",
+            type: "not an atom or a table identifier"
+          ] do
+        stacktrace = [{:ets, :internal_delete_all, [1, :undefined], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => message}
+      end
+    end
+
     test "ets lookup: access cause" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:access)}]
 
@@ -974,13 +986,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause" do
+    test "ets info, internal_select_delete, safe_fixtable, select_replace, setopts and slot: a bad second argument, or only the table for a table cause" do
       args = [:my_table, -1]
       id_message = "the table identifier does not refer to an existing ETS table"
 
       for {fun, message} <- [
             info: "not a valid info item",
+            internal_select_delete: "not a valid match specification",
             safe_fixtable: "not a boolean value",
+            select_replace: "not a valid match specification",
             setopts: "invalid options",
             slot: "out of range"
           ],
