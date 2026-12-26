@@ -954,13 +954,27 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp local_refs(_term, _module, acc), do: acc
 
+  @doc """
+  Whether the function is the Erlang stub of a NIF, whose body the BEAM replaces with C code.
+  """
+  @spec nif?(map) :: boolean
+  def nif?(function), do: :nif_start in function.body
+
   defp beam_has_function?({module, name, arity}) do
     cond do
-      :erlang.is_builtin(module, name, arity) -> true
-      :code.is_loaded(module) -> function_exported?(module, name, arity)
-      true -> {name, arity} in unloaded_exports(module)
+      :erlang.is_builtin(module, name, arity) ->
+        true
+
+      :code.is_loaded(module) ->
+        function_exported?(module, name, arity) or nif_loaded?(module, name, arity)
+
+      true ->
+        {name, arity} in unloaded_exports(module)
     end
   end
+
+  # A NIF is often not exported, and then only its own module calls it.
+  defp nif_loaded?(module, name, arity), do: {name, arity} in module.module_info(:nifs)
 
   # Read from the module's BEAM file, so checking an import loads no module into the VM.
   defp unloaded_exports(module) do

@@ -437,8 +437,8 @@ defmodule Hologram.Test.Differential do
   can compile with the families and the skipped ones. Returns the BEAM file with the kept
   functions, its exports shrunk to theirs, and a map of each skipped function to its reason:
 
-    * `:c_function` - the BEAM implements it in C, so it stays hand-written. Its callers are kept,
-      since they reach the hand-written function
+    * `:c_function` - the BEAM implements it in C, as a BIF or a NIF, so it stays hand-written. Its
+      callers are kept, since they reach the hand-written function
     * `{:cant_compile, message}` - compiling the function alone raised
       `Hologram.Compiler.Bytecode.UnsupportedError`
     * `{:calls, {name, arity}}` - the function refers to a skipped local function
@@ -449,7 +449,10 @@ defmodule Hologram.Test.Differential do
       Enum.reject(beam_file.functions, &({&1.name, &1.arity} in [module_info: 0, module_info: 1]))
 
     {c_functions, others} =
-      Enum.split_with(functions, &:erlang.is_builtin(module, &1.name, &1.arity))
+      Enum.split_with(
+        functions,
+        &(:erlang.is_builtin(module, &1.name, &1.arity) or BytecodeRunner.nif?(&1))
+      )
 
     cant_compile =
       for function <- others,

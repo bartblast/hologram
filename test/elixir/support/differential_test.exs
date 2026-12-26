@@ -586,6 +586,30 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.different == []
   end
 
+  test "compilable/2 skips NIFs and keeps their callers" do
+    {:crypto, binary, _file} = :code.get_object_code(:crypto)
+
+    {kept, skipped} = compilable(BeamFile.read(binary), families())
+
+    assert skipped[{:hash_nif, 2}] == :c_function
+    refute Map.has_key?(skipped, {:hash, 2})
+    assert MapSet.member?(kept.exports, {:hash, 2})
+  end
+
+  test "a module run counts a call that reaches a NIF the client lacks as missing", %{
+    tmp_dir: tmp_dir
+  } do
+    run =
+      run_module(:crypto, tmp_dir,
+        only: [{:mod_pow, 3}],
+        args: %{{:mod_pow, 3} => [[2, 5, 7]]},
+        calls: 0
+      )
+
+    assert run.different == []
+    assert run.skipped_calls == %{{:missing, {:crypto, :mod_exp_nif, 4}} => 1}
+  end
+
   # lists has no local call to a C function, so a handcrafted lists module makes one.
   test "compilable/2 keeps a function calling a local C function" do
     beam_file = %BeamFile{
