@@ -1049,27 +1049,19 @@ describe("ErlangTermPrinter", () => {
         assert.equal(printValue(fun), "fun a:'ā'/1");
       });
 
-      it("anonymous function", () => {
-        const fun = Type.anonymousFunction(1, [], contextFixture());
-
-        assert.equal(
-          printValue(fun),
-          `#Fun<Elixir.MyModule.${fun.uniq}.${fun.uniq}>`,
-        );
-      });
-
       // Written byte by byte, "Ã©" would be the UTF-8 for "é".
-      it("anonymous function in a module whose name has latin1 letters", () => {
-        const fun = Type.anonymousFunction(
+      it("compiled fun in a module whose name has latin1 letters", () => {
+        const fun = Type.compiledFunction(
+          Type.alias("Ã©"),
+          "-my_fun/1-fun-0-",
           1,
+          0,
+          123,
           [],
-          contextFixture({module: "Ã©"}),
+          (x) => x,
         );
 
-        assert.equal(
-          printValue(fun),
-          `#Fun<Elixir.Ã©.${fun.uniq}.${fun.uniq}>`,
-        );
+        assert.equal(printValue(fun), "#Fun<Elixir.Ã©.0.123>");
       });
 
       it("compiled fun", () => {
@@ -1114,16 +1106,6 @@ describe("ErlangTermPrinter", () => {
         );
 
         assert.equal(printValue(fun), "#Fun<m_x.1.5>");
-      });
-
-      it("anonymous function with no module", () => {
-        const fun = Type.anonymousFunction(
-          1,
-          [],
-          contextFixture({module: null}),
-        );
-
-        assert.equal(printValue(fun), `#Fun<erl_eval.${fun.uniq}.${fun.uniq}>`);
       });
     });
 

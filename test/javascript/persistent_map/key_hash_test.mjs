@@ -244,12 +244,6 @@ describe("KeyHash", () => {
           compiled("Elixir.MyModule", 0, 123, [], 1, Type.bitstring("a")),
         );
       });
-
-      it("the same non-capture fun", () => {
-        const fun = Type.anonymousFunction(0, [], context);
-
-        assertSame(fun, fun);
-      });
     });
 
     it("hashes nested atoms through AtomOrder, numbering them", () => {
@@ -377,13 +371,6 @@ describe("KeyHash", () => {
         assertDifferent(
           compiled("Elixir.ModuleA", 0, 123, []),
           compiled("Elixir.ModuleB", 0, 123, []),
-        );
-      });
-
-      it("different non-capture funs", () => {
-        assertDifferent(
-          Type.anonymousFunction(0, [], context),
-          Type.anonymousFunction(0, [], context),
         );
       });
 

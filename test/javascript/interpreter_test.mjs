@@ -3,7 +3,6 @@
 import {
   assert,
   assertBoxedError,
-  assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildArgumentErrorMsg,
@@ -813,14 +812,6 @@ describe("Interpreter", () => {
       },
     ];
 
-    const asyncClausesReturning = (tag) => [
-      {
-        params: (_context) => [Type.variablePattern("x")],
-        guards: [],
-        body: async (context) => Type.tuple([Type.atom(tag), context.vars.x]),
-      },
-    ];
-
     beforeEach(() => {
       // def my_fun(x), do: {:plain, x}
       defineFunctionFixture(
@@ -860,38 +851,6 @@ describe("Interpreter", () => {
     afterEach(() => {
       delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
-    });
-
-    it("runs the waiting body of a closure that has one", async () => {
-      const fun = Type.anonymousFunction(
-        1,
-        clausesReturning("plain"),
-        context,
-        null,
-        asyncClausesReturning("waiting"),
-      );
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("waiting"), Type.integer(1)]),
-      );
-    });
-
-    it("runs the only body of a closure that has no waiting body", async () => {
-      const fun = Type.anonymousFunction(1, clausesReturning("plain"), context);
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("plain"), Type.integer(1)]),
-      );
     });
 
     it("calls the waiting copy of an Elixir function a capture names", async () => {
@@ -986,24 +945,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises BadArityError when a closure gets the wrong number of args", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        clausesReturning("plain"),
-        context,
-        null,
-        asyncClausesReturning("waiting"),
-      );
-
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
     it("calls a compiled fun's lambda with the args followed by the env", () => {
       const fun = compiledFunFixture();
 
@@ -1057,28 +998,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises FunctionClauseError when no clause of the waiting body matches", async () => {
-      const fun = Type.anonymousFunction(
-        1,
-        clausesReturning("plain"),
-        contextFixture({module: "Aaa.Bbb"}),
-        "-my_fun/0-fun-0-",
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: async (_context) => Type.atom("ok"),
-          },
-        ],
-      );
-
-      await assertBoxedErrorAsync(
-        () => Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(2)]),
-        "FunctionClauseError",
-        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-      );
-    });
-
     describe("frame tracking", () => {
       beforeEach(() => {
         CallStack.reset();
@@ -1086,119 +1005,7 @@ describe("Interpreter", () => {
       });
 
       afterEach(() => {
-        ERTS.moduleMetadata = {};
         globalThis.Hologram.config = {stacktraces: false};
-      });
-
-      it("keeps the closure's frame until its waiting body settles", async () => {
-        let framesAfterAwait;
-
-        const fun = Type.anonymousFunction(
-          1,
-          clausesReturning("plain"),
-          contextFixture({module: "Aaa.Bbb"}),
-          "-my_fun/0-fun-0-",
-          [
-            {
-              params: (_context) => [Type.variablePattern("x")],
-              guards: [],
-              body: async (_context) => {
-                await Promise.resolve();
-                framesAfterAwait = CallStack.snapshot();
-                return Type.atom("ok");
-              },
-              line: 11,
-            },
-          ],
-        );
-
-        const promise = Interpreter.asyncCallAnonymousFunction(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.strictEqual(CallStack.snapshot().length, 1);
-
-        await promise;
-
-        assert.deepStrictEqual(framesAfterAwait, [
-          {
-            module: "Aaa.Bbb",
-            moduleIsAtom: false,
-            function: "-my_fun/0-fun-0-",
-            arityOrArgs: 1,
-            file: null,
-            line: 11,
-            errorInfo: null,
-            hidden: false,
-          },
-        ]);
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("the frame of a waiting body carries the frame arity", async () => {
-        let framesDuringCall;
-
-        const fun = Type.anonymousFunction(
-          1,
-          clausesReturning("plain"),
-          contextFixture({module: "Aaa.Bbb"}),
-          "-my_fun/0-fun-0-",
-          [
-            {
-              params: (_context) => [Type.variablePattern("x")],
-              guards: [],
-              body: async (_context) => {
-                framesDuringCall = CallStack.snapshot();
-                return Type.atom("ok");
-              },
-            },
-          ],
-          3,
-        );
-
-        await Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(1)]);
-
-        assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
-      });
-
-      it("reports the function's own arity and args when no clause of a waiting body matches", async () => {
-        const fun = Type.anonymousFunction(
-          1,
-          clausesReturning("plain"),
-          contextFixture({module: "Aaa.Bbb"}),
-          "-my_fun/0-fun-0-",
-          [
-            {
-              params: (_context) => [Type.integer(1)],
-              guards: [],
-              body: async (_context) => Type.atom("ok"),
-            },
-          ],
-          3,
-        );
-
-        let error;
-
-        await assertBoxedErrorAsync(
-          async () => {
-            try {
-              await Interpreter.asyncCallAnonymousFunction(fun, [
-                Type.integer(2),
-              ]);
-            } catch (thrownError) {
-              error = thrownError;
-              throw thrownError;
-            }
-          },
-          "FunctionClauseError",
-          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-        );
-
-        assert.deepStrictEqual(
-          error.stacktrace.map((frame) => frame.arityOrArgs),
-          [Type.list([Type.integer(2)])],
-        );
       });
 
       it("pushes no frame of its own for a capture", async () => {
@@ -1228,107 +1035,6 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      describe("function called where it's written", () => {
-        const callerFrame = () => ({
-          module: "Aaa.Bbb",
-          moduleIsAtom: false,
-          function: "my_fun",
-          arityOrArgs: 0,
-          file: null,
-          line: 7,
-          errorInfo: null,
-          hidden: false,
-        });
-
-        const mergedFun = (param, body) =>
-          Type.anonymousFunction(
-            1,
-            clausesReturning("plain"),
-            contextFixture({module: "Aaa.Bbb"}),
-            "-my_fun/0-fun-0-",
-            [{params: (_context) => [param], guards: [], body, line: 11}],
-            null,
-          );
-
-        it("runs the waiting body in the caller's frame, whose line is back once it settles", async () => {
-          const frame = callerFrame();
-          let framesAfterAwait, lineAfterAwait;
-
-          const fun = mergedFun(Type.variablePattern("x"), async (_context) => {
-            await Promise.resolve();
-            CallStack.peek().line = 12;
-            framesAfterAwait = CallStack.snapshot();
-            lineAfterAwait = frame.line;
-
-            return Type.atom("ok");
-          });
-
-          CallStack.push(frame);
-          const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-            Type.integer(1),
-          ]);
-
-          assert.deepStrictEqual(result, Type.atom("ok"));
-          assert.deepStrictEqual(framesAfterAwait, [frame]);
-          assert.strictEqual(lineAfterAwait, 12);
-          assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-        });
-
-        it("keeps the caller's frame, at the line of the raise, when the waiting body raises", async () => {
-          const fun = mergedFun(Type.variablePattern("x"), async (_context) => {
-            await Promise.resolve();
-            CallStack.peek().line = 12;
-            throw new Error("my message");
-          });
-
-          CallStack.push(callerFrame());
-
-          let error;
-
-          try {
-            await Interpreter.asyncCallAnonymousFunction(fun, [
-              Type.integer(1),
-            ]);
-          } catch (thrownError) {
-            error = thrownError;
-          }
-
-          assert.strictEqual(error?.message, "my message");
-
-          assert.deepStrictEqual(CallStack.snapshot(), [
-            {...callerFrame(), line: 12},
-          ]);
-        });
-
-        it("has a frame of its own when no clause of the waiting body matches", async () => {
-          const fun = mergedFun(Type.integer(1), async (_context) =>
-            Type.atom("ok"),
-          );
-
-          CallStack.push(callerFrame());
-
-          let error;
-
-          try {
-            await Interpreter.asyncCallAnonymousFunction(fun, [
-              Type.integer(2),
-            ]);
-          } catch (thrownError) {
-            error = thrownError;
-          }
-
-          assert.deepStrictEqual(
-            error?.stacktrace.map((frame) => [frame.function, frame.line]),
-            [
-              ["-my_fun/0-fun-0-", 11],
-              ["my_fun", 7],
-            ],
-          );
-
-          assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-        });
       });
     });
   });
@@ -1784,10 +1490,6 @@ describe("Interpreter", () => {
   });
 
   describe("buildFunctionCapture()", () => {
-    beforeEach(() => {
-      ERTS.funSequence.reset();
-    });
-
     it("captures an Elixir module function", () => {
       const result = Interpreter.buildFunctionCapture(
         Type.alias("Kernel"),
@@ -1888,31 +1590,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises the raw function_clause reason when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        contextFixture({module: "Aaa.Bbb"}),
-      );
-
-      let caught;
-
-      try {
-        Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
-      } catch (error) {
-        caught = error;
-      }
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
-    });
-
     it("raises BadFunctionError for a term that isn't a fun", () => {
       const term = Type.integer(1);
 
@@ -1963,402 +1640,29 @@ describe("Interpreter", () => {
     });
   });
 
-  // Only frame tracking is unit-tested here - clause dispatch behavior is
-  // covered by feature and consistency tests, because its unit tests would
-  // need updating each time Hologram.Compiler.Bytecode's implementation
-  // changes.
   describe("callAnonymousFunction() frame tracking", () => {
-    const context = contextFixture({module: "Aaa.Bbb"});
-
-    const okClauses = (onCall) => [
-      {
-        params: (_context) => [Type.variablePattern("x")],
-        guards: [],
-        body: (_context) => {
-          onCall();
-          return Type.atom("ok");
-        },
-      },
-    ];
-
     beforeEach(() => {
       CallStack.reset();
       globalThis.Hologram.config = {stacktraces: true};
     });
 
     afterEach(() => {
-      ERTS.moduleMetadata = {};
       globalThis.Hologram.config = {stacktraces: false};
-    });
-
-    it("pushes the fun's frame for the duration of the call", () => {
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(framesDuringCall, [
-        {
-          module: "Aaa.Bbb",
-          moduleIsAtom: false,
-          function: null,
-          arityOrArgs: 1,
-          file: null,
-          line: null,
-          errorInfo: null,
-          hidden: false,
-        },
-      ]);
-
-      assert.deepStrictEqual(CallStack.snapshot(), []);
-    });
-
-    it("the frame carries the frame arity", () => {
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
-        "-my_fun/0-fun-0-",
-        null,
-        3,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
-    });
-
-    it("reports the function's own arity and args when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        context,
-        "-my_fun/0-fun-0-",
-        null,
-        3,
-      );
-
-      let error;
-
-      assertBoxedError(
-        () => {
-          try {
-            Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
-          } catch (thrownError) {
-            error = thrownError;
-            throw thrownError;
-          }
-        },
-        "FunctionClauseError",
-        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-      );
-
-      assert.deepStrictEqual(
-        error.stacktrace.map((frame) => frame.arityOrArgs),
-        [Type.list([Type.integer(2)])],
-      );
-    });
-
-    describe("function called where it's written", () => {
-      const callerFrame = () => ({
-        module: "Aaa.Bbb",
-        moduleIsAtom: false,
-        function: "my_fun",
-        arityOrArgs: 0,
-        file: null,
-        line: 7,
-        errorInfo: null,
-        hidden: false,
-      });
-
-      const mergedFun = (param, body) =>
-        Type.anonymousFunction(
-          1,
-          [{params: (_context) => [param], guards: [], body, line: 11}],
-          context,
-          "-my_fun/0-fun-0-",
-          null,
-          null,
-        );
-
-      it("runs the body in the caller's frame, whose line is back after the return", () => {
-        const frame = callerFrame();
-        let framesDuringCall, lineDuringCall;
-
-        const fun = mergedFun(Type.variablePattern("x"), (_context) => {
-          CallStack.peek().line = 12;
-          framesDuringCall = CallStack.snapshot();
-          lineDuringCall = frame.line;
-
-          return Type.atom("ok");
-        });
-
-        CallStack.push(frame);
-        const result = Interpreter.callAnonymousFunction(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.deepStrictEqual(result, Type.atom("ok"));
-        assert.deepStrictEqual(framesDuringCall, [frame]);
-        assert.strictEqual(lineDuringCall, 12);
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      });
-
-      it("keeps the caller's frame, at the line of the raise, when the body raises", () => {
-        const fun = mergedFun(Type.variablePattern("x"), (_context) => {
-          CallStack.peek().line = 12;
-          throw new Error("my message");
-        });
-
-        CallStack.push(callerFrame());
-
-        assert.throw(
-          () => Interpreter.callAnonymousFunction(fun, [Type.integer(1)]),
-          "my message",
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), [
-          {...callerFrame(), line: 12},
-        ]);
-      });
-
-      it("runs the body when there is no caller's frame", () => {
-        const fun = mergedFun(Type.variablePattern("x"), (_context) =>
-          Type.atom("ok"),
-        );
-
-        const result = Interpreter.callAnonymousFunction(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.deepStrictEqual(result, Type.atom("ok"));
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("has a frame of its own in guards and when no clause matches", () => {
-        let framesDuringGuard;
-
-        const fun = Type.anonymousFunction(
-          1,
-          [
-            {
-              params: (_context) => [Type.variablePattern("x")],
-              guards: [
-                (_context) => {
-                  framesDuringGuard = CallStack.snapshot().map((frame) => [
-                    frame.function,
-                    frame.arityOrArgs,
-                  ]);
-
-                  return Type.boolean(false);
-                },
-              ],
-              body: (_context) => Type.atom("ok"),
-              line: 11,
-            },
-          ],
-          context,
-          "-my_fun/0-fun-0-",
-          null,
-          null,
-        );
-
-        CallStack.push(callerFrame());
-
-        let error;
-
-        assertBoxedError(
-          () => {
-            try {
-              Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
-            } catch (thrownError) {
-              error = thrownError;
-              throw thrownError;
-            }
-          },
-          "FunctionClauseError",
-          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-        );
-
-        assert.deepStrictEqual(framesDuringGuard, [
-          ["-my_fun/0-fun-0-", 1],
-          ["my_fun", 0],
-        ]);
-
-        assert.deepStrictEqual(
-          error.stacktrace.map((frame) => [frame.function, frame.line]),
-          [
-            ["-my_fun/0-fun-0-", 11],
-            ["my_fun", 7],
-          ],
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      });
-    });
-
-    it("pops the frame when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        context,
-        "-my_fun/0-fun-0-",
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunction(fun, [Type.integer(2)]),
-        "FunctionClauseError",
-        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-      );
-
-      assert.deepStrictEqual(CallStack.snapshot(), []);
-    });
-
-    // A line is recorded when a clause matches, so a call matching none would
-    // otherwise report the function without saying where it is.
-    it("reports the first clause when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-            line: 11,
-          },
-          {
-            params: (_context) => [Type.integer(2)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-            line: 22,
-          },
-        ],
-        context,
-        "-my_fun/0-fun-0-",
-      );
-
-      let error;
-
-      try {
-        Interpreter.callAnonymousFunction(fun, [Type.integer(3)]);
-      } catch (thrownError) {
-        error = thrownError;
-      }
-
-      assert.deepStrictEqual(error.stacktrace, [
-        {
-          module: "Aaa.Bbb",
-          function: "-my_fun/0-fun-0-",
-          arityOrArgs: Type.list([Type.integer(3)]),
-          file: null,
-          line: 11,
-          errorInfo: null,
-        },
-      ]);
-    });
-
-    it("names no function when the function carries no name", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        context,
-      );
-
-      // Every anonymous function in transpiled code is named by the compiler,
-      // so only one built by the client runtime itself lands here.
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunction(fun, [Type.integer(2)]),
-        "FunctionClauseError",
-        "no function clause matches",
-      );
-    });
-
-    it("the frame carries the file the module registered", () => {
-      let framesDuringCall;
-
-      ERTS.registerModuleMetadata({
-        "Iii.Jjj": {app: "my_app", file: "lib/iii/jjj.ex"},
-      });
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        contextFixture({module: "Iii.Jjj"}),
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.equal(framesDuringCall[0].file, "lib/iii/jjj.ex");
-
-      // cleanup
-      delete globalThis.Elixir_Iii_Jjj;
-    });
-
-    it("the frame carries the matched clause's line", () => {
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.atom("a")],
-            guards: [],
-            body: (_context) => Type.atom("expr_a"),
-            line: 3,
-          },
-          {
-            params: (_context) => [Type.atom("b")],
-            guards: [],
-            body: (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("expr_b");
-            },
-            line: 5,
-          },
-        ],
-        context,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.atom("b")]);
-
-      assert.equal(framesDuringCall[0].line, 5);
     });
 
     it("doesn't push a frame for a capture of a named function", () => {
       let framesDuringCall;
 
-      defineFunctionFixture(
-        "Ccc.Ddd",
-        "my_fun",
-        1,
-        "public",
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-      );
+      defineFunctionFixture("Ccc.Ddd", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [],
+          body: (_context) => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        },
+      ]);
 
       const capture = Interpreter.buildFunctionCapture(
         Type.alias("Ccc.Ddd"),
@@ -2379,65 +1683,6 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
-    });
-
-    it("doesn't track frames when client stacktraces are disabled", () => {
-      globalThis.Hologram.config = {stacktraces: false};
-
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(framesDuringCall, []);
-    });
-  });
-
-  it("cloneContext()", () => {
-    const context = {
-      module: Type.atom("MyModule1"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(2),
-      },
-    };
-
-    const clone = Interpreter.cloneContext(context);
-
-    assert.deepStrictEqual(clone, {
-      module: Type.atom("MyModule1"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(2),
-      },
-    });
-
-    clone.module = Type.atom("MyModule2");
-    clone.vars.b = Type.integer(20);
-
-    assert.deepStrictEqual(context, {
-      module: Type.atom("MyModule1"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(2),
-      },
-    });
-
-    assert.deepStrictEqual(clone, {
-      module: Type.atom("MyModule2"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(20),
-      },
     });
   });
 
@@ -2466,54 +1711,6 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(result, Type.integer(1));
-    });
-
-    it("raises for a callback that waits, naming the function it was defined in", () => {
-      const fun = clauseFunFixture(
-        1,
-        waitingClauses,
-        context,
-        "-my_fun/0-fun-0-",
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in Aaa.Bbb.my_fun/0",
-          "it was called from code that can't wait for it",
-        ),
-      );
-    });
-
-    it("raises for a callback that waits, defined outside of any function", () => {
-      const fun = clauseFunFixture(1, waitingClauses, context);
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in Aaa.Bbb",
-          "it was called from code that can't wait for it",
-        ),
-      );
-    });
-
-    it("raises for a callback that waits, defined outside of any module", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        waitingClauses,
-        contextFixture({module: null}),
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "an anonymous function",
-          "it was called from code that can't wait for it",
-        ),
-      );
     });
 
     it("raises for a compiled fun that waits, naming where it was defined", () => {
@@ -2687,27 +1884,6 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(
         result,
         Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
-      );
-    });
-
-    it("calls an interpreted closure", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: (context) => Type.tuple([context.vars.x, context.vars.y]),
-          },
-        ],
-        contextFixture({vars: {y: Type.integer(2)}}),
-      );
-
-      const result = Interpreter.callFun(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.integer(1), Type.integer(2)]),
       );
     });
 
@@ -3451,8 +2627,6 @@ describe("Interpreter", () => {
       const capture = (module, fun, arity) =>
         Type.functionCapture(module, fun, arity, contextFixture());
 
-      const closure = () => Type.anonymousFunction(1, [], contextFixture());
-
       const compiledFun = (module, index, oldUniq, env) =>
         Type.compiledFunction(
           Type.atom(module),
@@ -3480,48 +2654,12 @@ describe("Interpreter", () => {
         assert.equal(result, 0);
       });
 
-      it("closure < capture", () => {
-        const result = Interpreter.compareTerms(
-          closure(),
-          capture(":lists", "reverse", 1),
-        );
-
-        assert.equal(result, -1);
-      });
-
-      it("capture > closure", () => {
-        const result = Interpreter.compareTerms(
-          capture(":lists", "reverse", 1),
-          closure(),
-        );
-
-        assert.equal(result, 1);
-      });
-
-      it("compiled function < closure", () => {
-        const result = Interpreter.compareTerms(
-          compiledFun("my_module", 0, 1, []),
-          closure(),
-        );
-
-        assert.equal(result, -1);
-      });
-
       it("compiled function < capture", () => {
-        const result = Interpreter.compareTerms(
-          compiledFun("my_module", 0, 1, []),
-          capture(":lists", "reverse", 1),
-        );
+        const fun = compiledFun("my_module", 0, 1, []);
+        const captured = capture(":lists", "reverse", 1);
 
-        assert.equal(result, -1);
-      });
-
-      it("closures by creation order", () => {
-        const fun1 = closure();
-        const fun2 = closure();
-
-        assert.equal(Interpreter.compareTerms(fun1, fun2), -1);
-        assert.equal(Interpreter.compareTerms(fun2, fun1), 1);
+        assert.equal(Interpreter.compareTerms(fun, captured), -1);
+        assert.equal(Interpreter.compareTerms(captured, fun), 1);
       });
 
       it("compiled functions by module", () => {
@@ -7096,16 +6234,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("evaluateJavaScriptExpression()", () => {
-    // %{a: 1, b: 2}.a
-    const code =
-      'Interpreter.dotOperator(Type.map([[Type.atom("a"), Type.integer(1n)], [Type.atom("b"), context.vars.x]]), Type.atom("a"))';
-
-    const result = Interpreter.evaluateJavaScriptExpression(code);
-
-    assert.deepStrictEqual(result, Type.integer(1));
-  });
-
   describe("formatBoxedError()", () => {
     beforeEach(() => {
       CallStack.reset();
@@ -7372,46 +6500,7 @@ describe("Interpreter", () => {
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
   describe("inspect()", () => {
     describe("anonymous function", () => {
-      const clauses = ["clause_dummy_1", "clause_dummy_2"];
       const context = contextFixture();
-
-      it("non-capture", () => {
-        const anonFun = Type.anonymousFunction(
-          2,
-          clauses,
-          context,
-          "-my_fun/1-fun-0-",
-        );
-
-        assert.equal(
-          Interpreter.inspect(anonFun),
-          `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule.my_fun/1>`,
-        );
-      });
-
-      it("non-capture, defined in a definition whose name isn't a valid identifier", () => {
-        const anonFun = Type.anonymousFunction(
-          2,
-          clauses,
-          context,
-          "-my fun/1-fun-0-",
-        );
-
-        assert.equal(
-          Interpreter.inspect(anonFun),
-          `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule."my fun"/1>`,
-        );
-      });
-
-      // Case not possible on the server - every fun there is defined inside a function definition.
-      it("non-capture, defined outside of a function definition", () => {
-        const anonFun = Type.anonymousFunction(2, clauses, context);
-
-        assert.equal(
-          Interpreter.inspect(anonFun),
-          `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule>`,
-        );
-      });
 
       describe("compiled fun", () => {
         const compiledFun = (module, name) =>
@@ -9262,32 +8351,7 @@ describe("Interpreter", () => {
             assert.isFalse(isStrictlyEqual(buildFun(), capture));
             assert.isFalse(isStrictlyEqual(capture, buildFun()));
           });
-
-          it("compiled function vs closure", () => {
-            const closure = Type.anonymousFunction(1, dummyClauses, context);
-
-            assert.isFalse(isStrictlyEqual(buildFun(), closure));
-            assert.isFalse(isStrictlyEqual(closure, buildFun()));
-          });
         });
-      });
-
-      it("a closure is equal to itself", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
-
-        assert.isTrue(isStrictlyEqual(fun, fun));
-      });
-
-      it("not captures", () => {
-        const function1 = Type.anonymousFunction(3, dummyClauses, context);
-
-        // A distinct object with the same uniq, keeping the fun's prototype
-        const function2 = Object.assign(
-          Object.create(Object.getPrototypeOf(function1)),
-          function1,
-        );
-
-        assert.isFalse(isStrictlyEqual(function1, function2));
       });
 
       it("the same local function", () => {

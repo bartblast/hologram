@@ -112,10 +112,6 @@ describe("Serializer", () => {
       });
 
       describe("function", () => {
-        beforeEach(() => {
-          ERTS.funSequence.reset();
-        });
-
         const context = contextFixture({
           module: Type.alias("MyModule"),
           vars: {x: Type.integer(10), y: Type.integer(20)},
@@ -238,16 +234,14 @@ describe("Serializer", () => {
 
           it("client destination", () => {
             const expected = [
-              '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":4,"i":0,"x":null,"o":12345,"q":null,"u":2,',
-              '"e":[{"t":"t","d":["aa","i2"]},"i3",{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-1-","a":2,"i":1,"x":null,"o":12345,"q":null,"u":1,"e":[]}]}]',
+              '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":4,"i":0,"x":null,"o":12345,"q":null,',
+              '"e":[{"t":"t","d":["aa","i2"]},"i3",{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-1-","a":2,"i":1,"x":null,"o":12345,"q":null,"e":[]}]}]',
             ].join("");
 
             assert.equal(serialize(compiledFunFixture(), "client"), expected);
           });
 
           it("client destination, with new uniq", () => {
-            ERTS.funSequence.reset();
-
             const fun = Type.compiledFunction(
               Type.atom("my_module"),
               "-my_fun/0-fun-0-",
@@ -260,14 +254,12 @@ describe("Serializer", () => {
             );
 
             const expected =
-              '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":1,"i":0,"x":null,"o":12345,"q":"s0123456789abcdef","u":1,"e":[]}]';
+              '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":1,"i":0,"x":null,"o":12345,"q":"s0123456789abcdef","e":[]}]';
 
             assert.equal(serialize(fun, "client"), expected);
           });
 
           it("client destination, with old index", () => {
-            ERTS.funSequence.reset();
-
             const fun = Type.compiledFunction(
               Type.atom("my_module"),
               null,
@@ -281,14 +273,12 @@ describe("Serializer", () => {
             );
 
             const expected =
-              '[4,{"t":"cf","m":"amy_module","n":null,"a":1,"i":3,"x":9,"o":12345,"q":null,"u":1,"e":[]}]';
+              '[4,{"t":"cf","m":"amy_module","n":null,"a":1,"i":3,"x":9,"o":12345,"q":null,"e":[]}]';
 
             assert.equal(serialize(fun, "client"), expected);
           });
 
           it("client destination, whose code the page doesn't hold", () => {
-            ERTS.funSequence.reset();
-
             const fun = Type.compiledFunction(
               Type.atom("my_module"),
               null,
@@ -300,7 +290,7 @@ describe("Serializer", () => {
             );
 
             const expected =
-              '[4,{"t":"cf","m":"amy_module","n":null,"a":1,"i":0,"x":null,"o":12345,"q":null,"u":1,"e":[]}]';
+              '[4,{"t":"cf","m":"amy_module","n":null,"a":1,"i":0,"x":null,"o":12345,"q":null,"e":[]}]';
 
             assert.equal(serialize(fun, "client"), expected);
           });
@@ -309,7 +299,7 @@ describe("Serializer", () => {
             const fun = compiledFun(Type.alias("MyModule"), "my_fun");
 
             const expected =
-              '[4,{"t":"cf","m":"aElixir.MyModule","n":"jmy_fun","a":2,"i":0,"x":null,"o":12345,"q":null,"u":1,"e":[]}]';
+              '[4,{"t":"cf","m":"aElixir.MyModule","n":"jmy_fun","a":2,"i":0,"x":null,"o":12345,"q":null,"e":[]}]';
 
             assert.equal(serialize(fun, "client"), expected);
           });
@@ -367,88 +357,6 @@ describe("Serializer", () => {
                 Interpreter.PENDING_LAMBDA,
               ),
             );
-          });
-        });
-
-        describe("non-capture", () => {
-          describe("top-level", () => {
-            it("server destination", () => {
-              const term = Type.anonymousFunction(4, [], context);
-
-              assert.throw(
-                () => serialize(term, "server"),
-                HologramRuntimeError,
-                "cannot serialize function: not a named function capture",
-              );
-            });
-
-            it("client destination", () => {
-              const term = Type.anonymousFunction(
-                4,
-                [
-                  {
-                    params: (_context) => [Type.variablePattern("x")],
-                    guards: [],
-                    // prettier-ignore
-                    body: (_context) => { return Type.atom("expr_a"); },
-                  },
-                  {
-                    params: (_context) => [Type.variablePattern("y")],
-                    guards: [],
-                    // prettier-ignore
-                    body: (_context) => { return Type.atom("expr_b"); },
-                  },
-                ],
-                context,
-              );
-
-              const expected =
-                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"frameArity":"i4","name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}]';
-
-              assert.equal(serialize(term, "client"), expected);
-            });
-          });
-
-          describe("nested", () => {
-            it("server destination", () => {
-              const term = {
-                a: Type.anonymousFunction(4, [], context),
-              };
-
-              assert.throw(
-                () => serialize(term, "server"),
-                HologramRuntimeError,
-                "cannot serialize function: not a named function capture",
-              );
-            });
-
-            it("client destination", () => {
-              const term = {
-                a: Type.anonymousFunction(
-                  4,
-                  [
-                    {
-                      params: (_context) => [Type.variablePattern("x")],
-                      guards: [],
-                      // prettier-ignore
-                      body: (_context) => { return Type.atom("expr_a"); },
-                    },
-                    {
-                      params: (_context) => [Type.variablePattern("y")],
-                      guards: [],
-                      // prettier-ignore
-                      body: (_context) => { return Type.atom("expr_b"); },
-                    },
-                  ],
-                  context,
-                ),
-              };
-
-              const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"frameArity":"i4","name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}}]';
-
-              assert.equal(serialize(term, "client"), expected);
-            });
           });
         });
       });
@@ -1105,44 +1013,6 @@ describe("Serializer", () => {
           });
         });
 
-        describe("function", () => {
-          describe("longhand syntax", () => {
-            // prettier-ignore
-            const fun = function (param1, param2) { const integer = Type.integer(param1); const binary = Type.bitstring('a"bc'); return Type.list([integer, binary, param2]); };
-
-            it("top-level", () => {
-              const expected = `[4,"ufunction (param1, param2) { const integer = Type.integer(param1); const binary = Type.bitstring('a\\"bc'); return Type.list([integer, binary, param2]); }"]`;
-
-              assert.equal(serialize(fun), expected);
-            });
-
-            it("nested", () => {
-              const term = {a: fun};
-              const expected = `[4,{"a":"ufunction (param1, param2) { const integer = Type.integer(param1); const binary = Type.bitstring('a\\"bc'); return Type.list([integer, binary, param2]); }"}]`;
-
-              assert.equal(serialize(term), expected);
-            });
-          });
-
-          describe("shorthand syntax", () => {
-            // prettier-ignore
-            const fun = (param1, param2) => { const integer = Type.integer(param1); const binary = Type.bitstring('a"bc'); return Type.list([integer, binary, param2]); };
-
-            it("top-level", () => {
-              const expected = `[4,"u(param1, param2) => { const integer = Type.integer(param1); const binary = Type.bitstring('a\\"bc'); return Type.list([integer, binary, param2]); }"]`;
-
-              assert.equal(serialize(fun), expected);
-            });
-
-            it("nested", () => {
-              const term = {a: fun};
-              const expected = `[4,{"a":"u(param1, param2) => { const integer = Type.integer(param1); const binary = Type.bitstring('a\\"bc'); return Type.list([integer, binary, param2]); }"}]`;
-
-              assert.equal(serialize(term), expected);
-            });
-          });
-        });
-
         // A safe integer number is an integer term.
         describe("integer", () => {
           it("top-level", () => {
@@ -1428,6 +1298,24 @@ describe("Serializer", () => {
           });
         });
 
+        describe("function", () => {
+          it("top-level", () => {
+            assert.throw(
+              () => serialize(() => 1),
+              HologramRuntimeError,
+              'type "function" is not supported by the serializer',
+            );
+          });
+
+          it("nested, to the client", () => {
+            assert.throw(
+              () => serialize({a: () => 1}, "client"),
+              HologramRuntimeError,
+              'type "function" is not supported by the serializer',
+            );
+          });
+        });
+
         describe("undefined", () => {
           it("top-level", () => {
             assert.throw(
@@ -1551,11 +1439,11 @@ describe("Serializer", () => {
 
       // A fun goes to the client by name, with the terms in its env.
       it("compiled fun, to the client", () => {
-        // Each fun has its own uniq
         const serializeFuns = (depth) =>
-          serialize(deepTermFixture("compiledFun", {depth}), "client")
-            .slice(3, -1)
-            .replace(/"u":\d+/g, '"u":0');
+          serialize(deepTermFixture("compiledFun", {depth}), "client").slice(
+            3,
+            -1,
+          );
 
         const [before, after] = serializeFuns(1).split(/"i1"(?=]})/);
 

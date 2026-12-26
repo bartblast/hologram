@@ -155,17 +155,12 @@ export default class MemorySize {
   static #visit(term, type, stack, visited) {
     switch (type) {
       case "anonymous_function": {
-        // The browser keeps every variable in scope alive, not only the ones the fun uses.
-        const vars = Object.values(term.context.vars);
+        // Null for a capture.
         const env = term.env ?? [];
 
-        $.#pushAll(stack, vars);
         $.#pushAll(stack, env);
 
-        // Null, or a term when the fun was made where a stacktrace was in scope.
-        stack.push(term.context.stacktrace);
-
-        return FUN_COST + (vars.length + env.length) * FUN_VALUE_COST;
+        return FUN_COST + env.length * FUN_VALUE_COST;
       }
 
       case "bitstring":

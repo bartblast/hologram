@@ -483,30 +483,17 @@ export default class Interpreter {
     return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
-  // The callAnonymousFunction() waiting code makes. A closure built in waiting code runs its
-  // waiting body (asyncClauses), one built elsewhere its only body. A capture of a named function
-  // calls that function's waiting version, so it needs no waiting body of its own. The caller
-  // awaits the result.
+  // The callAnonymousFunction() waiting code makes. A compiled fun made in waiting code runs its
+  // lambda's waiting copy, one made elsewhere its only lambda. A capture of a named function calls
+  // that function's waiting version. The caller awaits the result.
   static asyncCallAnonymousFunction(fun, argsArray) {
     if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
     }
 
-    // A compiled fun made in waiting code runs its lambda's waiting copy, one made elsewhere its
-    // only lambda.
-    if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray, true);
-    }
-
-    if (fun.capturedModule !== null) {
-      return Interpreter.#callCapturedFunction(fun, argsArray, true);
-    }
-
-    return Interpreter.#callAnonymousFunctionClauses(
-      fun,
-      fun.asyncClauses ?? fun.clauses,
-      argsArray,
-    );
+    return fun.lambda === null
+      ? Interpreter.#callCapturedFunction(fun, argsArray, true)
+      : Interpreter.#callCompiledFun(fun, argsArray, true);
   }
 
   // The callAnonymousFunction() code that can't wait makes: compiled code outside waiting code,
@@ -536,20 +523,9 @@ export default class Interpreter {
 
   // The callAnonymousFunction() of a fun that canCallFun() accepted with the args.
   static #callCheckedFun(fun, argsArray) {
-    // A compiled fun's lambda pushes its own frame.
-    if (fun.lambda !== null) {
-      return Interpreter.#callCompiledFun(fun, argsArray);
-    }
-
-    if (fun.capturedModule !== null) {
-      return Interpreter.#callCapturedFunction(fun, argsArray);
-    }
-
-    return Interpreter.#callAnonymousFunctionClauses(
-      fun,
-      fun.clauses,
-      argsArray,
-    );
+    return fun.lambda === null
+      ? Interpreter.#callCapturedFunction(fun, argsArray)
+      : Interpreter.#callCompiledFun(fun, argsArray);
   }
 
   // Calls the function a capture that canCallFun() accepted names, or its waiting version when
@@ -575,8 +551,8 @@ export default class Interpreter {
   }
 
   // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
-  // is true and the fun has one. One still pending has no code on the page, which the BEAM finds
-  // out only once the fun is called.
+  // is true and the fun has one. The lambda pushes its own frame. One still pending has no code on
+  // the page, which the BEAM finds out only once the fun is called.
   static #callCompiledFun(fun, argsArray, waiting = false) {
     if (fun.lambda === Interpreter.PENDING_LAMBDA) {
       Interpreter.#raiseUndefinedFunError(fun, argsArray);
@@ -585,88 +561,6 @@ export default class Interpreter {
     const lambda = waiting ? (fun.asyncLambda ?? fun.lambda) : fun.lambda;
 
     return lambda(...argsArray, ...fun.env);
-  }
-
-  // Runs the first of the given clauses of the anonymous function that matches the args, which
-  // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
-  static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
-    let popsFrameOnExit = globalThis.Hologram.config.stacktraces;
-
-    // The BEAM merges a function called right where it's written into the
-    // function around it. Its frame is only there for when no clause matches.
-    const isMerged = popsFrameOnExit && fun.frameArity === null;
-
-    let frame = null;
-
-    if (popsFrameOnExit) {
-      frame = Interpreter.#buildAnonymousFunctionFrame(
-        fun.context,
-        fun.name,
-        fun.frameArity ?? fun.arity,
-      );
-
-      CallStack.push(frame);
-    }
-
-    try {
-      const args = Type.list(argsArray);
-
-      for (const clause of clauses) {
-        const contextClone = Interpreter.cloneContext(fun.context);
-        const pattern = Type.list(clause.params(contextClone));
-
-        if (Interpreter.isMatched(pattern, args, contextClone)) {
-          Interpreter.updateVarsToMatchedValues(contextClone);
-
-          if (Interpreter.#evaluateGuards(clause.guards, contextClone)) {
-            if (isMerged) {
-              CallStack.pop();
-              popsFrameOnExit = false;
-
-              return Interpreter.#runMergedBody(clause, contextClone);
-            }
-
-            // The frame is pushed before clause dispatch, so which line it
-            // points at is known only now, once a clause has matched.
-            if (frame) {
-              frame.line = clause.line ?? null;
-            }
-
-            const result = clause.body(contextClone);
-
-            // An async body is still executing when it returns its promise,
-            // so the frame pops when the promise settles instead of on
-            // return - otherwise every frame below an await would be gone by
-            // the time an error is raised there.
-            if (popsFrameOnExit && result instanceof Promise) {
-              popsFrameOnExit = false;
-              return result.finally(() => CallStack.pop());
-            }
-
-            return result;
-          }
-        }
-      }
-
-      // No clause matched, so the loop above never recorded a line. The BEAM
-      // reports the first clause, which is where the function starts.
-      if (frame) {
-        frame.line = clauses[0]?.line ?? null;
-      }
-
-      Interpreter.raiseFunctionClauseError(
-        fun.context.module
-          ? Interpreter.moduleExName(fun.context.module)
-          : null,
-        fun.name,
-        fun.arity,
-        argsArray,
-      );
-    } finally {
-      if (popsFrameOnExit) {
-        CallStack.pop();
-      }
-    }
   }
 
   // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
@@ -775,16 +669,6 @@ export default class Interpreter {
     return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
       ? moduleProxy[asyncFunctionArityStr](...argsArray)
       : moduleProxy[functionArityStr](...argsArray);
-  }
-
-  static cloneContext(context) {
-    // Use {...obj} instead of Object.assign({}, obj) for shallow copying,
-    // see benchmarks here: https://thecodebarbarian.com/object-assign-vs-object-spread.html
-    return {
-      module: context.module,
-      stacktrace: context.stacktrace,
-      vars: {...context.vars},
-    };
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
@@ -1244,10 +1128,6 @@ export default class Interpreter {
     const fun = ScriptEvaluator.compile(code);
 
     return fun(context, Type, Interpreter);
-  }
-
-  static evaluateJavaScriptExpression(expr) {
-    return Interpreter.evaluateJavaScriptCode(`return (${expr});`);
   }
 
   // Renders a boxed error the way the server renders an uncaught one: the
@@ -2511,26 +2391,6 @@ export default class Interpreter {
     }
   }
 
-  // The ".name/arity" of the function definition an anonymous function was defined in, or "" for
-  // one defined outside of any function definition, which carries no name. The name is rendered
-  // the way a remote call's is, so one that isn't a valid identifier - a fun defined in a test,
-  // say - comes out quoted.
-  static #anonymousFunctionDefinition(fun) {
-    if (fun.name === null) {
-      return "";
-    }
-
-    const source = fun.name.replace(/^-/, "").replace(/-fun-\d+-$/, "");
-
-    // The arity follows the last slash - what precedes it is the name, which
-    // may hold slashes of its own when it needed quoting to be defined.
-    const slashIndex = source.lastIndexOf("/");
-    const parentName = source.slice(0, slashIndex);
-    const parentArity = source.slice(slashIndex + 1);
-
-    return `.${Interpreter.inspectAtomAs("remote_call", parentName)}/${parentArity}`;
-  }
-
   static #areBitstringsEqual(bitstring1, bitstring2) {
     // Cached text is null when the bytes weren't decoded or failed to
     // decode. Two binaries that both failed to decode are compared by their
@@ -2593,7 +2453,7 @@ export default class Interpreter {
   // A compiled fun is identified the way the BEAM identifies a local fun: by its module, index,
   // oldUniq and arity, and its env, compared item by item with == or =:=. =:= also compares the
   // newUniqs, since == ignores the module's MD5 on the BEAM and =:= doesn't.
-  // Any other fun that isn't a capture equals only itself.
+  // A capture is identified by the module, name and arity of the function it captures.
   static #areFunctionsEqual(function1, function2, depth, isStrict) {
     if (function1 === function2) return true;
 
@@ -2605,8 +2465,6 @@ export default class Interpreter {
         isStrict,
       );
     }
-
-    if (function1.capturedModule === null) return false;
 
     return (
       function1.capturedModule === function2.capturedModule &&
@@ -2895,24 +2753,6 @@ export default class Interpreter {
       : Type.tuple([Type.atom(reason[0]), ...reason.slice(1)]);
   }
 
-  // The frame of an anonymous function defined in the context's module.
-  static #buildAnonymousFunctionFrame(context, name, arity) {
-    const module = context.module
-      ? Interpreter.moduleExName(context.module)
-      : null;
-
-    return {
-      module,
-      moduleIsAtom: false,
-      function: name,
-      arityOrArgs: arity,
-      file: ERTS.moduleMetadata[module]?.file ?? null,
-      line: null,
-      errorInfo: null,
-      hidden: false,
-    };
-  }
-
   // Wraps a function so each invocation pushes its frame onto the shadow call
   // stack and pops it when the invocation exits, on every exit path - return,
   // raise, or async settlement. moduleIsAtom is true when module is the full
@@ -3084,31 +2924,24 @@ export default class Interpreter {
     );
   }
 
-  // Every compiled fun precedes every closure, which precedes every capture,
-  // since the BEAM puts local funs before external ones. Closures order by
-  // creation, and captures by module atom text, function name and arity, then
-  // by the module as stored, so that only equal captures compare 0.
+  // Every compiled fun precedes every capture, since the BEAM puts local funs
+  // before external ones. Captures order by module atom text, function name and
+  // arity, then by the module as stored, so that only equal captures compare 0.
   static #compareFunctions(function1, function2, depth, exact) {
-    const kindOrder = Interpreter.#compareNumberValues(
-      Interpreter.#functionKindOrder(function1),
-      Interpreter.#functionKindOrder(function2),
-    );
+    const isCompiled1 = function1.lambda !== null;
+    const isCompiled2 = function2.lambda !== null;
 
-    if (kindOrder !== 0) {
-      return kindOrder;
+    if (isCompiled1 !== isCompiled2) {
+      return isCompiled1 ? -1 : 1;
     }
 
-    if (function1.lambda !== null) {
+    if (isCompiled1) {
       return Interpreter.#compareCompiledFunctions(
         function1,
         function2,
         depth,
         exact,
       );
-    }
-
-    if (function1.capturedModule === null) {
-      return Interpreter.#compareNumberValues(function1.uniq, function2.uniq);
     }
 
     return (
@@ -3561,32 +3394,7 @@ export default class Interpreter {
       return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
     }
 
-    if (fun.lambda !== null) {
-      return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
-    }
-
-    if (!fun.context.module) {
-      return "an anonymous function";
-    }
-
-    const moduleName = Interpreter.moduleExName(fun.context.module);
-    const definition = Interpreter.#anonymousFunctionDefinition(fun);
-
-    return `the anonymous function in ${moduleName}${definition}`;
-  }
-
-  static #evaluateGuards(guards, context) {
-    if (guards.length === 0) {
-      return true;
-    }
-
-    for (const guard of guards) {
-      if (Type.isTrue(guard(context))) {
-        return true;
-      }
-    }
-
-    return false;
+    return `the anonymous function in ${Interpreter.#compiledFunctionPlace(fun)}`;
   }
 
   static #evaluatesToTrue(test, context) {
@@ -3604,13 +3412,6 @@ export default class Interpreter {
     }
 
     return false;
-  }
-
-  // A compiled fun ranks 0, a closure 1 and a capture 2.
-  static #functionKindOrder(fun) {
-    if (fun.lambda !== null) return 0;
-
-    return fun.capturedModule === null ? 1 : 2;
   }
 
   // Groups entries whose first item is a key by the key's type, lowest type
@@ -3662,22 +3463,10 @@ export default class Interpreter {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
     }
 
-    if (term.lambda !== null) {
-      Interpreter.resolveCompiledFun(term);
+    Interpreter.resolveCompiledFun(term);
 
-      const place = Interpreter.#compiledFunctionPlace(term);
-      return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
-    }
-
-    const moduleName = Interpreter.moduleExName(term.context.module);
-
-    // The two numbers are the fun's index and the uniq of the code it was
-    // defined in, taken from the same source :erlang.fun_info/1 reports them.
-    const id = `${term.uniq}.${term.uniq}`;
-
-    const definition = Interpreter.#anonymousFunctionDefinition(term);
-
-    return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
+    const place = Interpreter.#compiledFunctionPlace(term);
+    return `#Function<${term.index}.${term.oldUniq}/${term.arity} in ${place}>`;
   }
 
   static #inspectAtom(term, _opts) {
@@ -4464,30 +4253,6 @@ export default class Interpreter {
     error.rederive();
 
     throw error;
-  }
-
-  // Runs the body of a function called right where it's written, in the frame of the function
-  // around it. The body moves that frame's line, so the line is put back when the body returns,
-  // for the errors the code around the call raises with its result.
-  static #runMergedBody(clause, context) {
-    const frame = CallStack.peek();
-    const line = frame?.line;
-    const result = clause.body(context);
-
-    if (!frame) {
-      return result;
-    }
-
-    if (result instanceof Promise) {
-      return result.then((value) => {
-        frame.line = line;
-        return value;
-      });
-    }
-
-    frame.line = line;
-
-    return result;
   }
 
   // Registers the given function as the one waiting code calls for it, keyed

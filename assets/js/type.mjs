@@ -132,43 +132,6 @@ export default class Type {
     return Type.atom(`Elixir.${aliasStr}`);
   }
 
-  // name is the identity the BEAM gives a function defined inside another one,
-  // e.g. "-my_fun/1-fun-0-". The compiler emits it, so a function built by the
-  // client runtime rather than by transpiled code carries none.
-  // asyncClauses is the waiting body a closure built in waiting code carries, which
-  // Interpreter.asyncCallAnonymousFunction() runs, while JavaScript and the ports run clauses.
-  // frameArity is the arity in the function's stacktrace frame, where the BEAM also counts the
-  // outer variables the function uses. It is null for a function whose body runs without a frame of
-  // its own: one called right where it's written with only simple args, or with any args when it's
-  // a capture whose module is in a variable.
-  static anonymousFunction(
-    arity,
-    clauses,
-    context,
-    name = null,
-    asyncClauses = null,
-    frameArity = arity,
-  ) {
-    return {
-      type: "anonymous_function",
-      arity: arity,
-      asyncClauses: asyncClauses,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: clauses,
-      context: Interpreter.cloneContext(context),
-      frameArity: frameArity,
-      name: name,
-      uniq: ERTS.funSequence.next(),
-      env: null,
-      index: null,
-      lambda: null,
-      newUniq: null,
-      oldIndex: null,
-      oldUniq: null,
-    };
-  }
-
   // Returns the one atom term for the given name. It's frozen, since every holder shares it.
   static atom(value) {
     let atom = ATOMS.get(value);
@@ -301,16 +264,10 @@ export default class Type {
     return {
       type: "anonymous_function",
       arity: arity,
-      asyncClauses: null,
       capturedFunction: null,
       capturedModule: null,
-      clauses: null,
       context: {module: module, stacktrace: null, vars: {}},
-      // The lambda pushes its own frame.
-      frameArity: null,
       name: name,
-      // Kept so code that doesn't know compiled funs yet keeps working.
-      uniq: ERTS.funSequence.next(),
       asyncLambda: asyncLambda,
       env: env,
       index: index,
@@ -453,16 +410,11 @@ export default class Type {
     return {
       type: "anonymous_function",
       arity: arity,
-      asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
-      clauses: null,
       context: Interpreter.buildContext({module: context.module, vars: {}}),
-      // A capture pushes no frame of its own.
-      frameArity: null,
       // A capture is named by what it captures, so it needs no fun name.
       name: null,
-      uniq: ERTS.funSequence.next(),
       env: null,
       index: null,
       lambda: null,
@@ -1390,8 +1342,8 @@ export default class Type {
   }
 
   // A fun's key follows its identity: a compiled fun's is its module, index, oldUniq, arity, newUniq
-  // and env, a capture's what it captures, and any other fun's is its own. The JSON parts keep
-  // whatever characters the names hold from shifting one part into another.
+  // and env, and a capture's what it captures. The JSON parts keep whatever characters the names hold
+  // from shifting one part into another.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction, depth, results) {
     if (anonymousFunction.lambda !== null) {
       if (depth === MAX_DEPTH) return DeepWalk.cut(anonymousFunction, results);
@@ -1411,17 +1363,13 @@ export default class Type {
       return "compiled_function(" + definitionStr + "," + envStr + ")";
     }
 
-    if (anonymousFunction.capturedModule !== null) {
-      const captureStr = JSON.stringify([
-        anonymousFunction.capturedModule,
-        anonymousFunction.capturedFunction,
-        anonymousFunction.arity,
-      ]);
+    const captureStr = JSON.stringify([
+      anonymousFunction.capturedModule,
+      anonymousFunction.capturedFunction,
+      anonymousFunction.arity,
+    ]);
 
-      return "function_capture(" + captureStr + ")";
-    }
-
-    return "anonymous_function(" + anonymousFunction.uniq + ")";
+    return "function_capture(" + captureStr + ")";
   }
 
   // The name carries its length, like a bitstring's text (see Bitstring.encodeMapKey()), so a name

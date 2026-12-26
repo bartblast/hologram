@@ -22,10 +22,8 @@ import Type from "./type.mjs";
 // BEAM's output isn't a valid string, and each such byte prints as the code point of the same number.
 //
 // Pids, ports, references and funs print the way the BEAM prints them, from the parts the client
-// has: a fun carries no index of its own, so it prints its uniq number in that place too, and a fun
-// built by the runtime, which has no module, prints as one the Erlang shell built (erl_eval). The
-// BEAM writes a fun's module name unquoted, and quotes a capture's names by rules of its own, which
-// aren't io_lib's (see #writeCaptureName).
+// has. The BEAM writes a fun's module name unquoted, and quotes a capture's names by rules of its
+// own, which aren't io_lib's (see #writeCaptureName).
 //
 // A map prints its entries in the order a flat map keeps them on the BEAM (see KeyOrder). A map
 // over 32 keys prints in the BEAM's hash order there, which the client doesn't reproduce. Atom keys
@@ -122,19 +120,12 @@ export default class ErlangTermPrinter {
       return `fun ${moduleText}:${functionText}/${fun.arity}`;
     }
 
-    const moduleName =
-      fun.context.module === null
-        ? "erl_eval"
-        : Type.atomToString(fun.context.module);
+    const moduleBytes = ErlangTermPrinter.#encodeUtf8(
+      Type.atomToString(fun.context.module),
+    );
 
-    const moduleBytes = ErlangTermPrinter.#encodeUtf8(moduleName);
-
-    if (fun.lambda !== null) {
-      // A fun decoded with an old index other than its index prints the old one, as on the BEAM.
-      return `#Fun<${moduleBytes}.${fun.oldIndex ?? fun.index}.${fun.oldUniq}>`;
-    }
-
-    return `#Fun<${moduleBytes}.${fun.uniq}.${fun.uniq}>`;
+    // A fun decoded with an old index other than its index prints the old one, as on the BEAM.
+    return `#Fun<${moduleBytes}.${fun.oldIndex ?? fun.index}.${fun.oldUniq}>`;
   }
 
   // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each

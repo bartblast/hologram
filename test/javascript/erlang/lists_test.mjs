@@ -3076,25 +3076,17 @@ describe("Erlang_Lists", () => {
     });
 
     it("runs the waiting body of a callback built in waiting code", async () => {
-      const waitingFun = Type.anonymousFunction(
+      const waitingFun = Type.compiledFunction(
+        Type.alias("MyModule"),
+        "-my_fun/0-fun-0-",
         1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("elem")],
-            guards: [],
-            body: (_context) => Type.atom("plain"),
-          },
-        ],
-        contextFixture(),
+        0,
+        0,
+        [],
+        (_elem) => Type.atom("plain"),
         null,
-        [
-          {
-            params: (_context) => [Type.variablePattern("elem")],
-            guards: [],
-            body: async (context) =>
-              Erlang["*/2"](context.vars.elem, Type.integer(10)),
-          },
-        ],
+        null,
+        async (elem) => Erlang["*/2"](elem, Type.integer(10)),
       );
 
       const result = await map(waitingFun, Type.list([integer1, integer2]));
