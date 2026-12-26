@@ -1812,7 +1812,9 @@ end
 
 Before `mix release` you run `mix assets.deploy`, which gives each file a copy with a hash of its content in its name. In a release, `asset_path("assets/css/app.css")` returns that copy's path, like `/assets/css/app-<hash>.css`. The name changes whenever the file does, so after a deploy browsers download the new file instead of showing an old one from their cache. A path you write by hand, like `/assets/css/app.css`, doesn't get that, so always link with `asset_path/1`.
 
-Files at the root of `priv/static`, like `favicon.ico`, are the exception. Link them with a plain path, like `/favicon.ico`. Their copies get names like `favicon-<hash>.ico`, which `static_paths/0` doesn't list, so Phoenix wouldn't serve them.
+Files at the root of `priv/static` work the same way, so link the favicon with `asset_path("favicon.ico")`. The plain `/favicon.ico` and `/robots.txt` keep working too, for browsers and crawlers that ask for those names.
+
+In a release, anyone can download a file at the root of `priv/static` through its copy's path, even a file `static_paths/0` doesn't list. A file in a folder the list leaves out still gets a 404.
 
 #### Images, Fonts and Media
 
@@ -1839,7 +1841,7 @@ In `dev`, Hologram picks up files you add while the app runs. Elsewhere, `asset_
 - Tests. A new Phoenix app keeps its built stylesheets and JavaScript out of git, so a fresh clone has none. If the tests start without them, a layout that links `assets/css/app.css` raises this error. Run `mix assets.build` after cloning, and in CI before the tests. `mix setup` runs it too.
 - Files written while the app runs, like user uploads. `asset_path/1` never knows about them, in `dev` either, so link them with a plain path, such as `/uploads/avatar-42.png`.
 
-Templates render in the browser too, after an action, and `asset_path/1` raises the same error there. To make it work in the browser, every page carries the names of all the files in `priv/static`, user uploads included. Don't keep a file there if its name should stay private.
+Templates render in the browser too, after an action, and `asset_path/1` raises the same error there. To make it work in the browser, every page carries the names of all the files in `priv/static`, user uploads included. Don't keep a file there if its name should stay private. Don't keep one at the root of `priv/static` if its content should stay private either, since a release serves the copies of all root files.
 
 #### Absolute URLs
 
