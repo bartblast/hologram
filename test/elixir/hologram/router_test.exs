@@ -16,6 +16,7 @@ defmodule Hologram.RouterTest do
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.SSE
   alias Hologram.Reflection
+  alias Hologram.Router.SearchTree
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Test.Fixtures.Router.Module1
   alias Hologram.Test.Fixtures.Router.Module2
@@ -37,6 +38,20 @@ defmodule Hologram.RouterTest do
 
     @impl Page
     def template, do: ~HOLO""
+  end
+
+  # Defined inline too, because its route matches any path with one segment.
+  defmodule Page1 do
+    use Hologram.Page
+
+    route "/:file_name"
+
+    param :file_name, :string
+
+    layout Hologram.Test.Fixtures.LayoutFixture
+
+    @impl Page
+    def template, do: ~HOLO"Page1, file_name = {@file_name}"
   end
 
   @page_modules Reflection.list_pages()
@@ -1155,6 +1170,26 @@ defmodule Hologram.RouterTest do
       |> Plug.Test.conn(copy_path)
       |> call([])
       |> assert_passed_on()
+    end
+
+    test "renders the page at the path of a copy gone from the disk", %{copy_path: copy_path} do
+      static_dir = AssetPathRegistryStub.static_dir()
+      File.rm!(static_dir <> copy_path)
+
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Page1, :dummy_page_1_digest)
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, Page1}, [])
+
+      search_tree = SearchTree.add_route(%SearchTree.Node{}, "/:file_name", Page1)
+      :persistent_term.put(PageModuleResolverStub.persistent_term_key(), {search_tree, %{}})
+
+      conn =
+        :get
+        |> Plug.Test.conn(copy_path)
+        |> Plug.Test.init_test_session(%{})
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body =~ "Page1, file_name = #{String.trim_leading(copy_path, "/")}"
     end
   end
 

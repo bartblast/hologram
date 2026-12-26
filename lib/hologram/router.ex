@@ -149,10 +149,12 @@ defmodule Hologram.Router do
   #
   # The digested copy of a file at the root of the app's static dir, such as favicon-<md5>.ico, is
   # served here: asset_path/1 links it, but the app's Plug.Static lists the root files by their plain
-  # names and passes a request for the copy on. A copy gone from the disk goes on to the app's routes.
+  # names and passes a request for the copy on. A copy gone from the disk is handled as any other path.
   match _ do
-    if root_copy_request?(conn) do
-      Plug.Static.call(conn, @root_copy_opts)
+    conn = maybe_serve_root_copy(conn)
+
+    if conn.halted do
+      conn
     else
       maybe_await_model()
 
@@ -186,6 +188,10 @@ defmodule Hologram.Router do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 
     :ok
+  end
+
+  defp maybe_serve_root_copy(conn) do
+    if root_copy_request?(conn), do: Plug.Static.call(conn, @root_copy_opts), else: conn
   end
 
   defp not_found(conn) do
