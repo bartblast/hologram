@@ -181,7 +181,8 @@ defmodule Hologram.Compiler.BodyAtoms do
   end
 
   # What the pattern's group captures. A string that the pattern doesn't match from outside is skipped
-  # whole, so nothing in it is taken for code.
+  # whole, so nothing in it is taken for code. The patterns are all written in this module.
+  # sobelow_skip ["DOS.Regex"]
   defp captures(pattern, js) do
     "#{pattern}|#{@string}(*SKIP)(*FAIL)"
     |> Regex.compile!()
