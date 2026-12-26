@@ -1761,6 +1761,23 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("objects whose keys are references that differ only by trailing zero ID words", () => {
+      const key1 = Type.reference("a@host", 1, [5]);
+      const key2 = Type.reference("a@host", 1, [5, 0]);
+      const object1 = tuple([key1, integer(1)]);
+      const object2 = tuple([key2, integer(2)]);
+
+      const table1 = newTableWith("set", [object1, object2]);
+      assert.deepStrictEqual(ets_info_2(table1, atom("size")), integer(2));
+      assert.deepStrictEqual(ets_lookup(table1, key1), Type.list([object1]));
+      assert.deepStrictEqual(ets_lookup(table1, key2), Type.list([object2]));
+
+      const table2 = newTableWith("ordered_set", [object1, object2]);
+      assert.deepStrictEqual(ets_info_2(table2, atom("size")), integer(1));
+      assert.deepStrictEqual(ets_lookup(table2, key1), Type.list([object2]));
+      assert.deepStrictEqual(ets_lookup(table2, key2), Type.list([object2]));
+    });
+
     it("keypos other than 1", () => {
       const table = newTable([tuple([atom("keypos"), integer(2)])]);
       const object = tuple([a, b]);

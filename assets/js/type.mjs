@@ -9,6 +9,7 @@ import Interpreter from "./interpreter.mjs";
 // The import cycle type -> persistent_map -> key_order/key_hash -> type is safe because no
 // top-level code in persistent_map/ calls Type. Keep it that way: no module this file imports,
 // directly or not, may call Type.map() while loading.
+import KeyHash from "./persistent_map/key_hash.mjs";
 import PersistentMap from "./persistent_map/persistent_map.mjs";
 
 const TERM_TYPES = new Set([
@@ -423,8 +424,16 @@ export default class Type {
     return {type: "cons_pattern", head: head, tail: tail};
   }
 
+  // The string a term keys by where the BEAM hashes its keys whatever their number, as
+  // :persistent_term does. It's the encoded map key with the term's hash, which tells apart two equal
+  // references with different numbers of ID words (see KeyHash.#feedReference).
+  static encodeHashedKey(term) {
+    return `${Type.encodeMapKey(term)}#${KeyHash.hash(term)}`;
+  }
+
   // The string a term keys by in JS objects, Maps and Sets: two terms get the same string exactly
-  // when they are the same map key on the BEAM.
+  // when they are the same key of a small map on the BEAM. A big map can tell two such keys apart
+  // (see KeyHash.#feedReference).
   static encodeMapKey(term) {
     return DeepWalk.fold(term, Type._encodeMapKeyStep);
   }
@@ -1027,7 +1036,8 @@ export default class Type {
     return result;
   }
 
-  // A later duplicate key wins. Always returns a new map term.
+  // For a duplicate key, the later value wins and the first key object stays. Always returns a new
+  // map term.
   static map(data = []) {
     let persistentMap = PersistentMap.empty();
 
@@ -1326,6 +1336,19 @@ export default class Type {
     return definition;
   }
 
+  // Returns the ID words of the reference without the zeros at the end, which are the most significant
+  // words. The BEAM counts a missing high word as zero, so two references of the same node and
+  // creation are equal exactly when these words are. Returns the reference's own array when there's
+  // nothing to cut, so don't change the result.
+  static significantIdWords(reference) {
+    const idWords = reference.idWords;
+    let count = idWords.length;
+
+    while (count > 0 && idWords[count - 1] === 0) --count;
+
+    return count === idWords.length ? idWords : idWords.slice(0, count);
+  }
+
   static string(value) {
     return {type: "string", value: value};
   }
@@ -1562,7 +1585,8 @@ export default class Type {
       }
     }
 
-    // Different keys have different texts, so no two compare equal.
+    // Different keys have different texts, apart from the rare equal references a map can hold (see
+    // KeyHash.#feedReference), which stay in the map's order.
     if (leafKeyEntries.length > 1) {
       leafKeyEntries.sort((entry1, entry2) => (entry1[0] < entry2[0] ? -1 : 1));
     }
@@ -1604,7 +1628,7 @@ export default class Type {
       term.creation,
     );
 
-    return `r${localIncarnationId}.${term.idWords.toReversed().join(".")}`;
+    return `r${localIncarnationId}.${Type.significantIdWords(term).toReversed().join(".")}`;
   }
 
   static #getOption(options, key) {

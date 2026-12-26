@@ -3370,6 +3370,13 @@ export default class Interpreter {
 
   // Keys match by their encoded form inside the accessors, so 1 and 1.0
   // stay different keys.
+  //
+  // A small map can hold two equal references as keys, when it shrank from a
+  // big one (see KeyHash.#feedReference). Looking up either one finds the same
+  // entry, so such a map can differ from a separately built copy of itself,
+  // while on the BEAM the two are equal. The same goes for
+  // #areMapsStrictlyEqual. We accept that, since only references written by
+  // hand as bytes or text can get there.
   static #areMapsEqual(map1, map2, depth) {
     if (Type.mapSize(map1) !== Type.mapSize(map2)) return false;
 
@@ -3436,7 +3443,10 @@ export default class Interpreter {
 
   static #areReferencesEqual(ref1, ref2) {
     return (
-      $.#areIntegerArraysEqual(ref1.idWords, ref2.idWords) &&
+      $.#areIntegerArraysEqual(
+        Type.significantIdWords(ref1),
+        Type.significantIdWords(ref2),
+      ) &&
       ref1.node === ref2.node &&
       ref1.creation === ref2.creation
     );
@@ -4098,15 +4108,13 @@ export default class Interpreter {
       return creationOrder;
     }
 
-    const length = Math.max(ref1.idWords.length, ref2.idWords.length);
-    const padWords = (words) => [
-      ...words,
-      ...Array(length - words.length).fill(0),
-    ];
+    const idWords1 = Type.significantIdWords(ref1);
+    const idWords2 = Type.significantIdWords(ref2);
 
-    return Interpreter.#compareIntegerArraysFromLast(
-      padWords(ref1.idWords),
-      padWords(ref2.idWords),
+    // The last significant word isn't zero, so more of them make a greater id.
+    return (
+      Interpreter.#compareNumberValues(idWords1.length, idWords2.length) ||
+      Interpreter.#compareIntegerArraysFromLast(idWords1, idWords2)
     );
   }
 

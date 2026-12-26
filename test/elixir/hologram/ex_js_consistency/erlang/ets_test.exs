@@ -1345,6 +1345,24 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
 
+    test "objects whose keys are references that differ only by trailing zero ID words" do
+      # NEWER_REFERENCE_EXT (90) of node a@host, Creation=1, ID words [5] and [5, 0]
+      key_1 = :erlang.binary_to_term(<<131, 90, 1::16, 119, 6, "a@host", 1::32, 5::32>>)
+      key_2 = :erlang.binary_to_term(<<131, 90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>)
+
+      table_1 = new_table([:set])
+      :ets.insert(table_1, [{key_1, 1}, {key_2, 2}])
+      assert :ets.info(table_1, :size) == 2
+      assert :ets.lookup(table_1, key_1) == [{key_1, 1}]
+      assert :ets.lookup(table_1, key_2) == [{key_2, 2}]
+
+      table_2 = new_table([:ordered_set])
+      :ets.insert(table_2, [{key_1, 1}, {key_2, 2}])
+      assert :ets.info(table_2, :size) == 1
+      assert :ets.lookup(table_2, key_1) == [{key_2, 2}]
+      assert :ets.lookup(table_2, key_2) == [{key_2, 2}]
+    end
+
     test "keypos other than 1" do
       table = new_table(keypos: 2)
 

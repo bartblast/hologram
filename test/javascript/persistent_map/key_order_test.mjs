@@ -450,10 +450,17 @@ describe("KeyOrder", () => {
       ]);
     });
 
-    it("orders references with fewer id words first", () => {
+    it("treats references that differ only by trailing zero id words as equal", () => {
+      const ref = Type.reference("a@host", 0, [5]);
+
+      assertEqual(ref, Type.reference("a@host", 0, [5, 0]));
+      assertEqual(ref, Type.reference("a@host", 0, [5, 0, 0, 0, 0]));
+    });
+
+    it("orders references with fewer id words first, not counting trailing zeros", () => {
       assertInOrder([
-        Type.reference("a@host", 0, [9, 9]),
         Type.reference("a@host", 0, [1, 2, 0]),
+        Type.reference("a@host", 0, [9, 9]),
         Type.reference("a@host", 0, [0, 0, 1]),
       ]);
     });

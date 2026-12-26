@@ -19,6 +19,7 @@ import HologramInterpreterError from "../../assets/js/errors/interpreter_error.m
 import Interpreter from "../../assets/js/interpreter.mjs";
 import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -894,6 +895,45 @@ describe("Type", () => {
   });
 
   // TODO: refactor test names - use the same pattern as for reference type
+  describe("encodeHashedKey()", () => {
+    const refWithWords = (idWords) =>
+      Type.reference("my_node@my_host", 1, idWords);
+
+    it("adds the term's hash to the encoded map key", () => {
+      const term = Type.tuple([Type.integer(1), Type.atom("b")]);
+
+      assert.equal(
+        Type.encodeHashedKey(term),
+        `tuple(integer(1),a1:b)#${KeyHash.hash(term)}`,
+      );
+    });
+
+    it("encodes equal terms built separately as the same key", () => {
+      const build = () =>
+        Type.map([
+          [Type.bitstring("a"), refWithWords([5, 0])],
+          [Type.float(1.5), Type.list([Type.integer(1)])],
+        ]);
+
+      assert.equal(
+        Type.encodeHashedKey(build()),
+        Type.encodeHashedKey(build()),
+      );
+    });
+
+    it("encodes references with different numbers of trailing zero ID words as different keys", () => {
+      const ref1 = refWithWords([5]);
+      const ref2 = refWithWords([5, 0]);
+
+      assert.notEqual(Type.encodeHashedKey(ref1), Type.encodeHashedKey(ref2));
+
+      assert.notEqual(
+        Type.encodeHashedKey(Type.tuple([ref1])),
+        Type.encodeHashedKey(Type.tuple([ref2])),
+      );
+    });
+  });
+
   describe("encodeMapKey()", () => {
     it("encodes boxed anonymous function value as map key", () => {
       ERTS.funSequence.reset();
@@ -1270,6 +1310,16 @@ describe("Type", () => {
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
+    });
+
+    it("encodes references that differ only by trailing zero ID words as the same map key", () => {
+      const encode = (idWords) =>
+        Type.encodeMapKey(Type.reference("my_node@my_host", 1, idWords));
+
+      assert.equal(encode([5, 0]), encode([5]));
+      assert.equal(encode([5, 0, 0, 0, 0]), encode([5]));
+      assert.equal(encode([0, 0]), encode([0]));
+      assert.notEqual(encode([0, 5]), encode([5]));
     });
 
     it("encodes empty boxed tuple value as map key", () => {
@@ -4964,6 +5014,43 @@ describe("Type", () => {
         Type.sharedNativeRecordDefinition(module, name, true, []),
         Type.nativeRecordDefinition(module, name, true, []),
       );
+    });
+  });
+
+  describe("significantIdWords()", () => {
+    const refWithWords = (idWords) =>
+      Type.reference("my_node@my_host", 1, idWords);
+
+    it("returns the reference's own array when the last word isn't zero", () => {
+      for (const idWords of [[5], [0, 5], [5, 0, 1]]) {
+        const ref = refWithWords(idWords);
+
+        assert.strictEqual(Type.significantIdWords(ref), ref.idWords);
+      }
+    });
+
+    it("cuts the zeros at the end", () => {
+      assert.deepStrictEqual(
+        Type.significantIdWords(refWithWords([5, 0])),
+        [5],
+      );
+
+      assert.deepStrictEqual(
+        Type.significantIdWords(refWithWords([0, 5, 0, 0])),
+        [0, 5],
+      );
+    });
+
+    it("returns no words when all of them are zero", () => {
+      assert.deepStrictEqual(Type.significantIdWords(refWithWords([0])), []);
+      assert.deepStrictEqual(Type.significantIdWords(refWithWords([0, 0])), []);
+    });
+
+    it("doesn't change the reference", () => {
+      const ref = refWithWords([5, 0, 0]);
+      Type.significantIdWords(ref);
+
+      assert.deepStrictEqual(ref.idWords, [5, 0, 0]);
     });
   });
 

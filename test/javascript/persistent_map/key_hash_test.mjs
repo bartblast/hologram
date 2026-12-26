@@ -410,6 +410,15 @@ describe("KeyHash", () => {
         );
       });
 
+      // The references are equal (see KeyHash.#feedReference).
+      it("references with different numbers of trailing zero ID words, copying the BEAM's quirk", () => {
+        const ref1 = Type.reference("nonode@nohost", 0, [5]);
+        const ref2 = Type.reference("nonode@nohost", 0, [5, 0]);
+
+        assertDifferent(ref1, ref2);
+        assertDifferent(tuple([ref1]), tuple([ref2]));
+      });
+
       it("maps with swapped values", () => {
         assertDifferent(
           Type.map([
