@@ -1220,6 +1220,682 @@ describe("QueryKernel", () => {
     });
   });
 
+  describe("runIds() - with what a page's render left out", () => {
+    const AUTHOR = "MyApp.Author";
+    const CHANNEL = "MyApp.Channel";
+    const MEMBER = "MyApp.Member";
+    const MESSAGE = "MyApp.Message";
+    const NOTE = "MyApp.Note";
+    const POST = "MyApp.Post";
+    const ROOM = "MyApp.Room";
+    const TAG = "MyApp.Tag";
+    const TEAM = "MyApp.Team";
+    const TOPIC = "MyApp.Topic";
+
+    const term = (entity, overrides = {}) => ({
+      cardinality: "set",
+      entity,
+      filter: [],
+      include: {},
+      skip: null,
+      sort: [["id", "asc"]],
+      take: null,
+      ...overrides,
+    });
+
+    const ids = (nodes) => nodes.map((node) => node.row.id);
+
+    // Every row is as the page brought it, but for the left out ones, the ones changed since and the
+    // ones a pending write names, as for a page PageAnswers keeps.
+    const pageRows = ({changed = [], leftOut = []}) => ({
+      isAnswered: (type, id) =>
+        ![...changed, ...leftOut].includes(`${type} ${id}`) &&
+        !Overlay.names(type, id),
+      isForeignInverse: () => false,
+      isLeftOut: (type, id) =>
+        leftOut.includes(`${type} ${id}`) && !Overlay.names(type, id),
+    });
+
+    const answer = (queried, rootIds, page, ownIds = []) =>
+      QueryKernel.runIds(queried, rootIds, new Set(ownIds), [], pageRows(page));
+
+    const included = (entity, id, include, page) =>
+      answer(term(entity, {include}), [id], page)[0].includes;
+
+    const message = (id, channelId, position) =>
+      LocalDatabase.putRow(MESSAGE, {
+        body: "message",
+        channel_id: channelId,
+        id,
+        position,
+      });
+
+    const member = (id, channelId) => {
+      LocalDatabase.putRow(MEMBER, {
+        channel_id: channelId,
+        id,
+        nickname: id,
+        score: 1,
+      });
+
+      LocalDatabase.addFact(TEAM, "mentors", "t1", id);
+    };
+
+    const update = (type, id, data) => {
+      const batch = new Batch("tasks");
+
+      batch.append({
+        entity_id: id,
+        entity_type: type,
+        new_data: data,
+        op: "update",
+        stamp: 1_756_100_000_123 * 1000,
+      });
+
+      Overlay.push(batch);
+    };
+
+    beforeEach(() => {
+      const model = structuredClone(derivedModel);
+
+      // The posts a room's field leads to whose author is active.
+      const activePosts = (name, cardinality) => ({
+        query: {
+          ...term(POST),
+          cardinality,
+          filter: [[["author", "active"], "==", true]],
+          source: {chain: [name], owner: ROOM},
+        },
+      });
+
+      const count = (definition) => ({
+        definition,
+        kind: "scalar",
+        type: "integer",
+        values: null,
+      });
+
+      model[AUTHOR].attributes.active = "boolean";
+
+      Object.assign(model[ROOM].derived, {
+        active_authored_count: count(activePosts("authored_messages", "count")),
+        active_picked_count: count(activePosts("picked", "count")),
+        active_post_count: count({
+          query: {
+            ...term(POST),
+            cardinality: "count",
+            source: {chain: ["active_posts"], owner: ROOM},
+          },
+        }),
+        active_posts: {
+          definition: activePosts("messages", "set"),
+          entity: POST,
+          kind: "set",
+        },
+      });
+
+      // The notes having a tag named x, and the number of tags of those notes.
+      Object.assign(model[TEAM].derived, {
+        x_notes: {
+          definition: {
+            query: {
+              ...term(NOTE),
+              filter: [
+                {
+                  filter: [["c", "==", "x"]],
+                  quantifier: "any",
+                  source: ["tags"],
+                },
+              ],
+              source: {chain: ["notes"], owner: TEAM},
+            },
+          },
+          entity: NOTE,
+          kind: "set",
+        },
+        x_note_tag_count: count({
+          query: {
+            ...term(TAG),
+            cardinality: "count",
+            source: {chain: ["x_notes", "tags"], owner: TEAM},
+          },
+        }),
+      });
+
+      model[NOTE].derived.tag_count = count({
+        query: {
+          ...term(TAG),
+          cardinality: "count",
+          source: {chain: ["tags"], owner: NOTE},
+        },
+      });
+
+      model[CHANNEL].inverses.topic = {
+        forward: "channel",
+        reference: true,
+        sort: [],
+        toMany: false,
+        type: TOPIC,
+      };
+
+      model[TEAM].derived.mentor_messages = {
+        definition: {
+          query: {
+            ...term(MESSAGE),
+            source: {chain: ["mentors", "channel", "messages"], owner: TEAM},
+          },
+        },
+        entity: MESSAGE,
+        kind: "set",
+      };
+
+      model[TOPIC] = {
+        attributes: {id: "id"},
+        derived: {},
+        enumValues: {},
+        inverses: {},
+        relationships: {
+          channel: {optional: true, toMany: false, type: CHANNEL},
+        },
+        serverOnly: [],
+      };
+
+      globalThis.Hologram.sync = {model};
+
+      LocalDatabase.reset();
+      Model.reset();
+      Overlay.reset();
+
+      LocalDatabase.putRow(CHANNEL, {id: "c1", name: "general"});
+      LocalDatabase.putRow(CHANNEL, {id: "c2", name: "random"});
+
+      message("a1", "c1", 1);
+      message("a2", "c1", 2);
+      message("a3", "c1", 3);
+      message("b1", "c2", 1);
+      message("b2", "c2", 2);
+
+      LocalDatabase.putRow(TEAM, {id: "t1", name: "team"});
+    });
+
+    afterEach(() => {
+      Overlay.reset();
+    });
+
+    it("leaves a row out of an included inverse set", () => {
+      const {messages} = included(
+        CHANNEL,
+        "c1",
+        {messages: term(MESSAGE)},
+        {leftOut: [`${MESSAGE} a2`]},
+      );
+
+      assert.deepEqual(ids(messages), ["a1", "a3"]);
+    });
+
+    it("leaves a row out of an included set read by the filed ids", () => {
+      LocalDatabase.putRow(ROOM, {id: "r1", name: "general"});
+      LocalDatabase.putRow(TAG, {id: "g1"});
+      LocalDatabase.putRow(TAG, {id: "g2"});
+      LocalDatabase.replaceFacts(ROOM, "members", "r1", ["g1", "g2"]);
+
+      const {members} = included(
+        ROOM,
+        "r1",
+        {members: term(TAG)},
+        {leftOut: [`${TAG} g1`]},
+      );
+
+      assert.deepEqual(ids(members), ["g2"]);
+    });
+
+    it("leaves a row out of an included inverse of one row", () => {
+      LocalDatabase.putRow(TOPIC, {channel_id: "c1", id: "o1"});
+
+      const topic = (...leftOut) =>
+        included(CHANNEL, "c1", {topic: term(TOPIC)}, {leftOut}).topic;
+
+      assert.isNull(topic(`${TOPIC} o1`));
+
+      LocalDatabase.putRow(TOPIC, {channel_id: "c1", id: "o2"});
+
+      assert.equal(topic(`${TOPIC} o1`).row.id, "o2");
+    });
+
+    it("leaves a row out of the rows a derived field holds, ahead of its bounds", () => {
+      const {recent_messages: recentMessages} = included(
+        CHANNEL,
+        "c1",
+        {recent_messages: term(MESSAGE)},
+        {leftOut: [`${MESSAGE} a3`]},
+      );
+
+      assert.deepEqual(ids(recentMessages), ["a2", "a1"]);
+    });
+
+    it("leaves a row out of what a derived value is computed from", () => {
+      const {message_count: messageCount} = included(
+        CHANNEL,
+        "c1",
+        {message_count: null},
+        {leftOut: [`${MESSAGE} a3`]},
+      );
+
+      assert.equal(messageCount, 2);
+    });
+
+    it("reads every held row under a row the page didn't answer with, when its ids are given", () => {
+      const nodes = QueryKernel.runIds(
+        term(CHANNEL, {include: {messages: term(MESSAGE)}}),
+        ["c1", "c2"],
+        new Set(),
+        [],
+        pageRows({leftOut: [`${MESSAGE} a2`, `${MESSAGE} b1`]}),
+        ["c1"],
+      );
+
+      assert.deepEqual(
+        nodes.map((node) => ids(node.includes.messages)),
+        [
+          ["a1", "a3"],
+          ["b1", "b2"],
+        ],
+      );
+    });
+
+    it("reads every held row under a row that isn't answered", () => {
+      const queried = term(CHANNEL, {
+        include: {
+          message_count: null,
+          messages: term(MESSAGE),
+          recent_messages: term(MESSAGE),
+        },
+      });
+
+      const read = ({includes}) => [
+        includes.message_count,
+        ids(includes.messages),
+        ids(includes.recent_messages),
+      ];
+
+      const nodes = answer(queried, ["c1", "c2"], {
+        changed: [`${CHANNEL} c1`],
+        leftOut: [`${MESSAGE} a3`, `${MESSAGE} b2`],
+      });
+
+      assert.deepEqual(nodes.map(read), [
+        [3, ["a1", "a2", "a3"], ["a3", "a2"]],
+        [1, ["b1"], ["b1"]],
+      ]);
+    });
+
+    it("reads every held row under a row that isn't one of the given ids", () => {
+      const queried = term(CHANNEL, {include: {message_count: null}});
+
+      const nodes = answer(
+        queried,
+        ["c1"],
+        {leftOut: [`${MESSAGE} a3`, `${MESSAGE} b2`]},
+        ["c2"],
+      );
+
+      assert.deepEqual(
+        nodes.map((node) => [node.row.id, node.includes.message_count]),
+        [
+          ["c1", 2],
+          ["c2", 2],
+        ],
+      );
+    });
+
+    it("answers one node for a query of one row", () => {
+      const queried = term(CHANNEL, {
+        cardinality: "one",
+        include: {message_count: null},
+      });
+
+      const node = answer(queried, ["c1"], {leftOut: [`${MESSAGE} a3`]});
+
+      assert.equal(node.includes.message_count, 2);
+    });
+
+    it("leaves a row out of a nested include only when each row above is answered", () => {
+      LocalDatabase.putRow(NOTE, {id: "n1", public: true, team_id: "t1"});
+      LocalDatabase.putRow(TAG, {id: "g1"});
+      LocalDatabase.putRow(TAG, {id: "g2"});
+      LocalDatabase.replaceFacts(NOTE, "tags", "n1", ["g1", "g2"]);
+
+      const tagIds = (...changed) => {
+        const {notes} = included(
+          TEAM,
+          "t1",
+          {notes: term(NOTE, {include: {tags: term(TAG)}})},
+          {changed, leftOut: [`${TAG} g2`]},
+        );
+
+        return ids(notes[0].includes.tags);
+      };
+
+      assert.deepEqual(tagIds(), ["g1"]);
+      assert.deepEqual(tagIds(`${NOTE} n1`), ["g1", "g2"]);
+      assert.deepEqual(tagIds(`${TEAM} t1`), ["g1", "g2"]);
+    });
+
+    it("leaves a row out of any link of a derived field's source", () => {
+      member("m1", "c1");
+      member("m2", "c2");
+
+      const count = (page) =>
+        included(TEAM, "t1", {mentor_message_count: null}, page)
+          .mentor_message_count;
+
+      assert.equal(count({}), 5);
+      assert.equal(count({leftOut: [`${MEMBER} m1`]}), 2);
+      assert.equal(count({leftOut: [`${MESSAGE} a3`]}), 4);
+
+      assert.equal(
+        count({changed: [`${CHANNEL} c1`], leftOut: [`${MESSAGE} a3`]}),
+        5,
+      );
+
+      assert.equal(
+        count({changed: [`${MEMBER} m1`], leftOut: [`${MESSAGE} a3`]}),
+        5,
+      );
+    });
+
+    it("leaves a row out of a source that goes through a derived field", () => {
+      LocalDatabase.putRow(ROOM, {id: "r1", name: "random"});
+
+      for (const id of ["p1", "p2"]) {
+        LocalDatabase.putRow(POST, {
+          author_id: null,
+          channel_id: "r1",
+          id,
+          pinned: false,
+        });
+      }
+
+      const pickedCount = (...changed) =>
+        included(
+          ROOM,
+          "r1",
+          {picked_count: null},
+          {changed, leftOut: [`${POST} p1`]},
+        ).picked_count;
+
+      assert.equal(pickedCount(), 1);
+      assert.equal(pickedCount(`${ROOM} r1`), 2);
+    });
+
+    it("reads every held row under a derived field's row reached only through one that isn't answered", () => {
+      const laterCounts = () => {
+        const {mentor_messages: messages} = included(
+          TEAM,
+          "t1",
+          {mentor_messages: term(MESSAGE, {include: {later_count: null}})},
+          {changed: [`${MEMBER} m1`], leftOut: [`${MESSAGE} a3`]},
+        );
+
+        return messages.map(({includes, row}) => [
+          row.id,
+          includes.later_count,
+        ]);
+      };
+
+      member("m1", "c1");
+
+      assert.deepEqual(laterCounts(), [
+        ["a1", 2],
+        ["a2", 1],
+        ["a3", 0],
+      ]);
+
+      member("m2", "c1");
+
+      assert.deepEqual(laterCounts(), [
+        ["a1", 1],
+        ["a2", 0],
+      ]);
+    });
+
+    it("leaves a row out of a derived value another row's one reads through a path", () => {
+      member("m1", "c1");
+
+      const channelLoad = (...changed) =>
+        included(
+          MEMBER,
+          "m1",
+          {channel_load: null},
+          {changed, leftOut: [`${MESSAGE} a3`]},
+        ).channel_load;
+
+      assert.equal(channelLoad(), 2);
+      assert.equal(channelLoad(`${CHANNEL} c1`), 3);
+      assert.equal(channelLoad(`${MEMBER} m1`), 3);
+    });
+
+    it("sorts an included set by derived values computed without the left out rows", () => {
+      member("m1", "c1");
+      member("m2", "c2");
+
+      const {mentors} = included(
+        TEAM,
+        "t1",
+        {
+          mentors: term(MEMBER, {
+            sort: [
+              ["recent_count", "desc"],
+              ["id", "asc"],
+            ],
+          }),
+        },
+        {leftOut: [`${MESSAGE} a2`, `${MESSAGE} a3`]},
+      );
+
+      assert.deepEqual(ids(mentors), ["m2", "m1"]);
+    });
+
+    it("doesn't count a left out row among the ones a derived field skips", () => {
+      for (const id of ["n1", "n2", "n3"]) {
+        LocalDatabase.putRow(NOTE, {id, public: true, team_id: "t1"});
+      }
+
+      const secondNote = (...leftOut) =>
+        included(TEAM, "t1", {second_note: term(NOTE)}, {leftOut}).second_note;
+
+      assert.equal(secondNote().row.id, "n2");
+      assert.equal(secondNote(`${NOTE} n1`).row.id, "n3");
+    });
+
+    describe("of a derived field filtering through other rows", () => {
+      const page = {leftOut: [`${POST} p1`]};
+
+      const activePosts = () =>
+        ids(
+          included(ROOM, "r1", {active_posts: term(POST)}, page).active_posts,
+        );
+
+      const value = (name) => included(ROOM, "r1", {[name]: null}, page)[name];
+
+      beforeEach(() => {
+        LocalDatabase.putRow(ROOM, {id: "r1", name: "general"});
+        LocalDatabase.putRow(AUTHOR, {active: false, id: "u1"});
+        LocalDatabase.putRow(AUTHOR, {active: true, id: "u2"});
+        LocalDatabase.putRow(TAG, {c: "old", id: "g1"});
+
+        for (const [id, authorId] of [
+          ["p1", "u1"],
+          ["p2", "u2"],
+        ]) {
+          LocalDatabase.putRow(POST, {
+            author_id: authorId,
+            channel_id: "r1",
+            id,
+            pinned: false,
+          });
+        }
+      });
+
+      it("keeps a left out row while a pending write names a type its path reaches", () => {
+        update(AUTHOR, "u1", {active: true});
+
+        assert.deepEqual(activePosts(), ["p1", "p2"]);
+      });
+
+      it("leaves the row out with no pending write", () => {
+        LocalDatabase.putRow(AUTHOR, {active: true, id: "u1"});
+
+        assert.deepEqual(activePosts(), ["p2"]);
+      });
+
+      it("leaves the row out while only writes of its own type are pending", () => {
+        LocalDatabase.putRow(AUTHOR, {active: true, id: "u1"});
+        update(POST, "p2", {pinned: true});
+
+        assert.deepEqual(activePosts(), ["p2"]);
+      });
+
+      it("leaves the row out while only writes of a type it doesn't read are pending", () => {
+        LocalDatabase.putRow(AUTHOR, {active: true, id: "u1"});
+        update(TAG, "g1", {c: "new"});
+
+        assert.deepEqual(activePosts(), ["p2"]);
+      });
+
+      it("keeps the row in a field built on one with such a filter", () => {
+        LocalDatabase.putRow(AUTHOR, {active: true, id: "u1"});
+
+        assert.equal(value("active_post_count"), 1);
+
+        update(AUTHOR, "u2", {active: true});
+
+        assert.equal(value("active_post_count"), 2);
+      });
+
+      it("keeps the rows another derived field reads for a field with such a filter", () => {
+        LocalDatabase.putRow(AUTHOR, {active: true, id: "u1"});
+        LocalDatabase.putRow(AUTHOR, {active: false, id: "u2"});
+
+        assert.equal(value("active_authored_count"), 0);
+        assert.equal(value("active_picked_count"), 0);
+
+        update(AUTHOR, "u2", {active: false});
+
+        assert.equal(value("active_authored_count"), 1);
+        assert.equal(value("active_picked_count"), 1);
+      });
+
+      it("reads every held row under the rows of such a field while the write is pending", () => {
+        LocalDatabase.putRow(NOTE, {id: "n1", public: true, team_id: "t1"});
+        LocalDatabase.putRow(TAG, {c: "x", id: "g2"});
+        LocalDatabase.putRow(TAG, {c: "old", id: "g3"});
+        LocalDatabase.replaceFacts(NOTE, "tags", "n1", ["g1", "g2", "g3"]);
+
+        // The note is on the page, and one of its tags isn't.
+        const read = () => {
+          const {x_note_tag_count: total, x_notes: notes} = included(
+            TEAM,
+            "t1",
+            {
+              x_note_tag_count: null,
+              x_notes: term(NOTE, {
+                include: {tag_count: null, tags: term(TAG)},
+              }),
+            },
+            {leftOut: [`${TAG} g3`]},
+          );
+
+          return [
+            total,
+            notes[0].includes.tag_count,
+            ids(notes[0].includes.tags),
+          ];
+        };
+
+        assert.deepEqual(read(), [2, 2, ["g1", "g2"]]);
+
+        update(TAG, "g1", {c: "x"});
+
+        assert.deepEqual(read(), [3, 3, ["g1", "g2", "g3"]]);
+      });
+
+      it("keeps the row while a pending write names a type of a quantifier's set", () => {
+        LocalDatabase.putRow(NOTE, {id: "n1", public: true, team_id: "t1"});
+        LocalDatabase.addFact(NOTE, "tags", "n1", "g1");
+
+        const count = () =>
+          included(
+            TEAM,
+            "t1",
+            {named_tag_count: null},
+            {leftOut: [`${NOTE} n1`]},
+          ).named_tag_count;
+
+        LocalDatabase.putRow(TAG, {c: "team", id: "g1"});
+        assert.equal(count(), 0);
+
+        update(NOTE, "n2", {public: false});
+        assert.equal(count(), 0);
+
+        update(TAG, "g1", {c: "team"});
+        assert.equal(count(), 1);
+      });
+    });
+
+    it("keeps the row a to-one names", () => {
+      LocalDatabase.putRow(AUTHOR, {id: "u1"});
+
+      LocalDatabase.putRow(POST, {
+        author_id: "u1",
+        channel_id: null,
+        id: "p1",
+        pinned: false,
+      });
+
+      const {author} = included(
+        POST,
+        "p1",
+        {author: term(AUTHOR)},
+        {leftOut: [`${AUTHOR} u1`]},
+      );
+
+      assert.equal(author.row.id, "u1");
+    });
+
+    it("matches an include's filter over every held row", () => {
+      const {messages} = included(
+        CHANNEL,
+        "c1",
+        {
+          messages: term(MESSAGE, {
+            filter: [["later_count", "==", 1]],
+            include: {later_count: null},
+          }),
+        },
+        {leftOut: [`${MESSAGE} a3`]},
+      );
+
+      assert.deepEqual(ids(messages), ["a2"]);
+      assert.equal(messages[0].includes.later_count, 0);
+    });
+
+    it("matches a derived field's filter over every held row", () => {
+      LocalDatabase.putRow(NOTE, {id: "n1", public: true, team_id: "t1"});
+      LocalDatabase.putRow(TAG, {c: "team", id: "g1"});
+      LocalDatabase.addFact(NOTE, "tags", "n1", "g1");
+
+      const {named_tag_count: namedTagCount} = included(
+        TEAM,
+        "t1",
+        {named_tag_count: null},
+        {leftOut: [`${TAG} g1`]},
+      );
+
+      assert.equal(namedTagCount, 1);
+    });
+  });
+
   describe("ownChanges()", () => {
     const COMMENT = "MyApp.Comment";
     const TASK = "MyApp.Task";

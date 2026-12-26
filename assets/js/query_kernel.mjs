@@ -4,6 +4,7 @@ import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
+import QueryCheck from "./query_check.mjs";
 import SortKey from "./sort_key.mjs";
 import StringOrder from "./string_order.mjs";
 
@@ -101,8 +102,37 @@ export default class QueryKernel {
   // The rows of the given own ids are the ones whose places this client's own writes changed, so each
   // is answered by whether it matches now, and goes where the term's order puts it among the others
   // (see #placeOwn). The given own batches are the ones these were told with.
-  static runIds(term, ids, ownIds = new Set(), ownBatches = []) {
-    const context = QueryKernel.#newContext();
+  //
+  // The given page rows tell what a page's render says of the held rows, for an answer that is the
+  // page's:
+  //
+  // - `isAnswered(type, id)`: whether the row is as the page brought it, so the page brought its related
+  //   rows too. It must not hold for a left out row, nor for one a pending write of this client names.
+  // - `isForeignInverse(type, name)`: whether the page's server reverses something else under the
+  //   inverse's name than this build does, so the page says nothing of the rows related by it here.
+  // - `isLeftOut(type, id)`: whether the row isn't on the page though it would be, had the render read
+  //   it. It must not hold for a row a pending write of this client names.
+  //
+  // A left out row isn't among the related rows of an answered one, included or read by a derived
+  // field. That holds for the rows of the given ids and the ones reached from them through answered
+  // rows only. A filter still reads every held row, a derived field's condition too, and so does a
+  // derived field's query while a pending write names a type its filter reaches through other rows
+  // (see #readsEveryRow).
+  //
+  // The given page ids are the ones the page answered with, when the ids can hold others: only those
+  // came with the rows the term relates to them.
+  static runIds(
+    term,
+    ids,
+    ownIds = new Set(),
+    ownBatches = [],
+    pageRows = null,
+    pageIds = ids,
+  ) {
+    const context =
+      pageRows === null
+        ? QueryKernel.#newContext()
+        : QueryKernel.#pageContext(pageRows);
 
     const listed = ids
       .filter((id) => !ownIds.has(id))
@@ -120,11 +150,20 @@ export default class QueryKernel {
             QueryKernel.#ownContext(term, ids, ownBatches),
           );
 
+    const answered = new Set(pageIds);
+
+    const node = (row) =>
+      QueryKernel.#node(
+        row,
+        term,
+        answered.has(row.id) ? context : QueryKernel.#everyRowContext(context),
+      );
+
     if (term.cardinality === "one") {
-      return rows.length > 0 ? QueryKernel.#node(rows[0], term, context) : null;
+      return rows.length > 0 ? node(rows[0]) : null;
     }
 
-    return rows.map((row) => QueryKernel.#node(row, term, context));
+    return rows.map(node);
   }
 
   // The held rows of the set a chain of relationships reaches from the given row, each once, read
@@ -304,24 +343,56 @@ export default class QueryKernel {
   }
 
   // The rows a source chain leads to from the row: the last link's rows of every row the links
-  // before it reach, each row once however many paths reach it.
+  // before it reach, each row once however many paths reach it. A row that no path reaches through
+  // answered rows only is noted as detached, when the context tells (see #pageContext).
   static #chainRows(row, entityType, chain, context) {
-    let rows = [row];
+    let reached = [{context, row}];
     let rowsType = entityType;
 
     for (const name of chain) {
-      const seen = new Set();
+      const linkedType = QueryKernel.#relatedType(rowsType, name, context);
+      const linkedById = new Map();
 
-      rows = rows
-        .flatMap((current) =>
-          QueryKernel.#linkRows(current, rowsType, name, context),
-        )
-        .filter((linked) => !seen.has(linked.id) && seen.add(linked.id));
+      for (const current of reached) {
+        const reading = QueryKernel.#detachingContext(current.context);
 
-      rowsType = QueryKernel.#relatedType(rowsType, name, context);
+        const linkedRows = QueryKernel.#linkRows(
+          current.row,
+          rowsType,
+          name,
+          reading,
+        );
+
+        for (const linked of linkedRows) {
+          const linkedContext = QueryKernel.#rowContext(
+            linked,
+            linkedType,
+            reading,
+          );
+
+          const seen = linkedById.get(linked.id);
+
+          if (seen === undefined) {
+            linkedById.set(linked.id, {context: linkedContext, row: linked});
+          } else if (seen.context.pageRows === null) {
+            seen.context = linkedContext;
+          }
+        }
+      }
+
+      reached = [...linkedById.values()];
+      rowsType = linkedType;
     }
 
-    return rows;
+    if (context.detached !== null) {
+      for (const each of reached) {
+        if (each.context.pageRows === null) {
+          context.detached.add(each.row);
+        }
+      }
+    }
+
+    return reached.map((each) => each.row);
   }
 
   static #compare(left, right) {
@@ -464,7 +535,13 @@ export default class QueryKernel {
     const orders = QueryKernel.#ordersFor(entityType, clauses);
 
     if (!context.tracksUnsure) {
-      return QueryKernel.#matches(row, clauses, context, orders, entityType);
+      return QueryKernel.#matches(
+        row,
+        clauses,
+        QueryKernel.#everyRowContext(context),
+        orders,
+        entityType,
+      );
     }
 
     const {isPossible, isSure} = QueryKernel.#settled(
@@ -580,10 +657,19 @@ export default class QueryKernel {
     return value;
   }
 
-  // The row a name is read off, its type and the field read there: the row itself for an attribute
-  // or a derived field, and for a path the row its relationships lead to - none when a reference is
-  // empty or names a row the database does not hold, since a fill arrives in pieces. A name of a
-  // row above is read on that row, the rows above held nearest first.
+  // The given context, or for a page's one a copy that notes the detached rows of a source of its own
+  // (see #pageContext).
+  static #detachingContext(context) {
+    return context.pageRows === null
+      ? context
+      : {...context, detached: new Set()};
+  }
+
+  // The row a name is read off, its type, the field read there and the context its own related rows
+  // are read with: the row itself for an attribute or a derived field, and for a path the row its
+  // relationships lead to - none when a reference is empty or names a row the database does not
+  // hold, since a fill arrives in pieces. A name of a row above is read on that row, the rows above
+  // held nearest first.
   static #endOf(row, name, entityType, outer, context) {
     if (QueryKernel.#isOuter(name)) {
       const above = outer[name.outer - 1];
@@ -598,10 +684,11 @@ export default class QueryKernel {
     }
 
     if (!Array.isArray(name)) {
-      return {entityType, name, row};
+      return {context, entityType, name, row};
     }
 
     let current = row;
+    let currentContext = context;
     let currentType = entityType;
 
     for (const relationshipName of name.slice(0, -1)) {
@@ -621,18 +708,34 @@ export default class QueryKernel {
       }
 
       if (current === null) {
-        return {entityType: targetType, name: name[name.length - 1], row: null};
+        return {
+          context,
+          entityType: targetType,
+          name: name[name.length - 1],
+          row: null,
+        };
       }
+
+      currentContext = QueryKernel.#rowContext(
+        current,
+        targetType,
+        currentContext,
+      );
 
       currentType = targetType;
     }
 
-    return {entityType: currentType, name: name[name.length - 1], row: current};
+    return {
+      context: currentContext,
+      entityType: currentType,
+      name: name[name.length - 1],
+      row: current,
+    };
   }
 
   // What the end of a name holds: the attribute's value, a derived field's value computed on the
   // row, or null when the row a path leads to is missing.
-  static #endValue(end, context) {
+  static #endValue(end) {
     if (end.row === null) {
       return null;
     }
@@ -643,8 +746,19 @@ export default class QueryKernel {
         : Model.derivedField(end.entityType, end.name);
 
     return derived
-      ? QueryKernel.#derivedValue(end.row, end.entityType, end.name, context)
+      ? QueryKernel.#derivedValue(
+          end.row,
+          end.entityType,
+          end.name,
+          end.context,
+        )
       : (end.row[end.name] ?? null);
+  }
+
+  // The context a filter is matched with, which reads every held row: the given one, or for a page's
+  // one the context beside it (see #pageContext).
+  static #everyRowContext(context) {
+    return context.everyRow ?? context;
   }
 
   // The comparison a name's declared type orders its values by, where the ordinary one would put
@@ -687,7 +801,7 @@ export default class QueryKernel {
   // What an end of a filter's triple reads: its value, or for an ordering operator over a row's
   // number the number a list orders it by - null when that isn't one final here or shown, so the
   // operator does not hold (see orderingKey).
-  static #filterValue(end, ordering, context) {
+  static #filterValue(end, ordering) {
     if (
       !ordering ||
       end.row === null ||
@@ -696,7 +810,7 @@ export default class QueryKernel {
       !LocalDatabase.isSequenceField(end.name) ||
       Model.derivedField(end.entityType, end.name)
     ) {
-      return QueryKernel.#endValue(end, context);
+      return QueryKernel.#endValue(end);
     }
 
     const [rank, number] = LocalDatabase.orderingKey(
@@ -817,9 +931,10 @@ export default class QueryKernel {
     }
 
     const rowsTerm = Model.rowsTerm(entityType, name, subTerm);
+    const reading = QueryKernel.#detachingContext(context);
 
-    const nodes = QueryKernel.#derivedRows(row, entityType, name, context).map(
-      (derivedRow) => QueryKernel.#node(derivedRow, rowsTerm, context),
+    const nodes = QueryKernel.#derivedRows(row, entityType, name, reading).map(
+      (derivedRow) => QueryKernel.#node(derivedRow, rowsTerm, reading),
     );
 
     return Model.derivedField(entityType, name).kind === "set"
@@ -854,12 +969,13 @@ export default class QueryKernel {
   // bounded like any other.
   static #includedSet(targets, subTerm, context) {
     const orders = QueryKernel.#ordersFor(subTerm.entity, subTerm.filter);
+    const filterContext = QueryKernel.#everyRowContext(context);
 
     const matching = targets.filter((target) =>
       QueryKernel.#matches(
         target,
         subTerm.filter,
-        context,
+        filterContext,
         orders,
         subTerm.entity,
       ),
@@ -1006,7 +1122,7 @@ export default class QueryKernel {
       );
     }
 
-    if (LocalDatabase.wasTypeSynced(type)) {
+    if (LocalDatabase.isTypeWhole(type)) {
       return false;
     }
 
@@ -1198,7 +1314,6 @@ export default class QueryKernel {
             context,
           ),
           ordering,
-          context,
         )
       : operand;
 
@@ -1214,7 +1329,7 @@ export default class QueryKernel {
 
     return QueryKernel.#satisfies(
       operator,
-      QueryKernel.#filterValue(end, ordering, context),
+      QueryKernel.#filterValue(end, ordering),
       value,
       order,
       pair,
@@ -1232,7 +1347,8 @@ export default class QueryKernel {
   }
 
   // Whether the row of the given type and id can be one that isn't held. One this client deleted is
-  // known to be gone.
+  // known to be gone. A whole place (see LocalDatabase.isTypeWhole) doesn't tell: a page's row can name
+  // one made after that place, which the page didn't bring.
   static #isUnheld(type, id, context) {
     return (
       !LocalDatabase.wasTypeSynced(type) &&
@@ -1283,20 +1399,27 @@ export default class QueryKernel {
   // aren't held: a row surely matches when none of them can change that, and possibly when one can make
   // it match. Reading something one of them can change marks the context unsure, in a run that tracks
   // this (see #ownContext). And a source can be read for only the rows it surely leads to (onlySure).
+  // The page's context is told of at #pageContext.
   static #newContext() {
     return {
       created: new Set(),
       deleted: new Set(),
       derivedMemo: new WeakMap(),
+      detached: null,
+      everyRow: null,
+      everyRowMemo: new Map(),
       isCheck: false,
       isUnsure: false,
       mode: null,
       onlySure: false,
+      pageRows: null,
+      pageWide: null,
       tracksUnsure: false,
     };
   }
 
   static #node(row, term, context) {
+    const rowContext = QueryKernel.#rowContext(row, term.entity, context);
     const includes = {};
 
     for (const [name, subTerm] of Object.entries(term.include)) {
@@ -1305,7 +1428,7 @@ export default class QueryKernel {
         term.entity,
         name,
         subTerm,
-        context,
+        rowContext,
       );
     }
 
@@ -1345,6 +1468,25 @@ export default class QueryKernel {
     }
 
     return orders;
+  }
+
+  // The context an answer of a page is read with, given what the page says of the held rows (see
+  // runIds): the related rows of the row it is for are read without the left out ones. A row that isn't
+  // answered, and whatever is reached from it, is read with `everyRow` instead, as every filter is. That
+  // one leaves nothing out, and computes derived fields of its own, since they can differ. While the
+  // rows of a source are read, `detached` holds the ones reached only through rows that aren't answered,
+  // and the ones of a query that reads every held row (see #readsEveryRow). And `pageWide` is this
+  // context itself, for a copy made for one source to get back to.
+  static #pageContext(pageRows) {
+    const context = {
+      ...QueryKernel.#newContext(),
+      everyRow: QueryKernel.#newContext(),
+      pageRows,
+    };
+
+    context.pageWide = context;
+
+    return context;
   }
 
   // The given rows of an answer, in the order the server gave them, with the rows of the own ids that
@@ -1461,6 +1603,18 @@ export default class QueryKernel {
       : {...context, isUnsure: false, mode: null};
   }
 
+  // The context the related rows of a row reached with the given one are read with (see #pageContext).
+  static #rowContext(row, entityType, context) {
+    if (context.pageRows === null) {
+      return context;
+    }
+
+    return !context.detached?.has(row) &&
+      context.pageRows.isAnswered(entityType, row.id)
+      ? context.pageWide
+      : context.everyRow;
+  }
+
   static #rowKey(type, id) {
     return `${type} ${id}`;
   }
@@ -1493,17 +1647,58 @@ export default class QueryKernel {
   static #read(row, name, entityType, outer, context) {
     return QueryKernel.#endValue(
       QueryKernel.#endOf(row, name, entityType, outer, context),
-      context,
     );
   }
 
-  // The rows of a set - an inverse of a to-one read off the related table by the reference field,
+  // Whether a derived field's query of an answered row reads every held row all the same: while a
+  // pending batch of this client names a type its filter reaches through other rows. The page can
+  // bring only the rows the filter matched at the server, and a write of such a row can make another
+  // one match, which the page had no reason to bring, nor the rows under it. A write of the filtered
+  // row itself needs none of this, since a row a pending write names is never left out. The derived
+  // fields its source goes through read every held row too.
+  static #readsEveryRow(term, context) {
+    if (context.pageRows === null) {
+      return false;
+    }
+
+    let reads = context.everyRowMemo.get(term);
+
+    if (reads === undefined) {
+      reads = QueryCheck.filterTypes(term).some((type) =>
+        Overlay.namesType(type),
+      );
+
+      context.everyRowMemo.set(term, reads);
+    }
+
+    return reads;
+  }
+
+  // The rows of a set, without the ones a page left out when the context is a page's (see runIds). A page
+  // of a server that reverses something else under the name brought the rows of another set, so it left
+  // none out of this one.
+  static #relatedRows(row, entityType, name, context) {
+    const rows = QueryKernel.#heldRelatedRows(row, entityType, name, context);
+
+    if (
+      context.pageRows === null ||
+      context.pageRows.isForeignInverse(entityType, name)
+    ) {
+      return rows;
+    }
+
+    const type = QueryKernel.#relatedType(entityType, name, context);
+
+    return rows.filter(({id}) => !context.pageRows.isLeftOut(type, id));
+  }
+
+  // The held rows of a set - an inverse of a to-one read off the related table by the reference field,
   // so a pending move is already folded in, an inverse of a to-many and a stored to-many read off
   // the ids filed for the row. An inverse of a to-many that only the rules in force read under its
   // name has no ids filed, so it is read off the sets of the rows whose relationship it reverses. A
   // row not created yet has no id, so nothing is in any set of its - rather than every row whose
   // reference is empty too.
-  static #relatedRows(row, entityType, name, context) {
+  static #heldRelatedRows(row, entityType, name, context) {
     if (row.id === null || row.id === undefined) {
       return [];
     }
@@ -1609,8 +1804,17 @@ export default class QueryKernel {
 
       const view = {...row};
 
-      for (const name of derivedNames) {
-        view[name] = QueryKernel.#derivedValue(row, entityType, name, context);
+      if (derivedNames.length > 0) {
+        const rowContext = QueryKernel.#rowContext(row, entityType, context);
+
+        for (const name of derivedNames) {
+          view[name] = QueryKernel.#derivedValue(
+            row,
+            entityType,
+            name,
+            rowContext,
+          );
+        }
       }
 
       // A row the server hasn't saved has no number, so its id - which counts up in the order
@@ -1662,20 +1866,23 @@ export default class QueryKernel {
   }
 
   // The rows a derived field's query reads off the owner row, matched to its filter with the owner
-  // as the row above them.
+  // as the row above them. A query that reads every held row for a pending write (see
+  // #readsEveryRow) notes its rows as detached, so what is under them is read the same way.
   static #sourcedRows(owner, ownerType, term, context) {
     const outer = [{entityType: ownerType, row: owner}];
     const orders = QueryKernel.#ordersFor(term.entity, term.filter, outer);
 
     const matching = context.onlySure
       ? {...context, mode: "surely", onlySure: false}
-      : context;
+      : QueryKernel.#everyRowContext(context);
 
-    return QueryKernel.#chainRows(
+    const readsEveryRow = QueryKernel.#readsEveryRow(term, context);
+
+    const rows = QueryKernel.#chainRows(
       owner,
       ownerType,
       term.source.chain,
-      context,
+      readsEveryRow ? QueryKernel.#everyRowContext(context) : context,
     ).filter((row) =>
       QueryKernel.#matches(
         row,
@@ -1686,6 +1893,14 @@ export default class QueryKernel {
         outer,
       ),
     );
+
+    if (readsEveryRow && context.detached !== null) {
+      for (const row of rows) {
+        context.detached.add(row);
+      }
+    }
+
+    return rows;
   }
 
   // Null is a value like any other to the equality family - an unset attribute is unequal to a

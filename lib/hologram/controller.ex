@@ -20,6 +20,7 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.SSE
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
@@ -344,6 +345,7 @@ defmodule Hologram.Controller do
     # refused its subscription changes (see apply_subscription_deltas/2). It rides the conn to where
     # the server struct is built, and the struct's metadata from there.
     started_at = System.system_time(:millisecond)
+    RemovalNotes.start()
 
     initialized_conn =
       conn_after_read
@@ -844,11 +846,15 @@ defmodule Hologram.Controller do
 
     %{instance_id: instance_id, receipts: receipts} = payload
 
+    # Read before the receipts are checked, since the stream works out from it which removals the
+    # check could have missed (see Handshake.redeem/2).
+    checked_at = System.system_time(:millisecond)
+
     {validated_bindings, refreshed_receipts} =
       verify_and_refresh_receipts(receipts, instance_id, session_id, current_user_id)
 
     handshake_id = UUID.uuid4()
-    expires_at = System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+    expires_at = checked_at + Handshake.stash_ttl_ms()
 
     Handshake.insert(
       handshake_id,
@@ -974,6 +980,9 @@ defmodule Hologram.Controller do
   The payload carries the instance id and the subscription receipts the tab holds, which are verified
   the way the SSE handshake verifies them. The verified set replaces the bindings as a whole, so an
   empty one clears them. Answers with 204.
+
+  A receipt refused because its subscription was removed is of no use to the tab anymore, so the
+  connection tells the tab to drop it, when the request carries the number described below.
 
   The connection is asked for the replacement, as a page request asks it, and isn't awaited, so the
   answer doesn't mean the bindings are replaced already.
@@ -1208,16 +1217,31 @@ defmodule Hologram.Controller do
   def verify_and_refresh_receipts(receipts, instance_id, session_id, current_user_id) do
     receipts
     |> Enum.flat_map(fn token ->
-      case Receipt.verify(token) do
-        {:ok, %Receipt{instance_id: ^instance_id, user_id: authorizing_user_id} = receipt}
-        when is_nil(authorizing_user_id) or authorizing_user_id == current_user_id ->
-          refresh_unless_tombstoned(receipt, instance_id, session_id, authorizing_user_id)
+      case check_receipt(token, instance_id, session_id, current_user_id) do
+        {:valid, %Receipt{channel: channel, cid: cid, user_id: authorizing_user_id}} ->
+          fresh_token = Receipt.issue(channel, cid, instance_id, authorizing_user_id)
 
-        _other ->
+          [{{{channel, cid}, authorizing_user_id}, {channel, cid, fresh_token}}]
+
+        _refused ->
           []
       end
     end)
     |> Enum.unzip()
+  end
+
+  # Tells a receipt refused for a tombstone from one that isn't the caller's, is forged or expired.
+  defp check_receipt(token, instance_id, session_id, current_user_id) do
+    case Receipt.verify(token) do
+      {:ok, %Receipt{instance_id: ^instance_id, user_id: authorizing_user_id} = receipt}
+      when is_nil(authorizing_user_id) or authorizing_user_id == current_user_id ->
+        if tombstoned?(receipt, instance_id, session_id, authorizing_user_id),
+          do: {:tombstoned, receipt},
+          else: {:valid, receipt}
+
+      _other ->
+        :invalid
+    end
   end
 
   # Answers a command that middleware ended. The client's fetch follows a real redirect out of sight,
@@ -1339,6 +1363,11 @@ defmodule Hologram.Controller do
          renderer_opts,
          build_response
        ) do
+    # Read before middleware runs, so that a subscription removed after the run checked whether the
+    # user may have it stays out of the answer (see diff_subscriptions/4).
+    started_at = System.system_time(:millisecond)
+    RemovalNotes.start()
+
     maybe_await_page_bundle(page_module)
 
     # A save during the wait can leave the dev database out of step after the router checked it, so
@@ -1351,7 +1380,7 @@ defmodule Hologram.Controller do
         page_module,
         params,
         client_claimed_sub_keys,
-        renderer_opts,
+        Keyword.put(renderer_opts, :started_at, started_at),
         build_response
       )
     end
@@ -1480,6 +1509,10 @@ defmodule Hologram.Controller do
 
   # `bindings` are the ones the command's receipts name: the subscriptions of the page it was sent
   # from.
+  #
+  # A subscription removed since the command started is let go, as for a page (see
+  # `diff_subscriptions/4`). The check goes after the changes are applied, so that a removal it's too
+  # early for finds the binding and drops it.
   defp apply_subscription_deltas(
          %Server{__meta__: %{subscription_ops: ops} = meta} = server,
          bindings
@@ -1487,13 +1520,18 @@ defmodule Hologram.Controller do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
 
-    case SubscriptionRegistry.apply_deltas(
-           server.instance_id,
-           adds,
-           drops,
-           server.user_id,
-           meta.command_started_at
-         ) do
+    result =
+      SubscriptionRegistry.apply_deltas(
+        server.instance_id,
+        adds,
+        drops,
+        server.user_id,
+        meta.command_started_at
+      )
+
+    applied_at = System.system_time(:millisecond)
+
+    case result do
       # The tab's page moved on after the command started, so the registry kept its changes off
       # the next page's bindings. Nothing is tombstoned, since a drop tombstoned now would refuse
       # the next page's own receipt for the key. The reply still carries receipts for the adds and
@@ -1505,18 +1543,30 @@ defmodule Hologram.Controller do
       :stale ->
         new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-        {build_receipts(new_adds, server), drops, true,
-         Map.filter(ops, fn {_key, op} -> op == :put end)}
+        {receipts, _removed_adds} = build_command_receipts(new_adds, server, applied_at)
+
+        {receipts, drops, true, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
       {actually_added, actually_dropped} ->
-        now = System.system_time(:millisecond)
-
         Enum.each(actually_dropped, fn {channel, cid} ->
           key = Tombstone.key({{:instance, server.instance_id}, channel, cid})
-          Tombstone.insert(key, now)
+          Tombstone.insert(key, applied_at)
         end)
 
-        {build_receipts(actually_added, server), actually_dropped, false, ops}
+        # Only the bindings this command made are let go. An add that was bound already may have been
+        # bound after the removal, and when it wasn't, the removal's own drop takes it. The connection
+        # is told over its topic, since another node may hold it.
+        {receipts, removed_adds} = build_command_receipts(actually_added, server, applied_at)
+
+        if removed_adds != [],
+          do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
+
+        # Turned into deletes rather than left out, since the page may have held the subscription when
+        # it sent the command, and the self echoes go to those too. An add that was bound already keeps
+        # its echo, which is the tab's only copy, since the broadcast skips this instance.
+        applied_ops = Map.merge(ops, Map.new(removed_adds, &{&1, :delete}))
+
+        {receipts, actually_dropped, false, applied_ops}
     end
   end
 
@@ -1542,29 +1592,45 @@ defmodule Hologram.Controller do
   #
   # The last grant goes along for the connection to tell which subscriptions the client hadn't heard of
   # (see `extract_last_grant/1`).
-  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, nil, _last_grant) do
-    broadcast_to_instance(instance_id, {:replace_subscriptions, sub_keys, user_id})
+  #
+  # The subscriptions are `{sub_key, valid_from}` pairs. The connection leaves out a key removed since its
+  # time, as the removal can be made, or heard of from another node, after the check made here. A nil
+  # time marks a key refused here already, sent only for the connection to tell the client about. A
+  # replacement with no number goes without the times and that second check, and without the refused keys.
+  defp broadcast_subscription_replacement(instance_id, subscriptions, user_id, nil, _last_grant) do
+    broadcast_to_instance(
+      instance_id,
+      {:replace_subscriptions, unrefused_sub_keys(subscriptions), user_id}
+    )
   end
 
-  # The second message is a copy for a rolling deploy: a connection on an earlier release ignores the
-  # numbered message and applies the copy. A connection on this release ignores the copy, which it
-  # tells from a replacement with no number by the keys being a MapSet.
+  # The last two messages are copies for a rolling deploy, each for the connections on an earlier release
+  # that know its shape: the numbered one for v0.13.4, the other one for the releases before it. A
+  # connection ignores the shapes it doesn't know. One on this release ignores both copies, and one on
+  # v0.13.4 the second, which they tell from another replacement by the keys being a MapSet.
   defp broadcast_subscription_replacement(
          instance_id,
-         sub_keys,
+         subscriptions,
          user_id,
          switch_number,
          last_grant
        ) do
+    copied_sub_keys =
+      subscriptions
+      |> unrefused_sub_keys()
+      |> MapSet.new()
+
     broadcast_to_instance(
       instance_id,
-      {:replace_subscriptions, sub_keys, user_id, switch_number, last_grant}
+      {:replace_subscriptions, subscriptions, user_id, switch_number, last_grant}
     )
 
     broadcast_to_instance(
       instance_id,
-      {:replace_subscriptions, MapSet.new(sub_keys), user_id}
+      {:replace_subscriptions, copied_sub_keys, user_id, switch_number}
     )
+
+    broadcast_to_instance(instance_id, {:replace_subscriptions, copied_sub_keys, user_id})
   end
 
   defp broadcast_to_instance(instance_id, message) do
@@ -1587,11 +1653,12 @@ defmodule Hologram.Controller do
     built_conn = build_response.(run_result)
 
     case run_result do
-      {:rendered, conn, %{server_struct: rendered_server_struct}} ->
+      {:rendered, conn, %{server_struct: rendered_server_struct, subscriptions: subscriptions}} ->
         if !renderer_opts[:prefetch?],
           do:
             publish_subscriptions(
               rendered_server_struct,
+              subscriptions,
               renderer_opts[:switch_number],
               renderer_opts[:last_grant]
             )
@@ -1605,6 +1672,26 @@ defmodule Hologram.Controller do
     end
 
     built_conn
+  end
+
+  # The receipts for the given keys a command subscribed, and the keys among them that were removed
+  # since the command started, which get none.
+  #
+  # No receipt is signed later than `applied_at`, read once the command's changes were applied. A
+  # tombstone made after it can be of another command that deleted the subscription this one just made,
+  # and it has to refuse the receipt.
+  defp build_command_receipts(keys, server, applied_at) do
+    checked_subscriptions = check_subscriptions(server, keys, server.__meta__.command_started_at)
+
+    receipts =
+      Enum.map(checked_subscriptions, fn {key, valid_from, newest_tombstone_at} ->
+        outlived_tombstone_at = newest_tombstone_at && min(newest_tombstone_at, applied_at - 1)
+        build_receipt({key, valid_from, outlived_tombstone_at}, server)
+      end)
+
+    kept_keys = Enum.map(checked_subscriptions, fn {key, _valid_from, _newest_at} -> key end)
+
+    {receipts, keys -- kept_keys}
   end
 
   defp build_cookie_opts(cookie_struct) do
@@ -1719,10 +1806,16 @@ defmodule Hologram.Controller do
     put_response(conn, server_struct)
   end
 
-  defp build_receipts(add_keys, server) do
-    Enum.map(add_keys, fn {channel, cid} ->
-      {channel, cid, Receipt.issue(channel, cid, server.instance_id, server.user_id)}
-    end)
+  # The receipt for a subscription that `check_subscriptions/3` let through. It's signed past the
+  # tombstones that don't count, or it would be refused from the start. It isn't signed as of now, which
+  # could outlive a removal made after the check.
+  defp build_receipt({{channel, cid}, valid_from, newest_tombstone_at}, server) do
+    created_at =
+      if newest_tombstone_at,
+        do: max(valid_from, newest_tombstone_at + 1),
+        else: valid_from
+
+    {channel, cid, Receipt.issue(channel, cid, server.instance_id, server.user_id, created_at)}
   end
 
   # The response to a navigation: the page described as data, or what the terminal response comes to
@@ -1772,6 +1865,41 @@ defmodule Hologram.Controller do
     if Validator.attribute_value_valid?(value, :uuid), do: value
   end
 
+  # The given subscriptions the run made, without the ones removed since it started. Each comes with the
+  # time it's valid from and the time of its newest tombstone, nil when it has none.
+  defp check_subscriptions(server, keys, started_at) do
+    identities = Server.identities(server)
+
+    Enum.flat_map(keys, fn key ->
+      own_removals =
+        server.__meta__.own_subscription_removals
+        |> Map.get(key, %{})
+        |> Map.filter(fn {removal_key, _removed_at} -> elem(removal_key, 0) in identities end)
+
+      # One time for the whole subscription, past the run's own removals. An earlier removal made
+      # elsewhere is older than it, so the check goes by the start and the own removals instead.
+      valid_from =
+        own_removals
+        |> Map.values()
+        |> Enum.reduce(started_at, fn removed_at, acc -> max(acc, removed_at + 1) end)
+
+      # Goes before the check, so that every tombstone it finds was judged by the check. The receipt is
+      # signed past it, which would undo a removal made between the two the other way round.
+      newest_tombstone_at = Tombstone.newest(key, identities)
+
+      # Without the wait, a removal made right after the check could get the same millisecond as that
+      # tombstone, and the receipt would outlive it. That can still happen when the removal is stored,
+      # or heard of from another node, only after the check, or when the tombstone comes from a node
+      # whose clock runs ahead.
+      if newest_tombstone_at && System.system_time(:millisecond) <= newest_tombstone_at,
+        do: Process.sleep(1)
+
+      if Tombstone.revoked?(key, identities, started_at, own_removals),
+        do: [],
+        else: [{key, valid_from, newest_tombstone_at}]
+    end)
+  end
+
   # The self-echoes of a command's reply, as a list of channels and a list of actions. Self-echoes
   # reach every component on the originating instance subscribed to the
   # broadcast channel, so they are materialized against the instance-wide
@@ -1817,14 +1945,21 @@ defmodule Hologram.Controller do
       renderer_opts[:initial_page?]
     )
 
-    {sub_receipt_adds, sub_receipt_drops} =
-      diff_subscriptions(server_struct, rendered_server_struct, client_claimed_sub_keys)
+    {subscriptions, sub_receipt_adds, sub_receipt_drops} =
+      diff_subscriptions(
+        server_struct,
+        rendered_server_struct,
+        client_claimed_sub_keys,
+        renderer_opts[:started_at]
+      )
+
+    kept_sub_keys = sub_keys(subscriptions)
+    final_server_struct = %{rendered_server_struct | subscriptions: kept_sub_keys}
 
     # Taken while the broadcasts are still queued. The renderer stays out of the self echoes on
     # purpose, so this Realtime-domain computation lives in the controller, which is also why they are
     # returned rather than written into the boot data here.
-    self_echoes =
-      Realtime.get_self_echoes(rendered_server_struct, rendered_server_struct.subscriptions)
+    self_echoes = Realtime.get_self_echoes(final_server_struct, kept_sub_keys)
 
     result = %{
       chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
@@ -1834,16 +1969,17 @@ defmodule Hologram.Controller do
       requested_page: nil,
       self_echoes: self_echoes,
       server_error: nil,
-      server_struct: rendered_server_struct,
+      server_struct: final_server_struct,
       sub_receipt_adds: sub_receipt_adds,
       sub_receipt_drops: sub_receipt_drops,
+      subscriptions: subscriptions,
       tree: rendered_tree
     }
 
     decorated_conn =
       conn
-      |> stamp_identity_change(server_struct, rendered_server_struct)
-      |> decorate_conn(server_struct, rendered_server_struct)
+      |> stamp_identity_change(server_struct, final_server_struct)
+      |> decorate_conn(server_struct, final_server_struct)
 
     {:rendered, decorated_conn, result}
   end
@@ -1891,13 +2027,22 @@ defmodule Hologram.Controller do
     end
   end
 
-  # The receipt changes a page's response carries: receipts for the subscriptions the page-render tree
-  # (page + layout + component init/3) declares and the client doesn't hold yet, and the keys of those it
-  # holds and the page doesn't declare. `client_claimed_sub_keys` is `[]` for the initial render and the
-  # keys the client claims to currently hold for subsequent navigations. It needs no registry read.
+  # The page's subscriptions that stay, as `{sub_key, valid_from}` pairs (see
+  # `broadcast_subscription_replacement/5`), and the receipt changes its response carries: receipts for
+  # the ones the page-render tree (page + layout + component init/3) declares and the client doesn't
+  # hold yet, and the keys of those it holds and the page doesn't declare. `client_claimed_sub_keys` is
+  # `[]` for the initial render and the keys the client claims to currently hold for subsequent
+  # navigations. It needs no registry read.
   #
   # A run that changed the user gives receipts for the claimed keys too: the ones the client holds can be
   # signed for the previous user, and no longer verify when a prefetched page binds with them at its mount.
+  # So does a claimed key with a tombstone, since the browser's receipt may be dead, or gone already.
+  #
+  # A subscription removed since the request started is left out, as the run may have checked whether the
+  # user may have it before the removal. Hologram can't know when it did, so the start stands in for it.
+  # The removals the run made itself before it subscribed don't count (see `Hologram.Server.Metadata`),
+  # nor does a command's `delete_subscription` (see `Tombstone.revoked?/4`). A key left out is a drop when
+  # the client claims it.
   #
   # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/2`,
   # the explicit-removal path). This is the high-frequency cleanup path (every
@@ -1907,17 +2052,37 @@ defmodule Hologram.Controller do
   # reject the snapshot-restored receipt a prior page still relies on when the
   # user navigates back. Authoritative removal stays on the explicit-delete
   # path.
-  defp diff_subscriptions(_pre_server, %Server{instance_id: nil}, _client_claimed_sub_keys),
-    do: {[], []}
+  defp diff_subscriptions(
+         _pre_server,
+         %Server{instance_id: nil} = server,
+         _client_claimed_sub_keys,
+         started_at
+       ),
+       do: {Enum.map(server.subscriptions, &{&1, started_at}), [], []}
 
-  defp diff_subscriptions(pre_server, server, client_claimed_sub_keys) do
+  defp diff_subscriptions(pre_server, server, client_claimed_sub_keys, started_at) do
+    checked_subscriptions = check_subscriptions(server, server.subscriptions, started_at)
+
+    subscriptions =
+      Enum.map(checked_subscriptions, fn {key, valid_from, _newest_tombstone_at} ->
+        {key, valid_from}
+      end)
+
     {add_keys, drop_keys} =
-      SubscriptionRegistry.diff_sub_keys(server.subscriptions, client_claimed_sub_keys)
+      subscriptions
+      |> sub_keys()
+      |> SubscriptionRegistry.diff_sub_keys(client_claimed_sub_keys)
 
-    receipt_keys =
-      if server.user_id == pre_server.user_id, do: add_keys, else: server.subscriptions
+    add_keys_set = MapSet.new(add_keys)
+    user_changed? = server.user_id != pre_server.user_id
 
-    {build_receipts(receipt_keys, server), drop_keys}
+    receipts =
+      for {key, _valid_from, newest_tombstone_at} = checked_subscription <- checked_subscriptions,
+          user_changed? or newest_tombstone_at != nil or key in add_keys_set do
+        build_receipt(checked_subscription, server)
+      end
+
+    {subscriptions, receipts, drop_keys}
   end
 
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which
@@ -2002,7 +2167,11 @@ defmodule Hologram.Controller do
         response_headers: response_headers,
         status: nil,
         subscriptions: [],
-        __meta__: %{terminal_server_struct.__meta__ | subscription_ops: %{}}
+        __meta__: %{
+          terminal_server_struct.__meta__
+          | own_subscription_removals: %{},
+            subscription_ops: %{}
+        }
     }
   end
 
@@ -2408,10 +2577,11 @@ defmodule Hologram.Controller do
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
   # The acting user, the browser's batches the rows include, the rows the render read, what the
-  # inverse sets in them reverse, the point it read them at, the digest of the sync tokens the point
-  # was worked out under, how far the log went when they were read, the digest of the rules they were
-  # judged by and the node's rebuild seq are plain JSON, which the data layer reads as it is, so they
-  # are nested as they are rather than serialized as terms.
+  # inverse sets in them reverse, the ids of the ones each query was answered with, the point it read
+  # them at, the digest of the sync tokens the point was worked out under, how far the log went when
+  # they were read, the digest of the rules they were judged by and the node's rebuild seq are plain
+  # JSON, which the data layer reads as it is, so they are nested as they are rather than serialized
+  # as terms.
   #
   # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -2442,6 +2612,7 @@ defmodule Hologram.Controller do
       selfEchoes: serialize_to_fragment(self_echoes),
       subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
       subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
+      syncAnswers: mount_data.sync_answers,
       syncApplied: applied_fields(mount_data.sync_applied),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
@@ -2513,15 +2684,22 @@ defmodule Hologram.Controller do
     {decorated_conn, flushed_server_struct}
   end
 
-  # Replaces the instance's whole set of subscriptions with the ones its new page declares. Not called
-  # for a prefetched page, which isn't the tab's page yet. A miss is legitimate on an initial render,
-  # where no connection exists yet and the receipts ride the response into the handshake.
-  defp publish_subscriptions(%Server{instance_id: nil}, _switch_number, _last_grant), do: :ok
+  # Replaces the instance's whole set of subscriptions with the ones its new page declares, given as
+  # `{sub_key, valid_from}` pairs. Not called for a prefetched page, which isn't the tab's page yet. A
+  # miss is legitimate on an initial render, where no connection exists yet and the receipts ride the
+  # response into the handshake.
+  defp publish_subscriptions(
+         %Server{instance_id: nil},
+         _subscriptions,
+         _switch_number,
+         _last_grant
+       ),
+       do: :ok
 
-  defp publish_subscriptions(server, switch_number, last_grant) do
+  defp publish_subscriptions(server, subscriptions, switch_number, last_grant) do
     broadcast_subscription_replacement(
       server.instance_id,
-      server.subscriptions,
+      subscriptions,
       server.user_id,
       switch_number,
       last_grant
@@ -2668,8 +2846,13 @@ defmodule Hologram.Controller do
 
   defp redirect_target(_server), do: nil
 
+  # A subscription is valid from the time its receipt was signed. One whose receipt is refused because
+  # it was removed goes along with no time, so that the connection tells the client to drop it, unless
+  # it's bound again by then.
+  #
   # Every binding is tagged with the current user, the ones of anonymous receipts included, as a page
-  # request tags them.
+  # request tags them. So the connection counts the removals of the current user for all of them, while
+  # the check of an anonymous receipt here counts no user's.
   defp replace_subscriptions(
          instance_id,
          receipts,
@@ -2678,12 +2861,22 @@ defmodule Hologram.Controller do
          switch_number,
          last_grant
        ) do
-    {validated_bindings, _refreshed_receipts} =
-      verify_and_refresh_receipts(receipts, instance_id, session_id, user_id)
+    subscriptions =
+      Enum.flat_map(receipts, fn token ->
+        case check_receipt(token, instance_id, session_id, user_id) do
+          {:valid, receipt} -> [{{receipt.channel, receipt.cid}, receipt.created_at}]
+          {:tombstoned, receipt} -> [{{receipt.channel, receipt.cid}, nil}]
+          :invalid -> []
+        end
+      end)
 
-    sub_keys = Enum.map(validated_bindings, fn {sub_key, _authorizing_user_id} -> sub_key end)
-
-    broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number, last_grant)
+    broadcast_subscription_replacement(
+      instance_id,
+      subscriptions,
+      user_id,
+      switch_number,
+      last_grant
+    )
   end
 
   # A path param wins over a query param of the same name: the route names it, so the path is
@@ -3063,25 +3256,15 @@ defmodule Hologram.Controller do
 
   defp sub_key?(_term), do: false
 
+  defp sub_keys(subscriptions) do
+    Enum.map(subscriptions, fn {sub_key, _valid_from} -> sub_key end)
+  end
+
   # A term travels as a nested JSON value rather than as a JSON string holding one: the client then
   # parses the response once, and no quote inside the term is escaped on the way.
   defp serialize_to_fragment(term) do
     serialized = Serializer.serialize!(term)
     Jason.Fragment.new(serialized)
-  end
-
-  defp refresh_unless_tombstoned(receipt, instance_id, session_id, authorizing_user_id) do
-    if tombstoned?(receipt, instance_id, session_id, authorizing_user_id) do
-      []
-    else
-      fresh_token =
-        Receipt.issue(receipt.channel, receipt.cid, instance_id, authorizing_user_id)
-
-      [
-        {{{receipt.channel, receipt.cid}, authorizing_user_id},
-         {receipt.channel, receipt.cid, fresh_token}}
-      ]
-    end
   end
 
   defp same_site_to_string(:lax), do: "Lax"
@@ -3126,6 +3309,12 @@ defmodule Hologram.Controller do
       tombstone_at_or_after?(binding_key, receipt.created_at) or
         tombstone_at_or_after?(channel_key, receipt.created_at)
     end)
+  end
+
+  # The keys of the given `{sub_key, valid_from}` pairs, without the ones refused already, whose time
+  # is nil.
+  defp unrefused_sub_keys(subscriptions) do
+    for {sub_key, valid_from} <- subscriptions, valid_from != nil, do: sub_key
   end
 
   defp validate_csrf_token(conn) do

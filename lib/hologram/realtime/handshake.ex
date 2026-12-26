@@ -49,13 +49,21 @@ defmodule Hologram.Realtime.Handshake do
 
   @doc """
   Looks up a stashed handshake entry by `handshake_id` and returns its
-  `validated_bindings` and identity tuple. If the entry is not yet in the
+  `validated_bindings`, its identity tuple and the time in milliseconds at which
+  the check of its receipts began. If the entry is not yet in the
   local ETS (the gossip from a peer has not arrived yet), the caller is
   registered as a waiter for up to `timeout` milliseconds. Replies `:error`
   if the entry never lands within the wait window.
+
+  The time is worked out from the entry's `expires_at`, so that the entry and its
+  gossip message keep the shape of earlier releases. The entry can come from a node
+  on another release, so changing the TTL would shift the time during a rolling deploy.
+  For an entry stashed by a v0.13.4 node it's a moment after the check, since that node
+  reads the clock later.
   """
   @spec redeem(String.t(), pos_integer) ::
-          {:ok, [{{any, String.t()}, term | nil}], {String.t() | nil, term | nil, term | nil}}
+          {:ok, [{{any, String.t()}, term | nil}], {String.t() | nil, term | nil, term | nil},
+           integer}
           | :error
   def redeem(handshake_id, timeout) do
     GenServer.call(__MODULE__, {:redeem, handshake_id, timeout}, timeout + 1_000)
@@ -78,8 +86,9 @@ defmodule Hologram.Realtime.Handshake do
   end
 
   @doc """
-  Returns the per-entry stash TTL in milliseconds. Used by callers of `insert/4`
-  to compute `expires_at`, and by the GenServer's internal sweep timer.
+  Returns the per-entry stash TTL in milliseconds. Callers of `insert/4` add it to the
+  time at which they began to check the receipts to compute `expires_at`, and `redeem/2`
+  takes it off again. Also used by the GenServer's internal sweep timer.
   """
   @spec stash_ttl_ms() :: pos_integer
   def stash_ttl_ms, do: @stash_ttl_ms
@@ -143,7 +152,9 @@ defmodule Hologram.Realtime.Handshake do
     case :ets.lookup(@table_name, handshake_id) do
       [{^handshake_id, validated_bindings, instance_id, session_id, user_id, expires_at}]
       when expires_at > now ->
-        {:reply, {:ok, validated_bindings, {instance_id, session_id, user_id}}, state}
+        identity = {instance_id, session_id, user_id}
+
+        {:reply, redeem_reply(validated_bindings, identity, expires_at), state}
 
       # Expiry is enforced here, not just by the periodic sweep, so a stale
       # entry can never be redeemed in the window before the next sweep pass.
@@ -266,20 +277,19 @@ defmodule Hologram.Realtime.Handshake do
     if expires_at > System.system_time(:millisecond) do
       :ets.insert(@table_name, handshake)
 
-      notify_waiters(state, handshake_id, validated_bindings, {instance_id, session_id, user_id})
+      reply = redeem_reply(validated_bindings, {instance_id, session_id, user_id}, expires_at)
+      notify_waiters(state, handshake_id, reply)
     else
       state
     end
   end
 
-  defp notify_waiters(state, handshake_id, validated_bindings, identity) do
+  defp notify_waiters(state, handshake_id, reply) do
     case Map.pop(state.waiters, handshake_id) do
       {nil, _no_waiters} ->
         state
 
       {waiter_list, remaining_waiters} ->
-        reply = {:ok, validated_bindings, identity}
-
         Enum.each(waiter_list, fn {from, ref} ->
           Process.cancel_timer(ref)
           GenServer.reply(from, reply)
@@ -287,6 +297,10 @@ defmodule Hologram.Realtime.Handshake do
 
         %{state | waiters: remaining_waiters}
     end
+  end
+
+  defp redeem_reply(validated_bindings, identity, expires_at) do
+    {:ok, validated_bindings, identity, expires_at - @stash_ttl_ms}
   end
 
   defp schedule_sweep do

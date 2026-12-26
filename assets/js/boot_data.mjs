@@ -20,18 +20,19 @@ export default class BootData {
 
   // The data layer's part of the mount data, for a document whose first mount restores a snapshot
   // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for, the rows its render read, what the inverse sets in them reverse,
-  // which of this browser's batches they include, the point it read them at with the digest of the
-  // sync tokens the point was worked out under, how far the log went when it read them, the rules
-  // they were judged by, and the rebuild its node knew. A new document's database starts with none
-  // of them, so without them the restored page would act as nobody - its queries and checks answered
-  // for an anonymous session, its writes made by nobody, and its stored rows cleared as somebody
-  // else's - and read none of the rows the server just sent.
+  // document was rendered for, the rows its render read, what the inverse sets in them reverse, the
+  // ids of the ones each query was answered with, which of this browser's batches they include, the
+  // point it read them at with the digest of the sync tokens the point was worked out under, how far
+  // the log went when it read them, the rules they were judged by, and the rebuild its node knew. A
+  // new document's database starts with none of them, so without them the restored page would act as
+  // nobody - its queries and checks answered for an anonymous session, its writes made by nobody, and
+  // its stored rows cleared as somebody else's - and read none of the rows the server just sent.
   static ingest() {
     Hologram.dataLayer?.ingestMountData({
       actorEntityId: $.data.actorEntityId,
       actorKey: $.data.actorKey,
       identityPeriod: IdentityTracker.documentPeriod,
+      syncAnswers: $.data.syncAnswers,
       syncApplied: $.data.syncApplied,
       syncCountTypes: $.data.syncCountTypes,
       syncCounts: $.data.syncCounts,

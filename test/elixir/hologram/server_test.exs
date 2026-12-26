@@ -859,6 +859,19 @@ defmodule Hologram.ServerTest do
     end
   end
 
+  describe "identities/1" do
+    test "returns the user, the session and the instance" do
+      server = %Server{instance_id: "instance-1", session_id: "session-1", user_id: 7}
+
+      assert identities(server) == [user: 7, session: "session-1", instance: "instance-1"]
+    end
+
+    test "leaves out the ones the server struct doesn't hold" do
+      assert identities(%Server{instance_id: "instance-1"}) == [instance: "instance-1"]
+      assert identities(%Server{}) == []
+    end
+  end
+
   describe "put_cookie/3 & put_cookie/4" do
     test "adds a cookie with default options" do
       result = put_cookie(%Server{}, "my_cookie", "abc123")

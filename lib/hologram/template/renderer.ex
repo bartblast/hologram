@@ -535,6 +535,7 @@ defmodule Hologram.Template.Renderer do
           component_registry: %{"page" => %{module: MyPage, struct: %Component{}}},
           page_module: MyPage,
           page_params: %{param: "value"},
+          sync_answers: %{},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{},
           sync_counts: %{},
@@ -563,6 +564,7 @@ defmodule Hologram.Template.Renderer do
               component_registry: %{String.t() => %{module: module, struct: Component.t()}},
               page_module: module,
               page_params: %{atom => any},
+              sync_answers: %{String.t() => [any]},
               sync_applied: %{replica_id: String.t(), seq: non_neg_integer} | nil,
               sync_count_types: %{String.t() => [String.t()]},
               sync_counts: %{String.t() => integer},
@@ -2787,6 +2789,7 @@ defmodule Hologram.Template.Renderer do
       component_registry: component_registry_for_client,
       page_module: page_module,
       page_params: params,
+      sync_answers: Carry.take_answers(),
       sync_applied: applied,
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
@@ -3055,6 +3058,10 @@ defmodule Hologram.Template.Renderer do
     # told which ones this render answered in full, and with which rows, to answer them from those
     # rows until its own subscription is ready.
     Carry.collect_lazy_key(term, result)
+
+    # The client's store can bring back rows an eager query no longer matches, so the client is told
+    # which rows this render answered it with.
+    Carry.collect_answer(term, result)
 
     if read_term == term, do: result, else: included_as_asked(result, term)
   end

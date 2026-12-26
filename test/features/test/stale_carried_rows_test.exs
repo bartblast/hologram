@@ -363,4 +363,36 @@ defmodule HologramFeatureTests.StaleCarriedRowsTest do
     |> await_change_final_and_held()
     |> assert_shown_before_and_after_frames("main(a)[]", "main(a)[red]")
   end
+
+  # The page says nothing about the deleted row, it only lacks it, and the store still holds it until
+  # the first tab hears of the delete.
+  feature "leaves out a row the store holds and the page's render didn't find", %{
+    decal: decal,
+    session: session
+  } do
+    first = open_first_tab_holding_frames(session)
+    first_handle = tab_handle(first)
+
+    DB.delete!(decal)
+
+    second =
+      first
+      |> await_change_final_and_held()
+      |> open_tab(AnsweredPairsPage)
+      |> await_store_shown()
+      |> assert_text(css("#decals"), ~r/^$/)
+
+    second_handle = tab_handle(second)
+
+    refute leader?(second)
+
+    second
+    |> focus_tab(first_handle)
+    |> assert_text(css("#decals"), ~r/^red$/)
+    |> release_sync_frames()
+    |> assert_text(css("#decals"), ~r/^$/)
+    |> await_durable_writes()
+    |> focus_tab(second_handle)
+    |> assert_text(css("#decals"), ~r/^$/)
+  end
 end

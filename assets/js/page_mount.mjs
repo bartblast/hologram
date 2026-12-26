@@ -5,6 +5,7 @@ import ActionRunner from "./action_runner.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -114,6 +115,7 @@ export default class PageMount {
   // The identity period is the one the restored state answers for, which the page keeps.
   static restorePageState(pageSnapshot, identityPeriod) {
     const {
+      awaitingActions,
       componentRegistryEntries,
       instanceId,
       pageModule,
@@ -143,6 +145,11 @@ export default class PageMount {
     }
 
     PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
+
+    // Empty when another document took the snapshot, which would be refused otherwise (see
+    // BackForward.#refusalOf). Taken over all the same, since the snapshot stays in memory and has to
+    // share the page's list, like the one above.
+    AwaitingActions.restore(PageEpochs.registryEpoch, awaitingActions ?? []);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
@@ -228,7 +235,8 @@ export default class PageMount {
     // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
     // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
     // is the last point at which all of it provably belongs to the page being left. Its scheduled
-    // actions are kept for when it is restored (see PendingActions).
+    // actions and the ones it still awaits are kept for when it is restored (see PendingActions and
+    // AwaitingActions).
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
     // registry answers for the mounted page from here. The epoch of what is displayed follows in
@@ -287,7 +295,7 @@ export default class PageMount {
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
       // one made after a prefetch - and the page mounted now holds none of it.
-      App.subscriptionReceiptRegistry.mount(
+      const hasDoubtfulReceipt = App.subscriptionReceiptRegistry.mount(
         mountData.claimedSubReceipts,
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
@@ -296,9 +304,10 @@ export default class PageMount {
       // The request of a prefetched page left the tab's subscriptions as they were. A page whose
       // request's switch can be refused is marked the same: one a click came back to while it was
       // pending (see PagePrefetch.load), or one that answered for a newer fetch of the same link
-      // (see PagePrefetch.prefetch). Before any action of the page runs, so that the commands they
-      // send wait for it.
-      if (mountData.isPrefetched) {
+      // (see PagePrefetch.prefetch). A receipt the page adds for a subscription the live connection
+      // dropped meanwhile can be dead: the server then refuses it and tells the tab to drop it.
+      // Before any action of the page runs, so that the commands they send wait for it.
+      if (mountData.isPrefetched || hasDoubtfulReceipt) {
         Client.bindSubscriptions(epoch);
       }
     } else {

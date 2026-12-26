@@ -6,6 +6,7 @@ defmodule Hologram.Realtime do
   alias Hologram.Component.Action
   alias Hologram.DB.Instance
   alias Hologram.Realtime.Channel
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.Tombstone
   alias Hologram.Server
   alias Hologram.Server.Broadcast
@@ -159,7 +160,7 @@ defmodule Hologram.Realtime do
   @doc false
   @spec get_self_echoes_with_channels(Server.t(), [tuple]) :: [{term, Action.t()}]
   def get_self_echoes_with_channels(%Server{broadcasts: broadcasts} = server, subscriptions) do
-    own_identities = identity_channels_for(server)
+    own_identities = Server.identities(server)
 
     broadcasts
     |> Enum.reverse()
@@ -250,9 +251,9 @@ defmodule Hologram.Realtime do
   # the authorization stamp tracks identity at issue time, per the elevation rule),
   # and pushes it to the client in an add_sub_receipts event. Then
   # gossips a cluster-wide tombstone auto-purge for both the binding-level key
-  # {identity, channel, cid} and the channel-wide key {identity, channel} - the
-  # re-grant supersedes any prior revocation. The purge fires regardless of whether
-  # any connection is listening.
+  # {identity, channel, cid} and the channel-wide key {identity, channel}, and for an
+  # instance also the key made by Tombstone.revoked_key/1 - the re-grant supersedes any
+  # prior revocation. The purge fires regardless of whether any connection is listening.
   @spec subscribe(
           {:instance, String.t()} | {:session, term} | {:user, term},
           atom | tuple,
@@ -280,6 +281,11 @@ defmodule Hologram.Realtime do
     Phoenix.PubSub.broadcast(Hologram.PubSub, gossip_topic, {:purge, binding_key, purged_at})
     Phoenix.PubSub.broadcast(Hologram.PubSub, gossip_topic, {:purge, channel_key, purged_at})
 
+    if kind == :instance do
+      revoked_key = revoked_tombstone_key(identity, channel, cid)
+      Phoenix.PubSub.broadcast(Hologram.PubSub, gossip_topic, {:purge, revoked_key, purged_at})
+    end
+
     :ok
   end
 
@@ -297,8 +303,22 @@ defmodule Hologram.Realtime do
       when kind in [:instance, :session, :user] and is_binary(cid) do
     Channel.validate!(channel)
 
-    tombstone_key = Tombstone.key({identity, channel, cid})
-    Tombstone.insert(tombstone_key, System.system_time(:millisecond))
+    removed_at = System.system_time(:millisecond)
+
+    # Goes first, so that a page request that finds the plain tombstone of this removal finds this one
+    # too. It signs its receipts past a plain one with nothing else beside it (see
+    # Tombstone.revoked?/4). The order holds for the calling node and for live gossip, but not while a
+    # node syncs, since a sync reply carries the tombstones in no order.
+    if kind == :instance do
+      revoked_key = revoked_tombstone_key(identity, channel, cid)
+      Tombstone.insert(revoked_key, removed_at)
+    end
+
+    binding_key = {identity, channel, cid}
+    tombstone_key = Tombstone.key(binding_key)
+    Tombstone.insert(tombstone_key, removed_at)
+
+    RemovalNotes.put(binding_key, removed_at)
 
     topic = announce_topic_for(kind, id)
     envelope = {:drop_sub_receipts, [{channel, cid}]}
@@ -321,8 +341,13 @@ defmodule Hologram.Realtime do
       when kind in [:instance, :session, :user] do
     Channel.validate!(channel)
 
-    tombstone_key = Tombstone.key({identity, channel})
-    Tombstone.insert(tombstone_key, System.system_time(:millisecond))
+    removed_at = System.system_time(:millisecond)
+    channel_key = {identity, channel}
+
+    tombstone_key = Tombstone.key(channel_key)
+    Tombstone.insert(tombstone_key, removed_at)
+
+    RemovalNotes.put(channel_key, removed_at)
 
     topic = announce_topic_for(kind, id)
     envelope = {:drop_channel, channel}
@@ -351,16 +376,6 @@ defmodule Hologram.Realtime do
 
   defp announce_topic_for(:user, id), do: user_announce_topic(id)
 
-  defp identity_channels_for(%Server{} = server) do
-    [{:instance, server.instance_id}]
-    |> prepend_identity(:session, server.session_id)
-    |> prepend_identity(:user, server.user_id)
-  end
-
-  defp prepend_identity(identities, _kind, nil), do: identities
-
-  defp prepend_identity(identities, kind, id), do: [{kind, id} | identities]
-
   defp publish(channel, action_name, params, excluded_identities) do
     topic = channel_topic(channel)
     message = {:broadcast_action, channel, action_name, Map.new(params), excluded_identities}
@@ -376,6 +391,12 @@ defmodule Hologram.Realtime do
     end)
 
     %{server | broadcasts: []}
+  end
+
+  defp revoked_tombstone_key(identity, channel, cid) do
+    {identity, channel, cid}
+    |> Tombstone.revoked_key()
+    |> Tombstone.key()
   end
 
   # Keeps tests that run at the same time on databases of their own from hearing

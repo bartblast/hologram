@@ -18,6 +18,7 @@ import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageAnswers from "../../assets/js/page_answers.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -706,6 +707,34 @@ describe("SyncStream", () => {
       assert.isFalse(refilling.called);
     });
 
+    // The refill takes the marks that say the tab has caught up with a page, so an answer not asked for
+    // since would count as current again.
+    it("drops the answers a cut fill has caught up with, before the marks go", () => {
+      globalThis.Hologram.sync = {model: {"MyApp.Task": {}}};
+      SyncStream.syncCursor = null;
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      LocalDatabase.markAllSynced();
+
+      const file = (key, syncPoint) =>
+        PageAnswers.file({
+          syncAnswers: {[key]: []},
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncTokensDigest: "digest-1",
+        });
+
+      file("reached", "50");
+      file("later", "51");
+      LocalDatabase.raiseFinal(50);
+
+      SyncStream.buildGreeting(pageModule);
+
+      assert.isNull(LocalDatabase.queryState("reached"));
+      assert.equal(LocalDatabase.queryState("later"), "carried");
+    });
+
     it("says nothing before the page has mounted", () => {
       globalThis.Hologram.sync = {
         dataModelDigest: "a3f9c2",
@@ -897,6 +926,38 @@ describe("SyncStream", () => {
       assert.equal(SyncStream.syncCursor, "Nzc4LjA");
       assert.equal(animationFrames.length, 1);
       assert.strictEqual(answered, written);
+    });
+
+    // A place that isn't a whole pot doesn't end them, so they would count as current again.
+    it("drops the answers of a page a whole place has reached before a frame makes it a partial one", () => {
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      SyncStream.syncCursor = null;
+
+      PageAnswers.file({
+        syncAnswers: {reached: []},
+        syncLogSeq: null,
+        syncPoint: "50",
+        syncRebuildSeq: 0,
+        syncTokensDigest: "digest-1",
+      });
+
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.receiveFrame(
+        "sync_deltas",
+        {
+          applied_seq: null,
+          cursor: null,
+          deltas: {},
+          final_seq: null,
+          sync_tokens_digest: "digest-1",
+        },
+        false,
+      );
+
+      assert.isFalse(SyncStream.placeIsWhole);
+      assert.isNull(LocalDatabase.queryState("reached"));
     });
 
     it("keeps the cursor a mid-fill deltas frame does not name", () => {
@@ -2576,6 +2637,32 @@ describe("SyncStream", () => {
         assert.isNull(cursor);
       });
 
+      it("leaves a page's answer standing for them when they are as the page brought them", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
+        LocalDatabase.noteLogSeq(TASK, "t1", 50);
+
+        PageAnswers.file({
+          syncAnswers: {a_query: ["t1"]},
+          syncLogSeq: 50,
+          syncPoint: "50",
+          syncRebuildSeq: 0,
+          syncRows: {put_entity: {[TASK]: [{id: "t1"}]}},
+          syncTokensDigest: "digest-1",
+        });
+
+        const [page] = PageAnswers.copyRead(TASK, "t1").pages;
+
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {},
+          log_seq: 60,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 60);
+        assert.isTrue(page.isAnswered(TASK, "t1"));
+      });
+
       it("drops the pairs naming them, here and in the store", () => {
         query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
 
@@ -3968,6 +4055,30 @@ describe("SyncStream", () => {
 
       assert.isNull(SyncStream.syncCursor);
       assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // The place is what says the tab has caught up with a page.
+    it("drops the answers of a page the place has reached, and keeps a later one's", () => {
+      const file = (key, syncPoint) =>
+        PageAnswers.file({
+          syncAnswers: {[key]: []},
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncTokensDigest: "digest-1",
+        });
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      SyncStream.syncCursor = null;
+      file("reached", "50");
+      file("later", "51");
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.giveUpPlace();
+
+      assert.isNull(LocalDatabase.queryState("reached"));
+      assert.equal(LocalDatabase.queryState("later"), "carried");
     });
 
     it("notes nothing when no place is held", () => {

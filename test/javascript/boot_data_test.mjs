@@ -95,6 +95,7 @@ describe("BootData", () => {
     const dataLayerFields = {
       actorEntityId: "my_actor_entity_id",
       actorKey: "my_actor_key",
+      syncAnswers: {eager: ["id"]},
       syncApplied: {replicaId: "my_replica_id", seq: 5},
       syncCountTypes: {count: "integer"},
       syncCounts: {count: 3},

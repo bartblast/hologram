@@ -11,6 +11,7 @@ import {
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
+import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -311,6 +312,18 @@ describe("ActionScheduler", () => {
         "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
         ":action_1",
       );
+    });
+
+    it("gives an awaiting action of another count of changes of the user one no user has", () => {
+      sinon.stub(PageUser, "actorKeyChanges").returns(1);
+      const entry1 = AwaitingActions.add(0, "my_component_1", 0);
+      const entry2 = AwaitingActions.add(0, "my_component_2", 1);
+
+      ActionScheduler.queuePendingActions(0);
+
+      assert.deepStrictEqual(AwaitingActions.list(0), [entry1, entry2]);
+      assert.equal(entry1.actorKeyChanges, -1);
+      assert.equal(entry2.actorKeyChanges, 1);
     });
   });
 
@@ -753,6 +766,20 @@ describe("ActionScheduler", () => {
       assert.strictEqual(PendingActions.list(3)[0], entry1);
       assert.equal(entry1.actorKeyChanges, 1);
       sinon.assert.calledOnce(warnStub);
+    });
+
+    it("stamps the awaiting actions of the user of now and leaves the others", () => {
+      PageUser.noteMount(3, 0);
+
+      const entry1 = AwaitingActions.add(3, "my_component_1", 0);
+      const entry2 = AwaitingActions.add(3, "my_component_2", -1);
+
+      ActionScheduler.refreshPendingActions(3);
+
+      assert.deepStrictEqual(AwaitingActions.list(3), [entry1, entry2]);
+      assert.equal(entry1.actorKeyChanges, 1);
+      assert.equal(entry2.actorKeyChanges, -1);
+      sinon.assert.notCalled(warnStub);
     });
   });
 

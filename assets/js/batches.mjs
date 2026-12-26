@@ -10,6 +10,7 @@ import Interpreter from "./interpreter.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
+import PageAnswers from "./page_answers.mjs";
 import Replica from "./replica.mjs";
 import ReplicaCookie from "./replica_cookie.mjs";
 import Sse from "./sse.mjs";
@@ -1282,6 +1283,10 @@ export default class Batches {
     // Answered, so the server is answering: the next failure starts the backoff from the beginning
     // rather than from wherever the last run of failures left it.
     Batches.#retryAttempts = 0;
+
+    if (answer.status === "confirmed") {
+      PageAnswers.noteConfirmed(batch);
+    }
 
     if (answer.status === "confirmed" && answer.other_replica === true) {
       // Recorded under another replica, so no frame or fill marker of this one's stream ever names

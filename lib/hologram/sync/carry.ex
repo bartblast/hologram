@@ -37,6 +37,7 @@ defmodule Hologram.Sync.Carry do
   alias Hologram.Sync.Frame
 
   @key {__MODULE__, :entities}
+  @answers_key {__MODULE__, :answers}
   @count_types_key {__MODULE__, :count_types}
   @counts_key {__MODULE__, :counts}
   @grant_scopes_key {__MODULE__, :grant_scopes}
@@ -56,6 +57,7 @@ defmodule Hologram.Sync.Carry do
   @spec start() :: :ok
   def start do
     Process.delete(@key)
+    Process.delete(@answers_key)
     Process.delete(@count_types_key)
     Process.delete(@counts_key)
     Process.delete(@lazy_keys_key)
@@ -68,6 +70,32 @@ defmodule Hologram.Sync.Carry do
 
     :ok
   end
+
+  @doc """
+  Records the ids of the rows the given result of the given normalized query term holds, in its
+  order, when the query reads eager entity types only, and returns :ok. A query reading a lazy type
+  is recorded by `collect_lazy_key/2` instead.
+
+  The client answers an eager query from every row it holds, and the ones its store brings back can
+  be stale: a row deleted or changed out of the query while the browser was away. The page says
+  nothing about a row it leaves out, so the client can't tell such a row from one no query of the
+  page asked about. The ids tell it.
+
+  The key is the query's spelling alone, as a lazy query's is. A count has no rows, and its number is
+  carried by `collect_count/4`, so it records nothing. Neither does a term spelled as unknown - a
+  trusted one, or one with a source - since the client never runs one.
+  """
+  @spec collect_answer(Query.t(), [struct] | struct | integer | nil) :: :ok
+  def collect_answer(%Query{cardinality: cardinality, source: nil, trust: false} = term, result)
+      when cardinality != :count do
+    if not reads_lazy_type?(term) do
+      Process.put(@answers_key, Map.put(gathered_answers(), spell_query(term), root_ids(result)))
+    end
+
+    :ok
+  end
+
+  def collect_answer(_term, _result), do: :ok
 
   @doc """
   Records the given count under the key naming the derived field that answered it.
@@ -124,9 +152,7 @@ defmodule Hologram.Sync.Carry do
   """
   @spec collect_lazy_key(Query.t(), [struct] | struct | integer | nil) :: :ok
   def collect_lazy_key(%Query{source: nil, trust: false} = term, result) do
-    if term
-       |> Window.entity_types()
-       |> Enum.any?(&QueryCache.lazy?/1) do
+    if reads_lazy_type?(term) do
       Process.put(
         @lazy_keys_key,
         Map.put(gathered_lazy_keys(), spell_query(term), root_ids(result))
@@ -238,6 +264,19 @@ defmodule Hologram.Sync.Carry do
     grant_scopes = Process.get(@grant_scopes_key, MapSet.new())
 
     Process.get(@read_key, false) or gathered_counts() != %{} or MapSet.size(grant_scopes) > 0
+  end
+
+  @doc """
+  Returns the keys of the eager queries gathered so far, each with the ids of the rows the render
+  answered it with, in order, and clears what was gathered (see `collect_answer/2`).
+  """
+  @spec take_answers() :: %{String.t() => [any]}
+  def take_answers do
+    answers = gathered_answers()
+
+    Process.delete(@answers_key)
+
+    answers
   end
 
   @doc """
@@ -369,6 +408,8 @@ defmodule Hologram.Sync.Carry do
 
   defp gathered, do: Process.get(@key, %{})
 
+  defp gathered_answers, do: Process.get(@answers_key, %{})
+
   defp gathered_counts, do: Process.get(@counts_key, %{})
 
   defp gathered_lazy_keys, do: Process.get(@lazy_keys_key, %{})
@@ -402,6 +443,12 @@ defmodule Hologram.Sync.Carry do
   # One row can be reached from several props, and the same row twice is the same row - what
   # tells two apart is the pair of what they are and which one they are.
   defp key(%entity_type{id: id}), do: {entity_type, id}
+
+  defp reads_lazy_type?(term) do
+    term
+    |> Window.entity_types()
+    |> Enum.any?(&QueryCache.lazy?/1)
+  end
 
   defp spell_alternatives(alternatives) do
     spelled_alternatives =
