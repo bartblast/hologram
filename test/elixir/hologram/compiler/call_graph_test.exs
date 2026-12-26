@@ -787,6 +787,25 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
+  # reach_modules/0 with a manually ported function whose Elixir body calls a helper, and with the
+  # page's template calling the given functions.
+  defp reach_modules_with_ported_function(template_callees) do
+    []
+    |> reach_modules_with_server_calls([{ReachTest.Proto, :fun, 1} | template_callees])
+    |> Map.merge(%{
+      Code => {%{}, [{:ensure_compiled, 1, [{ReachTest.PortHelper, :fun, 0}]}, {:fun, 0, []}]},
+      ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+    })
+  end
+
+  # reach_modules/0 with a server-only function that calls a helper.
+  defp reach_modules_with_server_only_function do
+    Map.merge(reach_modules(), %{
+      Hologram.DB => {%{}, [{:sql, 3, [{ReachTest.SqlHelper, :fun, 0}]}]},
+      ReachTest.SqlHelper => {%{}, [{:fun, 0, []}]}
+    })
+  end
+
   # reach_modules/0 with a second protocol that no page, component or runtime code calls: TypeB's
   # implementation of the first protocol calls it, and it is implemented for TypeC, a struct no
   # code names.
@@ -4056,6 +4075,54 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "doesn't build what only the Elixir body of a manually ported function an implementation calls does" do
+      modules =
+        []
+        |> reach_modules_with_ported_function()
+        |> Map.put(
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [
+            {Code, :ensure_compiled, 1},
+            {ReachTest.Unreached, :fun, 0}
+          ])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Unreached in result.built_modules
+      refute ReachTest.PortHelper in modules(call_graph)
+    end
+
+    test "doesn't build what only a server-only function an implementation calls does" do
+      modules =
+        Map.put(
+          reach_modules_with_server_only_function(),
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [{Hologram.DB, :sql, 3}])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert Hologram.DB in result.built_modules
+      refute ReachTest.SqlHelper in modules(call_graph)
+    end
+
     # Kernel.inspect/1 runs as hand-written JavaScript on the client, so the protocol its Elixir
     # body calls is not one the client can dispatch.
     test "leaves out a protocol only the Elixir body of a manually ported function calls" do
@@ -4988,11 +5055,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert asked_code_modules == [:code]
     end
 
+    # Both are listed without the manually ported functions, as the compile lists them.
     test "the walk's graph lists every fixture page and the runtime as the full graph does", %{
       full_call_graph: full_call_graph,
       ir_plt: ir_plt,
-      module_info_plt: module_info_plt,
-      runtime_mfas: full_runtime_mfas
+      module_info_plt: module_info_plt
     } do
       pages = Reflection.list_pages()
       broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
@@ -5006,10 +5073,20 @@ defmodule Hologram.Compiler.CallGraphTest do
         Enum.each(modules, &build_for_module(call_graph, ir_plt, &1))
       end)
 
-      assert list_runtime_mfas(call_graph) == full_runtime_mfas
+      listed_call_graph =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
 
-      graph = get_graph(call_graph)
-      full_graph = get_graph(full_call_graph)
+      full_listed_call_graph =
+        full_call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+
+      assert list_runtime_mfas(listed_call_graph) == list_runtime_mfas(full_listed_call_graph)
+
+      graph = get_graph(listed_call_graph)
+      full_graph = get_graph(full_listed_call_graph)
 
       for page <- pages do
         assert list_page_mfas(graph, page, PLT.start(), module_info_plt) ==
@@ -5398,6 +5475,119 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert reach_edit(call_graph, edited_modules, [ReachTest.Proto2]) == [ReachTest.Late]
       assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "doesn't build what only the Elixir body of a manually ported function calls" do
+      ported_mfa = {Code, :ensure_compiled, 1}
+      assert ported_mfa in manually_ported_elixir_mfas()
+
+      for modules <- [
+            reach_modules_with_server_calls([], [ported_mfa]),
+            reach_modules_with_server_calls([ported_mfa])
+          ] do
+        port_modules =
+          []
+          |> reach_modules_with_ported_function()
+          |> Map.take([Code, ReachTest.PortHelper])
+
+        # The module of the ported function is built for its other function.
+        {call_graph, _built_modules} =
+          modules
+          |> Map.merge(port_modules)
+          |> Map.put(ReachTest.Layout, {%{component?: true}, [{:template, 0, [{Code, :fun, 0}]}]})
+          |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+        assert has_edge?(call_graph, ported_mfa, {ReachTest.PortHelper, :fun, 0})
+        refute ReachTest.PortHelper in modules(call_graph)
+
+        reach = reach_state(call_graph)
+        refute ported_mfa in reach.reached_vertices
+        refute ported_mfa in reach.server_vertices
+      end
+    end
+
+    test "reaches what the port of a function calls from the function's callers" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{IO, :inspect, 3}])
+        |> Map.merge(%{
+          IO => {%{}, [{:inspect, 3, [{ReachTest.PortHelper, :fun, 0}]}]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert {:io, :put_chars, 2} in reach_state(call_graph).reached_vertices
+      refute ReachTest.PortHelper in modules(call_graph)
+    end
+
+    test "builds what only a server-only function calls when server code calls it, not when client code does" do
+      server_only_mfa = {Hologram.DB, :sql, 3}
+      assert server_only_mfa in server_only_mfas()
+
+      sql_modules =
+        Map.take(reach_modules_with_server_only_function(), [Hologram.DB, ReachTest.SqlHelper])
+
+      {client_call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls([server_only_mfa])
+        |> Map.merge(sql_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert Hologram.DB in modules(client_call_graph)
+      assert server_only_mfa in reach_state(client_call_graph).reached_vertices
+      refute ReachTest.SqlHelper in modules(client_call_graph)
+
+      {server_call_graph, _built_modules} =
+        [server_only_mfa]
+        |> reach_modules_with_server_calls()
+        |> Map.merge(sql_modules)
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert ReachTest.SqlHelper in modules(server_call_graph)
+    end
+
+    test "keeps no list of server-only functions in the reach" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      reach_keys =
+        call_graph
+        |> reach_state()
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert reach_keys == [
+               :pending_gated_calls,
+               :pending_impl_candidates,
+               :reached_vertices,
+               :server_vertices,
+               :templatables,
+               :types
+             ]
+    end
+
+    # A runtime entry that is a manually ported function, like Kernel.inspect/2, is no vertex of the
+    # walked graph, so every walk starts with it again.
+    test "leaves the reach as it is on an empty diff when a runtime entry is a manually ported function" do
+      modules =
+        Map.put(
+          reach_modules(),
+          Kernel,
+          {%{}, [{:inspect, 2, [{ReachTest.Unreached, :fun, 0}]}]}
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach = reach_state(call_graph)
+
+      assert Kernel in modules(call_graph)
+      refute {Kernel, :inspect, 2} in reach.reached_vertices
+      refute ReachTest.Unreached in modules(call_graph)
+
+      diff = narrow_diff_fixture([], [], [])
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert reach_state(call_graph) == reach
     end
 
     test "builds nothing on a walk with an empty diff" do
@@ -7704,6 +7894,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = list_client_protocols(graph, [Module14], [], module_info_plt_fixture())
 
       assert String.Chars in result
+      refute Protocol1 in result
+    end
+
+    # Whether the graph holds what such a function calls depends on what else calls it.
+    test "excludes a protocol called only by a server-only function" do
+      server_only_mfa = hd(server_only_mfas())
+
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge(Module15, {Module15, :action, 3})
+        |> Digraph.add_edge({Module15, :action, 3}, server_only_mfa)
+        |> Digraph.add_edge(server_only_mfa, {Protocol1, :my_fun, 1})
+
+      result = list_client_protocols(graph, [], [Module15], module_info_plt_fixture())
+
       refute Protocol1 in result
     end
 

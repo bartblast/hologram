@@ -399,6 +399,20 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
+  # The graph build_reach!/3 grows from the page, whose template calls the given function.
+  defp grow_page_graph(page, callee, module_info_plt) do
+    call_graph = CallGraph.start(module_info_plt: module_info_plt)
+    ir_plt = build_missing_ir!(PLT.start(), [page])
+
+    CallGraph.build_for_module(call_graph, ir_plt, page)
+    CallGraph.add_edge(call_graph, {page, :template, 0}, callee)
+
+    diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+    build_reach!(call_graph, ir_plt, diff)
+
+    call_graph
+  end
+
   # What every page of the test build reaches on the given graph, as the compile task lists it for
   # the data layer.
   defp page_reach(call_graph) do
@@ -2177,6 +2191,25 @@ defmodule Hologram.CompilerTest do
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_server_only_mfas!(page_reach(graph))
+      end
+    end
+
+    # The walk that grows the graph stops at the function, so the module of what it calls isn't
+    # built, but the page still reaches the function itself.
+    test "raises for a page on a graph build_reach!/3 grew", %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+      call_graph = grow_page_graph(page, {Hologram.DB, :sql, 3}, module_info_plt)
+
+      expected_msg =
+        "page Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1 reaches " <>
+          "Hologram.DB.sql/3 in its client code - the SQL surface runs only on the server, so " <>
+          "the browser could not answer it. Call it from a command or a job instead, and send " <>
+          "the client what it needs through an action."
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        [page]
+        |> list_reach_by_page(call_graph)
+        |> validate_server_only_mfas!()
       end
     end
   end
@@ -7337,6 +7370,22 @@ defmodule Hologram.CompilerTest do
         |> Enum.sort()
 
       assert ir_modules == Enum.sort([page | built_modules])
+    end
+
+    # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks, which a
+    # walk follows with pausable execution on, start the migrator.
+    test "doesn't build what only the Elixir body of a ported function reaches", %{
+      module_info_plt: module_info_plt
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      modules =
+        Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+        |> grow_page_graph({Hologram.Auth, :has_role?, 2}, module_info_plt)
+        |> CallGraph.modules()
+
+      refute Hologram.Migrator in modules
     end
 
     test "builds nothing on a walk with an empty diff", %{call_graph: call_graph, ir_plt: ir_plt} do

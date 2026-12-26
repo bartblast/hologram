@@ -1580,8 +1580,9 @@ defmodule Hologram.Compiler.CallGraph do
   as part of what the calling chunk reaches.
 
   The server callbacks of the components a chunk reaches are walked apart from the client code, as in
-  build_reach/3. The walk of the client code stops at a function that runs only on the server: it
-  asks to build nothing only such a function calls.
+  build_reach/3. As there, no walk goes through the Elixir body of a manually ported function, and the
+  walk of the client code stops at a function that runs only on the server: it asks to build nothing
+  only such code calls.
 
   Erlang modules are asked for as in build_reach/3.
 
@@ -1656,6 +1657,14 @@ defmodule Hologram.Compiler.CallGraph do
   walk stops at protocol functions and at OTP vertices (see otp_vertex/1), so no implementation and no
   callback of a server is built for being reached there alone. The struct types it names count in the
   client code's type set, since the client can be sent such a struct.
+
+  Both walks follow the graph without the manually ported Elixir functions (see
+  remove_manually_ported_mfas/1), which the listings are made on, so a module only the Elixir body of
+  a port calls is not built. The graph itself keeps the ports, since list_async_mfas/1 and list_callers/2
+  need them. The walk of the client code also stops at the functions that run only on the server (see
+  server_only_mfas/0): the build refuses a page that reaches one, and in an implementation a call to one
+  raises, so what such a function calls is built only when other code reaches it. Its own module is built
+  as that of any reached function.
 
   It runs in rounds: a round walks the graph as it is, and the reached functions and module
   vertices of modules the graph holds no definition of, which the module info PLT knows, are what
@@ -2140,7 +2149,8 @@ defmodule Hologram.Compiler.CallGraph do
   client code, the client code of the components referenced in broadcast caller code, and the
   runtime's entry MFAs.
   Protocol function vertices are opaque during the traversal, so a protocol called only by an
-  implementation of another protocol is not among them.
+  implementation of another protocol is not among them. So are the functions that run only on the server
+  (see server_only_mfas/0), since the client never runs what they call.
 
   The walk follows the graph it is given. Give it the graph without the manually ported functions
   (see remove_manually_ported_mfas/1), or the protocols only their Elixir bodies call are among
@@ -2159,9 +2169,10 @@ defmodule Hologram.Compiler.CallGraph do
         components ++
         broadcast_caller_analysis.referenced_components ++ list_runtime_entry_mfas()
 
+    # build_reach/3 stops at the server-only functions too, so the modules they call can be built or not.
     graph
     |> Digraph.reachable(entry_vertices,
-      opaque_vertex?: &protocol_function_mfa?(&1, module_info_plt)
+      opaque_vertex?: &(&1 in @server_only_mfas or protocol_function_mfa?(&1, module_info_plt))
     )
     |> Enum.filter(&protocol_function_mfa?(&1, module_info_plt))
     |> MapSet.new(fn {protocol, _function, _arity} -> protocol end)
@@ -4080,9 +4091,9 @@ defmodule Hologram.Compiler.CallGraph do
   # A gated call is followed only once its option vertex is reached (see follow_calls/5).
   #
   # A state can name the vertices and the protocols whose functions the walk stops at (see the
-  # `:opaque_vertices` and `:opaque_protocols` options of reachable_mfas/5). One that names none (the
-  # reach of build_reach/3, which a dump can hold) stops at no vertex and at every protocol's
-  # functions.
+  # `:opaque_vertices` and `:opaque_protocols` options of reachable_mfas/5). One that names none stops
+  # at no vertex and at every protocol's functions. The reach build_reach/3 keeps names none, since a
+  # dump can hold it: walk_reach/5 names the vertices for the walk only.
   defp expand_reachable_state(graph, state, entry_vertices, module_info_plt) do
     opaque_vertices = Map.get(state, :opaque_vertices, MapSet.new())
     opaque_protocols = Map.get(state, :opaque_protocols, :all)
@@ -4700,7 +4711,10 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The given modules the graph holds a vertex of that needs the module built (see
-  # frontier_vertex?/5), found in one pass over the graph's vertices inside the agent.
+  # frontier_vertex?/5), found in one pass over the graph's vertices inside the agent. It asks the
+  # graph, not the reach of build_reach/3: that reach doesn't hold what only the chunks reach, so a
+  # restored module only chunk code calls would be dropped, leaving the diff empty, and no walk would
+  # build it.
   defp list_called_modules(_call_graph, []), do: MapSet.new()
 
   defp list_called_modules(
@@ -5825,11 +5839,12 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
   end
 
-  # One round of build_chunk_reach/4, run inside the agent: walks from the given entries with every
-  # type they belong to reachable, on a reach of its own, stopping at the functions of the given
-  # client protocols only, and returns the modules the reached vertices need built (see
-  # frontier/6). It takes the gated calls build_reach/3 left and the rules it reached by name from the
-  # kept reach, since a chunk can open the first ones and those rules open the chunks' own.
+  # One round of build_chunk_reach/4, run inside the agent: walks the graph without the manually ported
+  # functions from the given entries with every type they belong to reachable, on a reach of its own,
+  # stopping at the functions of the given client protocols only, and returns the modules the reached
+  # vertices need built (see frontier/6). It takes the gated calls build_reach/3 left and the rules it
+  # reached by name from the kept reach, since a chunk can open the first ones and those rules open the
+  # chunks' own.
   defp walk_chunk_reach(
          %{graph: graph, modules: graph_modules, reach: kept_reach},
          entries_by_type,
@@ -5861,7 +5876,10 @@ defmodule Hologram.Compiler.CallGraph do
       |> Map.put(:pending_gated_calls, kept_reach.pending_gated_calls)
       |> Map.put(:types, types)
 
-    {new_reach, missing_entries} = expand_reach(graph, reach, entries, module_info_plt)
+    {new_reach, missing_entries} =
+      graph
+      |> remove_ported_vertices()
+      |> expand_reach(reach, entries, module_info_plt)
 
     {_frontier_vertices, frontier_modules} =
       frontier(
@@ -5932,12 +5950,14 @@ defmodule Hologram.Compiler.CallGraph do
     }
   end
 
-  # One round of build_reach/3, run inside the agent: walks from the given entries, and returns the
-  # modules the reached vertices need built (see frontier/6) with the entries of the next round, of the
+  # One round of build_reach/3, run inside the agent: walks the graph without the manually ported
+  # functions from the given entries, the client code only up to the server-only functions, and returns
+  # the modules the reached vertices need built (see frontier/6) with the entries of the next round, of the
   # same kind each: the reached vertices of those modules, taken out of the reach so that the next
   # round walks them with their calls in place, and the entries that are functions of those modules. An
-  # entry that is no vertex of a built module is a function the module doesn't define, or an Erlang one
-  # with no edges (a hand port, or one that calls nothing), and is dropped: it leads nowhere.
+  # entry that is no vertex of a built module is a function the module doesn't define, an Erlang one
+  # with no edges (a hand port, or one that calls nothing) or a ported Elixir one (some runtime entries
+  # are), and is dropped: it leads nowhere.
   defp walk_reach(
          %{graph: graph, modules: graph_modules, reach: reach} = state,
          entries,
@@ -5945,7 +5965,15 @@ defmodule Hologram.Compiler.CallGraph do
          erlang_info_plt,
          pausable_execution?
        ) do
-    {new_reach, missing_entries} = expand_reach(graph, reach, entries, module_info_plt)
+    bounded_reach = Map.put(reach, :opaque_vertices, MapSet.new(@server_only_mfas))
+
+    {expanded_reach, missing_entries} =
+      graph
+      |> remove_ported_vertices()
+      |> expand_reach(bounded_reach, entries, module_info_plt)
+
+    # The reach is kept and dumped, and a dump must not hold the list of another version.
+    new_reach = Map.delete(expanded_reach, :opaque_vertices)
 
     new_vertices = %{
       client: MapSet.difference(new_reach.reached_vertices, reach.reached_vertices),
