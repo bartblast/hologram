@@ -11,6 +11,7 @@ import {
   collectGarbage,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  raiseWithFrames,
 } from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
@@ -3532,6 +3533,38 @@ describe("Erlang_Ets", () => {
             "argument error",
           );
         }
+      }
+    });
+
+    // Client-only
+    it("is on top of the trace with its args when it raises", () => {
+      // Wrapped the way a bundle registers it, so it pushes a frame of its own.
+      const wrappedPort = Interpreter.defineErlangFunction(
+        "ets",
+        "match_spec_run_r",
+        3,
+        ets_match_spec_run_r,
+        false,
+      );
+
+      const improperList = Type.improperList([tuple([two, a]), x]);
+      const acc = Type.list([d]);
+
+      for (const args of [
+        [improperList, compilePairs(), acc],
+        [pairs, Erlang["make_ref/0"](), acc],
+      ]) {
+        const error = raiseWithFrames(() => wrappedPort(...args));
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => [frame.module, frame.function]),
+          [["ets", "match_spec_run_r"]],
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace[0].arityOrArgs,
+          Type.list(args),
+        );
       }
     });
   });
