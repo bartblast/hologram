@@ -9729,6 +9729,8 @@ When enabled, the compiler emits source metadata into the client bundle and the 
 
 When disabled, an error still carries the frame it was raised in - message derivation depends on it - but nothing below that frame. That frame may not name the function, for example after a plain `raise`.
 
+The setting also decides what warnings show. When disabled, `IO.warn/1` prints its message without the stacktrace of the call. The entries of a stacktrace you give to `IO.warn/2` or format with `Exception.format_stacktrace/1` have no app name and version in front.
+
 Enabling it outside of `dev` and `test` has trade-offs worth weighing:
 
 - Argument values appear in stacktrace frames, and can leave the device through screenshots, support tickets, or pasted console output.
@@ -10184,6 +10186,8 @@ Code that runs in the browser prints to the browser console:
 - `IO.puts`, `IO.write`, `IO.inspect` and `dbg` print with `console.log`
 - Anything sent to `:stderr`, like `IO.puts(:stderr, "failed")`, prints with `console.error`
 - `IO.warn` prints with `console.warn`
+
+Under its message, `IO.warn` shows the location or stacktrace you give it, or with only a message, the stacktrace of the call. The stacktrace of the call needs the `client_stacktraces` setting, which is on by default in `dev` and `test` (see Configuration). The browser doesn't have your source files, so a warning with a location like `__ENV__` shows the file and line, but not the source code the server can show there.
 
 Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
 
