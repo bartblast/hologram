@@ -696,6 +696,37 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert Task.await(task) == {[{:room_a, "page"}], []}
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => "test-user-id"}
     end
+
+    test "keeps the time of an unheard binding made since the command started" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 1_000) == {[], []}
+      assert unheard_of("test-instance-id") == %{key => 1_000}
+    end
+
+    test "takes an add for an unheard key as new when the command started after it was made" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "my-user", 1_001) == {[key], []}
+      assert %{^key => made_at} = unheard_of("test-instance-id")
+      assert made_at > 1_000
+    end
+
+    test "takes an add by another user for an unheard key as new" do
+      key = {:room_a, "page"}
+      attach_connection("test-instance-id", nil, nil, self(), [])
+      apply_deltas("test-instance-id", [key], [], "my-user")
+      put_time_at("test-instance-id", :unheard, key, 1_000)
+
+      assert apply_deltas("test-instance-id", [key], [], "other-user", 1_000) == {[key], []}
+      assert bindings_of("test-instance-id") == %{key => "other-user"}
+    end
   end
 
   describe "attach_connection/7" do

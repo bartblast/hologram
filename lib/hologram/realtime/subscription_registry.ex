@@ -1037,7 +1037,14 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end
   end
 
-  defp apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id) do
+  defp apply_deltas_to_entry(
+         instance_id,
+         entry,
+         adds,
+         drops,
+         authorizing_user_id,
+         started_at \\ nil
+       ) do
     prior_bindings = entry.bindings
     prior_unwatched = unwatched_times(entry)
 
@@ -1046,7 +1053,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     actually_added =
       Enum.reject(
         adds,
-        &(Map.has_key?(prior_bindings, &1) and not is_map_key(prior_unwatched, &1))
+        &(Map.has_key?(prior_bindings, &1) and
+            (not is_map_key(prior_unwatched, &1) or
+               made_since?(entry, &1, authorizing_user_id, started_at)))
       )
 
     actually_dropped = Enum.filter(drops, &Map.has_key?(prior_bindings, &1))
@@ -1083,7 +1092,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       log_stale_deltas(instance_id, adds, drops)
       :stale
     else
-      apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id)
+      apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id, started_at)
     end
   end
 
@@ -1263,6 +1272,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   defp put_bindings(entry, bindings, withheld),
     do: put_bindings(entry, bindings, withheld, unheard_of(entry))
+
+  # Whether the binding is an unheard one the given user authorized since the given time, when the
+  # command adding it started. An ask from another node is repeated until it's answered, so the add
+  # can be one that's already applied. Its binding keeps its time then, or a kick that came between
+  # the two asks would be missed.
+  defp made_since?(_entry, _key, _user_id, nil), do: false
+
+  defp made_since?(entry, key, user_id, started_at) do
+    case unheard_of(entry) do
+      %{^key => made_at} -> entry.bindings[key] == user_id and made_at >= started_at
+      _unheard -> false
+    end
+  end
 
   # The slot a remote reply echoes back is the {waiter_ref, started_at} pair this node sent.
   # A bare ref is what a node on an earlier release sent, kept so its reply can't crash this
