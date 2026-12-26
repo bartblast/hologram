@@ -451,6 +451,255 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsDebugTest do
     end
   end
 
+  describe "size/1" do
+    # The flat size is there too, since a term that shares nothing has the same size in both.
+    defp assert_sizes(term, expected_flat_size, expected_size) do
+      wrapped = wrap_term(term)
+
+      assert :erts_debug.flat_size(wrapped) == expected_flat_size
+      assert :erts_debug.size(wrapped) == expected_size
+    end
+
+    test "atom" do
+      assert_sizes(:abc, 0, 0)
+    end
+
+    test "small integer" do
+      assert_sizes(42, 0, 0)
+    end
+
+    test "big integer" do
+      assert_sizes(2 ** 64, 3, 3)
+    end
+
+    test "float" do
+      assert_sizes(1.5, 2, 2)
+    end
+
+    test "empty list" do
+      assert_sizes([], 0, 0)
+    end
+
+    test "list" do
+      assert_sizes([1, 2], 4, 4)
+    end
+
+    test "improper list" do
+      assert_sizes([:a | 1.5], 4, 4)
+    end
+
+    test "tuple" do
+      assert_sizes({:a, [1]}, 5, 5)
+    end
+
+    test "map" do
+      assert_sizes(%{b: 2, c: 3}, 8, 8)
+    end
+
+    test "map of more than 32 keys" do
+      map = Map.new(1..40, &{&1, &1})
+
+      assert :erts_debug.size(map) == :erts_debug.flat_size(map)
+    end
+
+    test "binary" do
+      assert_sizes("abc", 3, 3)
+    end
+
+    test "fun with free variables" do
+      integer = wrap_term(42)
+      list = wrap_term([1])
+
+      assert_sizes(fn -> {integer, list} end, 6, 6)
+    end
+
+    test "pid of another node" do
+      assert_sizes(remote_pid(), 4, 4)
+    end
+
+    test "list of 100,000 elements" do
+      assert_sizes(Enum.to_list(1..100_000), 200_000, 200_000)
+    end
+
+    test "the same list in the head and the tail of a list" do
+      list = rebuild([:a | :b])
+
+      assert_sizes([list | list], 6, 4)
+    end
+
+    test "list and a longer one built on it" do
+      tail = rebuild([1, 2])
+
+      assert_sizes({tail, [0 | tail]}, 13, 9)
+    end
+
+    test "equal lists built apart" do
+      assert_sizes({rebuild([1]), rebuild([1])}, 7, 7)
+    end
+
+    test "the same float twice" do
+      float = rebuild(1.5)
+
+      assert_sizes({float, float}, 7, 5)
+    end
+
+    test "equal floats built apart" do
+      assert_sizes({rebuild(1.5), rebuild(1.5)}, 7, 7)
+    end
+
+    test "the same big integer in a tuple and in a list" do
+      integer = rebuild(2 ** 64)
+
+      assert_sizes({integer, integer, [integer | integer]}, 18, 9)
+    end
+
+    # The client-only test of equal big integers built apart has no counterpart here, since the BEAM
+    # counts both.
+
+    test "different big integers with the same low 64 bits" do
+      assert_sizes({rebuild(2 ** 64), rebuild(2 ** 65)}, 9, 9)
+    end
+
+    test "big integer and its negative" do
+      assert_sizes({rebuild(2 ** 64), rebuild(-(2 ** 64))}, 9, 9)
+    end
+
+    test "the same binary twice" do
+      binary = rebuild("abc")
+
+      assert_sizes({binary, binary}, 9, 6)
+    end
+
+    test "the same pid of another node twice" do
+      pid = remote_pid()
+
+      assert_sizes({pid, pid}, 11, 7)
+    end
+
+    test "the same port of another node twice" do
+      port = remote_port()
+
+      assert_sizes({port, port}, 11, 7)
+    end
+
+    test "the same reference twice" do
+      ref = make_ref()
+
+      assert_sizes({ref, ref}, 9, 6)
+    end
+
+    test "empty tuples" do
+      assert_sizes({rebuild({}), rebuild({})}, 3, 3)
+    end
+
+    test "equal external captures built apart" do
+      assert_sizes({rebuild(&:lists.map/2), rebuild(&:lists.map/2)}, 7, 5)
+    end
+
+    test "captures of functions with different names" do
+      assert_sizes({rebuild(&:lists.map/2), rebuild(&:lists.filter/2)}, 7, 7)
+    end
+
+    test "captures of functions with different arities" do
+      assert_sizes({rebuild(&:lists.seq/2), rebuild(&:lists.seq/3)}, 7, 7)
+    end
+
+    test "captures of functions of different modules" do
+      assert_sizes({rebuild(&:lists.map/2), rebuild(&:maps.map/2)}, 7, 7)
+    end
+
+    test "the same fun twice" do
+      list = wrap_term([1])
+      fun = fn -> list end
+
+      assert_sizes({fun, fun}, 13, 8)
+    end
+
+    test "fun with the same list in two free variables" do
+      list = rebuild([1])
+      left = wrap_term(list)
+      right = wrap_term(list)
+
+      assert_sizes(fn -> {left, right} end, 8, 6)
+    end
+
+    test "the same map twice" do
+      map = rebuild(%{a: 1})
+
+      assert_sizes({map, map}, 15, 9)
+    end
+
+    test "empty maps built apart" do
+      assert_sizes({rebuild(%{}), rebuild(%{})}, 9, 9)
+    end
+
+    test "maps with the same keys made from one another" do
+      map = rebuild(%{~c"atom" => :first, i: 0})
+
+      assert_sizes([map, %{map | ~c"atom" => :other}, %{map | i: 42}], 54, 32)
+    end
+
+    test "map of more than 32 keys with the same list in each value" do
+      list = rebuild([1])
+      map = Map.new(0..39, &{&1, list})
+
+      assert :erts_debug.size(map) == :erts_debug.flat_size(map) - 39 * 2
+    end
+
+    test "the same map of more than 32 keys twice" do
+      map = Map.new(1..40, &{&1, &1})
+
+      assert :erts_debug.size({map, map}) == :erts_debug.size(map) + 3
+    end
+
+    test "maps of more than 32 keys made from one another" do
+      map = Map.new(1..40, &{&1, &1})
+      map2 = %{map | 1 => :x}
+      size = :erts_debug.size({map, map2})
+
+      assert size > :erts_debug.size(map) + 3
+      assert size < :erts_debug.size(map) + :erts_debug.size(map2)
+    end
+
+    # The client-only tests of tries with a known shape have no counterpart here.
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "the same native record twice" do
+        record = :records.create(:nr, :point, [x: 1, y: 2], %{is_exported: true})
+
+        assert_sizes({record, record}, 33, 18)
+      end
+
+      test "native record with the same list in two fields" do
+        list = rebuild([1])
+        record = :records.create(:nr, :point, [x: list, y: list], %{is_exported: true})
+
+        assert_sizes(record, 19, 19)
+      end
+
+      test "native record and then a list it holds" do
+        list = rebuild([1])
+        record = :records.create(:nr, :point, [x: list, y: list], %{is_exported: true})
+
+        assert_sizes({record, list}, 24, 24)
+      end
+
+      test "list and then a native record that holds it" do
+        list = rebuild([1])
+        record = :records.create(:nr, :point, [x: list, y: list], %{is_exported: true})
+
+        assert_sizes({list, record}, 24, 24)
+      end
+    end
+
+    test "term with the same term twice on each of 1,000 levels" do
+      term = Enum.reduce(1..1000, 1, fn _i, acc -> {acc, acc} end)
+
+      assert :erts_debug.size(term) == 3000
+    end
+  end
+
   describe "unaligned_bitstring/2" do
     test "binary" do
       assert :erts_debug.unaligned_bitstring("ab", 3) == "ab"
