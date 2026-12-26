@@ -9352,6 +9352,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert run(opts) == :ok
     end
 
+    test "a new VM with the project's own applications changed compiles", %{opts: opts} do
+      assert run(Keyword.put(opts, :own_apps, [@incremental_app])) == :ok
+    end
+
     test "a record of another version is ignored", %{opts: opts} do
       File.write!(@compile_inputs_path, SerializationUtils.serialize({0, %{}}))
 
