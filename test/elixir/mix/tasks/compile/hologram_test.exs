@@ -176,6 +176,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Compiler.CallGraph.Module55
     Compiler.CallGraph.Module56
     Compiler.CallGraph.Module57
+    Compiler.CallGraph.Module68
     Compiler.CallGraph.Protocol2
     Compiler.Module41
     Compiler.Module47
@@ -546,7 +547,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # module it does not name, the impl page dispatches a protocol whose implementation for a struct
   # does, the held types page dispatches one implemented only for struct types it does not name, the
   # exception page asks for the message of an exception whose message/1 does, and the closed page calls
-  # none (see the dynamic call gate tests).
+  # none (see the dynamic call gate tests). Only broadcasting code names the broadcast exception, whose
+  # message/1 does too.
+  @reflection_broadcast_exception Hologram.Test.Fixtures.Compiler.CallGraph.Module68
   @reflection_closed_page Hologram.Test.Fixtures.Compiler.CallGraph.Module43
   @reflection_exception_page Hologram.Test.Fixtures.Compiler.CallGraph.Module55
   @reflection_held_types_page Hologram.Test.Fixtures.Compiler.CallGraph.Module52
@@ -9541,6 +9544,29 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {@reflection_schema, :__changeset__, 0} in mfas
       assert {@reflection_schema, :__schema__, 1} in mfas
       refute {@reflection_schema, :__schema__, 2} in mfas
+    end
+
+    # The only page in the build asks for the message of the exception its init/3 names, whose
+    # message/1 calls __changeset__/0. Only broadcasting code names the one whose message/1 calls
+    # __schema__/2, which has no protocol implementation.
+    test "a schema's chunk gets the reflection functions the message/1 of a page's exception and of a broadcast one call",
+         %{opts: opts} do
+      opts
+      |> Keyword.put(:page_modules, [@reflection_exception_page])
+      |> run()
+
+      state = cache_state()
+
+      mfas =
+        state.chunks.mfas_by_signature
+        |> Map.values()
+        |> Enum.concat()
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      assert {@reflection_schema, :__schema__, 2} in mfas
+      refute {@reflection_schema, :__schema__, 1} in mfas
+
+      refute @reflection_broadcast_exception in state.chunks.gate_held_types
     end
 
     # The page's action passes a module it reads from state to a function that erlc inlined the

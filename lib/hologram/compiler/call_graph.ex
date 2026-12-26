@@ -1150,12 +1150,16 @@ defmodule Hologram.Compiler.CallGraph do
     * the client code of all the given pages, with the components it reaches and the ones server
       callbacks name,
     * the protocol implementations that code can dispatch to, for the given struct types, which any page
-      can hold, and the ones the pages' client and server code names.
+      can hold, and the ones the pages' client and server code names,
+    * the `message/1` of the exceptions among those types, when some page's client code calls
+      `Exception.message/1`. A call the runtime or a struct's protocol implementation makes does not
+      ask for them, as in `list_page_mfas/5`.
 
   A call counts whatever module it is made on, so a chunk can hold a function the client never calls,
-  but never lacks one a page's gate opens (see `Hologram.Compiler.DynamicCallGate`), except for what only
-  an exception's `message/1` calls. A call only another implementation makes, for a type no page holds,
-  does not count.
+  but never lacks one a page's gate opens (see `Hologram.Compiler.DynamicCallGate`). A call only the
+  implementation or the `message/1` of a type no page holds makes does not count.
+
+  The given types must include the exceptions that have no protocol implementation.
 
   The functions are added without walking on from them, and without the ones the runtime holds.
 
@@ -4030,6 +4034,22 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # Does for all pages together what expand_exception_state/5 does for one: enters the message/1 of each
+  # exception among the state's types, then what that reached, until no new exception turns up.
+  defp expand_exception_state_of_all_pages(graph, state, module_info_plt) do
+    new_vertices =
+      graph
+      |> exception_message_vertices(state.types, module_info_plt)
+      |> Enum.reject(&MapSet.member?(state.reached_vertices, &1))
+
+    if new_vertices == [] do
+      state
+    else
+      new_state = resume_walk_of_all_pages(graph, state, new_vertices, module_info_plt)
+      expand_exception_state_of_all_pages(graph, new_state, module_info_plt)
+    end
+  end
+
   # Takes in the components the implementations entered reached (see list_page_impl_mfas/5): what
   # their server callbacks name and reference, which can open further implementations, until no new
   # component turns up. Returns the state and the templatables, those components included.
@@ -4204,8 +4224,8 @@ defmodule Hologram.Compiler.CallGraph do
   # Does for all pages together what expand_reachable_state_with_server_referenced_components/5 does for
   # one: goes on with the client code of the components the server callbacks of the given templatables
   # name, until there are no new ones. The server code is walked once, whichever callback reaches it.
-  # The struct types it names go to the state's types, which matters only to a walk that enters the
-  # implementations for struct types.
+  # The struct types it names go to the state's types, which matters to a walk that enters the
+  # implementations for struct types, or that is resumed to enter them or the exceptions' message/1.
   defp expand_state_of_all_pages(_graph, state, [], _server_vertices, _module_info_plt), do: state
 
   defp expand_state_of_all_pages(graph, state, templatables, server_vertices, module_info_plt) do
@@ -4818,12 +4838,35 @@ defmodule Hologram.Compiler.CallGraph do
       Enum.filter(runtime_mfas, &protocol_function_mfa?(&1, module_info_plt))
 
     read_graph(pid, fn graph ->
-      state =
-        graph
-        |> open_gated_calls(off_rules, runtime_mfa_set)
-        |> walk_all_pages(pages, runtime_protocol_functions, types, module_info_plt,
-          opaque_vertices: MapSet.new(@server_only_mfas)
+      opened_graph = open_gated_calls(graph, off_rules, runtime_mfa_set)
+      pages_state = walk_all_pages(opened_graph, pages, module_info_plt)
+
+      # The same steps as in page_gate_reach/6: only the pages' own code asks for the exceptions'
+      # messages, so its callers are looked up before the implementations for struct types are entered.
+      calls_exception_message? =
+        opened_graph
+        |> exception_message_callers(runtime_mfas)
+        |> Enum.any?(&MapSet.member?(pages_state.reached_vertices, &1))
+
+      entered_state = %{
+        pages_state
+        | enter_struct_impls?: true,
+          opaque_vertices: MapSet.new(@server_only_mfas),
+          types: MapSet.union(pages_state.types, types)
+      }
+
+      impl_state =
+        resume_walk_of_all_pages(
+          opened_graph,
+          entered_state,
+          runtime_protocol_functions,
+          module_info_plt
         )
+
+      state =
+        if calls_exception_message?,
+          do: expand_exception_state_of_all_pages(opened_graph, impl_state, module_info_plt),
+          else: impl_state
 
       runtime_callees =
         for mfa <- runtime_mfas, {_mfa, callee} <- Digraph.outgoing_edges(graph, mfa), do: callee
@@ -4850,10 +4893,7 @@ defmodule Hologram.Compiler.CallGraph do
     read_graph(pid, fn graph ->
       opened_graph = open_gated_calls(graph, off_rules, runtime_mfa_set)
 
-      state =
-        walk_all_pages(opened_graph, pages, [], MapSet.new(), module_info_plt,
-          enter_struct_impls?: false
-        )
+      state = walk_all_pages(opened_graph, pages, module_info_plt)
 
       opened_graph
       |> finalize_reachable_mfas(state, module_info_plt)
@@ -5562,6 +5602,20 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # Goes on with the walk of walk_all_pages/3 from the given entries, with what the state was changed to
+  # let in: the components it reaches for the first time and the ones their server callbacks name
+  # included. Returns the state.
+  defp resume_walk_of_all_pages(graph, state, entries, module_info_plt) do
+    new_state = expand_reachable_state(graph, state, entries, module_info_plt)
+
+    new_templatables =
+      new_state.reached_vertices
+      |> MapSet.difference(state.reached_vertices)
+      |> extract_reached_components(module_info_plt)
+
+    expand_state_of_all_pages(graph, new_state, new_templatables, [], module_info_plt)
+  end
+
   # The rules a guarded function of which one of the given functions calls by its name (see
   # by_name_callers/1).
   defp rules_called_by_name(mfas, by_name_callers) do
@@ -5813,15 +5867,16 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
   end
 
-  # Walks the client code of all the given pages together, once and not page by page, from their entry
-  # MFAs and the given other entries, with the given types reachable: the components it reaches and the
-  # ones their server callbacks name included. Takes the options of start_reachable_state/5 and returns
-  # the state.
-  defp walk_all_pages(graph, pages, other_entries, types, module_info_plt, opts) do
+  # Walks the client code of all the given pages together, once and not page by page: the components it
+  # reaches and the ones their server callbacks name included. Implementations for struct types are not
+  # entered, as in page_client_state/4. Returns the state.
+  defp walk_all_pages(graph, pages, module_info_plt) do
     page_entries = Enum.flat_map(pages, &list_page_entry_mfas(&1, module_info_plt))
 
     initial_state =
-      start_reachable_state(graph, page_entries ++ other_entries, types, module_info_plt, opts)
+      start_reachable_state(graph, page_entries, MapSet.new(), module_info_plt,
+        enter_struct_impls?: false
+      )
 
     templatables =
       pages ++ extract_reached_components(initial_state.reached_vertices, module_info_plt)

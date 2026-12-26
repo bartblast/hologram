@@ -932,6 +932,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "add_chunk_reflection_mfas/6" do
+    @exception_message_edge {{ReachTest.Page, :template, 0}, {Exception, :message, 1}}
+
     # The reflection functions in the chunks of ReachTest.Schema2, which no code names, on the graph of
     # reach_modules_with_schema/0 with the given edges.
     defp added_functions(edges, opts \\ []) do
@@ -960,6 +962,20 @@ defmodule Hologram.Compiler.CallGraphTest do
         runtime_mfas,
         Keyword.get(opts, :off_rules, MapSet.new())
       )
+    end
+
+    # The options that add ReachTest.Error and Exception.message/1, which is the runtime's unless they
+    # say otherwise, to add_to_chunks/2's graph.
+    defp reach_added_exception_opts(opts \\ []) do
+      modules =
+        reach_modules_with_exception()
+        |> Map.take([ReachTest.Error, ReachTest.MessageHelper])
+        |> Map.put(Exception, {%{}, [{:message, 1, []}]})
+        |> Map.merge(Keyword.get(opts, :modules, %{}))
+
+      opts
+      |> Keyword.put_new(:runtime_mfas, [{Exception, :message, 1}])
+      |> Keyword.put(:modules, modules)
     end
 
     defp list_chunk_entries_mfas(call_graph, runtime_mfas) do
@@ -1082,16 +1098,106 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert added_functions(edges) == []
     end
 
-    test "adds nothing for a call in the message/1 of an exception no code names" do
+    # No code names ReachTest.Error, which has no protocol implementation.
+    test "counts a call in the message/1 of an exception among the given types when a page calls Exception.message/1" do
       edges = [reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})]
+      opts = reach_added_exception_opts(types: MapSet.new([ReachTest.Error]))
 
-      modules =
-        Map.take(reach_modules_with_exception(), [ReachTest.Error, ReachTest.MessageHelper])
+      assert added_functions([@exception_message_edge | edges], opts) == [__changeset__: 0]
+    end
 
-      error_mfas = add_to_chunks(edges, modules: modules)[ReachTest.Error]
+    test "counts a call in the message/1 of an exception a page's client code names" do
+      edges = [
+        @exception_message_edge,
+        {{ReachTest.Page, :template, 0}, {ReachTest.Error, :__struct__, 0}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      assert added_functions(edges, reach_added_exception_opts()) == [__changeset__: 0]
+    end
+
+    test "counts a call in the message/1 of an exception a page's server callback names" do
+      edges = [
+        @exception_message_edge,
+        {{ReachTest.Server, :load, 0}, ReachTest.Error},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      assert added_functions(edges, reach_added_exception_opts()) == [__changeset__: 0]
+    end
+
+    # The page's init/3 names the component that calls the helper.
+    test "counts a call in the message/1 of an exception when only a component a server callback names calls Exception.message/1" do
+      edges = [
+        {{ReachTest.NamedHelper, :fun, 0}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts = reach_added_exception_opts(types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions(edges, opts) == [__changeset__: 0]
+    end
+
+    # The first exception's message/1 reaches a component whose init/3 names the second one.
+    test "counts a call in the message/1 of an exception only another exception's message/1 leads to" do
+      edges = [
+        @exception_message_edge,
+        {{ReachTest.MessageHelper, :fun, 0}, {ReachTest.ImplComponent, :template, 0}},
+        reach_reflection_edge({ReachTest.Error2, :message, 1})
+      ]
+
+      modules = %{
+        ReachTest.Error2 =>
+          {%{exception?: true, struct?: true}, [{:exception, 1, []}, {:message, 1, []}]},
+        ReachTest.ImplComponent =>
+          {%{component?: true}, [{:init, 3, [ReachTest.Error2]}, {:template, 0, []}]}
+      }
+
+      opts =
+        reach_added_exception_opts(modules: modules, types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions(edges, opts) == [__changeset__: 0]
+    end
+
+    test "adds nothing for a call in the message/1 of an exception when no page calls Exception.message/1" do
+      # A function no page reaches calls it, and so does one of the runtime's that the page reaches.
+      edges = [
+        {{ReachTest.Unreached, :fun, 0}, {Exception, :message, 1}},
+        {{ReachTest.NamedHelper, :fun, 0}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts =
+        reach_added_exception_opts(
+          runtime_mfas: [{Exception, :message, 1}, {ReachTest.NamedHelper, :fun, 0}],
+          types: MapSet.new([ReachTest.Error])
+        )
+
+      assert added_functions(edges, opts) == []
+    end
+
+    test "adds nothing for a call in the message/1 of an exception when only a struct's implementation calls Exception.message/1" do
+      edges = [
+        {{ReachTest.Proto.TypeA, :fun, 1}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts = reach_added_exception_opts(types: MapSet.new([ReachTest.Error]))
+
+      assert added_functions(edges, opts) == []
+    end
+
+    test "adds nothing for a call in the message/1 of an exception no page holds" do
+      edges = [
+        @exception_message_edge,
+        reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})
+      ]
+
+      opts = reach_added_exception_opts()
+      error_mfas = add_to_chunks(edges, opts)[ReachTest.Error]
 
       assert {ReachTest.MessageHelper, :fun, 0} in error_mfas
-      assert added_functions(edges, modules: modules) == []
+      assert added_functions(edges, opts) == []
     end
 
     test "adds nothing for a call only server code makes" do

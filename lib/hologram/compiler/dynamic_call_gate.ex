@@ -65,7 +65,9 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # The gate only decides what a page's bundle lists, for the types the page's own code and server
   # callbacks name. A schema only broadcasting code names is not among them: the reflection functions
   # client code can call on it ship in the schema's own chunk, like those of every Ecto schema (see
-  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6).
+  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). When some page's client code calls
+  # Exception.message/1, that listing also follows the exceptions only a broadcast brings, the ones
+  # with no protocol implementation included.
   #
   # The graph of a module built from its BEAM file (see beam_elixir_modules in
   # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from
