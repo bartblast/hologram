@@ -80,6 +80,26 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "selecting in batches gives the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Select in batches"))
+    |> assert_text(css("#result"), inspect(Page1.select_in_batches(), limit: :infinity))
+  end
+
+  feature "selecting in batches raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_batch_errors()
+      |> inspect(limit: :infinity)
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test batch errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "deleting and replacing objects gives the same results as on the server", %{
     session: session
   } do
