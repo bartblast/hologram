@@ -26,6 +26,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="character classes" $click="character classes"> character classes </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
+      <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
@@ -86,6 +87,32 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def action(:"dynamic compilation", _params, component) do
     regex = Regex.compile!(wrap_term("b") <> "+")
     put_state(component, :result, Regex.run(regex, "abbc"))
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime.
+  def action(:"escapes and group references", _params, component) do
+    digit_escape_subject = wrap_term(<<8, "abcdefghij">>)
+
+    runtime_digit_escape = wrap_term("\\10(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)")
+    runtime_braced_escape = wrap_term("\\x{ 4E}")
+    runtime_relative_reference = wrap_term("(a)(b)\\g-1")
+    runtime_repeated_non_newline = wrap_term("\\N{2}")
+
+    result = [
+      :re.run(digit_escape_subject, runtime_digit_escape, [{:capture, :first}]),
+      Regex.run(~r/\10(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/, digit_escape_subject,
+        capture: :first,
+        return: :index
+      ),
+      :re.run("N", runtime_braced_escape),
+      :re.run("abb", runtime_relative_reference),
+      :re.run("ab", runtime_repeated_non_newline),
+      Regex.scan(~r/\C/u, "éa"),
+      Regex.scan(~r/a\K/, "aaaa", return: :index),
+      Regex.replace(~r/^/m, "a\nb\n", "> ")
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"initial state regex", _params, component) do
