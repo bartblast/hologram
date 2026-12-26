@@ -297,6 +297,18 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
 
   def of_arity(2), do: fn _x, _y -> 1 end
 
+  def option_with_default(messages) do
+    options = Map.new(default_options())
+    add = :maps.get(:add, options, __MODULE__.default_options()[:add])
+
+    count =
+      [1]
+      |> Enum.map(add)
+      |> hd()
+
+    take(messages, ^count)
+  end
+
   def other_arity_by_real_code(messages) do
     count =
       [__MODULE__.of_arity(1), of_arity(2)]

@@ -100,6 +100,7 @@ defmodule Hologram.Compiler.QueryExtractor do
     {:maps, :find, 2} => [:keys, :map],
     {:maps, :from_keys, 2} => [:keys, :values],
     {:maps, :get, 2} => [:keys, :map],
+    {:maps, :get, 3} => [:keys, :map, :values],
     {:maps, :intersect, 2} => [:map, :map],
     {:maps, :is_key, 2} => [:keys, :map],
     {:maps, :keys, 1} => [:map],
