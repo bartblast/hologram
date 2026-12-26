@@ -204,7 +204,7 @@ describe("Elixir_IO", () => {
   describe("inspect/3", () => {
     const inspect = Elixir_IO["inspect/3"];
 
-    it("uses Interpreter.inspect()", () => {
+    it("outputs inspected term to the :stdio device", () => {
       const device = Type.atom("stdio");
 
       const term = Type.map([
@@ -265,6 +265,106 @@ describe("Elixir_IO", () => {
           "ArgumentError",
           "argument error",
         );
+      });
+    });
+
+    describe("width", () => {
+      const inspectWith = (term, opts) =>
+        inspect(
+          Type.atom("stdio"),
+          term,
+          Type.keywordList(
+            Object.entries(opts).map(([key, value]) => [Type.atom(key), value]),
+          ),
+        );
+
+      const text36 = "a".repeat(36);
+      const text37 = "a".repeat(37);
+
+      const term80 = Type.list([
+        Type.bitstring(text36),
+        Type.bitstring(text36),
+      ]);
+      const term81 = Type.list([
+        Type.bitstring(text37),
+        Type.bitstring(text36),
+      ]);
+
+      const integers = Type.list([1, 2, 3].map((n) => Type.integer(n)));
+
+      it("defaults to 80", () => {
+        inspectWith(term80, {});
+        inspectWith(term81, {});
+
+        assert.deepStrictEqual(consoleLogStub.args, [
+          [`["${text36}", "${text36}"]`],
+          [`["${text37}",\n "${text36}"]`],
+        ]);
+      });
+
+      it("given", () => {
+        inspectWith(integers, {width: Type.integer(9)});
+        inspectWith(integers, {width: Type.integer(8)});
+
+        assert.deepStrictEqual(consoleLogStub.args, [
+          ["[1, 2, 3]"],
+          ["[1, 2,\n 3]"],
+        ]);
+      });
+
+      it(":infinity", () => {
+        inspectWith(term81, {width: Type.atom("infinity")});
+
+        sinon.assert.calledOnceWithExactly(
+          consoleLogStub,
+          `["${text37}", "${text36}"]`,
+        );
+      });
+
+      it("is followed whatever pretty is", () => {
+        for (const pretty of [
+          Type.boolean(true),
+          Type.boolean(false),
+          Type.atom("abc"),
+        ]) {
+          inspectWith(integers, {pretty, width: Type.integer(8)});
+        }
+
+        assert.deepStrictEqual(
+          consoleLogStub.args,
+          Array(3).fill(["[1, 2,\n 3]"]),
+        );
+      });
+
+      it("doesn't count the label", () => {
+        const label = Type.bitstring("abc");
+
+        inspectWith(integers, {label, width: Type.integer(9)});
+        inspectWith(integers, {label, width: Type.integer(8)});
+
+        assert.deepStrictEqual(consoleLogStub.args, [
+          ["abc: [1, 2, 3]"],
+          ["abc: [1, 2,\n 3]"],
+        ]);
+      });
+
+      it("raises FunctionClauseError if it's invalid", () => {
+        // Inspect.Algebra.group/1 of the document of 1
+        const doc = Type.tuple([
+          Type.atom("doc_group"),
+          Type.bitstring("1"),
+          Type.atom("normal"),
+        ]);
+
+        const width = Type.atom("abc");
+
+        assertBoxedError(
+          () => inspectWith(Type.integer(1), {width}),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", [doc, width]),
+        );
+
+        sinon.assert.notCalled(consoleLogStub);
       });
     });
 

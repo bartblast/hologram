@@ -46,11 +46,13 @@ const TEXT_ESCAPE_REGEX =
   // eslint-disable-next-line no-control-regex, no-misleading-character-class
   /#\{|[\x07-\x0D\x1B"\\\x7F\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC]/g;
 
-// Prints terms the way Kernel.inspect/2 does.
+// Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
 export default class Inspector {
   // TODO: use String.Chars (to_string/1) protocol for structs
-  static inspect(term, opts) {
-    const options = Inspector.#parseOptions(opts);
+  // Kernel.inspect/2 follows the width option only with pretty, and IO.inspect/3 always does, whatever
+  // pretty is.
+  static inspect(term, opts, followsWidthAlways = false) {
+    const options = Inspector.#parseOptions(opts, followsWidthAlways);
 
     const doc = InspectAlgebra.group(Inspector.#termDoc(term, options));
 
@@ -580,8 +582,8 @@ export default class Inspector {
   // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
   // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
   // below the next integer, which shows as many items and stays distinct from an integer limit.
-  // Based on Inspect.Opts.new/1 and Kernel.inspect/2
-  static #parseOptions(opts) {
+  // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
+  static #parseOptions(opts, followsWidthAlways) {
     const values = {
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
@@ -611,7 +613,7 @@ export default class Inspector {
       );
     }
 
-    if (!Type.isBoolean(values.pretty)) {
+    if (!followsWidthAlways && !Type.isBoolean(values.pretty)) {
       Interpreter.raiseCaseClauseError(values.pretty);
     }
 
@@ -628,7 +630,10 @@ export default class Inspector {
     return {
       customOptions: values.custom_options,
       limit,
-      width: Type.isTrue(values.pretty) ? values.width : Type.atom("infinity"),
+      width:
+        followsWidthAlways || Type.isTrue(values.pretty)
+          ? values.width
+          : Type.atom("infinity"),
     };
   }
 
