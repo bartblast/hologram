@@ -1,7 +1,8 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 # Lists children by child specs. The functions named apply_child*, direct_call*, nested_run_child*,
 # run_child*, start_*, through_inlined_child* and unknown_* also call start_link/1 of the worker with a
-# written module, which alone would keep its site closed.
+# written module, which alone would keep its site closed. So do the functions named fewer_args*, with
+# start_with_opts/2, whose child specs hold one arg.
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module2
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
@@ -87,6 +88,29 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
     {Module5.start_link(Module2), [%{id: 1, start: start}]}
   end
 
+  def fewer_args do
+    {
+      Module5.start_with_opts(Module2, []),
+      [%{id: 1, start: {Module5, :start_with_opts, [Module2]}}]
+    }
+  end
+
+  def fewer_args_direct_call, do: Module5.start_with_opts(Module2, [])
+
+  def fewer_args_on_unknown_module(worker) do
+    {
+      Module5.start_with_opts(Module2, []),
+      [%{id: 1, start: {worker, :start_with_opts, [Module2]}}]
+    }
+  end
+
+  def fewer_args_to_run do
+    {
+      Module5.start_with_opts(Module2, []),
+      [%{id: 1, start: {:proc_lib, :start_link, [Module5, :start_with_opts, [Module2]]}}]
+    }
+  end
+
   def inlined_child(module), do: [%{id: 1, start: {Module5, :start_link, [module]}}]
 
   def module_child(component), do: [{Module6, component.state.module}]
@@ -141,6 +165,35 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
           start: {:proc_lib, :start_link, [Module5, :start_link, [component.state.module]]}
         }
       ]
+    }
+  end
+
+  # The functions named server_handler_* also call init/3 of the worker with a written module.
+  def server_handler_with_all_args(component) do
+    {
+      Module5.init(Module2, [], []),
+      [%{id: 1, start: {Module5, :init, [component.state.module, [], []]}}]
+    }
+  end
+
+  def server_handler_with_fewer_args do
+    {
+      Module5.init(Module2, [], []),
+      [%{id: 1, start: {Module5, :init, [Module2]}}]
+    }
+  end
+
+  def server_handler_with_unknown_args(args) do
+    {
+      Module5.init(Module2, [], []),
+      [%{id: 1, start: {Module5, :init, args}}]
+    }
+  end
+
+  def server_handler_with_unknown_module(worker, args) do
+    {
+      Module5.init(Module2, [], []),
+      [%{id: 1, start: {worker, :init, [Module2]}}, %{id: 2, start: {worker, :init, args}}]
     }
   end
 

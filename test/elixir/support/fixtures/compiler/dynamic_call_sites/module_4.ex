@@ -62,6 +62,10 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
   def child_start_on_variable_with_variable_args(module, args),
     do: %{id: 1, start: {module, :build, args}}
 
+  def child_start_on_variable_with_most_args(module, schema) do
+    %{id: 1, start: {module, :build, [schema, 2, 3, 4, 5, 6, 7, 8]}}
+  end
+
   def child_start_with_literal(module), do: %{id: 1, start: {module, :build, [Module2]}}
 
   def child_start_with_no_args(module), do: %{id: 1, start: {module, :build, []}}
@@ -137,6 +141,18 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def no_calls(schema), do: schema
 
+  # The server_handler_* functions start init, which runs only on the server when it takes three args.
+  def server_handler_start_on_literal_module_with_variable_args(args),
+    do: %{id: 1, start: {Module2, :init, args}}
+
+  def server_handler_start_on_variable(module), do: %{id: 1, start: {module, :init, [Module2]}}
+
+  def server_handler_start_on_variable_with_all_args(module, schema),
+    do: %{id: 1, start: {module, :init, [schema, :a, :b]}}
+
+  def server_handler_start_on_variable_with_variable_args(module, args),
+    do: %{id: 1, start: {module, :init, args}}
+
   # Each function name differs, so that each call is listed on its own.
   def spawn_functions_adding_arg(module, schema, args) do
     {
@@ -190,6 +206,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def spawn_opt_with_call_in_options(module, schema),
     do: :erlang.spawn_opt(module, :build, [schema], module.options(schema))
+
+  def sql_start_on_variable_with_variable_args(module, args),
+    do: %{id: 1, start: {module, :sql, args}}
 
   # Each function name differs, so that each call is listed on its own.
   def timer_functions_on_variable(module, schema) do

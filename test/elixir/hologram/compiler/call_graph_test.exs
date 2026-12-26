@@ -106,6 +106,14 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   @tmp_dir Reflection.tmp_dir()
 
+  # The indirect calls of a start function with the given name, on a module the given caller doesn't
+  # name, for the arities that args a supervisor adds give it: from the given one to 8.
+  defp added_args_starts(caller, function, min_arity) do
+    for arity <- min_arity..8 do
+      {:indirect_call, caller, {nil, function, arity}, List.duplicate(:other, arity)}
+    end
+  end
+
   # The graph Compiler.build_bundle_call_graph!/1 builds for an app with no pages, grown from a copy
   # of the shared graph, so that the project's module info PLT and graph aren't built again.
   defp bundle_call_graph_fixture(full_call_graph, ir_plt) do
@@ -3716,9 +3724,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       unknown_module =
         {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
 
+      added_args = added_args_starts({Module67, :my_fun_1, 2}, :start, 3)
       unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
 
-      assert indirect_calls(pausable_call_graph) == [unknown_module, unknown_args]
+      assert indirect_calls(pausable_call_graph) ==
+               [unknown_module | added_args] ++ [unknown_args]
+
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_3, 1}, unknown_args)
 
@@ -4653,12 +4664,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       unknown_module =
         {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
 
+      added_args = added_args_starts({Module67, :my_fun_1, 2}, :start, 3)
       unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
 
       pausable_call_graph = %{start() | pausable_execution?: true}
       build_beam_module(pausable_call_graph, Module67, info, IR.for_module(Module67))
 
-      assert indirect_calls(pausable_call_graph) == [unknown_module, unknown_args]
+      assert indirect_calls(pausable_call_graph) ==
+               [unknown_module | added_args] ++ [unknown_args]
+
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_2, 1}, unknown_args)
 
@@ -8350,15 +8364,20 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result = list_page_mfas_with_analysis(call_graph, Module14)
 
-      assert Enum.filter(result, &(elem(&1, 0) == Module61)) == [
+      # A supervisor can add args to the ones in the child spec. Only start_link/1 exists.
+      start_functions = for arity <- 1..8, do: {Module61, :start_link, arity}
+      module_61_mfas = Enum.filter(result, &(elem(&1, 0) == Module61))
+
+      assert module_61_mfas -- start_functions == [
                {Module61, :child_spec, 1},
                {Module61, :handle_call, 3},
                {Module61, :handle_cast, 2},
                {Module61, :handle_info, 2},
                {Module61, :init, 1},
-               {Module61, :start_link, 1},
                {Module61, :terminate, 2}
              ]
+
+      assert start_functions -- module_61_mfas == []
     end
 
     test "includes what an Agent runs", %{ir_plt: ir_plt} do
@@ -8375,7 +8394,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
-    test "includes what a DynamicSupervisor runs, without the code of tasks", %{ir_plt: ir_plt} do
+    # The code of tasks comes from the child specs in DynamicSupervisor.handle_call/3 that a
+    # Task.Supervisor gets, whose start functions have their args in a variable.
+    test "includes what a DynamicSupervisor runs, with the code of tasks", %{ir_plt: ir_plt} do
       mfas = [{DynamicSupervisor, :start_link, 1}, {DynamicSupervisor, :start_child, 2}]
       result = otp_page_mfas(mfas, ir_plt)
 
@@ -8384,12 +8405,12 @@ defmodule Hologram.Compiler.CallGraphTest do
             {DynamicSupervisor, :handle_info, 2},
             {DynamicSupervisor, :init, 1},
             {DynamicSupervisor, :terminate, 2},
-            {Supervisor.Default, :init, 1}
+            {Supervisor.Default, :init, 1},
+            {Task.Supervised, :start_link, 2},
+            {Task.Supervised, :start_link, 3}
           ] do
         assert mfa in result
       end
-
-      refute Enum.any?(result, &(elem(&1, 0) == Task.Supervised))
     end
 
     test "includes what a DynamicSupervisor started with a module runs", %{ir_plt: ir_plt} do

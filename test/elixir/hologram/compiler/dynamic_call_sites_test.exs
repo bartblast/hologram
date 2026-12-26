@@ -37,6 +37,12 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     end)
   end
 
+  # What list_indirect_child_starts/1 lists for a start function with the given name, on a module the
+  # code doesn't name, for the arities that args a supervisor adds give it: from the given one to 8.
+  defp added_args_starts(function, min_arity) do
+    for arity <- min_arity..8, do: {{nil, function, arity}, List.duplicate(:other, arity)}
+  end
+
   defp indirect_calls(function) do
     function
     |> clause(Module4)
@@ -252,7 +258,58 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert child_start_arg_kinds(:child_start_with_unknown_args) == [[:other, :other]]
     end
 
-    test "start function of another module, name or arity" do
+    test "start function with fewer args, which a supervisor can add" do
+      assert child_start_arg_kinds(:child_starts_with_fewer_args) == [
+               [:other, :other],
+               [:other, :other]
+             ]
+    end
+
+    test "start function with fewer args, only up to the highest arity of a start function" do
+      clause = clause(:child_starts_with_fewer_args, Module3)
+
+      for {arity, count} <- [{8, 2}, {9, 0}] do
+        args = child_start_args(clause, {Module3, :target, arity})
+        assert {arity, length(args)} == {arity, count}
+      end
+    end
+
+    test "args list whose tail isn't written out" do
+      assert child_start_arg_kinds(:child_start_with_unknown_tail) == [[:other, :other]]
+    end
+
+    test "start function with more args" do
+      assert child_start_arg_kinds(:child_start_with_more_args) == []
+    end
+
+    test "function that a start function runs, with fewer args" do
+      assert child_start_arg_kinds(:child_start_running_function_with_fewer_args) == []
+    end
+
+    test "function that runs only on the server, only with as many written args as it takes" do
+      for {function, count} <- [
+            {:server_handler_starts_with_fewer_args, 0},
+            {:server_handler_start_with_all_args, 1}
+          ] do
+        args =
+          function
+          |> clause(Module3)
+          |> child_start_args({Module3, :init, 3})
+
+        assert {function, length(args)} == {function, count}
+      end
+    end
+
+    test "other arity of a function that runs only on the server" do
+      clause = clause(:server_handler_starts_with_fewer_args, Module3)
+
+      for {arity, count} <- [{1, 2}, {2, 2}, {4, 3}, {8, 3}, {9, 0}] do
+        args = child_start_args(clause, {Module3, :init, arity})
+        assert {arity, length(args)} == {arity, count}
+      end
+    end
+
+    test "start function of another module or name" do
       assert child_start_arg_kinds(:child_starts_of_other_functions) == []
     end
 
@@ -398,6 +455,22 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
                [{:param, 2}, :other],
                [{:param, 2}, :other]
              ]
+    end
+
+    test "module or function not written out, with fewer args, which a supervisor can add" do
+      assert possible_child_start_arg_kinds(:unknown_child_start_parts_with_fewer_args) == [
+               [:other, :other],
+               [:other, :other]
+             ]
+    end
+
+    test "function name or whole start not written out, for a function that runs only on the server" do
+      args =
+        :server_handler_starts_not_written_out
+        |> clause(Module3)
+        |> possible_child_start_args({Module3, :init, 3})
+
+      assert length(args) == 2
     end
 
     test "module or function not written out, with a written part that isn't the callee's" do
@@ -829,7 +902,7 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
   describe "list_indirect_child_starts/1" do
     test "child spec in an anonymous function" do
       assert indirect_child_starts(:child_start_in_anonymous_function) == [
-               {{nil, :build, 1}, [{:param, 1}]}
+               {{nil, :build, 1}, [{:param, 1}]} | added_args_starts(:build, 2)
              ]
     end
 
@@ -845,7 +918,7 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "start function on a variable with a param" do
       assert indirect_child_starts(:child_start_on_variable) == [
-               {{nil, :build, 1}, [{:param, 1}]}
+               {{nil, :build, 1}, [{:param, 1}]} | added_args_starts(:build, 2)
              ]
     end
 
@@ -855,18 +928,21 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
              ]
     end
 
-    test "start function on a variable with a literal" do
-      assert indirect_child_starts(:child_start_with_literal) == []
+    test "start function on a variable with as many args as a start function can have" do
+      assert [{{nil, :build, 8}, [{:param, 1} | _other_args]}] =
+               indirect_child_starts(:child_start_on_variable_with_most_args)
     end
 
-    test "start function on a variable with no arguments" do
-      assert indirect_child_starts(:child_start_with_no_args) == []
+    test "start function on a variable with a literal, only with the args a supervisor adds" do
+      assert indirect_child_starts(:child_start_with_literal) == added_args_starts(:build, 2)
+    end
+
+    test "start function on a variable with no arguments, only with the args a supervisor adds" do
+      assert indirect_child_starts(:child_start_with_no_args) == added_args_starts(:build, 1)
     end
 
     test "start function on a variable with a state value" do
-      assert indirect_child_starts(:child_start_with_state_value) == [
-               {{nil, :build, 1}, [:other]}
-             ]
+      assert indirect_child_starts(:child_start_with_state_value) == added_args_starts(:build, 1)
     end
 
     test "start function with a variable function name" do
@@ -881,11 +957,37 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
              ]
     end
 
-    test "start functions repeated, sorted" do
-      assert indirect_child_starts(:child_starts_repeated) == [
-               {{nil, :build, 1}, [{:param, 1}]},
-               {{nil, :run, 1}, [{:param, 1}]}
+    test "function that runs only on the server, not with the arity it has there" do
+      server_only_start = {{nil, :init, 3}, [:other, :other, :other]}
+      starts = added_args_starts(:init, 1)
+      [_arity_1_start | higher_starts] = expected = List.delete(starts, server_only_start)
+
+      assert indirect_child_starts(:server_handler_start_on_variable) == higher_starts
+
+      assert indirect_child_starts(:server_handler_start_on_variable_with_variable_args) ==
+               expected
+    end
+
+    test "function that runs only on the server, on a literal module with a variable argument list" do
+      assert indirect_child_starts(:server_handler_start_on_literal_module_with_variable_args) ==
+               []
+    end
+
+    test "function that runs only on the server, with as many written args as it takes" do
+      assert [{{nil, :init, 3}, [{:param, 1}, :literal, :literal]} | _other_starts] =
+               indirect_child_starts(:server_handler_start_on_variable_with_all_args)
+    end
+
+    test "function with the name of one that reads the database on the server" do
+      assert indirect_child_starts(:sql_start_on_variable_with_variable_args) == [
+               {{nil, :sql, nil}, nil}
              ]
+    end
+
+    test "start functions repeated, sorted" do
+      assert indirect_child_starts(:child_starts_repeated) ==
+               [{{nil, :build, 1}, [{:param, 1}]} | added_args_starts(:build, 2)] ++
+                 [{{nil, :run, 1}, [{:param, 1}]} | added_args_starts(:run, 2)]
     end
 
     test "calls that aren't in a child spec" do

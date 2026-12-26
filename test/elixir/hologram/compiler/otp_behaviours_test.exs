@@ -137,6 +137,10 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
     assert restarts() == [:permanent, :temporary, :transient]
   end
 
+  test "server_handlers/0" do
+    assert server_handlers() == [command: 3, init: 3]
+  end
+
   describe "start_functions/0" do
     test "lists functions that exist, each with the index of one of its arguments" do
       for {{module, function, arity} = mfa, {index, _kind}} <- start_functions() do

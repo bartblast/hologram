@@ -32,6 +32,18 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     end
   end
 
+  def child_start_running_function_with_fewer_args(module) do
+    %{id: 1, start: {:proc_lib, :start_link, [__MODULE__, :target, [module]]}}
+  end
+
+  def child_start_with_more_args(module, arg) do
+    %{id: 1, start: {__MODULE__, :target, [module, [], arg]}}
+  end
+
+  def child_start_with_unknown_tail(module, args) do
+    %{id: 1, start: {__MODULE__, :target, [module | args]}}
+  end
+
   def child_start_with_unknown_args(args), do: %{id: 1, start: {__MODULE__, :target, args}}
 
   # The second one puts the state of the agent before the arg written out.
@@ -44,9 +56,16 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def child_starts_of_other_functions(module) do
     [
-      %{id: 1, start: {__MODULE__, :target, [module]}},
-      %{id: 2, start: {__MODULE__, :other, [module, []]}},
-      %{id: 3, start: {Module2, :target, [module, []]}}
+      %{id: 1, start: {__MODULE__, :other, [module, []]}},
+      %{id: 2, start: {Module2, :target, [module, []]}}
+    ]
+  end
+
+  # A supervisor can add the args missing in each start.
+  def child_starts_with_fewer_args(module) do
+    [
+      %{id: 1, start: {__MODULE__, :target, []}},
+      %{id: 2, start: {__MODULE__, :target, [module]}}
     ]
   end
 
@@ -148,6 +167,23 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     }
   end
 
+  # The server_handler_* functions start init/3, which this module doesn't have.
+  def server_handler_start_with_all_args(module),
+    do: %{id: 1, start: {__MODULE__, :init, [module, [], []]}}
+
+  # Each start may run init/3, but doesn't name it.
+  def server_handler_starts_not_written_out(function, start, args),
+    do: [%{id: 1, start: {__MODULE__, function, args}}, %{id: 2, start: start}]
+
+  # The args list of the last one has a tail that isn't written out.
+  def server_handler_starts_with_fewer_args(module, args) do
+    [
+      %{id: 1, start: {__MODULE__, :init, [module]}},
+      %{id: 2, start: {__MODULE__, :init, args}},
+      %{id: 3, start: {__MODULE__, :init, [module, [], [] | args]}}
+    ]
+  end
+
   # The state of the agent and the elements of the streams come before the args written out.
   def spawn_functions_adding_arg(module) do
     {
@@ -213,8 +249,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
   def unknown_child_start_parts_of_other_functions(target_module, function, module) do
     [
       %{id: 1, start: {target_module, :other, [module, []]}},
-      %{id: 2, start: {Module2, function, [module, []]}},
-      %{id: 3, start: {__MODULE__, function, [module]}}
+      %{id: 2, start: {Module2, function, [module, []]}}
+    ]
+  end
+
+  # Each start has a part that isn't written out, and fewer args than target/2 takes.
+  def unknown_child_start_parts_with_fewer_args(target_module, function, module) do
+    [
+      %{id: 1, start: {target_module, :target, [module]}},
+      %{id: 2, start: {__MODULE__, function, [module]}}
     ]
   end
 

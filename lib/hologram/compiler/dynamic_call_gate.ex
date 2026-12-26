@@ -20,8 +20,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # such as `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the
   # spec (see Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function
   # written anywhere else, like in a variable or in the args of a helper that builds the child spec
-  # (see Hologram.Compiler.OtpChildren). With it off, the graph has no edge for them, so none is read:
-  # it would explain an edge that comes from something else.
+  # (see Hologram.Compiler.OtpChildren). A supervisor can add args to the ones in the spec, so it's a
+  # call of the function of the same name with more parameters too, and there each argument can be
+  # anything, which opens. A function that runs only on the server, like a page's init/3, is an exception,
+  # as in the graph: only a start with exactly as many written args as it takes is a call of it. With it
+  # off, the graph has no edge for them, so none is read: it would explain an edge that comes from
+  # something else.
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see

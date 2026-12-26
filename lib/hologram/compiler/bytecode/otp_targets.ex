@@ -12,9 +12,10 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   # The module of a call comes in a register, and a child spec can be built from registers, so the
   # scan goes through the instructions in order, keeping what each register is known to hold (see
   # Hologram.Compiler.Bytecode.RegisterValues). A module, a start function or a restart type that
-  # comes from a variable isn't found. The arity of a start function is the one of the args in the
-  # spec: args that the supervisor adds, like a simple_one_for_one one does, aren't counted. Unlike in
-  # Hologram.Compiler.OtpChildren, what a start function runs is followed one level deep: the function
+  # comes from a variable isn't found. Unlike in Hologram.Compiler.OtpChildren, the arity of a start
+  # function is the one of the args in the spec: args that the supervisor adds, like a
+  # simple_one_for_one one does, aren't counted, and a start function whose args list comes from a
+  # variable isn't found. What a start function runs is followed one level deep: the function
   # that erlang:apply/3 runs as a start function isn't found, nor the one that a function run by a
   # start function runs in turn. Nor is a start function written outside a child spec. In a literal, a
   # child spec is found wherever it is, also in data that only looks like one, as in

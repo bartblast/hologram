@@ -4,9 +4,18 @@ defmodule Hologram.Compiler.OtpChildrenTest do
   import Hologram.Compiler.CallGraph, only: [otp_vertex: 1, otp_vertex?: 1]
   import Hologram.Compiler.OtpChildren
 
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.OtpBehaviours
+
+  # The arities that a start function with the given module, name and args list, which are code, can have.
+  defp arities(module \\ "MyServer", function \\ ":start_link", args) do
+    [module_ir, function_ir, args_ir] =
+      Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+    start_arities(module_ir, function_ir, args_ir)
+  end
 
   defp children(code) do
     code
@@ -14,8 +23,19 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     |> list()
   end
 
-  # The calls that the child specs in the given code make, and the given calls, whose module, function
-  # and args list are code, or which are :unknown.
+  # The vertices of the given function with each of the given arities.
+  defp mfas(module, function, arities), do: Enum.map(arities, &{module, function, &1})
+
+  # The arities of the given function that run only on the server. The module and the function are code.
+  defp server_only_arities_of(module, function) do
+    server_only_arities(
+      IR.for_code(module, %Context{}),
+      IR.for_code(function, %Context{})
+    )
+  end
+
+  # The calls that the start functions in the given code make, and the given calls, whose module,
+  # function and args list are code, or which are :unknown.
   defp start_calls(code) do
     code
     |> IR.for_code(%Context{})
@@ -27,11 +47,11 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       :unknown ->
         :unknown
 
-      {module, function, args, front_args} ->
+      {kind, module, function, args, front_args} ->
         [module_ir, function_ir, args_ir] =
           Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
 
-        {module_ir, function_ir, args_ir, front_args}
+        {kind, {module_ir, function_ir, args_ir, front_args}}
     end)
   end
 
@@ -197,46 +217,96 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
   describe "list/1, start functions" do
     test "child spec map" do
-      assert children("%{id: 1, start: {MyServer, :start_link, [x, y]}}") == [
-               {MyServer, :start_link, 2}
-             ]
+      assert children("%{id: 1, start: {MyServer, :start_link, [x, y]}}") ==
+               mfas(MyServer, :start_link, 2..8)
     end
 
     test "child spec map with no args" do
-      assert children("%{id: 1, start: {MyServer, :start_link, []}}") == [
-               {MyServer, :start_link, 0}
-             ]
+      assert children("%{id: 1, start: {MyServer, :start_link, []}}") ==
+               mfas(MyServer, :start_link, 0..8)
     end
 
-    test "Erlang module" do
+    test "child spec map with as many args as a start function can have, or more" do
+      for arity <- [8, 9] do
+        args = Enum.map_join(1..arity, ", ", fn _index -> "x" end)
+
+        assert children("%{id: 1, start: {MyServer, :start_link, [#{args}]}}") ==
+                 [{MyServer, :start_link, arity}]
+      end
+    end
+
+    test "child spec map with args that aren't written out" do
+      for args <- ["args", "args(x)", "[x] ++ args"] do
+        code = "%{id: 1, start: {MyServer, :start_link, #{args}}}"
+        assert {code, children(code)} == {code, mfas(MyServer, :start_link, 0..8)}
+      end
+    end
+
+    test "child spec map with an args list whose tail isn't written out" do
+      assert children("%{id: 1, start: {MyServer, :start_link, [x | args]}}") ==
+               mfas(MyServer, :start_link, 1..8)
+
+      assert children("%{id: 1, start: {MyServer, :start_link, [x, y | args]}}") ==
+               mfas(MyServer, :start_link, 2..8)
+    end
+
+    test "child spec map with args that aren't a list" do
+      assert children("%{id: 1, start: {MyServer, :start_link, 1}}") == []
+    end
+
+    test "Erlang module that doesn't exist, in a child spec" do
       assert children("%{id: 1, start: {:my_server, :start_link, [x]}}") == [
                {:my_server, :start_link, 1}
              ]
+
+      assert children("%{id: 1, start: {:my_server, :start_link, args}}") == []
+    end
+
+    # The function is exported with 3 to 5 args.
+    test "Erlang module that exists, in a child spec" do
+      for {args, arities} <- [
+            {"[]", [0, 3, 4, 5]},
+            {"[x]", [1, 3, 4, 5]},
+            {"[x, y, z]", 3..5},
+            {"[x, y, z, v, w]", [5]},
+            {"[x, y, z, v, w, u]", [6]},
+            {"args", 3..5},
+            {"[x | args]", 3..5},
+            {"[x, y, z, v | args]", 4..5}
+          ] do
+        assert {args, children("%{id: 1, start: {:proc_lib, :start_link, #{args}}}")} ==
+                 {args, mfas(:proc_lib, :start_link, arities)}
+      end
     end
 
     test "map update" do
-      assert children("%{spec | start: {MyServer, :start_link, [x]}}") == [
-               {MyServer, :start_link, 1}
-             ]
+      assert children("%{spec | start: {MyServer, :start_link, [x]}}") ==
+               mfas(MyServer, :start_link, 1..8)
     end
 
     test "overrides of Supervisor.child_spec/2" do
       assert children(
                "Supervisor.child_spec(MyServer, id: 1, start: {MyServer, :start_link, [x, y]})"
-             ) == [otp_vertex(MyServer), {MyServer, :start_link, 2}]
+             ) == [otp_vertex(MyServer) | mfas(MyServer, :start_link, 2..8)]
     end
 
     test "6-tuple" do
       for restart <- [:permanent, :temporary, :transient] do
         code = "{1, {MyServer, :start_link, [x]}, #{inspect(restart)}, 5000, :worker, :dynamic}"
 
-        assert children(code) == [{MyServer, :start_link, 1}]
+        assert children(code) == mfas(MyServer, :start_link, 1..8)
       end
     end
 
-    test "not written out" do
-      assert children("%{id: 1, start: {MyServer, :start_link, args}}") == []
-      assert children("%{id: 1, start: {MyServer, :start_link, [x | args]}}") == []
+    test "Erlang module in a 6-tuple" do
+      assert children("{1, {:proc_lib, :start_link, [x]}, :permanent, 5_000, :worker, []}") ==
+               mfas(:proc_lib, :start_link, [1, 3, 4, 5])
+
+      assert children("{1, {:my_server, :start_link, [x]}, :permanent, 5_000, :worker, []}") ==
+               [{:my_server, :start_link, 1}]
+    end
+
+    test "module, function or whole start not written out" do
       assert children("%{id: 1, start: {MyServer, fun, [x]}}") == []
       assert children("%{id: 1, start: {module, :start_link, [x]}}") == []
       assert children("%{id: 1, start: start}") == []
@@ -245,13 +315,13 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "that runs the function its args name" do
       for {start, expected} <- [
             {"{Agent, :start_link, [:my_agent, :init, [x]]}",
-             [{Agent, :start_link, 3}, {:my_agent, :init, 1}]},
+             Enum.sort([{:my_agent, :init, 1} | mfas(Agent, :start_link, 3..8)])},
             {"{Agent, :update, [x, :my_agent, :change, [y]]}",
-             [{Agent, :update, 4}, {:my_agent, :change, 2}]},
+             Enum.sort([{:my_agent, :change, 2} | mfas(Agent, :update, 4..8)])},
             {"{Task, :start_link, [:my_task, :run, []]}",
-             [{Task, :start_link, 3}, {:my_task, :run, 0}]},
+             Enum.sort([{:my_task, :run, 0} | mfas(Task, :start_link, 3..8)])},
             {"{:proc_lib, :start_link, [:my_server, :init, [x, y], 5_000]}",
-             [{:my_server, :init, 2}, {:proc_lib, :start_link, 4}]},
+             [{:my_server, :init, 2} | mfas(:proc_lib, :start_link, 4..5)]},
             {"{:erlang, :apply, [:my_server, :init, [x, y]]}",
              [{:erlang, :apply, 3}, {:my_server, :init, 2}]}
           ] do
@@ -263,14 +333,24 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "that runs a function that runs the one its args name" do
       for {start, expected} <- [
             {"{:proc_lib, :start_link, [:erlang, :apply, [:my_server, :init, [x]]]}",
-             [{:erlang, :apply, 3}, {:my_server, :init, 1}, {:proc_lib, :start_link, 3}]},
+             [
+               {:erlang, :apply, 3},
+               {:my_server, :init, 1}
+               | mfas(:proc_lib, :start_link, 3..5)
+             ]},
             {"{:erlang, :apply, [:proc_lib, :start_link, [:my_server, :init, [x]]]}",
-             [{:erlang, :apply, 3}, {:my_server, :init, 1}, {:proc_lib, :start_link, 3}]},
+             [
+               {:erlang, :apply, 3},
+               {:my_server, :init, 1}
+               | mfas(:proc_lib, :start_link, [3])
+             ]},
             {"{:proc_lib, :start_link, [:timer, :tc, [:erlang, :apply, [:my_server, :init, [x]]]]}",
              [
                {:erlang, :apply, 3},
                {:my_server, :init, 1},
                {:proc_lib, :start_link, 3},
+               {:proc_lib, :start_link, 4},
+               {:proc_lib, :start_link, 5},
                {:timer, :tc, 3}
              ]}
           ] do
@@ -283,11 +363,8 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "that puts an arg in front of the args of a function that runs one" do
       start = "{Agent, :update, [x, Agent, :update, [:my_agent, :change, [y]]]}"
 
-      assert children("%{id: 1, start: #{start}}") == [
-               otp_vertex(Agent),
-               {Agent, :update, 4},
-               {:my_agent, :change, 2}
-             ]
+      assert children("%{id: 1, start: #{start}}") ==
+               [otp_vertex(Agent) | mfas(Agent, :update, 4..8)] ++ [{:my_agent, :change, 2}]
     end
 
     test "whose args don't name the function to run" do
@@ -297,9 +374,8 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             "[:my_task, :run, args]",
             "[:my_task, :run, [x | args]]"
           ] do
-        assert children("%{id: 1, start: {:proc_lib, :start_link, #{args}}}") == [
-                 {:proc_lib, :start_link, 3}
-               ]
+        assert children("%{id: 1, start: {:proc_lib, :start_link, #{args}}}") ==
+                 mfas(:proc_lib, :start_link, 3..5)
       end
     end
 
@@ -309,7 +385,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "outside the place of one in a child spec" do
       for code <- start_places() do
-        assert {code, children(code)} == {code, [{MyServer, :start_link, 1}]}
+        assert {code, children(code)} == {code, mfas(MyServer, :start_link, 1..8)}
       end
     end
 
@@ -319,17 +395,60 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       assert children("MyModule.child(:lists, :map, [x, y])") == [{:lists, :map, 2}]
     end
 
-    test "keyword list and empty list as the args of a call" do
-      assert children("child(MyServer, :start_link, trust: true)") == [
-               {MyServer, :start_link, 1}
-             ]
+    test "Erlang module that exports the function with more args, outside the place of one in a child spec" do
+      for args <- ["[x]", "args", "[x | args]"],
+          code <- ["{:lists, :map, #{args}}", "child(:lists, :map, #{args})"] do
+        assert {code, children(code)} == {code, [{:lists, :map, 2}]}
+      end
+    end
 
-      assert children("MyModule.child(MyServer, :start_link, [])") == [{MyServer, :start_link, 0}]
-      assert children("fun.(MyServer, :start_link, [])") == [{MyServer, :start_link, 0}]
+    test "args that aren't written out, outside the place of one in a child spec" do
+      for {args, arities} <- [{"args", 0..8}, {"[x | args]", 1..8}],
+          code <- ["{MyServer, :start_link, #{args}}", "child(MyServer, :start_link, #{args})"] do
+        assert {code, children(code)} == {code, mfas(MyServer, :start_link, arities)}
+      end
+    end
+
+    # The function runs only on the server with 3 args.
+    test "page's or component's server handler, only with as many written args as it takes" do
+      for function <- [:init, :command],
+          {args, arities} <- [
+            {"[]", [0, 1, 2, 4, 5, 6, 7, 8]},
+            {"[x, y]", [2, 4, 5, 6, 7, 8]},
+            {"[x, y, z]", 3..8},
+            {"args", [0, 1, 2, 4, 5, 6, 7, 8]},
+            {"[x, y, z | args]", 4..8}
+          ],
+          start = "MyPage, #{inspect(function)}, #{args}",
+          code <- ["%{id: 1, start: {#{start}}}", "{#{start}}", "my_helper(#{start})"] do
+        assert {code, children(code)} == {code, mfas(MyPage, function, arities)}
+      end
+    end
+
+    test "function that reads the database on the server, only with as many written args as it takes" do
+      for {args, arities} <- [
+            {"[]", [0, 4, 5, 6, 7, 8]},
+            {"[x, y]", [2, 4, 5, 6, 7, 8]},
+            {"args", [0, 4, 5, 6, 7, 8]}
+          ],
+          start = "Hologram.DB, :sql, #{args}",
+          code <- ["%{id: 1, start: {#{start}}}", "{#{start}}", "my_helper(#{start})"] do
+        assert {code, children(code)} == {code, mfas(Hologram.DB, :sql, arities)}
+      end
+    end
+
+    test "keyword list and empty list as the args of a call" do
+      assert children("child(MyServer, :start_link, trust: true)") ==
+               mfas(MyServer, :start_link, 1..8)
+
+      assert children("MyModule.child(MyServer, :start_link, [])") ==
+               mfas(MyServer, :start_link, 0..8)
+
+      assert children("fun.(MyServer, :start_link, [])") == mfas(MyServer, :start_link, 0..8)
     end
 
     test "that runs the function its args name, outside the place of one in a child spec" do
-      expected = [{Task, :start_link, 3}, {:my_task, :run, 1}]
+      expected = Enum.sort([{:my_task, :run, 1} | mfas(Task, :start_link, 3..8)])
 
       assert children("start = {Task, :start_link, [:my_task, :run, [x]]}") == expected
 
@@ -403,7 +522,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     end
 
     test "start function of a child spec" do
-      expected = [{GenServer, :start_link, 2}, otp_vertex(:my_server)]
+      expected = Enum.sort([otp_vertex(:my_server) | mfas(GenServer, :start_link, 2..8)])
 
       assert children("%{id: 1, start: {GenServer, :start_link, [:my_server, x]}}") == expected
 
@@ -412,15 +531,51 @@ defmodule Hologram.Compiler.OtpChildrenTest do
              ) == expected
 
       assert children("%{id: 1, start: {GenServer, :start_link, [x, :my_arg]}}") ==
-               [{GenServer, :start_link, 2}]
+               mfas(GenServer, :start_link, 2..8)
     end
 
     test "start function outside the place of one in a child spec" do
       assert children("start = {:gen_server, :start_link, [:my_server, x, []]}") ==
-               [{:gen_server, :start_link, 3}, otp_vertex(:my_server)]
+               Enum.sort([otp_vertex(:my_server) | mfas(:gen_server, :start_link, 3..4)])
 
       assert children("child(GenServer, :start_link, [:my_server, x])") ==
-               [{GenServer, :start_link, 2}, otp_vertex(:my_server)]
+               Enum.sort([otp_vertex(:my_server) | mfas(GenServer, :start_link, 2..8)])
+    end
+
+    test "start function with fewer args than it takes, which a supervisor can add" do
+      for {start, vertices} <- [
+            {":gen_server, :start_link, [:my_server]", mfas(:gen_server, :start_link, 3..4)},
+            {":gen_server, :start_link, [{:local, :my_name}, :my_server]",
+             mfas(:gen_server, :start_link, 3..4)},
+            {":supervisor, :start_link, [:my_server]", mfas(:supervisor, :start_link, 2..3)},
+            {"GenServer, :start_link, [:my_server]", mfas(GenServer, :start_link, 1..8)}
+          ],
+          code <- ["{#{start}}", "my_helper(#{start})"] do
+        assert {code, children(code)} ==
+                 {code, Enum.sort([otp_vertex(:my_server) | vertices])}
+      end
+
+      assert otp_vertex(:my_server) in children(
+               "%{id: 1, start: {:gen_server, :start_link, [:my_server]}}"
+             )
+    end
+
+    test "start function with as many args as one that starts a server takes, whose other args could be a server" do
+      assert children("start = {:gen_server, :start_link, [:my_server, :ok, []]}") ==
+               Enum.sort([otp_vertex(:my_server) | mfas(:gen_server, :start_link, 3..4)])
+
+      assert children("start = {:supervisor, :start_link, [x, :my_arg]}") ==
+               mfas(:supervisor, :start_link, 2..3)
+    end
+
+    test "start function with fewer args than it takes, only with the first atom in a server's place" do
+      starts = mfas(:gen_server, :start_link, 3..4)
+
+      assert children("start = {:gen_server, :start_link, [:my_server, :ok]}") ==
+               Enum.sort([otp_vertex(:my_server) | starts])
+
+      assert children("start = {:gen_server, :start_link, [MyServer, :ok]}") ==
+               Enum.sort([otp_vertex(MyServer) | starts])
     end
 
     test "child in the argument of a start function" do
@@ -472,10 +627,9 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
   test "list/1, start that isn't written out" do
     assert children("%{id: 1, start: start}") == []
-    assert children("%{id: 1, start: {:proc_lib, :start_link, args}}") == []
 
     assert children("%{id: 1, start: {:rpc, :multicall, [nodes, MyServer, fun, [x]]}}") ==
-             [otp_vertex(MyServer), {:rpc, :multicall, 4}]
+             [otp_vertex(MyServer) | mfas(:rpc, :multicall, 4..5)]
   end
 
   describe "list_start_calls/1" do
@@ -488,7 +642,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             "fn -> [%{id: 1, start: {MyServer, :start_link, [x]}}] end"
           ] do
         assert {code, start_calls(code)} ==
-                 {code, calls([{"MyServer", ":start_link", "[x]", 0}])}
+                 {code, calls([{:start, "MyServer", ":start_link", "[x]", 0}])}
       end
     end
 
@@ -500,7 +654,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             {"MyServer", ":start_link", "[x | args]"}
           ] do
         code = "%{id: 1, start: {#{module}, #{function}, #{args}}}"
-        assert {code, start_calls(code)} == {code, calls([{module, function, args, 0}])}
+        assert {code, start_calls(code)} == {code, calls([{:start, module, function, args, 0}])}
       end
     end
 
@@ -517,8 +671,8 @@ defmodule Hologram.Compiler.OtpChildrenTest do
         assert {code, start_calls(code)} ==
                  {code,
                   calls([
-                    {":proc_lib", ":start_link", runner_args, 0},
-                    {module, function, args, 0}
+                    {:start, ":proc_lib", ":start_link", runner_args, 0},
+                    {:run, module, function, args, 0}
                   ])}
       end
     end
@@ -526,8 +680,8 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "start function that puts an arg in front of the args list of the function it runs" do
       assert start_calls("%{id: 1, start: {Agent, :update, [x, module, :change, [y]]}}") ==
                calls([
-                 {"Agent", ":update", "[x, module, :change, [y]]", 0},
-                 {"module", ":change", "[y]", 1}
+                 {:start, "Agent", ":update", "[x, module, :change, [y]]", 0},
+                 {:run, "module", ":change", "[y]", 1}
                ])
     end
 
@@ -535,10 +689,13 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       args = "[module, :init, [x]]"
 
       assert start_calls("%{id: 1, start: {:erlang, :apply, #{args}}}") ==
-               calls([{":erlang", ":apply", args, 0}, {"module", ":init", "[x]", 0}])
+               calls([
+                 {:start, ":erlang", ":apply", args, 0},
+                 {:run, "module", ":init", "[x]", 0}
+               ])
 
       assert start_calls("%{id: 1, start: {:erlang, :apply, args}}") ==
-               calls([{":erlang", ":apply", "args", 0}, :unknown])
+               calls([{:start, ":erlang", ":apply", "args", 0}, :unknown])
     end
 
     test "start function that runs a function that runs the one its args name" do
@@ -548,17 +705,17 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
       assert start_calls("%{id: 1, start: {:timer, :tc, #{tc_args}}}") ==
                calls([
-                 {":timer", ":tc", tc_args, 0},
-                 {":erlang", ":apply", apply_args, 0},
-                 {"module", ":init", "[x]", 0}
+                 {:start, ":timer", ":tc", tc_args, 0},
+                 {:run, ":erlang", ":apply", apply_args, 0},
+                 {:run, "module", ":init", "[x]", 0}
                ])
 
       assert start_calls("%{id: 1, start: {:proc_lib, :start_link, #{runner_args}}}") ==
                calls([
-                 {":proc_lib", ":start_link", runner_args, 0},
-                 {":timer", ":tc", tc_args, 0},
-                 {":erlang", ":apply", apply_args, 0},
-                 {"module", ":init", "[x]", 0}
+                 {:start, ":proc_lib", ":start_link", runner_args, 0},
+                 {:run, ":timer", ":tc", tc_args, 0},
+                 {:run, ":erlang", ":apply", apply_args, 0},
+                 {:run, "module", ":init", "[x]", 0}
                ])
     end
 
@@ -576,8 +733,8 @@ defmodule Hologram.Compiler.OtpChildrenTest do
         assert {code, start_calls(code)} ==
                  {code,
                   calls([
-                    {":proc_lib", ":start_link", runner_args, 0},
-                    {module, function, args, 0},
+                    {:start, ":proc_lib", ":start_link", runner_args, 0},
+                    {:run, module, function, args, 0},
                     :unknown
                   ])}
       end
@@ -586,20 +743,20 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "start function that isn't written out and may run the function its args name" do
       for args <- ["args", "[:my_server | args]"] do
         assert start_calls("%{id: 1, start: {:proc_lib, :start_link, #{args}}}") ==
-                 calls([{":proc_lib", ":start_link", args, 0}, :unknown])
+                 calls([{:start, ":proc_lib", ":start_link", args, 0}, :unknown])
       end
 
       assert start_calls("%{id: 1, start: {module, :start_link, [:my_server, :init, [x]]}}") ==
-               calls([{"module", ":start_link", "[:my_server, :init, [x]]", 0}, :unknown])
+               calls([{:start, "module", ":start_link", "[:my_server, :init, [x]]", 0}, :unknown])
 
       assert start_calls("%{id: 1, start: {module, fun, args}}") ==
-               calls([{"module", "fun", "args", 0}, :unknown])
+               calls([{:start, "module", "fun", "args", 0}, :unknown])
 
       assert start_calls("%{id: 1, start: {:proc_lib, fun, [:my_server, :init, [x]]}}") ==
-               calls([{":proc_lib", "fun", "[:my_server, :init, [x]]", 0}, :unknown])
+               calls([{:start, ":proc_lib", "fun", "[:my_server, :init, [x]]", 0}, :unknown])
 
       assert start_calls("%{id: 1, start: {module, :start_link, [x]}}") ==
-               calls([{"module", ":start_link", "[x]", 0}])
+               calls([{:start, "module", ":start_link", "[x]", 0}])
     end
 
     test "start function with two forms, with the function it runs in a variable" do
@@ -607,9 +764,9 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
       assert start_calls("%{id: 1, start: {:rpc, :multicall, #{runner_args}}}") ==
                calls([
-                 {":rpc", ":multicall", runner_args, 0},
-                 {"nodes", "MyServer", "fun", 0},
-                 {"MyServer", "fun", "[x]", 0}
+                 {:start, ":rpc", ":multicall", runner_args, 0},
+                 {:run, "nodes", "MyServer", "fun", 0},
+                 {:run, "MyServer", "fun", "[x]", 0}
                ])
     end
 
@@ -617,7 +774,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       runner_args = "[registry, key, target]"
 
       assert start_calls("%{id: 1, start: {Registry, :dispatch, #{runner_args}}}") ==
-               calls([{"Registry", ":dispatch", runner_args, 0}, :unknown])
+               calls([{:start, "Registry", ":dispatch", runner_args, 0}, :unknown])
     end
 
     test "expression that can give a start tuple" do
@@ -647,7 +804,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
     test "outside the place of a start tuple in a child spec" do
       for code <- start_places() do
         assert {code, start_calls(code)} ==
-                 {code, calls([{"MyServer", ":start_link", "[x]", 0}])}
+                 {code, calls([{:start, "MyServer", ":start_link", "[x]", 0}])}
       end
     end
 
@@ -655,18 +812,18 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       for {module, function} <- [{"MyServer", ":start_link"}, {":lists", ":map"}],
           args <- ["args", "args(x)", "[x | args]"],
           code <- ["{#{module}, #{function}, #{args}}", "child(#{module}, #{function}, #{args})"] do
-        assert {code, start_calls(code)} == {code, calls([{module, function, args, 0}])}
+        assert {code, start_calls(code)} == {code, calls([{:start, module, function, args, 0}])}
       end
     end
 
     test "Erlang module that exports the function with more args" do
       for code <- ["{:lists, :map, [x]}", "child(:lists, :map, [x])"] do
-        assert {code, start_calls(code)} == {code, calls([{":lists", ":map", "[x]", 0}])}
+        assert {code, start_calls(code)} == {code, calls([{:start, ":lists", ":map", "[x]", 0}])}
       end
     end
 
     test "start function that is an alias, in the place of a start tuple" do
-      assert start_calls("%{id: 1, start: {A, B, [x]}}") == calls([{"A", "B", "[x]", 0}])
+      assert start_calls("%{id: 1, start: {A, B, [x]}}") == calls([{:start, "A", "B", "[x]", 0}])
     end
 
     test "code that only looks like a start function" do
@@ -706,10 +863,69 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
       assert start_calls(code) ==
                calls([
-                 {"B", ":start_link", "[x]", 0},
-                 {"A", ":start_link", "[x]", 0},
-                 {"B", ":start_link", "[x]", 0}
+                 {:start, "B", ":start_link", "[x]", 0},
+                 {:start, "A", ":start_link", "[x]", 0},
+                 {:start, "B", ":start_link", "[x]", 0}
                ])
+    end
+  end
+
+  describe "server_only_arities/2" do
+    test "function of an Elixir module" do
+      assert server_only_arities_of("MyPage", ":init") == [3]
+      assert server_only_arities_of("MyPage", ":command") == [3]
+      assert server_only_arities_of("MyPage", ":start_link") == []
+    end
+
+    test "each function of CallGraph.server_only_mfas/0" do
+      for {module, function, arity} <- CallGraph.server_only_mfas() do
+        assert arity in server_only_arities_of(inspect(module), inspect(function))
+      end
+    end
+
+    test "function of another module with the name of one in CallGraph.server_only_mfas/0" do
+      assert server_only_arities_of("MyPage", ":sql") == []
+      assert server_only_arities_of("module", ":sql") == []
+    end
+
+    test "module not written out" do
+      assert server_only_arities_of("module", ":init") == [3]
+      assert server_only_arities_of("module", ":start_link") == []
+    end
+
+    test "function not written out" do
+      assert server_only_arities_of("MyPage", "fun") == []
+    end
+
+    test "Erlang module" do
+      assert server_only_arities_of(":my_server", ":init") == []
+    end
+  end
+
+  describe "start_arities/3" do
+    test "args list written out" do
+      assert arities("[]") == Enum.to_list(0..8)
+      assert arities("[x, y]") == Enum.to_list(2..8)
+      assert arities("[1, 2, 3, 4, 5, 6, 7, 8]") == [8]
+    end
+
+    test "more args than a start function has" do
+      assert arities("[1, 2, 3, 4, 5, 6, 7, 8, 9]") == [9]
+    end
+
+    test "args list not written out" do
+      assert arities("args") == Enum.to_list(0..8)
+    end
+
+    test "args list whose tail isn't written out" do
+      assert arities("[x, y | args]") == Enum.to_list(2..8)
+    end
+
+    test "function that runs only on the server" do
+      assert arities("MyPage", ":init", "[x, y]") == [2, 4, 5, 6, 7, 8]
+      assert arities("MyPage", ":init", "[x, y, z]") == Enum.to_list(3..8)
+      assert arities("MyPage", ":init", "args") == [0, 1, 2, 4, 5, 6, 7, 8]
+      assert arities("MyPage", ":init", "[x, y, z | args]") == Enum.to_list(4..8)
     end
   end
 end

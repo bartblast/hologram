@@ -78,9 +78,11 @@ defmodule Hologram.Compiler.CallGraph do
   # A call that names its function but gives the graph no edge to it, found in a function's
   # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1), or with pausable
   # execution on, as a start function in one (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1): the function it was found in,
-  # the function it names and the kinds of its arguments. A vertex the function has an edge to, like a
-  # dynamic call.
+  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). A start function on a named
+  # module whose args list isn't written out is one too, though the graph has edges for the arities it's
+  # likely to have (see Hologram.Compiler.OtpChildren.start_arities/3), except one of a function with an
+  # arity that runs only on the server. It holds the function it was found in, the function it names and
+  # the kinds of its arguments. A vertex the function has an edge to, like a dynamic call.
   @type indirect_call ::
           {:indirect_call, mfa, DynamicCallSites.indirect_target(),
            [DynamicCallSites.arg_kind()] | nil}
@@ -275,9 +277,11 @@ defmodule Hologram.Compiler.CallGraph do
   # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
   # An Elixir module that declares an OTP behaviour gets its callbacks from its OTP
   # vertex (see otp_vertex/1), so only the ones that declare none are listed here.
-  # DynamicSupervisor starts Task.Supervised from a message, which doesn't name it. Its
-  # edges start at the function of Task.Supervisor that sends the message, so a page
-  # with a plain DynamicSupervisor doesn't get the code of tasks.
+  # Task.Supervisor has DynamicSupervisor start Task.Supervised with a message, which
+  # doesn't name it. Its edges start at the function of Task.Supervisor that sends the
+  # message. DynamicSupervisor.handle_call/3 names it too, with its args in a variable, so
+  # a page with a plain DynamicSupervisor also gets the code of tasks (see
+  # Hologram.Compiler.OtpChildren).
   # The client starts elixir_config on demand, and its start function is listed on the
   # functions that call the server. Naming it isn't enough, as for the other servers
   # started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since

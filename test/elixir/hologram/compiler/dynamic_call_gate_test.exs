@@ -626,6 +626,37 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a child spec with fewer args than the function called directly takes opens, since a supervisor can add args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(Module4, :fewer_args_direct_call, 0) ==
+               [MapSet.new(), MapSet.new()]
+
+      assert open_from_ir_and_beam(Module4, :fewer_args, 0) == [opened, opened]
+      assert open_from_ir_and_beam(Module4, :fewer_args_on_unknown_module, 1) == [opened, opened]
+    end
+
+    test "a start of a server handler counts only with as many written args as it takes, as in the graph" do
+      opened = MapSet.new([{:__changeset__, 0}])
+      closed = MapSet.new()
+
+      for {function, arity} <- [
+            {:server_handler_with_fewer_args, 0},
+            {:server_handler_with_unknown_args, 1},
+            {:server_handler_with_unknown_module, 2}
+          ] do
+        assert {function, open_from_ir_and_beam(Module4, function, arity)} ==
+                 {function, [closed, closed]}
+      end
+
+      assert open_from_ir_and_beam(Module4, :server_handler_with_all_args, 1) == [opened, opened]
+    end
+
+    test "a function that a start function runs gets no added args" do
+      assert open_from_ir_and_beam(Module4, :fewer_args_to_run, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
     test "a child spec passing its function's parameter is followed to that function's callers" do
       opened = MapSet.new([{:__changeset__, 0}])
 

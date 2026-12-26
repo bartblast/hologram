@@ -18,7 +18,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # function whose callers the graph knows only in part. The start function of a child spec, such as
   # `%{id: 1, start: {mod, :start_link, [x]}}`, is one too when the module or the args list isn't
   # written out, and so is one written outside a child spec that names its module and function but not
-  # its args list (see list_indirect_child_starts/1 and Hologram.Compiler.OtpChildren).
+  # its args list (see list_indirect_child_starts/1 and Hologram.Compiler.OtpChildren). One that names
+  # its module but not its args list has edges, but only up to the highest arity a start function is
+  # expected to have (see Hologram.Compiler.OtpChildren.start_arities/3). A supervisor can add args to
+  # the ones a start function is written with, so each start function also makes a call for every higher
+  # arity it can get that way, except one that runs only on the server, like a page's init/3.
   #
   # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
   # like a spawn, with everything written out, which the call graph of a module built from its BEAM
@@ -87,6 +91,16 @@ defmodule Hologram.Compiler.DynamicCallSites do
   by a start function that runs them, like `:proc_lib.start_link/3` (see
   `Hologram.Compiler.OtpChildren.list_start_calls/1`). When the args list isn't written out, the call
   counts whatever the function's arity is, and its arguments are all `:other`.
+
+  A supervisor can add args before or after the written ones, so a start function with fewer args than
+  the given function takes counts too, up to the highest arity of a start function (see
+  `Hologram.Compiler.OtpChildren.start_arities/3`). The code doesn't show which argument is which then,
+  so they are all `:other`. A function that a start function runs gets no added args.
+
+  A function that runs only on the server, like a page's `init/3`, is an exception: a start function
+  counts for it only with exactly as many written args as it takes, as in the call graph (see
+  `Hologram.Compiler.OtpChildren.server_only_arities/2`). One with such an arity whose args list isn't
+  written out counts for its other arities only up to the highest one of a start function.
 
   A child spec passes the args only once a supervisor starts the child, which counts only with pausable
   execution on, so these are apart from the calls the clause itself makes.
@@ -173,14 +187,26 @@ defmodule Hologram.Compiler.DynamicCallSites do
   sorted: the start functions that name their function but not their module, or that have no args list
   written out, and the functions named that way by a start function that runs them, like
   `:proc_lib.start_link/3` (see `Hologram.Compiler.OtpChildren.list_start_calls/1`). The rules are
-  those of `list_indirect_calls/1`: a start with no args or only `:literal` ones isn't listed. A child
-  spec passes the args only once a supervisor starts the child, which counts only with pausable
+  those of `list_indirect_calls/1`: a start with no args or only `:literal` ones isn't listed with the
+  arity it's written with. A start function on a module the code doesn't name, with its args list written
+  out, is listed also with each higher arity that args a supervisor adds can give it, with all arguments
+  `:other`. One on a named module isn't, since it gives the call graph an edge for each of them.
+
+  The arities of a function that runs only on the server, like a page's `init/3`, are an exception (see
+  `Hologram.Compiler.OtpChildren.server_only_arities/2`): a start counts for one only with exactly that
+  many args written out, so on a named module it gives the call graph no edge for it otherwise, and none
+  is listed here either. When the args list of a function with such an arity isn't written out, a start
+  on a module the code doesn't name is listed with each other arity it can have, and one on a named module
+  isn't listed, since the call graph has an edge for each of these.
+
+  A child spec passes the args only once a supervisor starts the child, which counts only with pausable
   execution on, so these are apart from the calls the clause itself makes.
   """
   @spec list_indirect_child_starts(IR.FunctionClause.t()) :: [indirect_call]
   def list_indirect_child_starts(%IR.FunctionClause{params: params} = clause) do
     clause
     |> OtpChildren.list_start_calls()
+    |> Enum.flat_map(&possible_start_calls/1)
     |> Enum.reduce([], &add_named_indirect_call(&2, &1, params))
     |> Enum.uniq()
     |> Enum.sort()
@@ -324,8 +350,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   # Stand for arguments the code doesn't show: those a function in Hologram.Compiler.MFARunners puts
-  # in front of the args list, those of an args list that isn't written out, and those of a function
-  # made with make_fun/3. A variable with no version is taken for anything.
+  # in front of the args list, those of an args list that isn't written out, those of a start function
+  # that a supervisor adds args to, and those of a function made with make_fun/3. A variable with no
+  # version is taken for anything.
   defp arg_placeholders(count), do: List.duplicate(%IR.Variable{}, count)
 
   # The arguments of the calls of the callee that have the given certainty.
@@ -356,7 +383,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   # The arguments of the start functions' calls that can run the callee and have the given certainty.
   defp child_start_args(%IR.FunctionClause{params: params} = clause, callee, certainty) do
-    for call <- OtpChildren.list_start_calls(clause),
+    for start_call <- OtpChildren.list_start_calls(clause),
+        call <- possible_start_calls(start_call),
         {^certainty, args} <- shown_call(call, callee) do
       Enum.map(args, &{arg_kind(&1, params), &1})
     end
@@ -777,6 +805,32 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp param_index(_expr, _params), do: nil
 
+  # The calls that a call listed by Hologram.Compiler.OtpChildren.list_start_calls/1 can be: the call
+  # itself, and for a start function with its args list written out, one for each higher arity it can have
+  # once a supervisor adds args. The added args can come before or after the written ones, so all the args
+  # of such a call are ones the code doesn't show. An args list that isn't written out, or whose tail
+  # isn't, already stands for any number of args, also for fewer than the ones written before the tail.
+  # When the function has an arity that runs only on the server, which such a call must not stand for,
+  # there is a call for each other arity instead.
+  defp possible_start_calls({:start, {module, function, %IR.ListType{} = args, 0} = call}) do
+    [_written_arity | higher_arities] = OtpChildren.start_arities(module, function, args)
+    [call | start_calls_with_arities(module, function, higher_arities)]
+  end
+
+  defp possible_start_calls({:start, {module, function, args, 0} = call}) do
+    case OtpChildren.server_only_arities(module, function) do
+      [] ->
+        [call]
+
+      _server_only_arities ->
+        arities = OtpChildren.start_arities(module, function, args)
+        start_calls_with_arities(module, function, arities)
+    end
+  end
+
+  defp possible_start_calls({_kind, call}), do: [call]
+  defp possible_start_calls(:unknown), do: [:unknown]
+
   # The arity and the arguments of a call with the given args list, or nils when it isn't written out.
   defp shown_args(args, front_args) do
     case MFARunners.put_front_args(args, front_args) do
@@ -809,4 +863,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp shown_certainty(%IR.AtomType{}, %IR.AtomType{}), do: :named
   defp shown_certainty(_module, _function), do: :possible
+
+  # A call of the start function for each of the given arities, with args the code doesn't show.
+  defp start_calls_with_arities(module, function, arities) do
+    for arity <- arities do
+      {module, function, %IR.ListType{data: arg_placeholders(arity)}, 0}
+    end
+  end
 end

@@ -25,11 +25,20 @@ defmodule Hologram.Compiler.OtpChildren do
   # {GenServer, :call, [server, request]}, names a function too, which costs size only when the function
   # exists. So does a tuple that a call runs with args of its own in front, like Registry.dispatch/3, when
   # that call is itself named as data or gets the tuple in a variable: it's then taken for a start
-  # function with only the written args, which costs one function at most.
+  # function, which costs the functions of that name that take the written args and more.
+  #
+  # A supervisor can add args to the ones in a child spec: a DynamicSupervisor puts its :extra_arguments
+  # in front of them, and a :simple_one_for_one supervisor puts the ones start_child/2 gets after them.
+  # The code doesn't show which supervisor gets a child spec, so a start function is taken for one of
+  # every arity it can be called with, up to @max_start_arity (see start_arities/3). The functions that
+  # run only on the server, like a page's init/3, are taken only with the args the code shows, since
+  # their code must not get to the browser because of a guess. So is a function that a start function
+  # runs, since the added args go to the start function.
   #
   # Some starts aren't found: one whose module or function is held in a variable, unless it's in the
-  # place of a start tuple in a child spec, what a start function runs when its whole args list is held
-  # in a variable, and one built by a helper in another module that gets the module alone, like
+  # place of a start tuple in a child spec, what a start function runs when its whole args list, or the
+  # one of the function it runs, is held in a variable, or when the supervisor adds some of the args that
+  # name it, and one built by a helper in another module that gets the module alone, like
   # Specs.child(MyServer), or gets args that aren't a written list or are a keyword list, like
   # Specs.child(MyServer, :start_link, args).
 
@@ -54,9 +63,19 @@ defmodule Hologram.Compiler.OtpChildren do
     {Supervisor, :start_link, 3} => 0
   }
 
+  # The highest arity of a function named start* in OTP.
+  @max_start_arity 8
+
   @restarts OtpBehaviours.restarts()
 
   @start_functions OtpBehaviours.start_functions()
+
+  # A call that a start function in the code makes: the one of the start function itself, or one that it
+  # runs, or that a function it runs does. It's :unknown for one that can run any function.
+  @type start_call ::
+          {:run, MFARunners.named_call(IR.t())}
+          | {:start, MFARunners.named_call(IR.t())}
+          | :unknown
 
   @doc """
   Lists the call graph vertices of the children and of the servers written in Erlang in the given IR,
@@ -82,17 +101,26 @@ defmodule Hologram.Compiler.OtpChildren do
   least as many args as the code shows, since its name is a plain atom, like the ones in
   `{:error, :not_found, [x]}`.
 
-  A start function whose args list isn't written out isn't listed, since its arity isn't known. The
-  arity is the one of the args in the spec: args that the supervisor adds or changes, like with the
-  `:extra_arguments` of a DynamicSupervisor, aren't counted. When the start function is one that takes
-  the module, the function and the args list to run, like `:proc_lib.start_link/3`, the function it
-  names is listed too (see `Hologram.Compiler.MFARunners.run_calls/3`), and so on when that function is
-  such a one itself.
+  A start function is listed with every arity it can be called with (see `start_arities/3`), since a
+  supervisor can add args, like the `:extra_arguments` of a DynamicSupervisor, and the args list doesn't
+  have to be written out. The arities of functions that run only on the server, like a page's `init/3`,
+  are an exception: they're listed only for that many written args. A start function of an Erlang module
+  is listed only with the arities the module exports, since a function it lacks would get a stub, but in
+  the place of a start tuple in a child spec, also with the one of a written args list. An Elixir
+  function that doesn't exist brings no code.
+
+  When the start function is one that takes the module, the function and the args list to run, like
+  `:proc_lib.start_link/3`, the function it names is listed too (see
+  `Hologram.Compiler.MFARunners.run_calls/3`), when its args list is written out and only with the arity
+  the code shows, and so on when that function is such a one itself.
 
   A server written in Erlang is the OTP vertex of the Erlang module that a function like
   `GenServer.start_link/3` takes, in a call or as a start function listed here (see
-  `Hologram.Compiler.OtpBehaviours.start_functions/0`). An Elixir module in such a call isn't listed,
-  since the module's own vertex leads to its OTP vertex.
+  `Hologram.Compiler.OtpBehaviours.start_functions/0`), when it takes as many args as the code shows.
+  When none takes as many as a start function is written with, like in
+  `{:gen_server, :start_link, [:my_server]}`, the server is taken from the written args of the one with
+  the fewest args that has an atom in the server's place, since a supervisor can add the rest after them.
+  An Elixir module in such a call isn't listed, since the module's own vertex leads to its OTP vertex.
 
   Patterns and guards are skipped, since they can't give a supervisor anything, and so is a tuple of
   two atoms under a `:label` key, which names the module a log report is about.
@@ -102,7 +130,7 @@ defmodule Hologram.Compiler.OtpChildren do
     ir
     |> collect([])
     |> Enum.flat_map(fn
-      {:start, start} -> start_vertices(start)
+      {:start, start, place} -> start_vertices(start, place)
       vertex -> [vertex]
     end)
     |> Enum.uniq()
@@ -111,8 +139,8 @@ defmodule Hologram.Compiler.OtpChildren do
 
   @doc """
   Lists the calls that the start functions in the given IR make, in the order found, repeats kept: for
-  each start function, the call of it, and when that one is written out and runs the function its args
-  name, like `:proc_lib.start_link/3`, the calls its args name (see
+  each start function, the call of it, as `{:start, call}`, and when that one is written out and runs the
+  function its args name, like `:proc_lib.start_link/3`, the calls its args name, as `{:run, call}` (see
   `Hologram.Compiler.MFARunners.run_calls/3`), each followed by the calls it runs in the same way, to
   any depth. A start function is taken from the same places as in `list/1`.
 
@@ -123,17 +151,64 @@ defmodule Hologram.Compiler.OtpChildren do
   that a start function runs.
 
   A call holds the IR of its module, its function and its args list, none of which has to be written
-  out, and the number of args that the function running it puts in front of the list.
+  out, and the number of args that the function running it puts in front of the list. The args list is
+  the one in the code: a supervisor can add args to the one of a start function (see `start_arities/3`),
+  but not to the one of a function it runs.
   """
-  @spec list_start_calls(IR.t()) :: [MFARunners.named_call(IR.t()) | :unknown]
+  @spec list_start_calls(IR.t()) :: [start_call]
   def list_start_calls(ir) do
     ir
     |> collect([])
     |> Enum.reverse()
     |> Enum.flat_map(fn
-      {:start, start} -> start_calls(start)
+      {:start, start, _place} -> start_calls(start)
       _vertex -> []
     end)
+  end
+
+  @doc """
+  Returns the arities of the given function that run only on the server: `init/3` and `command/3` of an
+  Elixir module, or of one the code doesn't name, and the functions of
+  `Hologram.Compiler.CallGraph.server_only_mfas/0`. The module and the function are IR, and there are none
+  when the function isn't written out.
+  """
+  @spec server_only_arities(IR.t(), IR.t()) :: [arity]
+  def server_only_arities(%IR.AtomType{value: module}, %IR.AtomType{value: function}) do
+    if Reflection.alias?(module) do
+      server_only_arities =
+        for {^module, ^function, arity} <- CallGraph.server_only_mfas(), do: arity
+
+      server_handler_arities(function) ++ server_only_arities
+    else
+      []
+    end
+  end
+
+  def server_only_arities(_module, %IR.AtomType{value: function}),
+    do: server_handler_arities(function)
+
+  def server_only_arities(_module, _function), do: []
+
+  @doc """
+  Returns the arities that a start function with the given module, name and args list, which are IR, can
+  be called with, in ascending order: from the number of args the code shows, which is 0 for a list that
+  isn't written out, to the highest one that a start function has. When the code shows more args than
+  that, it's the number of them alone.
+
+  The arities of a function that runs only on the server (see `server_only_arities/2`) are left out,
+  except the one of an args list that is written out, since its code must not get to the browser because
+  a supervisor might add args.
+  """
+  @spec start_arities(IR.t(), IR.t(), IR.t()) :: [arity]
+  def start_arities(module, function, args) do
+    min_arity = min_arity(args)
+    arities = Enum.to_list(min_arity..max(min_arity, @max_start_arity))
+    server_only_arities = server_only_arities(module, function)
+
+    case args do
+      %IR.ListType{} -> [min_arity | tl(arities) -- server_only_arities]
+      _not_written_out -> arities -- server_only_arities
+    end
   end
 
   defp add_child(vertices, mfa, args) do
@@ -186,11 +261,22 @@ defmodule Hologram.Compiler.OtpChildren do
 
   # Adds a start tuple of the given module, function and args when they name a start function.
   defp add_start(vertices, data) do
-    if start?(data), do: [{:start, %IR.TupleType{data: data}} | vertices], else: vertices
+    if start?(data),
+      do: [{:start, %IR.TupleType{data: data}, :anywhere} | vertices],
+      else: vertices
   end
 
-  # Collects the vertices of the children and of the servers, and a {:start, ir} entry for each start
-  # function and for each value in the place of a start tuple, whatever it is, the last found first.
+  # Whether the given function starts a server and an atom is written in the server's place.
+  defp atom_server?(mfa, args) do
+    case @start_functions do
+      %{^mfa => {index, _kind}} -> match?(%IR.AtomType{}, Enum.at(args, index))
+      _other_functions -> false
+    end
+  end
+
+  # Collects the vertices of the children and of the servers, and a {:start, ir, place} entry for each
+  # start function and for each value in the place of a start tuple, whatever it is, the last found first.
+  # The place is :child_spec for the one of a start tuple in a child spec, and :anywhere for any other.
   defp collect(%IR.AnonymousFunctionCall{function: function, args: args}, vertices),
     do: collect([function, args], add_neighbours_with_list(vertices, args))
 
@@ -312,19 +398,30 @@ defmodule Hologram.Compiler.OtpChildren do
   # The value is in the place of a start tuple. When it is one, only its elements are collected, so that
   # it isn't added again as a tuple that can be anywhere.
   defp collect_start(%IR.TupleType{data: [_module, _function, _args] = data} = start, vertices),
-    do: collect(data, [{:start, start} | vertices])
+    do: collect(data, [{:start, start, :child_spec} | vertices])
 
-  defp collect_start(start, vertices), do: collect(start, [{:start, start} | vertices])
+  defp collect_start(start, vertices),
+    do: collect(start, [{:start, start, :child_spec} | vertices])
 
-  # Whether the module is an Erlang one that exports the function with the given number of args or more.
-  # A supervisor can add args to the ones in a child spec. An incremental build keeps the answer it got
-  # when it last read the calling module: when the Erlang module gains or loses the function later, the
-  # start counts, or stops counting, once the calling module's code changes too.
-  defp erlang_function?(module, function, min_arity) do
-    Code.ensure_loaded?(module) and
-      :exports
-      |> module.module_info()
-      |> Enum.any?(fn {name, arity} -> name == function and arity >= min_arity end)
+  # The arities the given Erlang module exports the function with, none when there is no such module. An
+  # incremental build keeps the answer it got when it last read the calling module: when the Erlang module
+  # gains or loses the function later, the start counts, or stops counting, once the calling module's code
+  # changes too.
+  defp exported_arities(module, function) do
+    if Code.ensure_loaded?(module) do
+      for {^function, arity} <- module.module_info(:exports), do: arity
+    else
+      []
+    end
+  end
+
+  # Whether the given Erlang module exports the function with as many args as the code shows, or more.
+  defp exports_with_args?(module, function, args) do
+    min_arity = min_arity(args)
+
+    module
+    |> exported_arities(function)
+    |> Enum.any?(&(&1 >= min_arity))
   end
 
   # The given call and the calls it runs, to any depth. It ends, since a call that a call runs is written
@@ -337,7 +434,25 @@ defmodule Hologram.Compiler.OtpChildren do
       |> MFARunners.run_calls(function, MFARunners.put_front_args(args, front_args))
       |> Enum.flat_map(&followed_calls/1)
 
-    [call | run_calls]
+    [{:run, call} | run_calls]
+  end
+
+  # The arities that a start function in the given place is listed with.
+  defp listed_arities(module, function, args, place) do
+    arities = start_arities(module, function, args)
+
+    if Reflection.alias?(module.value) do
+      arities
+    else
+      exported_arities =
+        module.value
+        |> exported_arities(function.value)
+        |> Enum.filter(&(&1 in arities))
+
+      if place == :child_spec and is_struct(args, IR.ListType),
+        do: [hd(arities) | exported_arities],
+        else: exported_arities
+    end
   end
 
   # The number of args the code shows in an args list, which can have a tail that isn't written out.
@@ -362,6 +477,10 @@ defmodule Hologram.Compiler.OtpChildren do
   defp runs_or_starts?({module, function, arity} = mfa),
     do: is_mfa_runner(module, function, arity) or is_map_key(@start_functions, mfa)
 
+  defp server_handler_arities(function) do
+    for {^function, arity} <- OtpBehaviours.server_handlers(), do: arity
+  end
+
   # The arguments of a call, with the module, the function and the args of each function it runs next to
   # each other when the call takes them in a tuple, like Registry.dispatch/3 and :rpc.pmap/3. The call
   # can put args in front of the written ones, so such a tuple isn't a start tuple, and the module in it
@@ -379,7 +498,7 @@ defmodule Hologram.Compiler.OtpChildren do
   # Whether the given module, function and args name a start function, wherever they're written.
   defp start?([%IR.AtomType{value: module}, %IR.AtomType{value: function}, args]) do
     start_args?(args) and not Reflection.alias?(function) and
-      (Reflection.alias?(module) or erlang_function?(module, function, min_arity(args)))
+      (Reflection.alias?(module) or exports_with_args?(module, function, args))
   end
 
   defp start?(_not_written_out), do: false
@@ -387,29 +506,64 @@ defmodule Hologram.Compiler.OtpChildren do
   defp start_args?(%IR.ListType{}), do: true
   defp start_args?(args), do: not MFARunners.written_value?(args)
 
-  defp start_calls(%IR.TupleType{data: [module, function, args]}),
-    do: followed_calls({module, function, args, 0})
+  defp start_calls(%IR.TupleType{data: [module, function, args]}) do
+    [{:run, call} | run_calls] = followed_calls({module, function, args, 0})
+    [{:start, call} | run_calls]
+  end
 
   defp start_calls(start), do: unknown_calls(start)
 
-  # The server that a start function starts, when it's written out.
+  # The vertices of the functions a call that a start function makes can run.
+  defp start_call_vertices(
+         {:start, {%IR.AtomType{} = module, %IR.AtomType{} = function, args, 0}},
+         place
+       ) do
+    if start_args?(args) do
+      for arity <- listed_arities(module, function, args, place),
+          do: {module.value, function.value, arity}
+    else
+      []
+    end
+  end
+
+  defp start_call_vertices(
+         {:run,
+          {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+           front_args}},
+         _place
+       ),
+       do: [{module, function, front_args + length(args)}]
+
+  defp start_call_vertices(_not_written_out, _place), do: []
+
+  # The server that a start function starts, when it's written out. When no function with the written
+  # arity starts one, the supervisor adds the missing args, which are taken to come after the written
+  # ones, and the first higher arity with an atom in the server's place counts. With more args, another
+  # one would be taken for the server, like :ok in {:gen_server, :start_link, [:my_server, :ok]}.
   defp start_servers(%IR.TupleType{
          data: [
-           %IR.AtomType{value: module},
-           %IR.AtomType{value: function},
-           %IR.ListType{data: args}
+           %IR.AtomType{value: module} = module_ir,
+           %IR.AtomType{value: function} = function_ir,
+           %IR.ListType{data: args} = args_ir
          ]
-       }),
-       do: add_servers([], {module, function, length(args)}, args)
+       }) do
+    [written_arity | higher_arities] = start_arities(module_ir, function_ir, args_ir)
+
+    server_arity =
+      if is_map_key(@start_functions, {module, function, written_arity}),
+        do: written_arity,
+        else: Enum.find(higher_arities, &atom_server?({module, function, &1}, args))
+
+    add_servers([], {module, function, server_arity}, args)
+  end
 
   defp start_servers(_not_written_out), do: []
 
-  defp start_vertices(start) do
+  defp start_vertices(start, place) do
     mfas =
-      for {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-           front_args} <- start_calls(start) do
-        {module, function, front_args + length(args)}
-      end
+      start
+      |> start_calls()
+      |> Enum.flat_map(&start_call_vertices(&1, place))
 
     mfas ++ start_servers(start)
   end

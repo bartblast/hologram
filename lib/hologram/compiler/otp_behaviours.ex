@@ -121,6 +121,12 @@ defmodule Hologram.Compiler.OtpBehaviours do
   def restarts, do: @restarts
 
   @doc """
+  Returns the functions of a page or a component that run on the server only, as `{name, arity}` tuples.
+  """
+  @spec server_handlers() :: [{atom, arity}]
+  def server_handlers, do: @server_handlers
+
+  @doc """
   Returns the functions that take a module whose callbacks OTP then calls, each with the index of the
   argument that holds the module and what that argument is.
   """
