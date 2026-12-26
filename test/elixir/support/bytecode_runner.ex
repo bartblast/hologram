@@ -9,6 +9,7 @@ defmodule Hologram.Test.BytecodeRunner do
   require Hologram.NativeRecord
 
   alias Hologram.Commons.PLT
+  alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
@@ -68,8 +69,10 @@ defmodule Hologram.Test.BytecodeRunner do
   @type call :: {atom, [term | {:js, String.t()}]}
 
   # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
-  # names, and the functions the modules import or call without defining them.
+  # names, the atoms that only its function bodies name, and the functions the modules import or call
+  # without defining them.
   @type prepared_other_modules :: %{
+          body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(SharedNames.name())
@@ -387,20 +390,36 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.concat([main_js])
       |> extract_shared_names()
 
-    {other_js, other_names} =
+    {other_js, other_names, other_body_atoms} =
       case opts[:prepared_other_modules] do
         nil ->
-          other_beam_files
-          |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
-          |> extract_shared_names()
+          {js, names} =
+            other_beam_files
+            |> compile_other_modules(families, Keyword.get(opts, :ported, []), other_opts)
+            |> extract_shared_names()
+
+          {js, names, body_atoms(js, names)}
 
         prepared ->
-          {prepared.js, prepared.names}
+          {prepared.js, prepared.names, prepared.body_atoms}
       end
 
     js = declare_shared_names(own_js ++ other_js, MapSet.union(own_names, other_names))
 
-    "{\n#{js}\n}"
+    "{\n#{register_atoms_js(body_atoms(own_js, own_names) ++ other_body_atoms)}\n#{js}\n}"
+  end
+
+  # The atoms that the function bodies of the modules name (see Hologram.Compiler.BodyAtoms). The
+  # declarations of the shared names hold the names of the modules they call.
+  defp body_atoms(extracted_js, names) do
+    extracted_js
+    |> declare_shared_names(names)
+    |> BodyAtoms.list()
+  end
+
+  # A run has no page bundle, which would register the atoms.
+  defp register_atoms_js(names) do
+    "Type.registerAtoms([#{Enum.map_join(names, ", ", &Encoder.encode_as_string/1)}]);"
   end
 
   defp compile_other_modules(beam_files, families, ported, opts) do
@@ -425,7 +444,7 @@ defmodule Hologram.Test.BytecodeRunner do
       |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
-    %{imports: imports(own_beam_files), js: js, names: names}
+    %{body_atoms: body_atoms(js, names), imports: imports(own_beam_files), js: js, names: names}
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
@@ -1035,6 +1054,7 @@ defmodule Hologram.Test.BytecodeRunner do
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
     #{first_modules_js}
+    #{register_atoms_js(BodyAtoms.list(setup_js))}
     #{setup_js}
     installMissingImportStubs(
       #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},

@@ -1104,6 +1104,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     globalThis[moduleJsName][`${functionName}@async/${arity}`] =
       Interpreter.#buildFrameTrackingWrapper(
@@ -1174,6 +1175,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+    Type.atom(functionName);
 
     const moduleProxy = globalThis[moduleJsName];
 
@@ -1213,6 +1215,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+    Type.atom(functionName);
 
     const copy = Interpreter.#buildElixirFunction(
       moduleExName,
@@ -1249,6 +1252,7 @@ export default class Interpreter {
     const functionArityStr = `${functionName}/${arity}`;
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
@@ -1294,6 +1298,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
@@ -1347,6 +1352,7 @@ export default class Interpreter {
     const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
+    Type.atom(functionName);
 
     const wrapper = Interpreter.#buildFrameTrackingWrapper(
       moduleExName,
@@ -1406,6 +1412,7 @@ export default class Interpreter {
     const moduleJsName = Interpreter.moduleJsName(moduleExName);
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const moduleProxy = globalThis[moduleJsName];
 
@@ -1442,6 +1449,7 @@ export default class Interpreter {
     const functionArityStr = `${functionName}/${arity}`;
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
+    Type.atom(functionName);
 
     const fun = (...args) => Interpreter.scheduler().callEntry(fun.entry, args);
 

@@ -65,7 +65,8 @@ const EMPTY_LIST = new ListCell(null, null, 0, true);
 
 // Every atom term, by name. Type.atom() hands out the stored atom for a name it has seen, so two
 // atoms are equal exactly when they are the same object. The table never shrinks, like the BEAM's
-// atom table.
+// atom table. The define functions of the interpreter put each function's name in it, exported or
+// not, as loading a module does on the BEAM.
 const ATOMS = new Map();
 
 // A single-pass iterator over a list's items: each head, then an improper list's tail last.
@@ -1270,6 +1271,14 @@ export default class Type {
       creation: creation,
       idWords: idWords,
     };
+  }
+
+  // Puts the names, given as JS strings, in the atom table. For names that code only compares with,
+  // like the "archived" of a clause head, which make no term until the code runs.
+  static registerAtoms(names) {
+    for (const name of names) {
+      Type.atom(name);
+    }
   }
 
   // Returns the one definition kept for the given parts, which are the arguments of

@@ -356,6 +356,46 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "registers the atoms that only function bodies name", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_body_atoms).
+    -export([f/1]).
+    f(only_matched_1) -> 1;
+    f(only_matched_2) -> 2;
+    f(3) -> only_called_1:f(3);
+    f(_) -> 3.
+    """
+
+    other_source = """
+    -module(bytecode_runner_test_other_body_atoms).
+    -export([g/1]).
+    g(only_matched_3) -> 1;
+    g(only_matched_4) -> 2;
+    g(3) -> only_called_2:g(3);
+    g(_) -> 3.
+    """
+
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_setup", "h", 1, () => Type.atom("in_setup"));
+    """
+
+    assert run_js(compile_erlang(source), [{:f, [1]}], tmp_dir,
+             other_modules: [compile_erlang(other_source)],
+             setup_js: setup_js
+           ) == [{:ok, 3}]
+
+    script =
+      tmp_dir
+      |> Path.join("run.mjs")
+      |> File.read!()
+
+    assert script =~
+             ~s/{\nType.registerAtoms(["only_called_1", "only_matched_1", "only_matched_2", / <>
+               ~s/"only_called_2", "only_matched_3", "only_matched_4"]);\n/
+
+    assert script =~ ~s/\nType.registerAtoms(["in_setup"]);\n#{setup_js}/
+  end
+
   test "the :main_js option runs the given JS in place of the compiled module", %{
     tmp_dir: tmp_dir
   } do

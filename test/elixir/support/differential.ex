@@ -163,6 +163,7 @@ defmodule Hologram.Test.Differential do
   # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
   # compile.
   @type prepared_other_modules :: %{
+          body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(),
