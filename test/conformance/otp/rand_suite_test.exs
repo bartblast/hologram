@@ -3,7 +3,8 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
 
   test "rand_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "rand_SUITE"}, tmp_dir,
-      # reference draws numbers from every generator for about 20 seconds, and longer on CI.
+      # reference, and on OTP 29 interval_int too, draw numbers for about 20 seconds, and longer
+      # on CI.
       case_timeout: 50_000,
       failing:
         [
@@ -33,6 +34,8 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
              :basic_stats_uniform_1,
              :basic_stats_uniform_2
            ]},
+          {"draws about 4 million numbers, which can take longer than a case may run on CI",
+           [:short_jump]},
           {"is a benchmark", [:measure]}
         ] ++
           from_otp(29, [
