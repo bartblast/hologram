@@ -1263,6 +1263,44 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(matchUnicode("\\C(?<=)", "é"), {start: 0, end: 0.25});
         assert.isNull(matchUnicode("\\C(?<!é)", "é"));
       });
+
+      it("never holds a lookbehind branch of variable length inside a character", () => {
+        for (const source of ["\\C(?<=é?)", "\\C(*plb:é?)", "\\C(?<*é?)"]) {
+          assert.deepEqual(matchUnicode(source, "éa"), {start: 1, end: 2});
+        }
+
+        for (const source of [
+          "x\\C(?<=(?:é|xé))",
+          "x\\C(?<=(?:é|xé)|q)",
+          "x\\C(?<=.{1,2})",
+        ]) {
+          assert.isNull(matchUnicode(source, "xéa"));
+        }
+
+        assert.deepEqual(matchUnicode("\\C(?<!é?)", "éa"), {
+          start: 0,
+          end: 0.25,
+        });
+
+        assert.deepEqual(matchUnicode("x\\C(?<!.{1,2})", "xéa"), {
+          start: 0,
+          end: 1.25,
+        });
+      });
+
+      it("holds a lookbehind branch of fixed length next to one of another length inside a character", () => {
+        for (const source of ["\\C(?<=|é)", "\\C(?<=é|)"]) {
+          assert.deepEqual(matchUnicode(source, "éa"), {start: 0, end: 0.25});
+        }
+
+        for (const source of [
+          "x\\C(?<=\\R|é)",
+          "x\\C(?<=é|xé)",
+          "x\\C(?<=.{2})",
+        ]) {
+          assert.deepEqual(matchUnicode(source, "xéa"), {start: 0, end: 1.25});
+        }
+      });
     });
 
     describe("subroutine calls", () => {
