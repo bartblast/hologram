@@ -37,6 +37,10 @@ New tests for a bug fix must fail without the fix, and fail because of the bug, 
 - Unit tests: undo the fix by hand, run only the new unit tests, then put the fix back.
 - Feature tests: run only the new feature tests, once on the fix and once with the fix undone by hand in the library, then put the fix back. Before each of the two runs, delete `_build/<env>/lib/hologram` in the test app's folder.
 
+## Compiled modules
+
+A change that makes functions of a compiled Erlang or Elixir module work on the client also adds them to the module's differential test, in `differential_test.exs` or the `differential/` folder under `test/elixir/hologram/compiler/bytecode/`. When the module has no test there, add one. Remove functions that now work from its `:skipped` list, and give the test calls that succeed, not only ones that raise.
+
 ## Size rules
 
 Write a special case by hand to save bundle size only when it saves at least 1 KB gzipped. When it depends on internal functions of Elixir or Erlang, like every rule in `FixedOptions`, it must save at least 10 KB. This doesn't apply to functions written by hand for speed or because the compiled version can't work.
