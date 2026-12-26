@@ -7,4 +7,7 @@ reviews:
     - "!**/mix.lock"
     - "!test/*/mix.exs"
     - "!test/umbrella/apps/*/mix.exs"
+    - "!benchmarks/**"
+    - "!test/elixir/support/fixtures/**"
+    - "!test/javascript/support/fixtures/**"
   poem: false
