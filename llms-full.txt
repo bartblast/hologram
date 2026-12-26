@@ -9487,7 +9487,7 @@ Hologram.dispatchAction("my_action", "page", { amount: 42, label: "test" });
 |-----------|------|-------------|
 | `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `target` | string | `"page"` for page actions, `"layout"` for layout actions, or a component CID for component actions |
-| `params` | object | (Optional) A plain JS object. Keys become atom keys in the `params` map |
+| `params` | object | (Optional) A plain JS object. Keys become atom keys in the `params` map. A key can have up to 255 characters, like any atom, and a longer one raises `SystemLimitError` |
 
 **Corresponding action in your page, layout, or component:**
 

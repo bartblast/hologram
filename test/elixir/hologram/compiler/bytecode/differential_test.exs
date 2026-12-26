@@ -971,7 +971,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   defp elixir_aliases_args do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
-    args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+    # Elixir. takes 7 of the 255 characters a name can have.
+    longest_name_parts = [String.duplicate("A", 248)]
+    too_long_name_parts = [String.duplicate("A", 249)]
+
+    common_args = Enum.map([too_long_name_parts | parts], &[&1])
+
+    %{
+      {:concat, 1} => [[longest_name_parts] | common_args],
+      {:safe_concat, 1} => common_args
+    }
   end
 
   # Drawn patterns rarely match the drawn subject, and drawn options are rarely valid for it.
@@ -1101,12 +1110,22 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     invalid_utf8 = [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
 
+    too_long_name = String.duplicate("a", 256)
+
+    long_binaries = [
+      String.duplicate("a", 255),
+      too_long_name,
+      String.duplicate("a", 255) <> <<0xFF>>,
+      :binary.copy(<<0xFF>>, 1_021)
+    ]
+
     atom_binaries =
-      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++ invalid_utf8
+      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++
+        long_binaries ++ invalid_utf8
 
     # No atom has the name of a new reference, so the first one always differs, for the :known entry.
     existing_atom_binaries =
-      [inspect(make_ref()), "Elixir.Kernel", <<1::3>>, :abc] ++ invalid_utf8
+      [inspect(make_ref()), "Elixir.Kernel", too_long_name, <<1::3>>, :abc] ++ invalid_utf8
 
     %{
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
