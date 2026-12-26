@@ -1086,11 +1086,14 @@ describe("QueryKernel", () => {
 
     const ids = (nodes) => nodes.map((node) => node.row.id);
 
-    // Every row is as the page brought it, but for the left out ones and the ones changed since.
+    // Every row is as the page brought it, but for the left out ones, the ones changed since and the
+    // ones a pending write names, as for a page PageAnswers keeps.
     const pageRows = ({changed = [], leftOut = []}) => ({
       isAnswered: (type, id) =>
-        ![...changed, ...leftOut].includes(`${type} ${id}`),
-      isLeftOut: (type, id) => leftOut.includes(`${type} ${id}`),
+        ![...changed, ...leftOut].includes(`${type} ${id}`) &&
+        !Overlay.names(type, id),
+      isLeftOut: (type, id) =>
+        leftOut.includes(`${type} ${id}`) && !Overlay.names(type, id),
     });
 
     const answer = (queried, rootIds, page, ownIds = []) =>
