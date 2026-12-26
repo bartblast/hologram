@@ -24,6 +24,12 @@ const grp = (number, content, name = null) => ({
 
 const lit = (char) => ({type: "literal", codePoint: char.codePointAt(0)});
 
+const needed = (char) => ({
+  type: "startOption",
+  name: "neededCharacter",
+  value: char.codePointAt(0),
+});
+
 const quant = (min, max, mode, item) => ({
   type: "quantifier",
   min: min,
@@ -45,6 +51,7 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("(*atomic:a+)b"),
           concat(
+            needed("b"),
             {type: "atomicGroup", content: quant(1, null, "greedy", lit("a"))},
             lit("b"),
           ),
@@ -344,7 +351,7 @@ describe("RegexParser", () => {
       it("keeps a repeat greedy without \\C", () => {
         assert.deepEqual(
           RegexParser.parse("a*b", {unicode: true}),
-          concat(quant(0, null, "greedy", lit("a")), lit("b")),
+          concat(needed("b"), quant(0, null, "greedy", lit("a")), lit("b")),
         );
       });
 
@@ -405,8 +412,11 @@ describe("RegexParser", () => {
           "a*b(?<x>)(?P>x)?",
           "a*b()\\g<1>?",
         ]) {
+          const {items} = RegexParser.parse(source);
+
           assert.equal(
-            RegexParser.parse(source).items[0].mode,
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            items.find(({type}) => type === "quantifier").mode,
             "possessive",
             source,
           );
@@ -421,8 +431,11 @@ describe("RegexParser", () => {
           "[ab]*[^\\N{U+100}\\N{U+200}]?+c",
           "[ab]*[^ĀȀ]?+c",
         ]) {
+          const {items} = RegexParser.parse(source, {unicode: true});
+
           assert.equal(
-            RegexParser.parse(source, {unicode: true}).items[0].mode,
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            items.find(({type}) => type === "quantifier").mode,
             "possessive",
             source,
           );
@@ -4134,7 +4147,7 @@ describe("RegexParser", () => {
       it("doesn't read a quoted ? as the mode suffix", () => {
         assert.deepEqual(
           RegexParser.parse("a*\\Q?\\E"),
-          concat(quant(0, null, "greedy", lit("a")), lit("?")),
+          concat(needed("?"), quant(0, null, "greedy", lit("a")), lit("?")),
         );
       });
 
@@ -4331,6 +4344,27 @@ describe("RegexParser", () => {
         );
       });
 
+      it("puts the needed character in front", () => {
+        const crlf = {type: "startOption", name: "CRLF", value: null};
+
+        const skips = {
+          type: "startOption",
+          name: "skipsStartInsideCrlf",
+          value: null,
+        };
+
+        assert.deepEqual(
+          RegexParser.parse("(*CRLF)a*b"),
+          concat(
+            needed("b"),
+            skips,
+            crlf,
+            quant(0, null, "greedy", lit("a")),
+            lit("b"),
+          ),
+        );
+      });
+
       it("parses UTF8 alias", () => {
         assert.deepEqual(
           RegexParser.parse("(*UTF8)a"),
@@ -4473,7 +4507,11 @@ describe("RegexParser", () => {
       it("resolves positive relative call", () => {
         assert.deepEqual(
           RegexParser.parse("(?+1)(a)"),
-          concat({type: "subroutine", number: 1, name: null}, grp(1, lit("a"))),
+          concat(
+            needed("a"),
+            {type: "subroutine", number: 1, name: null},
+            grp(1, lit("a")),
+          ),
         );
       });
 
@@ -4527,7 +4565,11 @@ describe("RegexParser", () => {
       it("resolves \\g with relative angle-bracketed number", () => {
         assert.deepEqual(
           RegexParser.parse("\\g<+1>(a)"),
-          concat({type: "subroutine", number: 1, name: null}, grp(1, lit("a"))),
+          concat(
+            needed("a"),
+            {type: "subroutine", number: 1, name: null},
+            grp(1, lit("a")),
+          ),
         );
       });
 

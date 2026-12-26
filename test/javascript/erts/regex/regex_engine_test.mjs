@@ -256,7 +256,10 @@ describe("RegexEngine", () => {
         Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
       ]);
 
-      const parsed = parsedOf("(?<x>a)+b", {newline: "crlf"});
+      const parsed = parsedOf("(?<x>a)+b", {
+        caseless: true,
+        newline: "crlf",
+      });
 
       assert.deepStrictEqual(
         RegexEngine.entryFromParsed(options, parsed),
@@ -434,6 +437,32 @@ describe("RegexEngine", () => {
 
     it("returns null without a match on the interpreter", () => {
       assert.isNull(match("x\\K", "abc"));
+    });
+
+    it("doesn't run the native engine without a character that every match needs", () => {
+      const compiled = RegexCompiler.compile("\\w+@");
+
+      assert.equal(compiled.strategy, "native");
+      assert.equal(RegexEngine.match(compiled, "aa@").end, 3);
+
+      compiled.regexp.exec = () => assert.fail("the native engine ran");
+
+      assert.isNull(RegexEngine.match(compiled, "aaaa"));
+      assert.isNull(RegexEngine.match(compiled, "aa@a", {startPosition: 3}));
+    });
+
+    it("doesn't look for a needed character in a long text of an anchored run", () => {
+      const compiled = RegexCompiler.compile("\\d+C");
+      const {neededCharacter} = compiled.startOptionSettings;
+
+      neededCharacter.exec = () => assert.fail("the text was searched");
+
+      const subject = "1".repeat(4_999) + "C";
+
+      assert.equal(
+        RegexEngine.match(compiled, subject, {anchored: true}).end,
+        5_000,
+      );
     });
 
     it("returns captures with PCRE numbering on the native engine", () => {

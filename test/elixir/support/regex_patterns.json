@@ -1457,5 +1457,16 @@
   ["(?<!a{2}+)b", [], ["aab", "ab"]],
   ["[ab]*[^\\x{100}\\x{200}]?+c", ["unicode"], ["aac", "ac", "aadc"]],
   ["[ab]*[^\\x{100}-\\x{200}]{0,2}+c", ["unicode"], ["aac"]],
-  ["[^\\x{100}\\x{200}]*[ab]?+\\x{100}", ["unicode"], ["aa\u0100", "aac"]]
+  ["[^\\x{100}\\x{200}]*[ab]?+\\x{100}", ["unicode"], ["aa\u0100", "aac"]],
+  ["\\w+@", ["unicode", "ucp"], ["aaaa", "aa@", "a@aa"]],
+  ["(?i)a+k", ["unicode"], ["aaa", "aaK", "aa\u212a"]],
+  ["a+k(?-i)b?", ["caseless"], ["aaa", "aaK"]],
+  ["a+(?:b|c)d|a+e", [], ["aabd", "aae"]],
+  ["a+(?i:x)?[b]", [], ["aab", "aaxb", "aax"]],
+  ["a+(?(?=b)b|c)d", [], ["aabd", "aad"]],
+  ["a+b(*ACCEPT)c", [], ["aab"]],
+  ["(*NO_START_OPT)a+b", [], ["aab"]],
+  ["a+b", ["no_start_optimize"], ["aab"]],
+  ["a+ΐ", ["unicode", "caseless"], ["aaΐ"]],
+  ["a*\\x{390}+\\x{1fd3}", ["unicode", "caseless"], ["aaΐΐ"]]
 ]

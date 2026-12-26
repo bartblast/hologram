@@ -16,7 +16,11 @@ import {
 } from "./regex_newlines.mjs";
 
 import RegexOffsetMap from "./regex_offset_map.mjs";
-import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
+import {
+  applyOptionSetting,
+  neededCharacterPosition,
+  startOptionSettings,
+} from "./regex_options.mjs";
 import {byteAt, isTorn, nextBytePosition} from "./regex_torn_positions.mjs";
 import RegexTranslator from "./regex_translator.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
@@ -157,11 +161,11 @@ export default class RegexEngine {
       groupMapping: null,
       newlineType: settings.newline ?? opts.newline ?? "lf",
       opts: opts,
+      patternData: null,
       regexp: null,
       regexpSticky: null,
       startOptionSettings: settings,
       strategy: strategy,
-      subroutines: null,
     };
 
     if (strategy === "native") {
@@ -277,6 +281,15 @@ export default class RegexEngine {
       runOpts.notemptyAtStart === true;
 
     if (compiled.strategy === "native" && !needsInterpreter) {
+      const settings = compiled.startOptionSettings;
+
+      if (
+        neededCharacterPosition(settings, subject, startPosition, anchored) ===
+        null
+      ) {
+        return null;
+      }
+
       const regexp = anchored ? $.#stickyRegexp(compiled) : compiled.regexp;
 
       regexp.lastIndex = startPosition;
@@ -287,7 +300,7 @@ export default class RegexEngine {
       // attempt start. A match found at a start that PCRE2 skips doesn't count,
       // so the search goes on after it.
       while (
-        compiled.startOptionSettings.skipsStartInsideCrlf &&
+        settings.skipsStartInsideCrlf &&
         jsMatch !== null &&
         jsMatch.index > startPosition &&
         isInsideCrlf(subject, jsMatch.index)
@@ -327,11 +340,11 @@ export default class RegexEngine {
       notempty: runOpts.notempty === true,
       notemptyAtStart: runOpts.notemptyAtStart === true,
       noteol: runOpts.noteol === true,
+      patternData: $.#patternData(compiled),
       reportErrors: runOpts.reportErrors === true,
       startOptionSettings: compiled.startOptionSettings,
       startPosition: startPosition,
       subjectCache: runOpts.subjectCache,
-      subroutines: $.#subroutines(compiled),
     });
   }
 
@@ -684,6 +697,14 @@ export default class RegexEngine {
     return text;
   }
 
+  // What the interpreter needs to know about the whole pattern, built on first
+  // use, as patterns on the native route rarely reach the interpreter.
+  static #patternData(compiled) {
+    compiled.patternData ??= RegexInterpreter.buildPatternData(compiled.ast);
+
+    return compiled.patternData;
+  }
+
   // Returns the position where the global scan goes on after a non-empty retry
   // at the start of an empty match.
   //
@@ -745,18 +766,6 @@ export default class RegexEngine {
     }
 
     return compiled.regexpSticky;
-  }
-
-  // The interpreter's subroutine table, built on first use, as patterns on
-  // the native route rarely reach the interpreter.
-  static #subroutines(compiled) {
-    if (compiled.subroutines === null) {
-      compiled.subroutines = RegexInterpreter.buildSubroutineTable(
-        compiled.ast,
-      );
-    }
-
-    return compiled.subroutines;
   }
 
   static #textFromListCharData(list) {

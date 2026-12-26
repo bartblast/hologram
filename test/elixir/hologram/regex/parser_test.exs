@@ -7,6 +7,15 @@ defmodule Hologram.Regex.ParserTest do
 
   defp concat(items), do: {:concatenation, items}
 
+  defp mode(source, opts) do
+    {:ok, {:concatenation, items}} = parse(source, opts)
+    {:quantifier, _min, _max, mode, _item} = List.keyfind(items, :quantifier, 0)
+
+    mode
+  end
+
+  defp needed(code_point), do: {:start_option, "neededCharacter", code_point}
+
   defp quantifier(min, max, mode, item), do: {:quantifier, min, max, mode, item}
 
   test "a lone item" do
@@ -61,6 +70,18 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("(*LF)a", newline: :crlf) ==
                {:ok, concat([{:start_option, "LF", nil}, lit(?a)])}
     end
+
+    test "in front with the needed character" do
+      assert parse("(*CRLF)a*b", []) ==
+               {:ok,
+                concat([
+                  needed(?b),
+                  {:start_option, "skipsStartInsideCrlf", nil},
+                  {:start_option, "CRLF", nil},
+                  quantifier(0, nil, "greedy", lit(?a)),
+                  lit(?b)
+                ])}
+    end
   end
 
   describe "quantifiers" do
@@ -75,7 +96,7 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a quoted ? after a quantifier" do
       assert parse("a*\\Q?\\E", []) ==
-               {:ok, concat([quantifier(0, nil, "greedy", lit(?a)), lit(??)])}
+               {:ok, concat([needed(??), quantifier(0, nil, "greedy", lit(?a)), lit(??)])}
     end
 
     test "lazy" do
@@ -175,7 +196,7 @@ defmodule Hologram.Regex.ParserTest do
 
     test "without \\C" do
       assert parse("a*b", [:unicode]) ==
-               {:ok, concat([quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
+               {:ok, concat([needed(?b), quantifier(0, nil, "greedy", lit(?a)), lit(?b)])}
     end
 
     test "outside Unicode mode" do
@@ -196,26 +217,19 @@ defmodule Hologram.Regex.ParserTest do
     end
 
     test "the options and the start option verbs" do
-      mode = fn source, opts ->
-        {:ok, {:concatenation, items}} = parse(source, opts)
-        {:quantifier, _min, _max, mode, _item} = List.keyfind(items, :quantifier, 0)
-
-        mode
-      end
-
-      assert mode.("(*UTF)\\Ca*A", []) == "possessive"
-      assert mode.("(*UTF)\\Ca*A", [:caseless]) == "greedy"
-      assert mode.("(*UTF)\\C\\R*.", [:dotall]) == "greedy"
-      assert mode.("(*UTF)\\C\\h*$", [:multiline]) == "greedy"
-      assert mode.("(*UTF)\\Ca*", [:ungreedy]) == "greedy"
-      assert mode.("(*UTF)\\C\\W*é", []) == "greedy"
-      assert mode.("(*UTF)\\C\\W*é", [:ucp]) == "possessive"
-      assert mode.("\\x00*$", []) == "greedy"
-      assert mode.("\\x00*$", newline: :nul) == "possessive"
-      assert mode.("(*NUL)\\x00*$", []) == "possessive"
-      assert mode.("(*UTF)(*UCP)\\x{301}*\\w", []) == "possessive"
-      assert mode.("(*NO_AUTO_POSSESS)\\R*\\s", []) == "greedy"
-      assert mode.("(*UTF)(*UCP)\\C\\W*é", []) == "possessive"
+      assert mode("(*UTF)\\Ca*A", []) == "possessive"
+      assert mode("(*UTF)\\Ca*A", [:caseless]) == "greedy"
+      assert mode("(*UTF)\\C\\R*.", [:dotall]) == "greedy"
+      assert mode("(*UTF)\\C\\h*$", [:multiline]) == "greedy"
+      assert mode("(*UTF)\\Ca*", [:ungreedy]) == "greedy"
+      assert mode("(*UTF)\\C\\W*é", []) == "greedy"
+      assert mode("(*UTF)\\C\\W*é", [:ucp]) == "possessive"
+      assert mode("\\x00*$", []) == "greedy"
+      assert mode("\\x00*$", newline: :nul) == "possessive"
+      assert mode("(*NUL)\\x00*$", []) == "possessive"
+      assert mode("(*UTF)(*UCP)\\x{301}*\\w", []) == "possessive"
+      assert mode("(*NO_AUTO_POSSESS)\\R*\\s", []) == "greedy"
+      assert mode("(*UTF)(*UCP)\\C\\W*é", []) == "possessive"
     end
 
     test "the check's items and calls in the source" do
@@ -233,10 +247,7 @@ defmodule Hologram.Regex.ParserTest do
             "a*b(?<x>)(?P>x)?",
             "a*b()\\g<1>?"
           ] do
-        {:ok, {:concatenation, [{:quantifier, _min, _max, mode, _item} | _rest]}} =
-          parse(source, [])
-
-        assert {source, mode} == {source, "possessive"}
+        assert {source, mode(source, [])} == {source, "possessive"}
       end
     end
 
@@ -248,10 +259,7 @@ defmodule Hologram.Regex.ParserTest do
             "[ab]*[^\\N{U+100}\\N{U+200}]?+c",
             "[ab]*[^ĀȀ]?+c"
           ] do
-        {:ok, {:concatenation, [{:quantifier, _min, _max, mode, _item} | _rest]}} =
-          parse(source, [:unicode])
-
-        assert {source, mode} == {source, "possessive"}
+        assert {source, mode(source, [:unicode])} == {source, "possessive"}
       end
     end
   end
@@ -1063,7 +1071,7 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a forward relative subroutine call" do
       assert parse("(?+1)(a)", []) ==
-               {:ok, concat([{:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
+               {:ok, concat([needed(?a), {:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
     end
 
     test "a backward relative subroutine call" do

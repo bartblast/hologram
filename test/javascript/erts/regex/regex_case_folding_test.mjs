@@ -50,6 +50,12 @@ describe("caseVariants()", () => {
     assert.deepEqual(caseVariants(0x00df), [0x1e9e]);
   });
 
+  it("returns the partner of a character whose uppercase is the same text of several chars", () => {
+    assert.deepEqual(caseVariants(0x0390), [0x1fd3]);
+    assert.deepEqual(caseVariants(0x1fe3), [0x03b0]);
+    assert.deepEqual(caseVariants(0xfb05), [0xfb06]);
+  });
+
   it("returns empty for dotless i, which folds only to itself", () => {
     assert.deepEqual(caseVariants(0x0131), []);
   });

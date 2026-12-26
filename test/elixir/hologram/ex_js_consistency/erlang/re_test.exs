@@ -1639,6 +1639,104 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("aaaaaaaaaax", compiled, [{:match_limit, 1}]) == :nomatch
     end
 
+    test "the match limit counts from zero at each start position" do
+      assert :re.run("aaaaab", "(*NO_START_OPT)b", [{:match_limit, 2}]) == {:match, [{5, 1}]}
+      assert :re.run("aaaaab", "(*NO_START_OPT)b", [{:match_limit, 1}]) == :nomatch
+    end
+
+    test "the lowest match limits that a pattern matches with" do
+      subject = String.duplicate("a", 50) <> "b"
+
+      for {pattern, limit} <- [
+            {"a{10}b(*THEN)", 3},
+            {"a+?b(*THEN)", 53},
+            {"[a-c]*b(*THEN)", 5},
+            {"(a)*b(*THEN)", 105},
+            {"(?:ab|a)*b(*THEN)", 159},
+            {"x|y|a+b(*THEN)", 6},
+            {"(a)\\1*b(*THEN)", 5}
+          ] do
+        {:ok, compiled} = :re.compile("(*NO_AUTO_POSSESS)" <> pattern, [:no_start_optimize])
+
+        assert {:match, _captured} =
+                 :re.run(subject, compiled, [:report_errors, {:match_limit, limit}])
+
+        assert :re.run(subject, compiled, [:report_errors, {:match_limit, limit - 1}]) ==
+                 {:error, :match_limit}
+
+        assert :re.run(subject, compiled, [{:match_limit, limit - 1}]) == :nomatch
+      end
+    end
+
+    test "long repeats of a single character stay within the limits" do
+      letters = String.duplicate("a", 20_000)
+
+      for {subject, pattern, opts, expected} <- [
+            {letters <> "b", "a*b(*THEN)", [], [{0, 20_001}]},
+            {letters <> "b", "a{600}b(*THEN)", [], [{19_400, 601}]},
+            {letters <> "b", ".*b\\K$", [], [{20_001, 0}]},
+            {letters <> "b", ".*b", [:unicode, :ucp], [{0, 20_001}]},
+            {letters <> "b", ".*?b", [:unicode, :ucp], [{0, 20_001}]},
+            {letters <> "@" <> letters, "\\w+@\\w+", [:unicode, :ucp], [{0, 40_001}]},
+            {letters, ".*\\X", [], [{0, 20_000}]},
+            {String.duplicate("😀", 5_000) <> "b", "😀*b", [:unicode, :ucp], [{0, 20_001}]},
+            {letters <> "b", "(a)\\1*b", [:ucp], [{0, 20_001}, {0, 1}]},
+            {letters <> " " <> letters, "^(\\w+) (?1)$", [], [{0, 40_001}, {0, 20_000}]}
+          ] do
+        assert :re.run(subject, pattern, opts) == {:match, expected}
+        assert :re.run(subject, pattern, [:report_errors | opts]) == {:match, expected}
+      end
+    end
+
+    test "a pattern isn't searched for in a text without a character that it needs" do
+      run_with_limit = fn subject, pattern, opts ->
+        :re.run(subject, pattern, opts ++ [:report_errors, {:match_limit, 1}])
+      end
+
+      assert run_with_limit.("aaaa", "\\w+@", []) == :nomatch
+      assert run_with_limit.("aaaB", "a+b", []) == :nomatch
+      assert run_with_limit.("aaab", "a+c", [:caseless]) == :nomatch
+      assert run_with_limit.("aaab", "a+(?i)c", [:unicode]) == :nomatch
+      assert run_with_limit.("aa@", "\\w+@", []) == {:error, :match_limit}
+      assert run_with_limit.("aaaB", "a+b", [:caseless]) == {:error, :match_limit}
+      assert run_with_limit.("aaaa", "\\w+@", [:no_start_optimize]) == {:error, :match_limit}
+      assert run_with_limit.("aaaa", "(*NO_START_OPT)\\w+@", []) == {:error, :match_limit}
+
+      # An anchored run doesn't look for it in a long text
+      text = String.duplicate("a", 4_999)
+
+      assert run_with_limit.(text, "\\w+@", [:anchored]) == :nomatch
+      assert run_with_limit.(text <> "a", "\\w+@", [:anchored]) == {:error, :match_limit}
+      assert run_with_limit.(text <> "a", "\\w+@", []) == :nomatch
+    end
+
+    test "a needed character can be any case variant" do
+      opts = [:unicode, :caseless]
+
+      assert :re.run("aaK", "a+k", opts) == {:match, [{0, 3}]}
+      assert :re.run("aa\u212A", "a+k", opts) == {:match, [{0, 5}]}
+      assert :re.run("aak", "a+\u212A", opts) == {:match, [{0, 3}]}
+      assert :re.run("aaſ", "a+S", opts) == {:match, [{0, 4}]}
+      assert :re.run("aaẞ", "a+ß", opts) == {:match, [{0, 5}]}
+      assert :re.run("aa\u1FD3", "a+\u0390", opts) == {:match, [{0, 5}]}
+      assert :re.run("aa\u03B0", "a+\u1FE3", opts) == {:match, [{0, 4}]}
+      assert :re.run("aa\uFB06", "a+\uFB05", opts) == {:match, [{0, 5}]}
+    end
+
+    test "a repeat after \\C gives back only what matched" do
+      assert :re.run("🅅", "\\C\\C\\R?[^a].", [:unicode]) == :nomatch
+
+      assert :re.run("éx", "^\\C(.*)\\1{0,3}éx", [:unicode, :caseless]) ==
+               {:match, [{0, 3}, {1, -1}]}
+    end
+
+    test "a repeated \\X gives back joined characters together" do
+      assert :re.run("🇫🇷🇩🇪", "\\X*\\X", [:unicode]) == {:match, [{0, 8}]}
+      assert :re.run("🇫🇷🇩🇪", "^\\X*🇩", [:unicode]) == :nomatch
+      assert :re.run("a\u200D👦", "^\\X*👦", [:unicode]) == :nomatch
+      assert :re.run("क्त", "^\\X*त", [:unicode]) == {:match, [{0, 9}]}
+    end
+
     test "uses the last match limit option" do
       assert :re.run("a", "a", [{:match_limit, 0}, {:match_limit, 100}]) == {:match, [{0, 1}]}
     end

@@ -5,6 +5,7 @@
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
+import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
@@ -315,7 +316,10 @@ export default class RegexParser {
 
     parser.#autoPossessify(ast, opts);
 
-    return putCrlfStarts(ast, opts, parser.#newlineType);
+    return putNeededCharacter(
+      putCrlfStarts(ast, opts, parser.#newlineType),
+      opts,
+    );
   }
 
   constructor(source, opts = {}) {

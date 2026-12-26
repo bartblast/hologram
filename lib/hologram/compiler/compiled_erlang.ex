@@ -73,6 +73,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex.AutoPossessifier,
     HologramRegex.CrlfStarts,
     HologramRegex.LookbehindLengths,
+    HologramRegex.NeededCharacter,
     HologramRegex.Parser,
     StringUnicode,
     UnicodeDifferences,

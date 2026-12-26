@@ -3822,6 +3822,170 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("the match limit counts from zero at each start position", () => {
+      const runWithLimit = (limit) =>
+        run(Type.bitstring("aaaaab"), Type.bitstring("(*NO_START_OPT)b"), [
+          limitOption("match_limit", limit),
+        ]);
+
+      assertMatchResult(runWithLimit(2), [[5, 1]]);
+      assert.deepEqual(runWithLimit(1), Type.atom("nomatch"));
+    });
+
+    it("the lowest match limits that a pattern matches with", () => {
+      const subject = Type.bitstring("a".repeat(50) + "b");
+
+      for (const [pattern, limit] of [
+        ["a{10}b(*THEN)", 3],
+        ["a+?b(*THEN)", 53],
+        ["[a-c]*b(*THEN)", 5],
+        ["(a)*b(*THEN)", 105],
+        ["(?:ab|a)*b(*THEN)", 159],
+        ["x|y|a+b(*THEN)", 6],
+        ["(a)\\1*b(*THEN)", 5],
+      ]) {
+        const compiled = compilePattern("(*NO_AUTO_POSSESS)" + pattern, [
+          Type.atom("no_start_optimize"),
+        ]);
+
+        const runWithLimit = (limit, ...opts) =>
+          run(subject, compiled, [limitOption("match_limit", limit), ...opts]);
+
+        const reportErrors = Type.atom("report_errors");
+
+        assert.deepEqual(
+          Type.tupleGet(runWithLimit(limit, reportErrors), 0),
+          Type.atom("match"),
+        );
+
+        assert.deepEqual(
+          runWithLimit(limit - 1, reportErrors),
+          Type.tuple([Type.atom("error"), Type.atom("match_limit")]),
+        );
+
+        assert.deepEqual(runWithLimit(limit - 1), Type.atom("nomatch"));
+      }
+    });
+
+    it("long repeats of a single character stay within the limits", () => {
+      const letters = "a".repeat(20_000);
+      const unicode = [Type.atom("unicode"), Type.atom("ucp")];
+
+      for (const [subject, pattern, opts, expected] of [
+        [letters + "b", "a*b(*THEN)", [], [[0, 20_001]]],
+        [letters + "b", "a{600}b(*THEN)", [], [[19_400, 601]]],
+        [letters + "b", ".*b\\K$", [], [[20_001, 0]]],
+        [letters + "b", ".*b", unicode, [[0, 20_001]]],
+        [letters + "b", ".*?b", unicode, [[0, 20_001]]],
+        [letters + "@" + letters, "\\w+@\\w+", unicode, [[0, 40_001]]],
+        [letters, ".*\\X", [], [[0, 20_000]]],
+        ["😀".repeat(5_000) + "b", "😀*b", unicode, [[0, 20_001]]],
+        [
+          letters + "b",
+          "(a)\\1*b",
+          [Type.atom("ucp")],
+          [
+            [0, 20_001],
+            [0, 1],
+          ],
+        ],
+        [
+          letters + " " + letters,
+          "^(\\w+) (?1)$",
+          [],
+          [
+            [0, 40_001],
+            [0, 20_000],
+          ],
+        ],
+      ]) {
+        for (const allOpts of [opts, [Type.atom("report_errors"), ...opts]]) {
+          assertMatchResult(
+            run(Type.bitstring(subject), Type.bitstring(pattern), allOpts),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("a pattern isn't searched for in a text without a character that it needs", () => {
+      const runWithLimit = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          ...opts.map((opt) => Type.atom(opt)),
+          Type.atom("report_errors"),
+          limitOption("match_limit", 1),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      const error = Type.tuple([Type.atom("error"), Type.atom("match_limit")]);
+
+      assert.deepEqual(runWithLimit("aaaa", "\\w+@"), nomatch);
+      assert.deepEqual(runWithLimit("aaaB", "a+b"), nomatch);
+      assert.deepEqual(runWithLimit("aaab", "a+c", "caseless"), nomatch);
+      assert.deepEqual(runWithLimit("aaab", "a+(?i)c", "unicode"), nomatch);
+      assert.deepEqual(runWithLimit("aa@", "\\w+@"), error);
+      assert.deepEqual(runWithLimit("aaaB", "a+b", "caseless"), error);
+      assert.deepEqual(
+        runWithLimit("aaaa", "\\w+@", "no_start_optimize"),
+        error,
+      );
+      assert.deepEqual(runWithLimit("aaaa", "(*NO_START_OPT)\\w+@"), error);
+
+      // An anchored run doesn't look for it in a long text
+      const text = "a".repeat(4_999);
+
+      assert.deepEqual(runWithLimit(text, "\\w+@", "anchored"), nomatch);
+      assert.deepEqual(runWithLimit(text + "a", "\\w+@", "anchored"), error);
+      assert.deepEqual(runWithLimit(text + "a", "\\w+@"), nomatch);
+    });
+
+    it("a needed character can be any case variant", () => {
+      const opts = [Type.atom("unicode"), Type.atom("caseless")];
+
+      const runCaseless = (subject, pattern) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), opts);
+
+      assertMatchResult(runCaseless("aaK", "a+k"), [[0, 3]]);
+      assertMatchResult(runCaseless("aa\u212a", "a+k"), [[0, 5]]);
+      assertMatchResult(runCaseless("aak", "a+\u212a"), [[0, 3]]);
+      assertMatchResult(runCaseless("aaſ", "a+S"), [[0, 4]]);
+      assertMatchResult(runCaseless("aaẞ", "a+ß"), [[0, 5]]);
+      assertMatchResult(runCaseless("aa\u1fd3", "a+\u0390"), [[0, 5]]);
+      assertMatchResult(runCaseless("aa\u03b0", "a+\u1fe3"), [[0, 4]]);
+      assertMatchResult(runCaseless("aa\ufb06", "a+\ufb05"), [[0, 5]]);
+    });
+
+    it("a repeat after \\C gives back only what matched", () => {
+      const runUnicode = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          ...opts.map((opt) => Type.atom(opt)),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runUnicode("🅅", "\\C\\C\\R?[^a]."), nomatch);
+      assertMatchResult(runUnicode("éx", "^\\C(.*)\\1{0,3}éx", "caseless"), [
+        [0, 3],
+        [1, -1],
+      ]);
+    });
+
+    it("a repeated \\X gives back joined characters together", () => {
+      const runUnicode = (subject, pattern) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      assertMatchResult(runUnicode("🇫🇷🇩🇪", "\\X*\\X"), [[0, 8]]);
+      assert.deepEqual(runUnicode("🇫🇷🇩🇪", "^\\X*🇩"), nomatch);
+      assert.deepEqual(runUnicode("a\u200d👦", "^\\X*👦"), nomatch);
+      assertMatchResult(runUnicode("क्त", "^\\X*त"), [[0, 9]]);
+    });
+
     it("uses the last match limit option", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("a"), [
         limitOption("match_limit", 0),

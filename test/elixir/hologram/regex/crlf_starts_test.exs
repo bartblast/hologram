@@ -3,11 +3,13 @@ defmodule Hologram.Regex.CrlfStartsTest do
 
   alias Hologram.Regex.Parser
 
-  # The parser calls put/3, which puts the start option in front.
+  # The parser calls put/3, which puts the start option in front, but the needed character can come
+  # before it.
   defp skips?(source, opts \\ [newline: :crlf]) do
     {:ok, ast} = Parser.parse(source, opts)
 
-    match?({:concatenation, [{:start_option, "skipsStartInsideCrlf", nil} | _rest]}, ast)
+    match?({:concatenation, _items}, ast) and
+      {:start_option, "skipsStartInsideCrlf", nil} in elem(ast, 1)
   end
 
   describe "put/3" do
