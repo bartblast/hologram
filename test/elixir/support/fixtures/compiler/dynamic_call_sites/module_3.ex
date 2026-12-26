@@ -158,12 +158,21 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     }
   end
 
-  # The last one goes through two functions before target/2.
-  def runners_run_by_runners(runner, module) do
+  # The last two go through two functions before target/2.
+  def runners_run_by_runners(module) do
     {
       spawn(:proc_lib, :spawn_link, [__MODULE__, :target, [module, []]]),
+      spawn(:erlang, :apply, [__MODULE__, :target, [module, []]]),
+      apply(:proc_lib, :spawn_link, [:timer, :tc, [__MODULE__, :target, [module, []]]]),
+      spawn(:proc_lib, :spawn_link, [:timer, :tc, [__MODULE__, :target, [module, []]]])
+    }
+  end
+
+  def runners_run_by_unnamed_runners(runner, module, args) do
+    {
       spawn(runner, :spawn_link, [__MODULE__, :target, [module, []]]),
-      apply(:proc_lib, :spawn_link, [:timer, :tc, [__MODULE__, :target, [module, []]]])
+      spawn(:proc_lib, :spawn_link, [module, :target, [module, []]]),
+      spawn(:proc_lib, :spawn_link, [__MODULE__, :target, args])
     }
   end
 

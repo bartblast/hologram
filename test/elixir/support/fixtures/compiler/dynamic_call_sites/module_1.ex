@@ -55,6 +55,23 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
 
   def no_calls, do: :ok
 
+  # The state in front of the args makes the last one call __schema__/2.
+  def runners_run_by_runners(module) do
+    {
+      spawn(:timer, :tc, [module, :__changeset__, []]),
+      spawn(:timer, :tc, [:timer, :tc, [module, :__schema__, [:fields]]]),
+      spawn(Agent, :get, [:agent, module, :__schema__, [:field]])
+    }
+  end
+
+  def runner_applied(module), do: apply(:timer, :tc, [module, :__changeset__, []])
+
+  def runner_applied_by_runner(module, args),
+    do: spawn(:erlang, :apply, [module, :__schema__, args])
+
+  def runner_run_by_runner_on_literal_module,
+    do: spawn(:timer, :tc, [Module2, :__changeset__, []])
+
   def schema_call_with_2_args(module, field), do: module.__schema__(:type, field)
 
   def spawn_with_function_name(module), do: spawn(module, :__schema__, [:fields])

@@ -734,6 +734,44 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert split_named(mfa, [:unknown]) == [unknown_call]
     end
 
+    test "a function that runs the function its args name" do
+      mfa = {Task, :start, 3}
+      m = {:fixed, :m}
+      f = {:fixed, :f}
+
+      assert split_named(mfa, [{:fixed, :timer}, {:fixed, :tc}, {:list, [m, f, {:list, [:x]}]}]) ==
+               [
+                 {{:fixed, :timer}, {:fixed, :tc}, [m, f, {:list, [:x]}]},
+                 {m, f, [:x]}
+               ]
+
+      assert split_named(mfa, [{:fixed, :erlang}, {:fixed, :apply}, {:fixed, [:m, :f, [1]]}]) ==
+               [
+                 {{:fixed, :erlang}, {:fixed, :apply}, [m, f, {:fixed, [1]}]},
+                 {m, f, [{:fixed, 1}]}
+               ]
+    end
+
+    test "a function that runs the function its args name, with args that aren't known" do
+      mfa = {Task, :start, 3}
+      unknown_call = {:unknown, :unknown, :unknown}
+
+      for {module, function} <- [
+            {:timer, :tc},
+            {:erlang, :apply},
+            {:erlang, :make_fun},
+            {Function, :capture}
+          ] do
+        call = {{:fixed, module}, {:fixed, function}, :unknown}
+        args = [{:fixed, module}, {:fixed, function}, :unknown]
+
+        assert split_named(mfa, args) == [call, unknown_call]
+      end
+
+      assert split_named(mfa, [{:fixed, :m}, {:fixed, :f}, :unknown]) ==
+               [{{:fixed, :m}, {:fixed, :f}, :unknown}]
+    end
+
     test "any other function" do
       assert split_named({:erlang, :error, 3}, [:m, :f, {:fixed, []}]) == nil
       assert split_named({MyModule, :apply, 3}, [:m, :f, {:fixed, []}]) == nil

@@ -78,6 +78,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module70
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module71
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module72
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module73
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
@@ -373,16 +375,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     build(call_graph, IR.for_module(Module61))
   end
 
-  # The functions of a page whose action/3 calls the given functions, with pausable execution on and
-  # everything they reach built.
-  defp otp_page_mfas(mfas, ir_plt) do
+  # The functions of a page whose action/3 calls the given functions, with everything they reach
+  # built. Pausable execution is on unless told otherwise.
+  defp otp_page_mfas(mfas, ir_plt, pausable_execution? \\ true) do
     call_graph = %{
       start(
         erlang_info_plt: PLT.start(),
         erlang_js_dir: @erlang_js_dir,
         module_info_plt: module_info_plt_fixture()
       )
-      | pausable_execution?: true
+      | pausable_execution?: pausable_execution?
     }
 
     add_non_discoverable_edges(call_graph)
@@ -2010,6 +2012,20 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "function definition IR, with calls of a guarded function run by a function that another one runs",
+         %{empty_call_graph: call_graph} do
+      for {caller, format} <- [task_light: "~s", task_heavy: "~p"] do
+        code = "Task.start(:timer, :tc, [:io, :format, [\"#{format}\", []]])"
+        build(call_graph, fun_def_ir(caller, IR.for_code(code, %Context{})), Module1)
+      end
+
+      assert has_edge?(call_graph, {Module1, :task_light, 1}, {:io, :format, 2})
+
+      assert option_edges(call_graph) == [
+               {{Module1, :task_heavy, 1}, option_vertex(:pretty_print)}
+             ]
+    end
+
     test "function definition IR, with a call of a guarded function by its name", %{
       empty_call_graph: call_graph
     } do
@@ -3289,6 +3305,29 @@ defmodule Hologram.Compiler.CallGraphTest do
                    {DateTime, :my_fun, named_arity},
                    runner_vertex | other_arg_vertices
                  ])
+      end
+    end
+
+    test "remote function call using a function that runs another one the args name",
+         %{empty_call_graph: call_graph} do
+      calls = [
+        {"Task.start(:timer, :tc, [DateTime, :my_fun, [Calendar.ISO]])",
+         [{Task, :start, 3}, {:timer, :tc, 3}, {DateTime, :my_fun, 1}]},
+        {"Task.start(:erlang, :apply, [DateTime, :my_fun, [Calendar.ISO]])",
+         [{Task, :start, 3}, {:erlang, :apply, 3}, {DateTime, :my_fun, 1}]},
+        {"Task.start(Registry, :dispatch, [x, y, {DateTime, :my_fun, [Calendar.ISO]}])",
+         [{Task, :start, 3}, {Registry, :dispatch, 3}, {DateTime, :my_fun, 2}]},
+        {":erlang.apply(:timer, :tc, [DateTime, :my_fun, [Calendar.ISO]])",
+         [{:timer, :tc, 3}, {DateTime, :my_fun, 1}]}
+      ]
+
+      for {{code, vertices}, index} <- Enum.with_index(calls) do
+        from_vertex = {Module1, :my_fun, index}
+        build(call_graph, IR.for_code(code, %Context{}), from_vertex)
+
+        edges = for {^from_vertex, to_vertex} <- edges(call_graph), do: to_vertex
+
+        assert {code, Enum.sort(edges)} == {code, Enum.sort([Calendar.ISO | vertices])}
       end
     end
 
@@ -8516,6 +8555,23 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         assert {mfa, mfa in result} == {mfa, true}
       end
+    end
+
+    test "includes what a function run by another one runs, with pausable execution off", %{
+      ir_plt: ir_plt
+    } do
+      result = otp_page_mfas([{Module72, :my_fun, 1}], ir_plt, false)
+
+      for mfa <- [
+            {Module73, :applied, 1},
+            {Module73, :dispatched, 2},
+            {Module73, :run_by_apply, 1},
+            {Module73, :timed, 1}
+          ] do
+        assert {mfa, mfa in result} == {mfa, true}
+      end
+
+      refute {Module73, :not_run, 1} in result
     end
 
     test "gets nothing more from a module with OTP callbacks that only command/3 names" do

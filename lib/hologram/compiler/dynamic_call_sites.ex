@@ -25,8 +25,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # arity it can get that way, except one that runs only on the server, like a page's init/3.
   #
   # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
-  # like a spawn, with everything written out, which the call graph of a module built from its BEAM
-  # file has edges to (see list_named_targets/1).
+  # like a spawn, with everything written out, and the ones those run in turn, which the call graph of a
+  # module built from its BEAM file has edges to (see list_named_targets/1).
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
@@ -73,7 +73,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   don't.
 
   An apply/3 of a function that runs the one its arguments name, such as
-  `apply(:proc_lib, :spawn_link, [MyModule, :run, [x]])`, counts like a direct call of that function.
+  `apply(:proc_lib, :spawn_link, [MyModule, :run, [x]])`, counts like a direct call of that function,
+  and so does what any such function runs in turn, to any depth, while everything is written out, like
+  in `spawn(:proc_lib, :spawn_link, [MyModule, :run, [x]])`.
 
   An argument is `:literal` when it is an atom written in the code, `{:param, index}` when it is the
   clause's parameter at that index, and `:other` otherwise. A call in an anonymous function keeps its
@@ -121,8 +123,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   So can a call that might be one of a function that runs the one its arguments name, when its module,
   its function or its argument list isn't written out, such as `mod.spawn_link(MyModule, :run, [x])`
   (see `Hologram.Compiler.MFARunners.might_run?/3`). What such a function runs is listed too when it's
-  itself run by an apply/3 with the module or the function it names not written out, or by another such
-  function, like in `spawn(:proc_lib, :spawn_link, [MyModule, :run, [x]])`.
+  itself run by an apply/3 or by another such function, with the module, the function or the argument
+  list it names not written out, like in `spawn(:proc_lib, :spawn_link, [mod, :run, [x]])`.
 
   The arguments of a call whose argument list is not written out are all `:other`. The call can be
   one of another function, or one the call graph has no edge for, so it doesn't explain why the call
@@ -154,6 +156,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
   since a closure sees the value its enclosing function was given. The dot without parentheses
   counts as a call when the name is one of a zero-arity reflection function: the client runs
   `data.__changeset__` as a call when `data` is a module.
+
+  A function that an apply/3 or a call of a function in `Hologram.Compiler.MFARunners` runs can run a
+  reflection function in turn, like in `spawn(:timer, :tc, [mod, :__changeset__, []])`. Such calls are
+  listed too, to any depth.
   """
   @spec list(IR.FunctionClause.t()) :: [site]
   def list(%IR.FunctionClause{params: params, guards: guards, body: body}) do
@@ -173,6 +179,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
   call_args/3, and nil when the argument list is not written out or the call only makes a function.
   A call with no arguments and a call whose arguments are all `:literal` are not listed, since
   neither can pass a function a module the code does not name.
+
+  What a function that an apply/3 or a call of a function in `Hologram.Compiler.MFARunners` names runs
+  in turn is listed by the same rules, to any depth, like `mod.build/1` in
+  `spawn(:timer, :tc, [mod, :build, [x]])`.
   """
   @spec list_indirect_calls(IR.FunctionClause.t()) :: [indirect_call]
   def list_indirect_calls(%IR.FunctionClause{params: params, guards: guards, body: body}) do
@@ -215,8 +225,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
   @doc """
   Lists the functions named by the calls in the given function clause that run the function their
   args name (see `Hologram.Compiler.MFARunners`), for the calls with the module, the function and the
-  argument list written out, each once, sorted. The arity counts the arguments put in front of the
-  list, like the state in `Agent.get/4`. A call in an anonymous function counts too.
+  argument list written out, each once, sorted. When a named function runs the function its own args
+  name, that one is listed too, and so on. So is what a function that an apply/3 names runs that way,
+  but not the function the apply/3 itself names, since erlc makes a direct call of it. The arity counts
+  the arguments put in front of the list, like the state in `Agent.get/4`. A call in an anonymous
+  function counts too.
   """
   @spec list_named_targets(IR.FunctionClause.t()) :: [mfa]
   def list_named_targets(%IR.FunctionClause{body: body}) do
@@ -279,7 +292,13 @@ defmodule Hologram.Compiler.DynamicCallSites do
     add_call(calls, module, function, arity, all_args, callee)
   end
 
-  # The given call is one that Hologram.Compiler.MFARunners or a start tuple names.
+  # Adds the given call, which an apply/3 or a function in Hologram.Compiler.MFARunners makes, and the
+  # ones it makes in turn, when they are indirect.
+  defp add_named_indirect_calls(calls, call, params) do
+    Enum.reduce([call | calls_run_by(call)], calls, &add_named_indirect_call(&2, &1, params))
+  end
+
+  # The given call is one that Hologram.Compiler.MFARunners, an apply/3 or a start tuple names.
   defp add_named_indirect_call(
          calls,
          {module, %IR.AtomType{value: function}, args, front_args},
@@ -292,23 +311,20 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp add_named_indirect_call(calls, _unnamed_call, _params), do: calls
 
   # Adds the calls that the given call makes when it's one of a function that runs the function its args
-  # name. The given certainty is the one of a call that names the callee: named for what an apply/3 of
-  # such a function runs, which has an edge in the call graph of a module built from its BEAM file, where
-  # erlc makes a direct call of it. What a function in Hologram.Compiler.MFARunners runs in turn has
-  # none, so it's only possible.
-  defp add_run_calls(calls, :unknown, _callee, _certainty), do: calls
-
-  defp add_run_calls(calls, {module, function, args, front_args}, callee, certainty) do
-    module
-    |> MFARunners.run_calls(function, MFARunners.put_front_args(args, front_args))
+  # name, and those that these make in turn, to any depth. The call graph has an edge to the function one
+  # that is written out names (see Hologram.Compiler.MFARunners.named_functions/5), so that one is named:
+  # the calls above it are written out too, since one that isn't gives only :unknown. Any other one is
+  # only possible.
+  defp add_run_calls(calls, call, callee) do
+    call
+    |> calls_run_by()
     |> Enum.reduce(calls, fn run_call, acc ->
+      certainty = if written_out?(run_call), do: :named, else: :possible
+
       run_call
       |> shown_call(callee)
-      |> Enum.map(fn {call_certainty, call_args} ->
-        {if(call_certainty == :named, do: certainty, else: :possible), call_args}
-      end)
+      |> Enum.map(fn {_certainty, call_args} -> {certainty, call_args} end)
       |> Enum.concat(acc)
-      |> add_run_calls(run_call, callee, :possible)
     end)
   end
 
@@ -318,6 +334,19 @@ defmodule Hologram.Compiler.DynamicCallSites do
     else
       sites
     end
+  end
+
+  # Adds the reflection functions called by the given call, which an apply/3 or a function in
+  # Hologram.Compiler.MFARunners makes, and by the ones it makes in turn.
+  defp add_named_sites(sites, call, params) do
+    Enum.reduce([call | calls_run_by(call)], sites, fn
+      {module, %IR.AtomType{value: function}, args, front_args}, acc ->
+        all_args = MFARunners.put_front_args(args, front_args)
+        add_apply_sites(acc, module, function, all_args, params)
+
+      _unnamed_call, acc ->
+        acc
+    end)
   end
 
   # An apply or a call of a function in Hologram.Compiler.MFARunners on a module the code does not
@@ -354,6 +383,16 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # that a supervisor adds args to, and those of a function made with make_fun/3. A variable with no
   # version is taken for anything.
   defp arg_placeholders(count), do: List.duplicate(%IR.Variable{}, count)
+
+  # The calls that the given call makes when it's one of a function that runs the function its args name,
+  # each followed by the ones it makes in turn, to any depth. One that can run any function is :unknown.
+  defp calls_run_by(:unknown), do: []
+
+  defp calls_run_by({module, function, args, front_args}) do
+    module
+    |> MFARunners.run_calls(function, MFARunners.put_front_args(args, front_args))
+    |> Enum.flat_map(&[&1 | calls_run_by(&1)])
+  end
 
   # The arguments of the calls of the callee that have the given certainty.
   defp call_args(
@@ -414,7 +453,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
       calls
       |> add_direct_call({:erlang, :apply, ir.args}, callee)
       |> add_named_call(applied_call, callee)
-      |> add_run_calls(applied_call, callee, :named)
+      |> add_run_calls(applied_call, callee)
 
     collect_calls(Map.from_struct(ir), clause_module, callee, new_calls)
   end
@@ -462,7 +501,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
       |> Enum.reduce(direct_calls, fn named_call, acc ->
         acc
         |> add_named_call(named_call, callee)
-        |> add_run_calls(named_call, callee, :possible)
+        |> add_run_calls(named_call, callee)
       end)
 
     collect_calls(Map.from_struct(ir), clause_module, callee, new_calls)
@@ -484,7 +523,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
       Map.from_struct(ir),
       clause_module,
       callee,
-      add_run_calls(calls, call, callee, :possible)
+      add_run_calls(calls, call, callee)
     )
   end
 
@@ -541,12 +580,12 @@ defmodule Hologram.Compiler.DynamicCallSites do
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
            function: :apply,
-           args: [module, %IR.AtomType{value: function}, args]
+           args: [module, %IR.AtomType{} = function, args]
          },
          params,
          calls
        ) do
-    new_calls = add_indirect_apply(calls, module, function, args, params)
+    new_calls = add_named_indirect_calls(calls, {module, function, args, 0}, params)
 
     collect_indirect_calls([module, args], params, new_calls)
   end
@@ -599,7 +638,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
     {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
 
-    new_calls = Enum.reduce(named_calls, calls, &add_named_indirect_call(&2, &1, params))
+    new_calls = Enum.reduce(named_calls, calls, &add_named_indirect_calls(&2, &1, params))
 
     collect_indirect_calls(caller_args, params, new_calls)
   end
@@ -642,6 +681,21 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp collect_indirect_calls(_ir, _params, calls), do: calls
 
+  # erlc makes a direct call of the function an apply/3 with everything written out names, so only what
+  # that function runs in turn is a target.
+  defp collect_named_targets(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: :apply,
+           args: [_module, _function, _args_list] = args
+         },
+         targets
+       ) do
+    {functions, _values} = MFARunners.named_functions_ir(:erlang, :apply, args)
+
+    collect_named_targets(args, Enum.drop(functions, 1) ++ targets)
+  end
+
   defp collect_named_targets(
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: caller_module},
@@ -651,20 +705,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
          targets
        )
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
-    {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
+    {functions, _values} = MFARunners.named_functions_ir(caller_module, caller, caller_args)
 
-    new_targets =
-      Enum.reduce(named_calls, targets, fn
-        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-         front_args},
-        acc ->
-          [{module, function, front_args + length(args)} | acc]
-
-        _not_written_out, acc ->
-          acc
-      end)
-
-    collect_named_targets(caller_args, new_targets)
+    collect_named_targets(caller_args, functions ++ targets)
   end
 
   defp collect_named_targets(%_struct{} = ir, targets) do
@@ -708,13 +751,14 @@ defmodule Hologram.Compiler.DynamicCallSites do
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
            function: :apply,
-           args: [module, %IR.AtomType{value: function}, args]
+           args: [module, function, args] = apply_args
          },
          params,
          sites
-       )
-       when function in @names do
-    collect_sites([module, args], params, add_apply_sites(sites, module, function, args, params))
+       ) do
+    new_sites = add_named_sites(sites, {module, function, args, 0}, params)
+
+    collect_sites(apply_args, params, new_sites)
   end
 
   defp collect_sites(
@@ -729,16 +773,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
     {named_calls, _other_args} = MFARunners.split_ir(caller_module, caller, caller_args)
 
-    new_sites =
-      Enum.reduce(named_calls, sites, fn
-        {module, %IR.AtomType{value: function}, args, front_args}, acc
-        when function in @names ->
-          all_args = MFARunners.put_front_args(args, front_args)
-          add_apply_sites(acc, module, function, all_args, params)
-
-        _other_call, acc ->
-          acc
-      end)
+    new_sites = Enum.reduce(named_calls, sites, &add_named_sites(&2, &1, params))
 
     collect_sites(caller_args, params, new_sites)
   end
@@ -842,8 +877,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # The certainty and the arguments of a call that a start function makes, or that a function in
   # Hologram.Compiler.MFARunners makes when it's called indirectly, in a list, which is empty when the
   # call can't run the callee. Unlike add_call/6, it keeps the calls that name the function but not the
-  # rest: a start function gives the call graph an edge for some of them, and list_indirect_calls/1
-  # doesn't list the others.
+  # rest, since a start function gives the call graph an edge for some of them. list_indirect_calls/1
+  # lists the others too, except the ones with no args or only literal ones, which open nothing.
   defp shown_call(:unknown, {_module, _name, arity}) do
     [{:possible, arg_placeholders(arity)}]
   end
@@ -870,4 +905,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
       {module, function, %IR.ListType{data: arg_placeholders(arity)}, 0}
     end
   end
+
+  # Whether the call has its module, its function and its args list written out.
+  defp written_out?({%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{}, _front_args}), do: true
+  defp written_out?(_call), do: false
 end

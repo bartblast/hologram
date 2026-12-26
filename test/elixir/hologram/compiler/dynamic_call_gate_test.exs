@@ -485,6 +485,13 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a function run by another one on a module the code doesn't name is followed too" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_spawning_runner_indirectly, 2) == [opened, opened]
+      assert open_from_ir_and_beam(:spawning_runner_of_reflection_function, 1) == [opened, opened]
+    end
+
     test "a call whose function name is in a variable, passing a value from state, opens" do
       opened = MapSet.new([{:__changeset__, 0}])
 
@@ -538,13 +545,19 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert open_from_ir_and_beam(:runner_spawned, 1) == [opened, opened]
     end
 
-    # The graph built from the IR has no edge to the function, so without the direct call only the one
-    # built from the BEAM file reaches it.
     test "a spawn function called with apply/3, passing a written module, keeps a site closed" do
       closed = [MapSet.new(), MapSet.new()]
 
       assert open_from_ir_and_beam(:runner_applied_with_literal, 0) == closed
       assert open_from_ir_and_beam(:runner_applied_with_literal_alone, 0) == closed
+    end
+
+    test "a spawn function run by another one is followed to the args it's named with" do
+      opened = MapSet.new([{:__changeset__, 0}])
+      closed = MapSet.new()
+
+      assert open_from_ir_and_beam(:runner_spawned_alone, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:runner_spawned_with_literal_alone, 0) == [closed, closed]
     end
 
     # The graph built from the IR has no edge to the function, so it doesn't reach it.

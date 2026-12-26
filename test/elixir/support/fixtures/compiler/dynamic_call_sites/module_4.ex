@@ -141,6 +141,27 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def no_calls(schema), do: schema
 
+  def runner_applied(module, schema), do: apply(:timer, :tc, [module, :build, [schema]])
+
+  # Each function name differs, so that each call is listed on its own.
+  def runners_run_by_runners(module, schema, args) do
+    {
+      spawn(:timer, :tc, [module, :on_variable, [schema]]),
+      spawn(:timer, :tc, [Module2, :with_variable_args, args]),
+      spawn(:timer, :tc, [:timer, :tc, [module, :nested_twice, [schema]]]),
+      spawn(:erlang, :apply, [module, :applied, [schema]]),
+      spawn(Agent, :get, [:agent, module, :with_front_arg, [schema]])
+    }
+  end
+
+  def runners_run_by_runners_not_listed(module, function, schema) do
+    {
+      spawn(:timer, :tc, [Module2, :written_out, [schema]]),
+      spawn(:timer, :tc, [module, :with_literal, [Module2]]),
+      spawn(:timer, :tc, [module, function, [schema]])
+    }
+  end
+
   # The server_handler_* functions start init, which runs only on the server when it takes three args.
   def server_handler_start_on_literal_module_with_variable_args(args),
     do: %{id: 1, start: {Module2, :init, args}}

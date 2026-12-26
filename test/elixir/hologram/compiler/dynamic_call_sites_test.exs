@@ -204,13 +204,18 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:runner_applied_on_other_functions) == []
     end
 
-    test "spawn function not written out, or run by another one" do
+    test "spawn function run by another one" do
+      assert call_arg_kinds(:runners_run_by_runners) ==
+               List.duplicate([{:param, 0}, :other], 4)
+    end
+
+    test "spawn function not written out" do
       assert call_arg_kinds(:runner_applied_with_unknown_args) == []
       assert call_arg_kinds(:runner_applied_with_unknown_target) == []
       assert call_arg_kinds(:runner_function_in_variable) == []
       assert call_arg_kinds(:runner_module_in_variable) == []
       assert call_arg_kinds(:runner_module_in_variable_applied) == []
-      assert call_arg_kinds(:runners_run_by_runners) == []
+      assert call_arg_kinds(:runners_run_by_unnamed_runners) == []
     end
 
     test "call of a spawn function itself" do
@@ -433,10 +438,12 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     end
 
     test "spawn function run by another one" do
-      assert possible_call_arg_kinds(:runners_run_by_runners) == [
-               [{:param, 1}, :other],
+      assert possible_call_arg_kinds(:runners_run_by_runners) == []
+
+      assert possible_call_arg_kinds(:runners_run_by_unnamed_runners) == [
                [:other, :other],
-               [{:param, 1}, :other]
+               [{:param, 1}, :other],
+               [:other, :other]
              ]
     end
 
@@ -584,6 +591,29 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "no calls" do
       assert list(clause(:no_calls)) == []
+    end
+
+    test "function that an apply/3 runs, which runs another one" do
+      assert list(clause(:runner_applied)) == [{:__changeset__, 0, {:param, 0}}]
+    end
+
+    test "functions run by another one" do
+      assert list(clause(:runners_run_by_runners)) == [
+               {:__changeset__, 0, {:param, 0}},
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
+    test "function run by another one, on a literal module" do
+      assert list(clause(:runner_run_by_runner_on_literal_module)) == []
+    end
+
+    test "apply/3 run by a function, with a variable argument list" do
+      assert list(clause(:runner_applied_by_runner)) == [
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
     end
 
     test "__schema__/2 call" do
@@ -806,6 +836,24 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "no calls" do
       assert indirect_calls(:no_calls) == []
+    end
+
+    test "function that an apply/3 runs, which runs another one" do
+      assert indirect_calls(:runner_applied) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "functions run by another one" do
+      assert indirect_calls(:runners_run_by_runners) == [
+               {{Module2, :with_variable_args, nil}, nil},
+               {{nil, :applied, 1}, [{:param, 1}]},
+               {{nil, :nested_twice, 1}, [{:param, 1}]},
+               {{nil, :on_variable, 1}, [{:param, 1}]},
+               {{nil, :with_front_arg, 2}, [:other, {:param, 1}]}
+             ]
+    end
+
+    test "functions run by another one, written out, with a literal or that don't name a function" do
+      assert indirect_calls(:runners_run_by_runners_not_listed) == []
     end
 
     test "spawn functions that put an argument before the ones written out" do
@@ -1034,6 +1082,23 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "function that names several calls, one of them not written out" do
       assert named_targets(:parallel_eval) == [{Module2, :eval_1, 1}, {Module2, :eval_2, 0}]
+    end
+
+    test "function that runs another one" do
+      assert named_targets(:nested_runners) == [
+               {Module2, :dispatched, 2},
+               {Module2, :run_by_apply, 1},
+               {Module2, :run_by_two, 1},
+               {Module2, :timed, 1},
+               {Registry, :dispatch, 3},
+               {:erlang, :apply, 3},
+               {:proc_lib, :spawn, 3},
+               {:timer, :tc, 3}
+             ]
+    end
+
+    test "function that an apply/3 runs, which runs another one" do
+      assert named_targets(:runner_applied) == [{Module2, :build, 1}]
     end
 
     # Elixir inlines Process.hibernate/3 to :erlang.hibernate/3 in the debug info.
