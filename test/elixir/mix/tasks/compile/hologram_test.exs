@@ -129,6 +129,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   @pausing_protocol_impl Module.concat(IncrementalBuild.PausingProtocol, Any)
 
+  @waiting_protocol_entity_impl Module.concat(IncrementalBuild.WaitingProtocol, ImplEntity7)
   @waiting_protocol_impl Module.concat(
                            IncrementalBuild.WaitingProtocol,
                            IncrementalBuild.Struct1
@@ -175,6 +176,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Compiler.CallGraph.Module55
     Compiler.CallGraph.Module56
     Compiler.CallGraph.Module57
+    Compiler.CallGraph.Module76
     Compiler.CallGraph.Protocol2
     Compiler.Module41
     Compiler.Module47
@@ -549,7 +551,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # module it does not name, the impl page dispatches a protocol whose implementation for a struct
   # does, the held types page dispatches one implemented only for struct types it does not name, the
   # exception page asks for the message of an exception whose message/1 does, and the closed page calls
-  # none (see the dynamic call gate tests).
+  # none (see the dynamic call gate tests). Only broadcasting code names the broadcast exception, whose
+  # message/1 does too.
+  @reflection_broadcast_exception Hologram.Test.Fixtures.Compiler.CallGraph.Module76
   @reflection_closed_page Hologram.Test.Fixtures.Compiler.CallGraph.Module43
   @reflection_exception_page Hologram.Test.Fixtures.Compiler.CallGraph.Module55
   @reflection_held_types_page Hologram.Test.Fixtures.Compiler.CallGraph.Module52
@@ -2539,6 +2543,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     )
   end
 
+  # The reflection functions of the Ecto schema fixture in the chunks of the given build.
+  defp list_schema_chunk_functions(record) do
+    for {{:chunk, _types}, mfas} <- record.mfas_by_bundle,
+        {@reflection_schema, name, arity} when name in [:__changeset__, :__schema__] <- mfas,
+        do: {name, arity}
+  end
+
   # Adds to the sources of write_waiting_sources/1 a helper that takes a function, which WaitingPage
   # calls outside its waiting code and another page calls from its own, so that the helper has a
   # waiting copy app-wide that WaitingPage doesn't hold. WaitingPage's action runs the given code. A
@@ -4020,6 +4031,24 @@ defmodule Mix.Tasks.Compile.HologramTest do
       new_chunks = cache_state().chunks
 
       assert new_chunks.held_types == chunks.held_types
+      assert new_chunks.mfas_by_signature == chunks.mfas_by_signature
+    end
+
+    test "groups the chunks again when the types a page's gate follows moved on an unchanged graph",
+         %{opts: opts} do
+      run(opts)
+
+      %{chunks: chunks} = cache_state()
+
+      # An entity type whose only implementation is of a protocol no page calls can be among them and
+      # not among the held types.
+      Cache.put_chunks(%{chunks | gate_held_types: chunks.held_types})
+
+      assert count_calls({CallGraph, :add_chunk_reflection_mfas, 6}, fn -> run(opts) end) == 1
+
+      new_chunks = cache_state().chunks
+
+      assert new_chunks.gate_held_types == chunks.gate_held_types
       assert new_chunks.mfas_by_signature == chunks.mfas_by_signature
     end
 
@@ -9433,6 +9462,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert run(opts) == :ok
     end
 
+    test "a new VM with the project's own applications changed compiles", %{opts: opts} do
+      assert run(Keyword.put(opts, :own_apps, [@incremental_app])) == :ok
+    end
+
     test "a record of another version is ignored", %{opts: opts} do
       File.write!(@compile_inputs_path, SerializationUtils.serialize({0, %{}}))
 
@@ -9607,6 +9640,47 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {@reflection_schema, :__changeset__, 0} in mfas
       assert {@reflection_schema, :__schema__, 1} in mfas
       refute {@reflection_schema, :__schema__, 2} in mfas
+    end
+
+    # The only other page in the build uses a component that queries the entity type, so that its rows
+    # sync, and calls no reflection function.
+    test "a schema's chunk gets the reflection functions the implementations for a broadcast struct and a synced row call",
+         %{opts: opts} do
+      opts
+      |> Keyword.put(:page_modules, [@reflection_held_types_page, PageModule18])
+      |> run()
+
+      mfas =
+        cache_state().chunks.mfas_by_signature
+        |> Map.values()
+        |> Enum.concat()
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      assert {@reflection_schema, :__schema__, 1} in mfas
+      refute {@reflection_schema, :__schema__, 2} in mfas
+    end
+
+    # The only page in the build asks for the message of the exception its init/3 names, whose
+    # message/1 calls __changeset__/0. Only broadcasting code names the one whose message/1 calls
+    # __schema__/2, which has no protocol implementation.
+    test "a schema's chunk gets the reflection functions the message/1 of a page's exception and of a broadcast one call",
+         %{opts: opts} do
+      opts
+      |> Keyword.put(:page_modules, [@reflection_exception_page])
+      |> run()
+
+      state = cache_state()
+
+      mfas =
+        state.chunks.mfas_by_signature
+        |> Map.values()
+        |> Enum.concat()
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      assert {@reflection_schema, :__schema__, 2} in mfas
+      refute {@reflection_schema, :__schema__, 1} in mfas
+
+      refute @reflection_broadcast_exception in state.chunks.gate_held_types
     end
 
     # The page's action passes a module it reads from state to a function that erlc inlined the
@@ -10664,6 +10738,179 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert IncrementalBuild.WaitingPage in built_entries
 
       assert list_changed_bundles(record, build_from_scratch(opts)) == []
+    end
+
+    # The page in the build doesn't name the schema, so only its chunk can hold the function.
+    @tag timeout: 600_000
+    test "change the reflection functions in a schema's chunk after a page starts or stops calling them",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      put_page = fn text_code ->
+        edit_incremental_source(
+          IncrementalBuild.WaitingPage,
+          waiting_page_source("WaitingPage", "page", text_code)
+        )
+      end
+
+      put_page.("params.schema")
+
+      # The other pages call the functions already.
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+
+      initial_record = build_from_scratch(page_opts)
+      assert list_schema_chunk_functions(initial_record) == []
+
+      put_page.("params.schema.__changeset__()")
+      added_record = build_incrementally(page_opts)
+      assert list_schema_chunk_functions(added_record) == [__changeset__: 0]
+
+      put_page.("params.schema")
+      removed_record = build_incrementally(page_opts)
+      assert list_schema_chunk_functions(removed_record) == []
+      assert list_changed_bundles(removed_record, initial_record) == []
+
+      put_page.("params.schema.__changeset__()")
+      assert list_changed_bundles(added_record, build_from_scratch(page_opts)) == []
+    end
+
+    # Nothing names the exception, so only a function that broadcasts what it's given can bring it to
+    # the page, whose own listing stays as it was. The message/1 of a broadcast exception among the
+    # fixtures calls __schema__/2 in every build here.
+    @tag timeout: 600_000
+    test "put in a schema's chunk the function the message/1 of an exception calls when the app defines the exception",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      edit_incremental_source(
+        IncrementalBuild.WaitingPage,
+        waiting_page_source("WaitingPage", "page", "Exception.message(params.error)")
+      )
+
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+      own_opts = Keyword.put(page_opts, :own_apps, [@incremental_app])
+
+      initial_record = build_from_scratch(own_opts)
+      assert list_schema_chunk_functions(initial_record) == [__schema__: 2]
+
+      edit_incremental_source(IncrementalBuild.QuotaError, """
+      defmodule Hologram.Test.IncrementalBuild.QuotaError do
+        defexception [:schema]
+
+        def message(error), do: inspect(error.schema.__changeset__())
+      end
+      """)
+
+      own_record = build_incrementally(own_opts)
+      assert list_schema_chunk_functions(own_record) == [__changeset__: 0, __schema__: 2]
+
+      page_key = {:page, IncrementalBuild.WaitingPage}
+      assert own_record.mfas_by_bundle[page_key] == initial_record.mfas_by_bundle[page_key]
+      assert own_record.bundles[page_key] == initial_record.bundles[page_key]
+      refute IncrementalBuild.QuotaError in cache_state().chunks.gate_held_types
+
+      # The same exception as a dependency's, on an unchanged graph.
+      dependency_record = build_incrementally(page_opts)
+      assert list_schema_chunk_functions(dependency_record) == [__schema__: 2]
+
+      scratch_record = build_from_scratch(own_opts)
+      assert list_changed_bundles(own_record, scratch_record) == []
+      assert scratch_record.mfas_by_bundle[page_key] == initial_record.mfas_by_bundle[page_key]
+    end
+
+    # Neither the page nor broadcasting code names the struct.
+    @tag timeout: 600_000
+    test "put in a schema's chunk the function the implementation for a struct calls when the app defines the struct",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      edit_struct_impl("inspect(Process.get(:schema).__changeset__())")
+
+      edit_incremental_source(
+        IncrementalBuild.WaitingPage,
+        waiting_page_source("WaitingPage", "page", "to_string(params.value)")
+      )
+
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+
+      dependency_record = build_from_scratch(page_opts)
+      assert list_schema_chunk_functions(dependency_record) == []
+
+      own_record =
+        page_opts
+        |> Keyword.put(:own_apps, [@incremental_app])
+        |> build_from_scratch()
+
+      assert list_schema_chunk_functions(own_record) == [__changeset__: 0]
+
+      page_key = {:page, IncrementalBuild.WaitingPage}
+      assert own_record.mfas_by_bundle[page_key] == dependency_record.mfas_by_bundle[page_key]
+      refute IncrementalBuild.Struct1 in cache_state().chunks.gate_held_types
+    end
+
+    # The page prints a value, and only the implementation for the struct it names calls the protocol.
+    # The entity type the protocol is implemented for reaches the page in the rows its query includes,
+    # and neither the page nor broadcasting code names it.
+    @tag timeout: 600_000
+    test "put in a schema's chunk the function an implementation for a synced row calls when only another implementation dispatches it",
+         %{opts: opts} do
+      on_exit(fn ->
+        Enum.each(
+          [
+            IncrementalBuild.WaitingPage,
+            @waiting_protocol_entity_impl,
+            IncrementalBuild.WaitingProtocol
+          ],
+          &unload/1
+        )
+      end)
+
+      edit_incremental_source(IncrementalBuild.WaitingProtocol, waiting_protocol_source())
+
+      edit_incremental_source(@waiting_protocol_entity_impl, """
+      defimpl Hologram.Test.IncrementalBuild.WaitingProtocol, for: #{inspect(ImplEntity7)} do
+        def text(entity, _task), do: entity.label.__changeset__()
+      end
+      """)
+
+      edit_struct_impl(
+        "Hologram.Test.IncrementalBuild.WaitingProtocol.text(Process.get(:entity), nil)"
+      )
+
+      edit_incremental_source(IncrementalBuild.WaitingPage, """
+      defmodule Hologram.Test.IncrementalBuild.WaitingPage do
+        use Hologram.Page
+        use Hologram.DB
+
+        route "/hologram-test-incremental-build-waitingpage"
+
+        layout Hologram.Test.IncrementalBuild.Layout
+
+        derived :rows, [#{inspect(ImplEntity6)}], fn ->
+          include(#{inspect(ImplEntity6)}, target)
+        end
+
+        def template do
+          ~HOLO"page"
+        end
+
+        def action(:show, params, component) do
+          %{component | state: {Hologram.Test.IncrementalBuild.Struct1, to_string(params.value)}}
+        end
+      end
+      """)
+
+      record =
+        opts
+        |> Keyword.put(:page_modules, [IncrementalBuild.WaitingPage])
+        |> build_from_scratch()
+
+      %{chunks: chunks} = cache_state()
+
+      assert ImplEntity7 in chunks.gate_held_types
+      refute ImplEntity7 in chunks.held_types
+
+      assert list_schema_chunk_functions(record) == [__changeset__: 0]
     end
 
     @tag timeout: 600_000
