@@ -28,11 +28,12 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     js_results
   end
 
-  # Runs f/0 of the module, which calls the given functions.
-  defp run_js_on_reached(source, mfas, tmp_dir) do
+  # Runs f/0 of the module, which calls the given functions. The options are the ones of
+  # reached_modules/2.
+  defp run_js_on_reached(source, mfas, tmp_dir, opts \\ []) do
     source
     |> compile_erlang()
-    |> run_js([f: []], tmp_dir, other_modules: reached_modules(mfas), pausable: :all)
+    |> run_js([f: []], tmp_dir, other_modules: reached_modules(mfas, opts), pausable: :all)
   end
 
   # The expected result is written out, since the BEAM's own kernel_sup is another process.
@@ -274,6 +275,64 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       for mfa <- [{System, :trap_signal, 3}, {System, :untrap_signal, 2}] do
         assert {:os, :set_signal, 2} in reached_mfas([mfa], elixir_modules: [System])
       end
+    end
+  end
+
+  # These write to Elixir's settings through elixir_config. They run on JS only, with the expected
+  # results written out, since on the BEAM they would change the test VM. A read is in the same call
+  # as the write before it, since each call starts without any tables.
+  describe "functions that change Elixir's settings" do
+    test "URI.default_port/2", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_default_port).
+      -export([f/0]).
+      f() ->
+        {
+          'Elixir.URI':default_port(<<"example">>),
+          'Elixir.URI':default_port(<<"example">>, 1234),
+          'Elixir.URI':default_port(<<"example">>),
+          'Elixir.URI':default_port(<<"https">>)
+        }.
+      """
+
+      mfas = [{URI, :default_port, 1}, {URI, :default_port, 2}]
+
+      assert run_js_on_reached(source, mfas, tmp_dir, elixir_modules: [URI]) ==
+               [ok: {nil, :ok, 1234, 443}]
+    end
+
+    test "System.at_exit/1", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_at_exit).
+      -export([f/0]).
+      f() ->
+        Fun = fun(_Status) -> ok end,
+        Result = 'Elixir.System':at_exit(Fun),
+        {Result, elixir_config:get(at_exit) =:= [Fun]}.
+      """
+
+      mfas = [{System, :at_exit, 1}, {:elixir_config, :get, 1}]
+
+      assert run_js_on_reached(source, mfas, tmp_dir, elixir_modules: [System]) ==
+               [ok: {:ok, true}]
+    end
+
+    test "Code.put_compiler_option/2", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_compiler_option).
+      -export([f/0]).
+      f() ->
+        {
+          'Elixir.Code':get_compiler_option(docs),
+          'Elixir.Code':put_compiler_option(docs, false),
+          'Elixir.Code':get_compiler_option(docs)
+        }.
+      """
+
+      mfas = [{Code, :get_compiler_option, 1}, {Code, :put_compiler_option, 2}]
+
+      assert run_js_on_reached(source, mfas, tmp_dir, elixir_modules: [Code]) ==
+               [ok: {true, :ok, false}]
     end
   end
 

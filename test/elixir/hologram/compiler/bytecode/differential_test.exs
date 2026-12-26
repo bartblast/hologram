@@ -847,6 +847,37 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
+  # The client writes the settings out by hand, so this fails when a version of Elixir adds one or
+  # changes its default. Mix changes some of them in this VM, so they come from an Erlang node that
+  # starts only Elixir.
+  test "the client has the settings of :elixir_config", %{tmp_dir: tmp_dir} do
+    elixir_ebin = Application.app_dir(:elixir, "ebin")
+
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        args: [~c"-pa", String.to_charlist(elixir_ebin)],
+        connection: :standard_io
+      })
+
+    {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
+    all_settings = :peer.call(peer, :ets, :tab2list, [:elixir_config])
+    :peer.stop(peer)
+
+    # Some versions of Elixir 1.19 have initial_dbg_callback, which only Mix's compiler reads.
+    settings = List.keydelete(all_settings, :initial_dbg_callback, 0)
+
+    assert {{:uri, "https"}, 443} in settings
+
+    calls = for {key, _value} <- settings, do: {:get, [key]}
+    {:elixir_config, binary, _path} = :code.get_object_code(:elixir_config)
+    results = BytecodeRunner.run_js(binary, calls, tmp_dir)
+
+    client_settings =
+      Enum.zip_with(settings, results, fn {key, _value}, result -> {key, result} end)
+
+    assert client_settings == for({key, value} <- settings, do: {key, {:ok, value}})
+  end
+
   # Elixir 1.20 dropped jaro_similarity/2.
   if Version.match?(System.version(), "< 1.20.0") do
     test ":elixir_utils", %{tmp_dir: tmp_dir} do
