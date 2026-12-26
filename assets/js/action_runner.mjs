@@ -3,6 +3,7 @@
 import ActionLock from "./action_lock.mjs";
 import ActionQueue from "./action_queue.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import Bitstring from "./bitstring.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -23,15 +24,6 @@ import Type from "./type.mjs";
 // and commits what each one returns: its component's struct, its batch, the render, and the
 // command, the action and the page it asks for next.
 export default class ActionRunner {
-  // Component ids whose action is running asynchronously, each with the epoch of the page it
-  // belongs to, from the action's start to the commit of its result. The queue waits for it on
-  // that component only: the next action for the component reads its state, and the state it must
-  // read is the one the running action is about to write. Other components' actions are not held -
-  // an action never writes another component's struct, so there is nothing for them to wait for.
-  // Emptied when the page is left: what was awaiting belongs to the page being left, and the
-  // destination may hold the same cids.
-  static #awaitingTargets = new Map();
-
   // True while run() walks the queue. A running action can enqueue another one synchronously (an
   // event its own code fires on the DOM, a debounce flush), and that one is picked up by the walk
   // already on the stack rather than by a nested one, which would run it in the middle of its
@@ -185,19 +177,17 @@ export default class ActionRunner {
     }
   }
 
-  // Forgets which components are awaiting an action, once their page is left.
-  static forgetAwaiting() {
-    $.#awaitingTargets.clear();
-  }
-
   // Walks the queue and runs every entry that can run, in order, until the walk is over or the
   // page has to wait. The page waits while the client is mid-transition (the entries belong to the
   // page being moved to, which cannot answer until it mounts), while the page is mounting (its
   // first render has not written the props yet), and while a render is on the stack (the DOM it
   // walks is mid-update, and an action's own render would walk the same tree behind it). A
-  // component waits while an action of its own is awaiting, and so do its later entries: a later
-  // entry never overtakes an earlier one for the same component. Whoever ends a wait runs the
-  // queue again: the settled action, the mount, the finished render.
+  // component waits while an action of its own is awaiting (see AwaitingActions), since its next
+  // action reads the state the awaiting one is about to write. So do its later entries: a later
+  // entry never overtakes an earlier one for the same component. Other components' actions are not
+  // held - an action never writes another component's struct, so there is nothing for them to wait
+  // for. Whoever ends a wait runs the queue again: the settled action, the mount, the finished
+  // render.
   //
   // An action stamped with a page that has been left, or whose navigation failed before it could
   // mount, is dropped when the walk reaches it - nothing can answer for it any more. So is an action
@@ -229,7 +219,13 @@ export default class ActionRunner {
     try {
       // The components this walk may not run an action for: one whose action is awaiting, and one
       // whose earlier entry was passed over, so that a later entry for it does not overtake it.
-      const blockedTargets = new Set($.#awaitingTargets.keys());
+      // Only the current page's actions count: the page that was left may hold the same cids.
+      const blockedTargets = new Set(
+        AwaitingActions.list(PageEpochs.registryEpoch).map(
+          (entry) => entry.target,
+        ),
+      );
+
       let index = 0;
 
       while (index < ActionQueue.entries.length) {
@@ -301,7 +297,12 @@ export default class ActionRunner {
         }
 
         if (result instanceof Promise) {
-          $.#awaitingTargets.set(targetKey, epoch);
+          const awaitingEntry = AwaitingActions.add(
+            epoch,
+            targetKey,
+            actorKeyChanges,
+          );
+
           blockedTargets.add(targetKey);
 
           // Resumed from a microtask rather than from the promise's own continuation, so that an
@@ -313,12 +314,7 @@ export default class ActionRunner {
           // component among them, which the walk its result started passed over while the
           // component was still awaiting.
           result.finally(() => {
-            // The page may have been left since, which empties the map, and the destination may
-            // be awaiting an action of its own under the same cid - that entry is not this one's.
-            if ($.#awaitingTargets.get(targetKey) === epoch) {
-              $.#awaitingTargets.delete(targetKey);
-            }
-
+            AwaitingActions.remove(epoch, awaitingEntry);
             queueMicrotask(() => $.run());
           });
         }

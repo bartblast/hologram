@@ -16,6 +16,7 @@ import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
+import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -2165,89 +2166,6 @@ describe("ActionRunner", () => {
     });
   });
 
-  describe("forgetAwaiting()", () => {
-    let clock, executeStub, pendingSettles;
-
-    const actionNamed = (name) =>
-      Type.actionStruct({
-        name: Type.atom(name),
-        params: Type.map(),
-        target: cid1,
-      });
-
-    const action1 = actionNamed("action_1");
-    const action2 = actionNamed("action_2");
-    const action3 = actionNamed("action_3");
-
-    const pendingPromise = () =>
-      new Promise((resolve) => {
-        pendingSettles.push(resolve);
-      });
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
-      ActionQueue.entries = [];
-      pendingSettles = [];
-
-      executeStub = sinon
-        .stub(ActionRunner, "execute")
-        .callsFake(() => undefined);
-    });
-
-    // Settles what a test left awaiting, so that the component isn't still awaiting in the next.
-    afterEach(async () => {
-      pendingSettles.forEach((settle) => settle());
-      await clock.tickAsync(0);
-
-      ActionQueue.entries = [];
-      PageEpochs.domEpoch = 0;
-      PageEpochs.registryEpoch = 0;
-      clock.restore();
-      sinon.restore();
-    });
-
-    it("lets a component whose action is awaiting run its next one", () => {
-      executeStub.onFirstCall().returns(pendingPromise());
-
-      ActionScheduler.enqueue(action1, 0);
-      ActionRunner.forgetAwaiting();
-      ActionScheduler.enqueue(action2, 0);
-
-      assert.deepStrictEqual(
-        executeStub.getCalls().map((call) => call.args[0]),
-        [action1, action2],
-      );
-    });
-
-    // The destination can hold the same cid, and its component waits for its own action.
-    it("keeps a forgotten action that settles later from releasing the component of a newer page", async () => {
-      executeStub.onFirstCall().returns(pendingPromise());
-      executeStub.onSecondCall().returns(pendingPromise());
-
-      ActionScheduler.enqueue(action1, 0);
-      ActionRunner.forgetAwaiting();
-
-      PageEpochs.domEpoch = 1;
-      PageEpochs.registryEpoch = 1;
-
-      ActionScheduler.enqueue(action2, 1);
-      ActionScheduler.enqueue(action3, 1);
-
-      pendingSettles[0]();
-      await clock.tickAsync(0);
-
-      sinon.assert.calledTwice(executeStub);
-
-      pendingSettles[1]();
-      await clock.tickAsync(0);
-
-      assert.deepStrictEqual(
-        executeStub.getCalls().map((call) => call.args[0]),
-        [action1, action2, action3],
-      );
-    });
-  });
-
   describe("run()", () => {
     let clock, executeActionStub, pendingSettles, warnStub;
 
@@ -2492,27 +2410,107 @@ describe("ActionRunner", () => {
       assert.isFalse(PendingActions.has(0, entry));
     });
 
-    // The settle of an action awaited on a page that has been left finds the epochs moved on. It
-    // still releases its own component, since the wait it ends is its own.
-    it("releases the component when its action settles after a navigation", async () => {
+    it("keeps an asynchronous action on its page's awaiting list until it settles", async () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
       ActionScheduler.enqueue(action1, 0);
 
-      PageEpochs.domEpoch = 1;
-      PageEpochs.registryEpoch = 1;
+      assert.deepStrictEqual(AwaitingActions.list(0), [
+        {actorKeyChanges: 0, target: "my_component_1"},
+      ]);
 
       pendingSettles[0]();
       await clock.tickAsync(0);
 
-      ActionScheduler.enqueue(action2, 1);
+      assert.deepStrictEqual(AwaitingActions.list(0), []);
+    });
 
-      sinon.assert.calledTwice(executeActionStub);
-      assert.deepStrictEqual(executeActionStub.secondCall.args, [
-        action2,
-        1,
-        0,
-      ]);
+    // The destination can hold the same cid, and its component waits only for its own action.
+    describe("an action awaiting on a page that has been left", () => {
+      const leavePage = () => {
+        PageEpochs.domEpoch = 1;
+        PageEpochs.registryEpoch = 1;
+      };
+
+      // The rejection an action raises goes on to the "unhandledrejection" listener, which would
+      // fail the test here.
+      const rejectablePromise = () => {
+        let reject;
+
+        const promise = new Promise((_resolve, rejectPromise) => {
+          reject = rejectPromise;
+        });
+
+        promise.finally = (callback) =>
+          Promise.prototype.finally.call(promise, callback).catch(() => {});
+
+        return {promise, reject};
+      };
+
+      it("doesn't block the destination's action on the same cid", () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+
+        ActionScheduler.enqueue(action1, 0);
+        leavePage();
+        ActionScheduler.enqueue(action2, 1);
+
+        sinon.assert.calledTwice(executeActionStub);
+        assert.deepStrictEqual(executeActionStub.secondCall.args, [
+          action2,
+          1,
+          0,
+        ]);
+      });
+
+      it("leaves its page's awaiting list when it settles", async () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+
+        ActionScheduler.enqueue(action1, 0);
+        leavePage();
+
+        assert.equal(AwaitingActions.list(0).length, 1);
+
+        pendingSettles[0]();
+        await clock.tickAsync(0);
+
+        assert.deepStrictEqual(AwaitingActions.list(0), []);
+      });
+
+      for (const outcome of ["resolves", "rejects"]) {
+        it(`doesn't release the destination's component when it ${outcome}`, async () => {
+          const {promise, reject} = rejectablePromise();
+
+          executeActionStub
+            .onFirstCall()
+            .returns(outcome === "resolves" ? pendingPromise() : promise);
+
+          ActionScheduler.enqueue(action1, 0);
+          leavePage();
+
+          executeActionStub.onSecondCall().returns(pendingPromise());
+
+          ActionScheduler.enqueue(action2, 1);
+          ActionScheduler.enqueue(action3, 1);
+
+          if (outcome === "resolves") {
+            pendingSettles[0]();
+          } else {
+            reject(new Error("action failed"));
+          }
+
+          await clock.tickAsync(0);
+
+          sinon.assert.calledTwice(executeActionStub);
+
+          pendingSettles.at(-1)();
+          await clock.tickAsync(0);
+
+          assert.deepStrictEqual(
+            executeActionStub.getCalls().map((call) => call.args[0]),
+            [action1, action2, action3],
+          );
+        });
+      }
     });
 
     // The two sides disagree, so the client is mid-transition: the page the action belongs to is

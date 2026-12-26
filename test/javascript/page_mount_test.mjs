@@ -2023,7 +2023,6 @@ describe("PageMount", () => {
       delete window.requestAnimationFrame;
       delete globalThis.Hologram.assetManifest;
 
-      ActionRunner.forgetAwaiting();
       clearIdentityTracker();
       App.instanceId = instanceId;
       AssetPathRegistry.entries = assetPathEntries;
