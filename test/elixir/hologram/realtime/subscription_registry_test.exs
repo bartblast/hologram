@@ -833,6 +833,55 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       assert_receive {:prior_received, {:close, :superseded}}
     end
 
+    test "refuses a connection older than the last switch when the prior entry belongs to another session" do
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "user-2", 20)
+
+      entries = :ets.lookup(ets_table_name(), "test-instance-id")
+
+      result =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "user-2",
+          new_pid,
+          [{{:room_a, "page"}, "user-2"}],
+          10
+        )
+
+      assert result == :stale
+      assert :ets.lookup(ets_table_name(), "test-instance-id") == entries
+      refute_receive {:close, :superseded}
+    end
+
+    test "takes a connection as new as the last switch when the prior entry belongs to another session" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "user-1", 20)
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "user-2",
+          self(),
+          [{{:room_b, "page"}, "user-2"}],
+          20
+        )
+
+      assert channels == [:room_b]
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "keeps the switch number of another session's entry when the client gave none" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      attach_connection("test-instance-id", "session-2", "user-2", self(), [])
+
+      assert switch_number_of("test-instance-id") == 10
+    end
+
     test "keeps refusing a command that started before a switch made under another session" do
       attach_connection("test-instance-id", "session-1", "user-1", self(), [])
 
