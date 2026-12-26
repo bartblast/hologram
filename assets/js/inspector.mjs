@@ -218,28 +218,6 @@ export default class Inspector {
           ? Type.listToArray(term).flatMap((item) => Type.tupleToArray(item))
           : DeepWalk.childrenOf(term);
 
-      // A range shows only these fields, and its step only when #inspectRange() does, so a field
-      // it doesn't show is never inspected
-      case "map": {
-        if (!Type.isRange(term)) return DeepWalk.childrenOf(term);
-
-        const children = ["first", "last"]
-          .map((name) => Type.atom(name))
-          .filter((key) => Type.mapHas(term, key))
-          .map((key) => Type.mapGet(term, key));
-
-        const stepKey = Type.atom("step");
-
-        if (
-          Type.mapHas(term, stepKey) &&
-          Type.integerToNumber(Type.mapGet(term, stepKey)) > 1
-        ) {
-          children.push(Type.mapGet(term, stepKey));
-        }
-
-        return children;
-      }
-
       default:
         return DeepWalk.childrenOf(term);
     }
@@ -339,7 +317,7 @@ export default class Inspector {
   // TODO: inspect structs
   // Deps: [:lists.sort/1]
   static #inspectMap(term, depth, results, opts) {
-    if (Type.isRange(term)) {
+    if (Inspector.#isPrintedAsRange(term)) {
       return Inspector.#inspectRange(term, depth, results, opts);
     }
 
@@ -405,17 +383,20 @@ export default class Inspector {
     return `#Port<${localIncarnationId}.${id}>`;
   }
 
-  // Deps: [:maps.get/2]
+  // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one.
   static #inspectRange(term, depth, results, opts) {
-    const first = Erlang_Maps["get/2"](Type.atom("first"), term);
-    const last = Erlang_Maps["get/2"](Type.atom("last"), term);
-    const step = Erlang_Maps["get/2"](Type.atom("step"), term);
+    const first = Type.mapGet(term, Type.atom("first"));
+    const last = Type.mapGet(term, Type.atom("last"));
+    const step = Type.mapGet(term, Type.atom("step"));
 
     const inspectNested = (nested) =>
       Inspector._inspectStep(nested, depth + 1, results, opts);
 
-    const stepStr =
-      Type.integerToNumber(step) > 1 ? `//${inspectNested(step)}` : "";
+    const isStepShown =
+      !Interpreter.isStrictlyEqual(step, Type.integer(1)) ||
+      !Interpreter.isAtLeast(last, first);
+
+    const stepStr = isStepShown ? `//${inspectNested(step)}` : "";
 
     return `${inspectNested(first)}..${inspectNested(last)}${stepStr}`;
   }
@@ -501,5 +482,16 @@ export default class Inspector {
     }
 
     return true;
+  }
+
+  // A map that names Range as its struct but has other keys than a range's prints as a map.
+  static #isPrintedAsRange(term) {
+    return (
+      Type.isRange(term) &&
+      Type.mapSize(term) === 4 &&
+      ["first", "last", "step"].every((name) =>
+        Type.mapHas(term, Type.atom(name)),
+      )
+    );
   }
 }

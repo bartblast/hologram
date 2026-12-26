@@ -12827,9 +12827,59 @@ describe("Interpreter", () => {
             assert.equal(result, "123..234");
           });
 
+          it("step == 1, first == last", () => {
+            const result = Interpreter.inspect(Type.range(1, 1, 1));
+            assert.equal(result, "1..1");
+          });
+
+          it("step == 1, first > last", () => {
+            const result = Interpreter.inspect(Type.range(10, 1, 1));
+            assert.equal(result, "10..1//1");
+          });
+
           it("step > 1", () => {
             const result = Interpreter.inspect(Type.range(123, 234, 345));
             assert.equal(result, "123..234//345");
+          });
+
+          it("step == -1, first > last", () => {
+            const result = Interpreter.inspect(Type.range(10, 1, -1));
+            assert.equal(result, "10..1//-1");
+          });
+
+          it("step == -1, first < last", () => {
+            const result = Interpreter.inspect(Type.range(1, 10, -1));
+            assert.equal(result, "1..10//-1");
+          });
+
+          it("step < -1", () => {
+            const result = Interpreter.inspect(Type.range(10, 1, -2));
+            assert.equal(result, "10..1//-2");
+          });
+
+          it("missing key", () => {
+            const term = Type.mapDelete(
+              Type.range(1, 10, 1),
+              Type.atom("step"),
+            );
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%{__struct__: Range, first: 1, last: 10}",
+            );
+          });
+
+          it("extra key", () => {
+            const term = Type.mapPut(
+              Type.range(1, 10, 1),
+              Type.atom("extra"),
+              Type.integer(2),
+            );
+
+            assert.equal(
+              Interpreter.inspect(term),
+              "%{__struct__: Range, first: 1, last: 10, step: 1, extra: 2}",
+            );
           });
         });
       });
@@ -13092,43 +13142,11 @@ describe("Interpreter", () => {
         }
       });
 
-      // The field is never shown, so its malformed range must not be inspected.
-      it("range with a field it doesn't show, beside a deep term", () => {
-        const hidden = deepTermFixture("tuple", {
-          depth: 98,
-          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
-        });
+      it("range with a deep step", () => {
+        const {term, expected} = build(mix, 250, Type.integer(5), "5");
+        const range = Type.mapPut(Type.range(1, 5, 1), Type.atom("step"), term);
 
-        const range = Type.mapPut(
-          Type.range(1, 5, 2),
-          Type.atom("extra"),
-          hidden,
-        );
-        const deep = deepTermFixture("tuple", {depth: 150});
-
-        assert.equal(
-          Interpreter.inspect(Type.tuple([deep, range])),
-          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5//2}`,
-        );
-      });
-
-      it("range with a step it doesn't show, beside a deep term", () => {
-        const hidden = deepTermFixture("tuple", {
-          depth: 98,
-          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
-        });
-
-        const range = Type.mapPut(
-          Type.range(1, 5, 1),
-          Type.atom("step"),
-          hidden,
-        );
-        const deep = deepTermFixture("tuple", {depth: 150});
-
-        assert.equal(
-          Interpreter.inspect(Type.tuple([deep, range])),
-          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5}`,
-        );
+        assert.equal(Interpreter.inspect(range), `1..5//${expected}`);
       });
 
       it("the same nested term in several places", () => {

@@ -426,7 +426,49 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
     # TODO: maps / sort_maps opt (see client-side Interpreter.inspect() tests)
 
-    # TODO: maps / structs
+    test "map, range, step == 1" do
+      assert Kernel.inspect(123..234, []) == "123..234"
+    end
+
+    test "map, range, step == 1, first == last" do
+      assert Kernel.inspect(1..1, []) == "1..1"
+    end
+
+    test "map, range, step == 1, first > last" do
+      assert Kernel.inspect(10..1//1, []) == "10..1//1"
+    end
+
+    test "map, range, step > 1" do
+      assert Kernel.inspect(123..234//345, []) == "123..234//345"
+    end
+
+    test "map, range, step == -1, first > last" do
+      assert Kernel.inspect(10..1//-1, []) == "10..1//-1"
+    end
+
+    test "map, range, step == -1, first < last" do
+      assert Kernel.inspect(1..10//-1, []) == "1..10//-1"
+    end
+
+    test "map, range, step < -1" do
+      assert Kernel.inspect(10..1//-2, []) == "10..1//-2"
+    end
+
+    test "map, range, missing key" do
+      term = Map.delete(1..10, :step)
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
+               "%{__struct__: Range, first: 1, last: 10}"
+    end
+
+    test "map, range, extra key" do
+      term = Map.put(1..10, :extra, 2)
+
+      assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
+               "%{__struct__: Range, extra: 2, first: 1, last: 10, step: 1}"
+    end
+
+    # TODO: maps / other structs
 
     test "PID" do
       result =
