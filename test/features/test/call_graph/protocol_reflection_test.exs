@@ -19,11 +19,11 @@ defmodule HologramFeatureTests.ProtocolReflectionTest do
     |> assert_text(css("#result"), inspect("fields(name)"))
   end
 
-  feature "__schema__/2 on a struct's own module, in a function its protocol implementation passes it to",
+  feature "__schema__/1 on a struct's own module, in a function its protocol implementation passes it to",
           %{session: session} do
     session
     |> visit(ProtocolReflectionPage)
     |> click(button("Print own struct"))
-    |> assert_text(css("#result"), inspect("type(string)"))
+    |> assert_text(css("#result"), inspect("fields(name)"))
   end
 end

@@ -359,6 +359,13 @@ defmodule Hologram.CompilerTest do
     }
   end
 
+  # The names the given script registers as atoms.
+  defp registered_atoms(js) do
+    [[_call, names]] = Regex.scan(~r/Type\.registerAtoms\((.*)\);/, js)
+
+    Jason.decode!(names)
+  end
+
   # A copy of the graph as the bundles are derived from it.
   defp without_ported_mfas(call_graph) do
     call_graph
@@ -397,6 +404,20 @@ defmodule Hologram.CompilerTest do
       end)
 
     PLT.start(items: items)
+  end
+
+  # The graph build_reach!/3 grows from the page, whose template calls the given function.
+  defp grow_page_graph(page, callee, module_info_plt) do
+    call_graph = CallGraph.start(module_info_plt: module_info_plt)
+    ir_plt = build_missing_ir!(PLT.start(), [page])
+
+    CallGraph.build_for_module(call_graph, ir_plt, page)
+    CallGraph.add_edge(call_graph, {page, :template, 0}, callee)
+
+    diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+    build_reach!(call_graph, ir_plt, diff)
+
+    call_graph
   end
 
   # What every page of the test build reaches on the given graph, as the compile task lists it for
@@ -772,9 +793,9 @@ defmodule Hologram.CompilerTest do
     Map.drop(entry, ["constraints", "defaults"])
   end
 
-  # The vertices the walk that grows the graph reached.
+  # The vertices the walk that grows the graph reached, in client code and in server code.
   defp reached_vertices(call_graph) do
-    Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+    Agent.get(call_graph.pid, &MapSet.union(&1.reach.reached_vertices, &1.reach.server_vertices))
   end
 
   defp update_page_state(pages_plt, page_module, changes) do
@@ -1168,6 +1189,41 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(result, js_fragment_1)
       assert String.contains?(result, js_fragment_2)
       refute String.contains?(result, js_fragment_3)
+    end
+
+    test "registers the atoms of its function bodies when it looks up atoms", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}, {:erlang, :_existing_atom, 1}]
+
+      result = build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
+
+      assert "ok" in registered_atoms(result)
+    end
+
+    test "registers no atoms when it looks up none", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result =
+        build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets,
+          js_dir: @js_dir,
+          shared_body_atoms: ["shared"]
+        )
+
+      refute String.contains?(result, "registerAtoms")
+    end
+
+    test "registers its atoms and the runtime's, each once and in order, when told to", %{
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result =
+        build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets,
+          js_dir: @js_dir,
+          list_atoms?: true,
+          shared_body_atoms: ["zzz", "ok", "a \"quoted\" one"]
+        )
+
+      assert registered_atoms(result) == ["a \"quoted\" one", "ok", "zzz"]
     end
 
     test "hands the runtime the refs its page renders, inside its define", %{ir_plt: ir_plt} do
@@ -2178,6 +2234,25 @@ defmodule Hologram.CompilerTest do
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_server_only_mfas!(page_reach(graph))
+      end
+    end
+
+    # The walk that grows the graph stops at the function, so the module of what it calls isn't
+    # built, but the page still reaches the function itself.
+    test "raises for a page on a graph build_reach!/3 grew", %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+      call_graph = grow_page_graph(page, {Hologram.DB, :sql, 3}, module_info_plt)
+
+      expected_msg =
+        "page Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1 reaches " <>
+          "Hologram.DB.sql/3 in its client code - the SQL surface runs only on the server, so " <>
+          "the browser could not answer it. Call it from a command or a job instead, and send " <>
+          "the client what it needs through an action."
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        [page]
+        |> list_reach_by_page(call_graph)
+        |> validate_server_only_mfas!()
       end
     end
   end
@@ -4956,6 +5031,22 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(result, "defineAsyncErlangFunction")
     end
 
+    test "registers the atoms of its function bodies", %{ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
+
+      assert registered_atoms(result) == ["ok"]
+    end
+
+    test "registers nothing when its function bodies name no atom", %{ir_plt: ir_plt} do
+      mfas = [{:erlang, :is_atom, 1}]
+
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
+
+      refute String.contains?(result, "registerAtoms")
+    end
+
     test "has no timing code", %{ir_plt: ir_plt} do
       mfas = [{Module22, :my_fun, 0}]
 
@@ -7338,6 +7429,22 @@ defmodule Hologram.CompilerTest do
         |> Enum.sort()
 
       assert ir_modules == Enum.sort([page | built_modules])
+    end
+
+    # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks, which a
+    # walk follows with pausable execution on, start the migrator.
+    test "doesn't build what only the Elixir body of a ported function reaches", %{
+      module_info_plt: module_info_plt
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      modules =
+        Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+        |> grow_page_graph({Hologram.Auth, :has_role?, 2}, module_info_plt)
+        |> CallGraph.modules()
+
+      refute Hologram.Migrator in modules
     end
 
     test "builds nothing on a walk with an empty diff", %{call_graph: call_graph, ir_plt: ir_plt} do
@@ -10209,6 +10316,34 @@ defmodule Hologram.CompilerTest do
 
       # Without a waiting graph a page holds every copy of its functions.
       assert page_js.(not_waiting_sets, []) =~ copy_js
+    end
+
+    test "gives each page the atom list with the shared names", %{
+      ir_plt: ir_plt,
+      mfas_by_page: mfas_by_page,
+      opts: opts
+    } do
+      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_page_entry_files_6_atoms"])
+      clean_dir(tmp_dir)
+
+      result =
+        create_page_entry_files(
+          mfas_by_page,
+          ir_plt,
+          PLT.start(),
+          @mfa_sets,
+          MapSet.new(),
+          Keyword.merge(opts, list_atoms?: true, shared_body_atoms: ["shared"], tmp_dir: tmp_dir)
+        )
+
+      assert Enum.all?(result, fn {_page_module, entry_file_path} ->
+               atoms =
+                 entry_file_path
+                 |> File.read!()
+                 |> registered_atoms()
+
+               "shared" in atoms
+             end)
     end
 
     test "reads each module's IR once for all pages", %{
@@ -13499,6 +13634,91 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_runtime_body_atoms/2" do
+    setup do
+      dir = Path.join([@tmp_dir, "tests", "compiler", "list_runtime_body_atoms_2"])
+      clean_dir(dir)
+
+      write_file = fn path, js ->
+        file_path = Path.join(dir, path)
+
+        file_path
+        |> Path.dirname()
+        |> File.mkdir_p!()
+
+        File.write!(file_path, js)
+
+        file_path
+      end
+
+      entry_file_path =
+        write_file.("runtime.entry.js", ~s/Type.atom("in_entry"); Type.atom("shared");/)
+
+      write_file.("js/a.mjs", ~s/Type.atom("shared"); Type.atom("in_file");/)
+
+      [entry_file_path: entry_file_path, js_dir: Path.join(dir, "js"), write_file: write_file]
+    end
+
+    test "lists the atoms of the entry file and of the JS files, each once and in order", %{
+      entry_file_path: entry_file_path,
+      js_dir: js_dir,
+      write_file: write_file
+    } do
+      write_file.("js/nested/b.mjs", ~s/Type.atom("in_nested");/)
+
+      assert list_runtime_body_atoms(entry_file_path, js_dir) ==
+               ["in_entry", "in_file", "in_nested", "shared"]
+    end
+
+    test "lists the modules that Hologram's own JS names in its helpers' calls", %{
+      entry_file_path: entry_file_path
+    } do
+      names = list_runtime_body_atoms(entry_file_path, @js_dir)
+
+      for name <- [
+            "Elixir.CompileError",
+            "Elixir.Enum",
+            "Elixir.Hologram.File",
+            "Elixir.Hologram.Query",
+            "Elixir.Hologram.Template.TrustedHTML"
+          ] do
+        assert name in names
+      end
+    end
+
+    test "leaves out the ports and the files that aren't JS", %{
+      entry_file_path: entry_file_path,
+      js_dir: js_dir,
+      write_file: write_file
+    } do
+      write_file.("js/erlang/lists.mjs", ~s/Type.atom("in_port");/)
+      write_file.("js/notes.md", ~s/Type.atom("in_notes");/)
+
+      assert list_runtime_body_atoms(entry_file_path, js_dir) == ["in_entry", "in_file", "shared"]
+    end
+
+    test "finds the JS files in a dir with glob characters in its path", %{
+      entry_file_path: entry_file_path,
+      write_file: write_file
+    } do
+      js_file_path = write_file.("[work]/js/a.mjs", ~s/Type.atom("in_work");/)
+
+      assert list_runtime_body_atoms(entry_file_path, Path.dirname(js_file_path)) ==
+               ["in_entry", "in_work", "shared"]
+    end
+
+    # Windows needs a privilege to make symlinks.
+    @tag :skip_on_windows
+    test "skips the dangling link an editor leaves next to an open file", %{
+      entry_file_path: entry_file_path,
+      js_dir: js_dir
+    } do
+      File.ln_s!("user@host.123", Path.join(js_dir, ".#a.mjs"))
+
+      assert list_runtime_body_atoms(entry_file_path, js_dir) == ["in_entry", "in_file", "shared"]
+    end
+  end
+
   describe "list_shared_regex_scripts/3" do
     defmodule ServerOnlyFormatEntity do
       use Hologram.Entity
@@ -14216,6 +14436,11 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  test "looks_up_atoms?/1" do
+    assert looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :_existing_atom, 1}])
+    refute looks_up_atoms?([{Module22, :my_fun, 0}, {:erlang, :binary_to_atom, 1}])
+  end
+
   describe "maybe_load_module_info_plt/1" do
     setup do
       test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "maybe_load_module_info_plt_1"])
@@ -14563,6 +14788,8 @@ defmodule Hologram.CompilerTest do
           },
           impl_inputs_digest: "",
           impl_modules: MapSet.new(),
+          lists_atoms?: false,
+          looks_up_atoms?: false,
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
           reflection_mfas: list_reflection_mfas(mfas),
@@ -14647,6 +14874,61 @@ defmodule Hologram.CompilerTest do
                )
 
       assert length(kept) == length(page_modules)
+    end
+
+    test "rebuilds only the pages with an atom list when the runtime bundle isn't kept",
+         context do
+      [own_page, listed_page | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, own_page, %{
+        lists_atoms?: true,
+        looks_up_atoms?: true
+      })
+
+      opts = [
+        pages_plt: context.pages_plt,
+        reaching_modules: MapSet.new(),
+        static_dir: context.static_dir
+      ]
+
+      partition = fn more_opts ->
+        {rebuilt, kept} =
+          partition_pages_to_rebuild(
+            context.page_modules,
+            context.call_graph_without_runtime_mfas,
+            more_opts ++ opts
+          )
+
+        assert length(rebuilt) + length(kept) == length(context.page_modules)
+
+        rebuilt
+      end
+
+      assert partition.(runtime_bundle_kept?: true) == []
+      assert partition.(runtime_bundle_kept?: false) == [own_page]
+
+      # A page that has the list only because the runtime or a chunk looks up atoms.
+      update_page_state(context.pages_plt, listed_page, %{lists_atoms?: true})
+
+      assert partition.(list_atoms?: false) == [listed_page]
+    end
+
+    test "rebuilds the pages without an atom list once every page must have one", context do
+      [listed_page | other_pages] = context.page_modules
+      update_page_state(context.pages_plt, listed_page, %{lists_atoms?: true})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          list_atoms?: true,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert Enum.sort(rebuilt) == Enum.sort(other_pages)
+      assert Enum.map(kept, &elem(&1, 0)) == [listed_page]
     end
 
     test "rebuilds the pending pages although nothing reaches them", %{

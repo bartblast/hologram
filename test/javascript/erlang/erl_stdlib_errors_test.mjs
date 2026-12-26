@@ -2466,6 +2466,35 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets match_spec_compile: a bad match spec", () => {
+      const spec = Type.atom("a");
+
+      for (const [argsOrArity, expected] of [
+        [Type.list([spec]), "not a valid match specification"],
+        [Type.integer(1), null],
+        [Type.list([spec, spec]), null],
+      ]) {
+        const stacktrace = etsStacktrace(
+          "match_spec_compile",
+          argsOrArity,
+          null,
+        );
+
+        const expectedMap = Type.map(
+          expected === null
+            ? []
+            : [[Type.integer(1), Type.bitstring(expected)]],
+        );
+
+        for (const reason of ["badarg", "system_limit"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom(reason), stacktrace),
+            expectedMap,
+          );
+        }
+      }
+    });
+
     it("ets select, select_count and select_reverse: a bad match spec, or only the table for a table cause", () => {
       const args = Type.list([Type.atom("my_table"), Type.atom("a")]);
 

@@ -485,6 +485,13 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a function run by another one on a module the code doesn't name is followed too" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_spawning_runner_indirectly, 2) == [opened, opened]
+      assert open_from_ir_and_beam(:spawning_runner_of_reflection_function, 1) == [opened, opened]
+    end
+
     test "a call whose function name is in a variable, passing a value from state, opens" do
       opened = MapSet.new([{:__changeset__, 0}])
 
@@ -538,13 +545,19 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert open_from_ir_and_beam(:runner_spawned, 1) == [opened, opened]
     end
 
-    # The graph built from the IR has no edge to the function, so without the direct call only the one
-    # built from the BEAM file reaches it.
     test "a spawn function called with apply/3, passing a written module, keeps a site closed" do
       closed = [MapSet.new(), MapSet.new()]
 
       assert open_from_ir_and_beam(:runner_applied_with_literal, 0) == closed
       assert open_from_ir_and_beam(:runner_applied_with_literal_alone, 0) == closed
+    end
+
+    test "a spawn function run by another one is followed to the args it's named with" do
+      opened = MapSet.new([{:__changeset__, 0}])
+      closed = MapSet.new()
+
+      assert open_from_ir_and_beam(:runner_spawned_alone, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:runner_spawned_with_literal_alone, 0) == [closed, closed]
     end
 
     # The graph built from the IR has no edge to the function, so it doesn't reach it.
@@ -626,6 +639,37 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a child spec with fewer args than the function called directly takes opens, since a supervisor can add args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(Module4, :fewer_args_direct_call, 0) ==
+               [MapSet.new(), MapSet.new()]
+
+      assert open_from_ir_and_beam(Module4, :fewer_args, 0) == [opened, opened]
+      assert open_from_ir_and_beam(Module4, :fewer_args_on_unknown_module, 1) == [opened, opened]
+    end
+
+    test "a start of a server handler counts only with as many written args as it takes, as in the graph" do
+      opened = MapSet.new([{:__changeset__, 0}])
+      closed = MapSet.new()
+
+      for {function, arity} <- [
+            {:server_handler_with_fewer_args, 0},
+            {:server_handler_with_unknown_args, 1},
+            {:server_handler_with_unknown_module, 2}
+          ] do
+        assert {function, open_from_ir_and_beam(Module4, function, arity)} ==
+                 {function, [closed, closed]}
+      end
+
+      assert open_from_ir_and_beam(Module4, :server_handler_with_all_args, 1) == [opened, opened]
+    end
+
+    test "a function that a start function runs gets no added args" do
+      assert open_from_ir_and_beam(Module4, :fewer_args_to_run, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
     test "a child spec passing its function's parameter is followed to that function's callers" do
       opened = MapSet.new([{:__changeset__, 0}])
 
@@ -689,6 +733,25 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a start function that runs another one with :erlang.apply/3 is followed to that one's args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(Module4, :apply_child_with_state_value, 1) == [opened, opened]
+
+      assert open_from_ir_and_beam(Module4, :apply_child_with_literal, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "a function that a start function runs through another one is followed to its args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(Module4, :nested_run_child_with_state_value, 1) ==
+               [opened, opened]
+
+      assert open_from_ir_and_beam(Module4, :nested_run_child_with_literal, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
     test "a child spec with everything written out, passing its function's parameter, is followed" do
       opened = MapSet.new([{:__changeset__, 0}])
 
@@ -727,6 +790,47 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       opened = MapSet.new([{:__changeset__, 0}])
 
       assert open_from_ir_and_beam(Module4, :direct_call_and_unknown_start, 1) == [opened, opened]
+    end
+
+    test "a start function written outside the place of one in a child spec is followed to its args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      for {with_state_value, with_literal} <- [
+            {:start_in_6_tuple_with_state_value, :start_in_6_tuple_with_literal},
+            {:start_in_map_put_with_state_value, :start_in_map_put_with_literal},
+            {:start_parts_to_helper_with_state_value, :start_parts_to_helper_with_literal},
+            {:start_parts_to_unknown_helper_with_state_value,
+             :start_parts_to_unknown_helper_with_literal},
+            {:start_to_helper_with_state_value, :start_to_helper_with_literal},
+            {:start_under_unknown_key_with_state_value, :start_under_unknown_key_with_literal}
+          ] do
+        assert {with_state_value, open_from_ir_and_beam(Module4, with_state_value, 2)} ==
+                 {with_state_value, [opened, opened]}
+
+        assert {with_literal, open_from_ir_and_beam(Module4, with_literal, 1)} ==
+                 {with_literal, [MapSet.new(), MapSet.new()]}
+      end
+    end
+
+    test "a start function written outside the place of one in a child spec explains its edge" do
+      [{ir_graph, _no_beam_modules}, {beam_graph, _beam_modules}] = module_4_graphs()
+      caller = {Module4, :only_start_in_map_put_with_literal, 1}
+
+      for graph <- [ir_graph, beam_graph] do
+        assert Digraph.has_edge?(graph, caller, {Module5, :start_link, 1})
+      end
+
+      assert open_from_ir_and_beam(Module4, :only_start_in_map_put_with_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "a function whose name doesn't start with start is followed to its args only in a child spec" do
+      opened = MapSet.new([{:__changeset__, 0}])
+      closed = MapSet.new()
+
+      assert open_from_ir_and_beam(Module4, :build_in_child_spec, 1) == [opened, opened]
+      assert open_from_ir_and_beam(Module4, :build_in_tuple, 1) == [closed, closed]
+      assert open_from_ir_and_beam(Module4, :build_parts_to_helper, 1) == [closed, closed]
     end
 
     test "a child spec whose start function only might run the one its args name opens" do

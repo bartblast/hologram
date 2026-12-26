@@ -36,32 +36,35 @@ defmodule Hologram.Compiler.Cache do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Tracer
 
-  # Bumped when the compile state's shape changes: a dump of another version is not loaded. A field
-  # added to a part forget_bundles/0 forgets (the runtime state, the chunk state, the page states,
-  # the template modules and refs, the encoding inputs, the data layer state) needs no bump: the compile state holds the
-  # bundle inputs it was written with, which include the digests of Hologram's own modules, so the
-  # compile task forgets those parts of a compile state another Hologram build wrote before it reads
-  # them (see keep_bundle_inputs/2 there).
-  @dump_version 1
+  # Bumped when the compile state's shape changes, the shape of the parts forget_bundles/0 forgets
+  # included: a dump of another version is not loaded. The bundle inputs, which the compile state
+  # holds, don't cover an upgrade of Hologram: a VM still running the old code can compile after the
+  # new code was built, and then keeps the digests of the new modules with parts of the old shape.
+  @dump_version 2
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/5), by signature, the modules
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
-  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The option rules that were
-  # off for the chunks and for the pages are kept here too (see
-  # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again exactly
-  # when the chunks are. A chunk with MFAs and
-  # no bundle info is one still to build. The regex engine's chunk and the regex
-  # compiler's are among them, with the signatures :regex_engine and :regex_compiler and no MFAs
-  # (see Hologram.Compiler.put_regex_chunks/1).
+  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The gate's held types
+  # are the struct types any page can hold, with an implementation of any protocol, and the own
+  # types are the app's own exceptions and struct types with an implementation: the chunks'
+  # reflection functions were listed for both, and for the types the graph alone gives (see
+  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were off for the
+  # chunks and for the pages are kept here too (see
+  # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
+  # exactly when the chunks are. A chunk with MFAs and no bundle info is one still to build. The
+  # regex engine's chunk and the regex compiler's are among them, with the signatures :regex_engine
+  # and :regex_compiler and no MFAs (see Hologram.Compiler.put_regex_chunks/1).
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
+          gate_held_types: MapSet.t(module),
           held_types: MapSet.t(module),
           impl_types: MapSet.t(module),
           mfas_by_signature: %{MapSet.t(module) => [mfa]},
           modules: MapSet.t(module),
           off_rules: CallGraph.off_rules(),
+          own_types: MapSet.t(module),
           sizes: %{[mfa] => non_neg_integer}
         }
 
@@ -110,22 +113,29 @@ defmodule Hologram.Compiler.Cache do
   # read for the page beyond its own reach (see
   # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
   # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are the
-  # reflection functions among the page's MFAs, which an edit of those modules can change. All these
-  # are kept here because the page's MFA list isn't dumped: the first edit in a new VM checks them
-  # too.
+  # reflection functions among the page's MFAs, which an edit of those modules can change. The page
+  # looks up atoms when its own MFAs hold the port that does it (see
+  # Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has the list that the port
+  # needs, which every page's has when the runtime or a chunk holds the port. All these are kept here
+  # because the page's MFA list isn't dumped: the first edit in a new VM checks them too.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],
           impl_inputs_digest: String.t(),
           impl_modules: MapSet.t(module),
+          lists_atoms?: boolean,
+          looks_up_atoms?: boolean,
           modules: MapSet.t(module),
           reached_copies: MapSet.t(mfa),
           reflection_mfas: [mfa],
           waiting_mfas: [mfa]
         }
 
+  # The body atoms are the names the runtime brings to the atom list of a page (see
+  # Hologram.Compiler.list_runtime_body_atoms/2), for a page rebuilt while the runtime is kept.
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
+          body_atoms: [String.t()],
           bundle_info: map,
           client_config: String.t(),
           js_binding_modules: MapSet.t(module),

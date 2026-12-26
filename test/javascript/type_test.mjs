@@ -10,6 +10,7 @@ import {
   freshAtomName,
   nativeRecordFixture,
   resetNodeTable,
+  sinon,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -1631,6 +1632,17 @@ describe("Type", () => {
     ]);
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  it("existingAtom()", () => {
+    const name = freshAtomName();
+
+    assert.isNull(Type.existingAtom(name));
+    assert.isNull(Type.existingAtom(name));
+
+    const atom = Type.atom(name);
+
+    assert.strictEqual(Type.existingAtom(name), atom);
   });
 
   describe("float()", () => {
@@ -4463,6 +4475,13 @@ describe("Type", () => {
     });
   });
 
+  it("maxInteger()", () => {
+    const result = Type.maxInteger();
+
+    // Compared outside of assert.equal(), which would print the whole integer on a failure
+    assert.isTrue(result === 2n ** 4_194_240n - 1n);
+  });
+
   describe("maybeNormalizeNumberTerms()", () => {
     it("left is integer, right is integer", () => {
       const term1 = Type.integer(1);
@@ -4877,6 +4896,18 @@ describe("Type", () => {
     });
   });
 
+  it("registerAtoms()", () => {
+    const atom = sinon.spy(Type, "atom");
+
+    try {
+      Type.registerAtoms(["my_atom_1", "Elixir.MyModule"]);
+
+      assert.deepStrictEqual(atom.args, [["my_atom_1"], ["Elixir.MyModule"]]);
+    } finally {
+      atom.restore();
+    }
+  });
+
   describe("sharedNativeRecordDefinition()", () => {
     const atoms = (...names) => names.map((name) => Type.atom(name));
 
@@ -5197,6 +5228,27 @@ describe("Type", () => {
     const expected = {type: "variable_pattern", name: "test"};
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  it("visitMapNodes()", () => {
+    const map = Type.map(
+      Array.from({length: 33}, (_item, i) => [
+        Type.integer(i),
+        Type.integer(i * 10),
+      ]),
+    );
+
+    const nodes = [];
+    const entries = [];
+
+    Type.visitMapNodes(
+      map,
+      (node) => nodes.push(node) > 0,
+      (_leaf, key, value) => entries.push([key, value]),
+    );
+
+    assert.strictEqual(nodes[0], map.data.root);
+    assert.deepStrictEqual(entries, Type.mapEntries(map));
   });
 
   // IMPORTANT!

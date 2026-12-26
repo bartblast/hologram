@@ -65,7 +65,8 @@ const EMPTY_LIST = new ListCell(null, null, 0, true);
 
 // Every atom term, by name. Type.atom() hands out the stored atom for a name it has seen, so two
 // atoms are equal exactly when they are the same object. The table never shrinks, like the BEAM's
-// atom table.
+// atom table. The define functions of the interpreter put each function's name in it, exported or
+// not, as loading a module does on the BEAM.
 const ATOMS = new Map();
 
 // A single-pass iterator over a list's items: each head, then an improper list's tail last.
@@ -435,6 +436,12 @@ export default class Type {
     ];
 
     return Type.struct(aliasStr, data);
+  }
+
+  // Returns the atom with the given name, or null when the table has none. Unlike atom(), it never
+  // makes one.
+  static existingAtom(name) {
+    return ATOMS.get(name) ?? null;
   }
 
   static float(value) {
@@ -1110,6 +1117,12 @@ export default class Type {
     return {type: "match_placeholder"};
   }
 
+  // The BEAM's biggest integer. It takes 512 KB and is rarely asked for, so it's built on each call
+  // rather than kept.
+  static maxInteger() {
+    return (1n << BigInt(MAX_INTEGER_BITS)) - 1n;
+  }
+
   static maybeNormalizeNumberTerms(term1, term2) {
     const type =
       Type.isFloat(term1) || Type.isFloat(term2) ? "float" : "integer";
@@ -1272,6 +1285,14 @@ export default class Type {
     };
   }
 
+  // Puts the names, given as JS strings, in the atom table. For names that code only compares with,
+  // like the "archived" of a clause head, which make no term until the code runs.
+  static registerAtoms(names) {
+    for (const name of names) {
+      Type.atom(name);
+    }
+  }
+
   // Returns the one definition kept for the given parts, which are the arguments of
   // nativeRecordDefinition(), building it the first time they arrive. For code that builds records
   // from the parts each of them carries, so that records of one type share a definition.
@@ -1371,6 +1392,15 @@ export default class Type {
 
   static variablePattern(name) {
     return {type: "variable_pattern", name: name};
+  }
+
+  // Walks the hash trie of a map of more than 32 keys. A smaller map has no trie.
+  // visitNode(node, slotCount) gets each node, the root first, and what is below a node is skipped
+  // when it returns false. visitLeaf(leaf, key, value) gets each key with its value. Maps made from
+  // one another share nodes and leaves, so callers can tell by === what two maps share. Keys whose
+  // hashes are all equal come with their node as the leaf.
+  static visitMapNodes(map, visitNode, visitLeaf) {
+    PersistentMap.visitNodes(map.data, visitNode, visitLeaf);
   }
 
   // Not a # method, as it runs for every nested term and the es2021 bundle turns a call to a

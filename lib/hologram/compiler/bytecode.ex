@@ -134,8 +134,8 @@ defmodule Hologram.Compiler.Bytecode do
        what a constant holds). `list_calls/2` adds the formatter each error_info option names, in
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
-       `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names (see
-       `Hologram.Compiler.Bytecode.NamedTargets`), what a function gives OTP to run (see
+       `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names and
+       each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), what a function gives OTP to run (see
        `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the
        function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
@@ -271,7 +271,7 @@ defmodule Hologram.Compiler.Bytecode do
   for a function holding an instruction or a literal that can't be compiled yet. A function that
   calls one that runs the function its args name, like a spawn or a `hibernate/3` (see
   `Hologram.Compiler.MFARunners`), with the module, the function and the args list written out also
-  calls each function it names, when the instructions show it (see
+  calls each function it names, and each one those run in turn, when the instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that can need the
@@ -477,7 +477,7 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   # The functions this function names in its calls of the ones in Hologram.Compiler.MFARunners, which
-  # run them.
+  # run them, and the ones those run in turn.
   defp named_targets(function, context) do
     if Enum.any?(NamedTargets.naming_mfas(), &MapSet.member?(context.calls, &1)) do
       function.body
