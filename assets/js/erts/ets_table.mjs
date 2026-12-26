@@ -155,6 +155,35 @@ export default class EtsTable {
     }
   }
 
+  // Deletes the objects in the given JS array, which must be the same JS objects the table has, not
+  // equal ones. A duplicate_bag can have one JS object in several places, and all of them go.
+  deleteObjects(objects) {
+    const keys = objects.map((object) => this.keyOf(object));
+
+    if (this.type === "set" || this.type === "ordered_set") {
+      for (const key of keys) {
+        this.delete(key);
+      }
+
+      return;
+    }
+
+    // Each key's array is gone through once, so a key with many objects takes linear time.
+    const deleted = new Set(objects);
+
+    for (const key of this.#uniqueHashedKeys(keys)) {
+      const stored = HashMap.get(this.objects, key);
+      const left = stored.filter((object) => !deleted.has(object));
+
+      if (left.length === 0) {
+        this.#deleteHashed(key);
+      } else {
+        this.objects = HashMap.put(this.objects, key, left);
+        this.size -= stored.length - left.length;
+      }
+    }
+  }
+
   // Returns {key, objects} for the first key, where objects is a new JS array of the objects with the
   // key, as lookup gives, or null for an empty table. An ordered_set walks its keys in the term order
   // and the other types in the HashMap's iteration order.

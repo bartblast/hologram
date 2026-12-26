@@ -1518,7 +1518,9 @@ const Erlang_Ets = {
       // analyze_pattern() picks the wrong ends when two keys have an equal integer and float, or
       // nested tuples of different sizes, in the same place, so a select can miss objects that match.
       // The client copies that on purpose, but not the misses that depend on how the BEAM shares terms
-      // in memory or on the shape of its tree.
+      // in memory or on the shape of its tree, and not that the BEAM checks the end of its walk on
+      // each object only for the first 1,000, and then once per 1,000, so in a bigger range it finds
+      // some of the objects past a wrong end.
       // TODO: drop the copied wrong ends (isSettled in replacesRangeEnd), but not the range, once OTP
       // fixes this bug (see: https://github.com/erlang/otp/issues/12489).
       let least = keys[0];
@@ -1888,11 +1890,12 @@ const Erlang_Ets = {
   // End _ms_print_term/3
   // Deps: []
 
-  // Start _select/2
-  "_select/2": (functionName, args) => {
+  // Start _select/3
+  "_select/3": (functionName, args, access) => {
     // Takes the name and the args of the function it runs for, which gets a bad table or spec
-    // reported as its own. Returns {table, results}, with a JS array of the results of the objects
-    // that match, in the order of the objects.
+    // reported as its own, and the access it needs, "read" or "write". Returns
+    // {table, objects, results}, with a JS array of the objects that match, the same JS objects the
+    // table has, and one of their results, in the same order.
 
     const [tableId, spec] = args;
 
@@ -1906,14 +1909,17 @@ const Erlang_Ets = {
         cause,
       );
 
-    const table = ERTS.etsTables.find(tableId, "read");
+    const table = ERTS.etsTables.find(tableId, access);
 
     if (typeof table === "string") {
       raise("badarg", table);
     }
 
+    const objects = [];
+    const results = [];
+
     if (Type.isEmptyList(spec)) {
-      return {table, results: []};
+      return {table, objects, results};
     }
 
     const {errors, program, reason} = Erlang_Ets["_ms_compile/1"](spec);
@@ -1922,14 +1928,18 @@ const Erlang_Ets = {
       raise(reason);
     }
 
-    const results = program
-      .candidates(table)
-      .map((object) => program.run(object))
-      .filter((result) => result !== undefined);
+    for (const object of program.candidates(table)) {
+      const result = program.run(object);
 
-    return {table, results};
+      if (result !== undefined) {
+        objects.push(object);
+        results.push(result);
+      }
+    }
+
+    return {table, objects, results};
   },
-  // End _select/2
+  // End _select/3
   // Deps: [:ets._ms_compile/1]
 
   // Start _update_counter/1
@@ -2559,6 +2569,22 @@ const Erlang_Ets = {
   // End internal_delete_all/2
   // Deps: []
 
+  // Start internal_select_delete/2
+  "internal_select_delete/2": (tableId, spec) => {
+    const {table, objects, results} = Erlang_Ets["_select/3"](
+      "internal_select_delete",
+      [tableId, spec],
+      "write",
+    );
+
+    const deleted = objects.filter((_object, i) => Type.isTrue(results[i]));
+    table.deleteObjects(deleted);
+
+    return Type.integer(deleted.length);
+  },
+  // End internal_select_delete/2
+  // Deps: [:ets._select/3]
+
   // Start last/1
   "last/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "read");
@@ -3074,25 +3100,32 @@ const Erlang_Ets = {
 
   // Start select/2
   "select/2": (tableId, spec) =>
-    Type.list(Erlang_Ets["_select/2"]("select", [tableId, spec]).results),
+    Type.list(
+      Erlang_Ets["_select/3"]("select", [tableId, spec], "read").results,
+    ),
   // End select/2
-  // Deps: [:ets._select/2]
+  // Deps: [:ets._select/3]
 
   // Start select_count/2
   "select_count/2": (tableId, spec) => {
-    const {results} = Erlang_Ets["_select/2"]("select_count", [tableId, spec]);
+    const {results} = Erlang_Ets["_select/3"](
+      "select_count",
+      [tableId, spec],
+      "read",
+    );
 
     return Type.integer(results.filter((result) => Type.isTrue(result)).length);
   },
   // End select_count/2
-  // Deps: [:ets._select/2]
+  // Deps: [:ets._select/3]
 
   // Start select_reverse/2
   "select_reverse/2": (tableId, spec) => {
-    const {table, results} = Erlang_Ets["_select/2"]("select_reverse", [
-      tableId,
-      spec,
-    ]);
+    const {table, results} = Erlang_Ets["_select/3"](
+      "select_reverse",
+      [tableId, spec],
+      "read",
+    );
 
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const isOrdered = table.type === "ordered_set";
@@ -3101,7 +3134,7 @@ const Erlang_Ets = {
     return Type.list(isOrdered ? results.reverse() : results);
   },
   // End select_reverse/2
-  // Deps: [:ets._select/2]
+  // Deps: [:ets._select/3]
 
   // Start setopts/2
   "setopts/2": (tableId, optionOrOptions) => {

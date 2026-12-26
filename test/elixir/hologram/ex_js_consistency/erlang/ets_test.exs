@@ -11,6 +11,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   @new_name :hologram_ets_test_renamed
 
+  # Objects that aren't in key order.
+  @objects [{:b, 2}, {:c, 3}, {:a, 1}]
+
   # With one scheduler the BEAM turns write concurrency off, which the client doesn't mirror.
   @skip_write_concurrency System.schedulers() == 1 && "needs 2 or more schedulers"
 
@@ -85,6 +88,14 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   defp new_table(options \\ []) do
     :ets.new(@table_name, options)
+  end
+
+  # A table of the given type with the objects.
+  defp new_table_with(type, objects, options \\ []) do
+    table = new_table([type | options])
+    :ets.insert(table, objects)
+
+    table
   end
 
   # A PID of another node.
@@ -1715,6 +1726,155 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "internal_select_delete/2" do
+    # Checks the number of deleted objects and the ones left in each type of table.
+    defp assert_deleted(objects, spec, count, left, options \\ []) do
+      for type <- @table_types do
+        table = new_table_with(type, objects, options)
+
+        assert :ets.internal_select_delete(table, spec) === count
+        assert_left(table, left)
+      end
+    end
+
+    # Checks what's in the table, in any order.
+    defp assert_left(table, expected) do
+      left = :ets.select(table, [{:_, [], [:"$_"]}])
+
+      assert Enum.sort(left) === Enum.sort(expected)
+      assert :ets.info(table, :size) == length(expected)
+    end
+
+    test "deletes nothing" do
+      assert_deleted([], [{:_, [], [true]}], 0, [])
+      assert_deleted(@objects, [], 0, @objects)
+      assert_deleted(@objects, [{{:_, 4}, [], [true]}], 0, @objects)
+      assert_deleted(@objects, [{{:a, 4}, [], [true]}], 0, @objects)
+      assert_deleted(@objects, [{{}, [], [true]}], 0, @objects)
+    end
+
+    test "deletes all objects" do
+      assert_deleted(@objects, [{:_, [], [true]}], 3, [])
+      assert_deleted(@objects, [{{:_, :_}, [], [true]}], 3, [])
+    end
+
+    test "deletes only the objects whose body gives true" do
+      for body <- [1, false, :"$2", {:hd, :"$2"}] do
+        assert_deleted(@objects, [{{:_, :"$2"}, [], [body]}], 0, @objects)
+      end
+
+      assert_deleted(@objects, [{{:_, :"$2"}, [], [{:>, :"$2", 1}]}], 2, [{:a, 1}])
+    end
+
+    test "the first clause that matches decides" do
+      spec = [{{:b, :_}, [], [false]}, {:_, [], [true]}]
+
+      assert_deleted(@objects, spec, 2, [{:b, 2}])
+    end
+
+    test "a guard" do
+      spec = [{{:"$1", :"$2"}, [{:<, :"$2", 3}], [true]}]
+
+      assert_deleted(@objects, spec, 2, [{:c, 3}])
+    end
+
+    test "bound keys" do
+      assert_deleted(@objects, [{{:b, :_}, [], [true]}], 1, [{:a, 1}, {:c, 3}])
+
+      spec = [{{:c, :_}, [], [true]}, {{:a, :_}, [], [true]}]
+      assert_deleted(@objects, spec, 2, [{:b, 2}])
+    end
+
+    test "keypos other than 1" do
+      assert_deleted(@objects, [{{:_, 3}, [], [true]}], 1, [{:a, 1}, {:b, 2}], keypos: 2)
+    end
+
+    test "keeps the other objects of a key in their order" do
+      for {type, count} <- [bag: 1, duplicate_bag: 2], key <- [:a, :_] do
+        table = new_table_with(type, [{:a, 3}, {:a, 1}, {:a, 2}, {:a, 1}])
+
+        assert :ets.internal_select_delete(table, [{{key, 1}, [], [true]}]) == count
+        assert :ets.lookup(table, :a) == [{:a, 3}, {:a, 2}]
+        assert_left(table, [{:a, 3}, {:a, 2}])
+      end
+    end
+
+    test "a walk of a fixed table goes on from a deleted key" do
+      for type <- @table_types do
+        table = new_table_with(type, @objects)
+        :ets.safe_fixtable(table, true)
+        key = :ets.first(table)
+        next_key = :ets.next(table, key)
+
+        assert :ets.internal_select_delete(table, [{{key, :_}, [], [true]}]) == 1
+        assert :ets.info(table, :size) == 2
+        assert :ets.member(table, key) == false
+        assert :ets.next(table, key) == next_key
+      end
+    end
+
+    test "public table of another process" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+      :ets.insert(table, {:a, 1})
+
+      assert :ets.internal_select_delete(table, [{:_, [], [true]}]) == 1
+      assert :ets.member(table, :a) == false
+    end
+
+    test "raises for a bad match spec and deletes nothing, also when the table is empty" do
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
+      message = build_argument_error_msg(2, "not a valid match specification")
+
+      limit_message =
+        "a system limit has been reached due to " <> String.replace(message, "were found ", "")
+
+      for type <- @table_types, objects <- [[], @objects] do
+        table = new_table_with(type, objects)
+
+        for spec <- [
+              :a,
+              [{:_, [], [true]} | :a],
+              [{:_, [], [true]}, {:_, [], [{1}]}]
+            ] do
+          assert_error ArgumentError, message, {:ets, :internal_select_delete, [table, spec]}
+        end
+
+        assert_error SystemLimitError,
+                     limit_message,
+                     {:ets, :internal_select_delete,
+                      [table, [{:_, [], [true]}, {:_, [], [deep]}]]}
+
+        assert_left(table, objects)
+      end
+    end
+
+    # The match spec is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :internal_select_delete, [table, :a]}
+      end
+    end
+  end
+
   describe "last/1" do
     test "empty table" do
       for type <- @table_types do
@@ -2955,8 +3115,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "select/2, select_count/2 and select_reverse/2" do
-    @objects [{:b, 2}, {:c, 3}, {:a, 1}]
-
     # Checks select_count/2 and select_reverse/2 against the result of select/2.
     defp assert_count_and_reverse(type, table, spec, result) do
       reversed = if type == :ordered_set, do: Enum.reverse(result), else: result
@@ -2988,13 +3146,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
         assert_count_and_reverse(type, table, spec, result)
       end
-    end
-
-    defp new_table_with(type, objects, options \\ []) do
-      table = new_table([type | options])
-      :ets.insert(table, objects)
-
-      table
     end
 
     test "no results" do

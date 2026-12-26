@@ -41,6 +41,7 @@ describe("Erlang_Ets", () => {
   const ets_insert = Erlang_Ets["insert/2"];
   const ets_insert_new = Erlang_Ets["insert_new/2"];
   const ets_internal_delete_all = Erlang_Ets["internal_delete_all/2"];
+  const ets_internal_select_delete = Erlang_Ets["internal_select_delete/2"];
   const ets_last = Erlang_Ets["last/1"];
   const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
@@ -2237,6 +2238,278 @@ describe("Erlang_Ets", () => {
           buildArgumentErrorMsg(1, message),
         );
       }
+    });
+  });
+
+  describe("internal_select_delete/2", () => {
+    const any = atom("_");
+    const c = atom("c");
+    const one = integer(1);
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+
+    const objectA = tuple([a, integer(1)]);
+    const objectB = tuple([b, integer(2)]);
+    const objectC = tuple([c, integer(3)]);
+    const objects = [objectB, objectC, objectA];
+
+    // A clause with one body expression.
+    function clause(head, body = isTrue, guards = []) {
+      return tuple([head, Type.list(guards), Type.list([body])]);
+    }
+
+    function newTableWith(type, stored, options = []) {
+      const table = newTable([atom(type), ...options]);
+      ets_insert(table, Type.list(stored));
+
+      return table;
+    }
+
+    // Checks what's in the table, in any order.
+    function assertLeft(table, expected) {
+      const spec = Type.list([clause(any, atom("$_"))]);
+      const left = Type.listToArray(ets_select(table, spec));
+
+      assert.sameDeepMembers(left, expected);
+
+      assert.deepStrictEqual(
+        ets_info_2(table, atom("size")),
+        integer(expected.length),
+      );
+    }
+
+    // Checks the number of deleted objects and the ones left in each type of table.
+    function assertDeleted(stored, clauses, count, left, options = []) {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, stored, options);
+
+        assert.deepStrictEqual(
+          ets_internal_select_delete(table, Type.list(clauses)),
+          integer(count),
+        );
+
+        assertLeft(table, left);
+      }
+    }
+
+    it("deletes nothing", () => {
+      assertDeleted([], [clause(any)], 0, []);
+      assertDeleted(objects, [], 0, objects);
+      assertDeleted(objects, [clause(tuple([any, integer(4)]))], 0, objects);
+      assertDeleted(objects, [clause(tuple([a, integer(4)]))], 0, objects);
+      assertDeleted(objects, [clause(tuple([]))], 0, objects);
+    });
+
+    it("deletes all objects", () => {
+      assertDeleted(objects, [clause(any)], 3, []);
+      assertDeleted(objects, [clause(tuple([any, any]))], 3, []);
+    });
+
+    it("deletes only the objects whose body gives true", () => {
+      const head = tuple([any, var2]);
+
+      for (const body of [one, isFalse, var2, tuple([atom("hd"), var2])]) {
+        assertDeleted(objects, [clause(head, body)], 0, objects);
+      }
+
+      assertDeleted(objects, [clause(head, tuple([atom(">"), var2, one]))], 2, [
+        objectA,
+      ]);
+    });
+
+    it("the first clause that matches decides", () => {
+      assertDeleted(
+        objects,
+        [clause(tuple([b, any]), isFalse), clause(any)],
+        2,
+        [objectB],
+      );
+    });
+
+    it("a guard", () => {
+      assertDeleted(
+        objects,
+        [
+          clause(tuple([var1, var2]), isTrue, [
+            tuple([atom("<"), var2, integer(3)]),
+          ]),
+        ],
+        2,
+        [objectC],
+      );
+    });
+
+    it("bound keys", () => {
+      assertDeleted(objects, [clause(tuple([b, any]))], 1, [objectA, objectC]);
+
+      assertDeleted(
+        objects,
+        [clause(tuple([c, any])), clause(tuple([a, any]))],
+        2,
+        [objectB],
+      );
+    });
+
+    it("keypos other than 1", () => {
+      const keypos = tuple([atom("keypos"), integer(2)]);
+
+      assertDeleted(
+        objects,
+        [clause(tuple([any, integer(3)]))],
+        1,
+        [objectA, objectB],
+        [keypos],
+      );
+    });
+
+    it("keeps the other objects of a key in their order", () => {
+      const stored = [3, 1, 2, 1].map((number) => tuple([a, integer(number)]));
+
+      for (const [type, count] of [
+        ["bag", 1],
+        ["duplicate_bag", 2],
+      ]) {
+        for (const key of [a, any]) {
+          const table = newTableWith(type, stored);
+
+          assert.deepStrictEqual(
+            ets_internal_select_delete(
+              table,
+              Type.list([clause(tuple([key, one]))]),
+            ),
+            integer(count),
+          );
+
+          assert.deepStrictEqual(
+            ets_lookup(table, a),
+            Type.list([tuple([a, integer(3)]), tuple([a, integer(2)])]),
+          );
+
+          assertLeft(table, [stored[0], stored[2]]);
+        }
+      }
+    });
+
+    it("a walk of a fixed table goes on from a deleted key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        ets_safe_fixtable(table, isTrue);
+        const key = ets_first(table);
+        const nextKey = ets_next(table, key);
+
+        assert.deepStrictEqual(
+          ets_internal_select_delete(
+            table,
+            Type.list([clause(tuple([key, any]))]),
+          ),
+          one,
+        );
+
+        assert.deepStrictEqual(ets_info_2(table, atom("size")), integer(2));
+        assertBoxedFalse(ets_member(table, key));
+        assert.deepStrictEqual(ets_next(table, key), nextKey);
+      }
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+      ets_insert(table, objectA);
+
+      assert.deepStrictEqual(
+        ets_internal_select_delete(table, Type.list([clause(any)])),
+        one,
+      );
+
+      assertBoxedFalse(ets_member(table, a));
+    });
+
+    it("raises for a bad match spec and deletes nothing, also when the table is empty", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 20_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const message = buildArgumentErrorMsg(
+        2,
+        "not a valid match specification",
+      );
+
+      const limitMessage = `a system limit has been reached due to ${message.replace("were found ", "")}`;
+
+      for (const type of TABLE_TYPES) {
+        for (const stored of [[], objects]) {
+          const table = newTableWith(type, stored);
+
+          for (const [spec, errorType, errorMessage] of [
+            [a, "ArgumentError", message],
+            [Type.improperList([clause(any), a]), "ArgumentError", message],
+            [
+              Type.list([clause(any), clause(any, tuple([one]))]),
+              "ArgumentError",
+              message,
+            ],
+            [
+              Type.list([clause(any), clause(any, deep)]),
+              "SystemLimitError",
+              limitMessage,
+            ],
+          ]) {
+            assertBoxedError(
+              () => ets_internal_select_delete(table, spec),
+              errorType,
+              errorMessage,
+            );
+          }
+
+          assertLeft(table, stored);
+        }
+      }
+    });
+
+    // The match spec is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be written", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [one, "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_internal_select_delete(table, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "internal_select_delete",
+        [tableName, Type.list()],
+        "_select",
+        3,
+      );
     });
   });
 
@@ -4551,7 +4824,7 @@ describe("Erlang_Ets", () => {
           name,
           [tableName, Type.list()],
           "_select",
-          2,
+          3,
         );
       }
     });
