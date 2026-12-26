@@ -245,6 +245,28 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def of_arity(1), do: fn _x -> 1 end
+
+  def of_arity(2), do: fn _x, _y -> 1 end
+
+  def other_arity_by_real_code(messages) do
+    count =
+      [__MODULE__.of_arity(1), of_arity(2)]
+      |> Enum.uniq()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def other_fn_by_real_code(messages) do
+    count =
+      [__MODULE__.wrap_twice(1), wrap(1)]
+      |> Enum.uniq()
+      |> length()
+
+    take(messages, ^count)
+  end
+
   def read_module(messages) do
     count = length([&wrap_term/1])
 
@@ -258,6 +280,51 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
   def refusal_in_fn(messages) do
     function = missing_reader()
     count = run_function(function, [%{missing: 1}, %{limit: 1}])
+
+    take(messages, ^count)
+  end
+
+  def same_capture_by_real_code(messages) do
+    count =
+      [__MODULE__.wrap_capture(), &wrap/1]
+      |> Enum.uniq()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def same_fn_by_real_code(messages) do
+    count =
+      [__MODULE__.wrap(1), wrap(1)]
+      |> Enum.uniq()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def same_fn_in_guard(messages) do
+    count = equal_count(__MODULE__.wrap(1), wrap(1))
+
+    take(messages, ^count)
+  end
+
+  def same_fn_in_head(messages) do
+    count = same_count(__MODULE__.wrap(1), wrap(1))
+
+    take(messages, ^count)
+  end
+
+  def same_fn_in_keys(messages) do
+    count = map_size(%{__MODULE__.wrap(1) => 1, wrap(1) => 2})
+
+    take(messages, ^count)
+  end
+
+  def same_stage_capture_by_real_code(messages) do
+    count =
+      [__MODULE__.stage_capture(), &Stage.count/1]
+      |> Enum.uniq()
+      |> length()
 
     take(messages, ^count)
   end
@@ -340,6 +407,8 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def stage_capture, do: &Stage.count/1
+
   def stage_captures(messages) do
     first = &Stage.count/1
     second = &Stage.count/1
@@ -360,6 +429,16 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
 
     take(messages, ^count)
   end
+
+  def wrap(value), do: fn _x -> value end
+
+  def wrap_capture, do: &wrap/1
+
+  def wrap_twice(value), do: fn _x -> [value, value] end
+
+  defp equal_count(first, second) when first == second, do: 1
+
+  defp equal_count(_first, _second), do: 2
 
   defp key_count(map) when is_map(map) and map_size(map) > 1, do: map_size(map)
 
@@ -384,5 +463,7 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     |> hd()
   end
 
-  defp wrap(value), do: fn _x -> value end
+  defp same_count(function, function), do: 1
+
+  defp same_count(_first, _second), do: 2
 end

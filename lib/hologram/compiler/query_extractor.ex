@@ -80,8 +80,9 @@ defmodule Hologram.Compiler.QueryExtractor do
   calls returns no query term or is no module of the project, when a known value matches no clause,
   when an update names a key the map doesn't have or updates what is no map, when a call is
   recursive or undefined, when a captured function is undefined, when the order of two functions
-  decides what a call returns, when a query stage or `Hologram.Entity.Derived` refuses what it is
-  given, and when the body uses a construct the walk doesn't cover yet.
+  decides what a call returns, when a call the walk follows and one the build runs made two functions
+  that can be equal and both are passed on together, when a query stage or `Hologram.Entity.Derived`
+  refuses what it is given, and when the body uses a construct the walk doesn't cover yet.
   """
   @spec derived_definition(module, atom, PLT.t()) :: {Derived.definition(), list(module)}
   def derived_definition(entity_type, name, ir_plt) do
@@ -207,21 +208,28 @@ defmodule Hologram.Compiler.QueryExtractor do
               __STACKTRACE__
   end
 
-  defp bound_again(bound, value, outcome, bindings) do
+  defp bound_again(bound, value, outcome, bindings, context) do
     cond do
-      stand_in?(bound) or stand_in?(value) -> {:cont, {:unknown, bindings}}
-      bound === value -> {:cont, {outcome, bindings}}
-      true -> {:halt, :no_match}
+      stand_in?(bound) or stand_in?(value) ->
+        {:cont, {:unknown, bindings}}
+
+      bound === value ->
+        {:cont, {outcome, bindings}}
+
+      true ->
+        refuse_same_function!([bound, value], "a function head comparing them", context)
+
+        {:halt, :no_match}
     end
   end
 
   # A variable a head names twice binds one value, so the second binding has to equal the first, as
   # Elixir matches it - unknown when either value is.
-  defp bound_together(bindings, new_bindings) do
+  defp bound_together(bindings, new_bindings, context) do
     Enum.reduce_while(new_bindings, {:match, bindings}, fn {key, value}, {outcome, acc} ->
       case Map.fetch(acc, key) do
         :error -> {:cont, {outcome, Map.put(acc, key, value)}}
-        {:ok, bound} -> bound_again(bound, value, outcome, acc)
+        {:ok, bound} -> bound_again(bound, value, outcome, acc, context)
       end
     end)
   end
@@ -411,7 +419,7 @@ defmodule Hologram.Compiler.QueryExtractor do
       |> Enum.zip(values)
       |> Enum.reduce_while({:match, %{}}, fn {pattern, value}, {outcome, bindings} ->
         with {pattern_outcome, new_bindings} <- pattern_outcome(pattern, value, binder),
-             {bound_outcome, merged_bindings} <- bound_together(bindings, new_bindings) do
+             {bound_outcome, merged_bindings} <- bound_together(bindings, new_bindings, context) do
           combined_outcome =
             outcome
             |> weaker(pattern_outcome)
@@ -490,6 +498,13 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   defp closure_keyed_map?(_value), do: false
+
+  # What a refusal calls the closures of the given id: captures of a function, or functions made in one.
+  defp closures_name({_kind, module, function, arity}),
+    do: "captures of #{inspect(module)}.#{function}/#{arity}"
+
+  defp closures_name({module, function, arity, _clause, _number}),
+    do: "functions made in #{inspect(module)}.#{function}/#{arity}"
 
   # Every refusal here is raised while sweeping modules that are ALREADY COMPILED, so the BEAM
   # stacktrace names this module rather than the code the developer wrote. The location travels in
@@ -967,7 +982,7 @@ defmodule Hologram.Compiler.QueryExtractor do
     case guard_values(args, env, & &1, context) do
       {:known, arg_values} ->
         # Checked outside guard_call/3, which takes anything raised for a guard that fails.
-        refuse_function_order!(module, function, arg_values, context)
+        refuse_unknown_functions!(module, function, arg_values, context)
 
         guard_call(module, function, arg_values)
 
@@ -1055,24 +1070,32 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
   end
 
-  # Whether a value holds a closure of the walk at any depth, map keys included.
-  defp holds_closure?([head | tail]), do: holds_closure?(head) or holds_closure?(tail)
+  # The functions a value holds at any depth, map keys included. The ones another function captured
+  # aren't among them.
+  defp held_functions([head | tail]), do: held_functions(head) ++ held_functions(tail)
 
-  defp holds_closure?(function) when is_function(function), do: closure_id(function) != nil
+  defp held_functions(function) when is_function(function), do: [function]
 
-  defp holds_closure?(tuple) when is_tuple(tuple) do
+  defp held_functions(tuple) when is_tuple(tuple) do
     tuple
     |> Tuple.to_list()
-    |> holds_closure?()
+    |> held_functions()
   end
 
-  defp holds_closure?(map) when is_map(map) do
+  defp held_functions(map) when is_map(map) do
     map
     |> Map.to_list()
-    |> holds_closure?()
+    |> held_functions()
   end
 
-  defp holds_closure?(_value), do: false
+  defp held_functions(_value), do: []
+
+  # Whether a value holds a closure of the walk.
+  defp holds_closure?(value) do
+    value
+    |> held_functions()
+    |> Enum.any?(&closure_id/1)
+  end
 
   # Tells every anonymous function of a function clause from the others, as the compiler does: by the
   # clause and by its number there, nested functions included. Each is wrapped with its id rather than
@@ -1258,7 +1281,7 @@ defmodule Hologram.Compiler.QueryExtractor do
   # A call the build runs for real. Only the function it was asked to call is reported as missing:
   # one that exists and fails on a call of its own raises what it raises.
   defp known_call!(module, function, args, context) do
-    refuse_function_order!(module, function, args, context)
+    refuse_unknown_functions!(module, function, args, context)
 
     value = with_running_call(context, fn -> apply(module, function, args) end)
 
@@ -1324,6 +1347,29 @@ defmodule Hologram.Compiler.QueryExtractor do
     flat_pairs
     |> Enum.chunk_every(2)
     |> Map.new(fn [key, value] -> {key, value} end)
+  end
+
+  # Whether a function real code made can be the one a closure of the walk stands for. A compiled fn is
+  # named after the function it's in, like -wrap/1-fun-0-, and the IR doesn't tell its number, so any fn
+  # of that function counts. A captured local function has its own name.
+  defp maybe_same_function?({:remote_capture, module, function, arity}, _closure, real_function),
+    do: real_function == Function.capture(module, function, arity)
+
+  defp maybe_same_function?({:local_capture, module, function, arity}, _closure, real_function) do
+    info = Function.info(real_function)
+
+    info[:type] == :local and info[:module] == module and info[:name] == function and
+      info[:arity] == arity
+  end
+
+  defp maybe_same_function?({module, function, arity, _clause, _number}, closure, real_function) do
+    info = Function.info(real_function)
+    {:arity, closure_arity} = Function.info(closure, :arity)
+
+    info[:type] == :local and info[:module] == module and info[:arity] == closure_arity and
+      info[:name]
+      |> Atom.to_string()
+      |> String.starts_with?("-#{function}/#{arity}-")
   end
 
   # A module the PLT holds is read from it, one it lacks is built into it, so that the next read of
@@ -1526,6 +1572,41 @@ defmodule Hologram.Compiler.QueryExtractor do
     :ok
   end
 
+  # One function can be made both by a call the walk follows and by one the build runs, as in
+  # [__MODULE__.wrap(1), wrap(1)]. The two are equal in the code and different in the build, so anything
+  # given both is refused, whether it compares them or not.
+  #
+  # Known limits, where such a pair isn't seen:
+  #
+  #   * the functions given captured it
+  #   * the code the build runs makes one of the two itself, or gets one from a function it calls, as in
+  #     Enum.uniq_by(list, mapper)
+  #   * the fn is in a function inlined with @compile {:inline, ...}, so it's named after another one
+  defp refuse_same_function!(values, receiver, context) do
+    {closures, real_functions} =
+      values
+      |> held_functions()
+      |> Enum.split_with(&closure_id/1)
+
+    same_closure =
+      Enum.find(closures, fn closure ->
+        id = closure_id(closure)
+
+        Enum.any?(real_functions, &maybe_same_function?(id, closure, &1))
+      end)
+
+    if same_closure do
+      id = closure_id(same_closure)
+
+      compile_error!(
+        "#{context.subject} passes two #{closures_name(id)} to #{receiver} - the build followed the code making one and ran the code making the other, so it can't tell whether they are equal",
+        context
+      )
+    end
+
+    :ok
+  end
+
   # A derived field's definition is built once, before any row is read, so a branch the build cannot
   # decide is one on a field of the row - the one value a derived field's walk does not know.
   @spec refuse_undecided_branch!(map) :: no_return
@@ -1534,6 +1615,13 @@ defmodule Hologram.Compiler.QueryExtractor do
       "#{context.subject} branches on a field of the row - a derived field's definition is one query, built before any row is read",
       context
     )
+  end
+
+  # Refuses a call whose result can depend on what the build doesn't know about the functions it's
+  # given: their order, or whether two of them are equal.
+  defp refuse_unknown_functions!(module, function, args, context) do
+    refuse_function_order!(module, function, args, context)
+    refuse_same_function!(args, "#{inspect(module)}.#{function}/#{length(args)}", context)
   end
 
   # What ran at any place the running function was made is passed on to the functions it makes, as the

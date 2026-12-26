@@ -788,6 +788,76 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert query.take == 2
     end
 
+    test "refuses comparing a followed function with the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_fn_by_real_code in .+ passes two functions made in \S+Module151\.wrap\/1 to Enum\.uniq\/1/,
+                   fn -> derived_definition(Module152, :same_fn_by_real_code, ir_plt) end
+    end
+
+    test "refuses comparing a followed function with the same one real code made in a guard", %{
+      ir_plt: ir_plt
+    } do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "equal_count(__MODULE__.wrap(1), wrap(1))")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :same_fn_in_guard in .+ passes two functions made in \S+Module151\.wrap\/1 to :erlang\.==\/2/,
+                   fn -> derived_definition(Module152, :same_fn_in_guard, ir_plt) end
+    end
+
+    test "refuses comparing a followed function with the same one real code made in a function head",
+         %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "same_count(__MODULE__.wrap(1), wrap(1))")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :same_fn_in_head in .+ passes two functions made in \S+Module151\.wrap\/1 to a function head comparing them/,
+                   fn -> derived_definition(Module152, :same_fn_in_head, ir_plt) end
+    end
+
+    test "refuses a map keyed by a followed function and the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_fn_in_keys in .+ passes two functions made in \S+Module151\.wrap\/1 to :erlang\.map_size\/1/,
+                   fn -> derived_definition(Module152, :same_fn_in_keys, ir_plt) end
+    end
+
+    test "refuses comparing a local capture with the same one real code made", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_capture_by_real_code in .+ passes two captures of \S+Module151\.wrap\/1 to Enum\.uniq\/1/,
+                   fn -> derived_definition(Module152, :same_capture_by_real_code, ir_plt) end
+    end
+
+    test "refuses comparing a captured query stage with the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_stage_capture_by_real_code in .+ passes two captures of Hologram\.Query\.Stage\.count\/1 to Enum\.uniq\/1/,
+                   fn ->
+                     derived_definition(Module152, :same_stage_capture_by_real_code, ir_plt)
+                   end
+    end
+
+    test "tells a followed function from one real code made in another function", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :other_fn_by_real_code, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "tells a followed function from one of another arity real code made in the same function",
+         %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :other_arity_by_real_code, ir_plt)
+
+      assert query.take == 2
+    end
+
     test "locates a refusal in a function on the stack of the call running it", %{ir_plt: ir_plt} do
       fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
       fn_line = source_line(fixture, "fn opts -> Map.new(opts).missing end")
@@ -801,7 +871,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
             #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.missing_reader/0
             #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
             #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn/1
-            #{@app} lib/my_app/member.ex:55: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+            #{@app} lib/my_app/member.ex:57: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->

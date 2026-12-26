@@ -360,6 +360,20 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:other_arity_by_real_code) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.other_arity_by_real_code()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:other_fn_by_real_code) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.other_fn_by_real_code()
+    |> Derived.lower()
+  end
+
   def __derived_definition__(:read_module) do
     Module36
     |> Derived.field([:channel, :messages])
@@ -406,6 +420,48 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     Module36
     |> Derived.field([:channel, :messages])
     |> Module154.reused_in_its_argument()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:same_capture_by_real_code) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.same_capture_by_real_code()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:same_fn_by_real_code) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.same_fn_by_real_code()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:same_fn_in_guard) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.same_fn_in_guard()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:same_fn_in_head) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.same_fn_in_head()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:same_fn_in_keys) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.same_fn_in_keys()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:same_stage_capture_by_real_code) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.same_stage_capture_by_real_code()
     |> Derived.lower()
   end
 
@@ -552,26 +608,34 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
       nested_same_fn: {"lib/my_app/member.ex", 48},
       nested_same_fn_alone: {"lib/my_app/member.ex", 49},
       not_a_module: {"lib/my_app/member.ex", 50},
-      read_module: {"lib/my_app/member.ex", 51},
-      reentered_helper: {"lib/my_app/member.ex", 52},
-      reentry_ending_after_one_round: {"lib/my_app/member.ex", 53},
-      refusal_in_capture: {"lib/my_app/member.ex", 54},
-      refusal_in_fn: {"lib/my_app/member.ex", 55},
-      reused_from_two_places: {"lib/my_app/member.ex", 56},
-      reused_in_its_argument: {"lib/my_app/member.ex", 57},
-      size_of_map_keyed_by_functions: {"lib/my_app/member.ex", 58},
-      sorted_by_erlang: {"lib/my_app/member.ex", 59},
-      sorted_by_functions: {"lib/my_app/member.ex", 60},
-      sorted_capture_and_fn: {"lib/my_app/member.ex", 61},
-      sorted_descending: {"lib/my_app/member.ex", 62},
-      sorted_equal_functions: {"lib/my_app/member.ex", 63},
-      sorted_functions: {"lib/my_app/member.ex", 64},
-      sorted_stage_capture: {"lib/my_app/member.ex", 65},
-      sorted_tuples: {"lib/my_app/member.ex", 66},
-      stage_captures: {"lib/my_app/member.ex", 67},
-      undefined: {"lib/my_app/member.ex", 68},
-      wrapped_forty_times: {"lib/my_app/member.ex", 69},
-      wrapped_twice: {"lib/my_app/member.ex", 70}
+      other_arity_by_real_code: {"lib/my_app/member.ex", 51},
+      other_fn_by_real_code: {"lib/my_app/member.ex", 52},
+      read_module: {"lib/my_app/member.ex", 53},
+      reentered_helper: {"lib/my_app/member.ex", 54},
+      reentry_ending_after_one_round: {"lib/my_app/member.ex", 55},
+      refusal_in_capture: {"lib/my_app/member.ex", 56},
+      refusal_in_fn: {"lib/my_app/member.ex", 57},
+      reused_from_two_places: {"lib/my_app/member.ex", 58},
+      reused_in_its_argument: {"lib/my_app/member.ex", 59},
+      same_capture_by_real_code: {"lib/my_app/member.ex", 60},
+      same_fn_by_real_code: {"lib/my_app/member.ex", 61},
+      same_fn_in_guard: {"lib/my_app/member.ex", 62},
+      same_fn_in_head: {"lib/my_app/member.ex", 63},
+      same_fn_in_keys: {"lib/my_app/member.ex", 64},
+      same_stage_capture_by_real_code: {"lib/my_app/member.ex", 65},
+      size_of_map_keyed_by_functions: {"lib/my_app/member.ex", 66},
+      sorted_by_erlang: {"lib/my_app/member.ex", 67},
+      sorted_by_functions: {"lib/my_app/member.ex", 68},
+      sorted_capture_and_fn: {"lib/my_app/member.ex", 69},
+      sorted_descending: {"lib/my_app/member.ex", 70},
+      sorted_equal_functions: {"lib/my_app/member.ex", 71},
+      sorted_functions: {"lib/my_app/member.ex", 72},
+      sorted_stage_capture: {"lib/my_app/member.ex", 73},
+      sorted_tuples: {"lib/my_app/member.ex", 74},
+      stage_captures: {"lib/my_app/member.ex", 75},
+      undefined: {"lib/my_app/member.ex", 76},
+      wrapped_forty_times: {"lib/my_app/member.ex", 77},
+      wrapped_twice: {"lib/my_app/member.ex", 78}
     }
   end
 
