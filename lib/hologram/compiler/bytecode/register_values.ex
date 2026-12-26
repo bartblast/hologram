@@ -3,8 +3,9 @@ defmodule Hologram.Compiler.Bytecode.RegisterValues do
 
   # Follows what each register is known to hold while a scan goes through a function's instructions in
   # order: an atom, a list built with all its elements or a tuple of at most three elements. An
-  # instruction it doesn't know makes it forget everything, and so does a label, which other code can
-  # jump to. Forgetting is always safe: at worst a scan misses something.
+  # instruction it doesn't know makes it forget everything, and so does a call, even what the y
+  # registers keep across it, and a label, which other code can jump to. Forgetting is always safe: at
+  # worst a scan misses something.
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
