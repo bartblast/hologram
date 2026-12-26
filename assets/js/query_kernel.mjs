@@ -128,10 +128,12 @@ export default class QueryKernel {
   }
 
   // The held rows of the set a chain of relationships reaches from the given row, each once, read
-  // the way a quantifier's source reads them - for a reader answering a quantifier over
-  // relationships outside a run, like a permission check.
+  // the way a quantifier's source reads them - for a permission check, which answers a quantifier
+  // over relationships outside a run, by the inverses its rules read (see Model.checkedInverse).
+  // None of the relationships may be a derived field to those rules: a set computed over the held
+  // rows can hold ones the server's doesn't, which no check may answer by.
   static chainRows(row, entityType, chain) {
-    const context = QueryKernel.#newContext();
+    const context = {...QueryKernel.#newContext(), isCheck: true};
 
     return QueryKernel.#chainRows(row, entityType, chain, context);
   }
@@ -316,7 +318,7 @@ export default class QueryKernel {
         )
         .filter((linked) => !seen.has(linked.id) && seen.add(linked.id));
 
-      rowsType = QueryKernel.#relatedType(rowsType, name);
+      rowsType = QueryKernel.#relatedType(rowsType, name, context);
     }
 
     return rows;
@@ -528,9 +530,17 @@ export default class QueryKernel {
     return [];
   }
 
+  // The derived field a chain's link goes by, or null: the tab's own, or, for a permission check,
+  // the one its rules read (see Model.checkedDerivedField).
+  static #derivedField(entityType, name, {isCheck}) {
+    return isCheck
+      ? Model.checkedDerivedField(entityType, name)
+      : Model.derivedField(entityType, name);
+  }
+
   static #derivedRows(row, entityType, name, context) {
     return QueryKernel.#definitionRows(
-      Model.derivedField(entityType, name).definition,
+      QueryKernel.#derivedField(entityType, name, context).definition,
       row,
       entityType,
       context,
@@ -792,7 +802,7 @@ export default class QueryKernel {
     }
 
     return QueryKernel.#includedSet(
-      QueryKernel.#relatedRows(row, entityType, name),
+      QueryKernel.#relatedRows(row, entityType, name, context),
       subTerm,
       context,
     );
@@ -827,7 +837,7 @@ export default class QueryKernel {
   // The reference kinds scan the related type's table once per parent row - a cost that grows
   // with rows times parents, acceptable at the sizes a client holds.
   static #includedInverse(row, entityType, name, inverse, subTerm, context) {
-    const related = QueryKernel.#relatedRows(row, entityType, name);
+    const related = QueryKernel.#relatedRows(row, entityType, name, context);
 
     if (inverse.toMany) {
       return QueryKernel.#includedSet(related, subTerm, context);
@@ -889,12 +899,12 @@ export default class QueryKernel {
     return context.mode === "possibly";
   }
 
-  static #leadsThroughDerived({entityType, hops}) {
+  static #leadsThroughDerived({entityType, hops}, context) {
     let type = entityType;
 
     return hops.some((name) => {
-      const isDerived = !!Model.derivedField(type, name);
-      type = QueryKernel.#relatedType(type, name);
+      const isDerived = !!QueryKernel.#derivedField(type, name, context);
+      type = QueryKernel.#relatedType(type, name, context);
 
       return isDerived;
     });
@@ -1110,12 +1120,12 @@ export default class QueryKernel {
 
     // Of the rows a derived field holds, only some can be told then.
     const related =
-      isOpen && QueryKernel.#leadsThroughDerived(start)
+      isOpen && QueryKernel.#leadsThroughDerived(start, context)
         ? chainRows({...reading, onlySure: true})
         : read;
 
     const relatedType = start.hops.reduce(
-      (type, hop) => QueryKernel.#relatedType(type, hop),
+      (type, hop) => QueryKernel.#relatedType(type, hop, context),
       start.entityType,
     );
 
@@ -1278,6 +1288,7 @@ export default class QueryKernel {
       created: new Set(),
       deleted: new Set(),
       derivedMemo: new WeakMap(),
+      isCheck: false,
       isUnsure: false,
       mode: null,
       onlySure: false,
@@ -1488,19 +1499,31 @@ export default class QueryKernel {
 
   // The rows of a set - an inverse of a to-one read off the related table by the reference field,
   // so a pending move is already folded in, an inverse of a to-many and a stored to-many read off
-  // the ids filed for the row.
-  // A row not created yet has no id, so nothing is in any set of its - rather than every row whose
+  // the ids filed for the row. An inverse of a to-many that only the rules in force read under its
+  // name has no ids filed, so it is read off the sets of the rows whose relationship it reverses. A
+  // row not created yet has no id, so nothing is in any set of its - rather than every row whose
   // reference is empty too.
-  static #relatedRows(row, entityType, name) {
+  static #relatedRows(row, entityType, name, context) {
     if (row.id === null || row.id === undefined) {
       return [];
     }
 
-    const inverses = Model.inverses(entityType);
+    const inverse = context.isCheck
+      ? Model.checkedInverse(entityType, name)
+      : Model.own(Model.inverses(entityType), name);
 
-    if (Object.hasOwn(inverses, name)) {
-      const inverse = inverses[name];
+    if (inverse !== undefined) {
       const table = LocalDatabase.getTable(inverse.type);
+
+      if (!inverse.reference && inverse.isRedefined) {
+        return Object.values(table).filter((candidate) =>
+          LocalDatabase.getTargetIds(
+            inverse.type,
+            inverse.forward,
+            candidate.id,
+          ).has(row.id),
+        );
+      }
 
       if (!inverse.reference) {
         return QueryKernel.#heldTargets(entityType, name, row, table);
@@ -1524,17 +1547,19 @@ export default class QueryKernel {
   }
 
   // The type of the rows a relationship or a derived field holding rows leads to.
-  static #relatedType(entityType, name) {
-    const derived = Model.derivedField(entityType, name);
+  static #relatedType(entityType, name, context) {
+    const derived = QueryKernel.#derivedField(entityType, name, context);
 
-    return derived ? derived.entity : Model.pathTarget(entityType, [name]);
+    return derived
+      ? derived.entity
+      : Model.pathTarget(entityType, [name], {isCheck: context.isCheck});
   }
 
   // The rows of a set - a relationship's, or the ones a derived field holding them holds.
   static #setRows(row, entityType, name, context) {
-    return Model.derivedField(entityType, name)
+    return QueryKernel.#derivedField(entityType, name, context)
       ? QueryKernel.#derivedRows(row, entityType, name, context)
-      : QueryKernel.#relatedRows(row, entityType, name);
+      : QueryKernel.#relatedRows(row, entityType, name, context);
   }
 
   // Every key of the order is spent before two rows are called equal, and the last of them is

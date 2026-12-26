@@ -5295,6 +5295,33 @@ describe("Durability", () => {
         );
       });
 
+      // The leading tab restores before it connects, and the server's rules come after.
+      it("stays as it was worked out when the rules handed over next redefine the inverse", async () => {
+        const inverses = {tasks: ["MyApp.Task", "old_tags"]};
+
+        await restoredTasks({inverses});
+
+        const {tasks} = Model.inverses("MyApp.Tag");
+
+        LocalDatabase.workOutAddedInverses(
+          Model.replaceRules({
+            "MyApp.Tag": {
+              derived: {},
+              inverses: {tasks: {...tasks, forward: "old_tags"}},
+              operations: [],
+              policy: {},
+            },
+          }),
+        );
+
+        const [record] = LocalDatabase.records(["MyApp.Tag g1"]);
+
+        assert.deepStrictEqual(record.facts, {tasks: ["t1"]});
+        assert.deepStrictEqual(record.inverses, {
+          tasks: ["MyApp.Task", "tags"],
+        });
+      });
+
       it("is worked out when the record says nothing of it and its rows are synced whole", async () => {
         assert.deepStrictEqual(await restoredTasks(), new Set(["t1"]));
       });

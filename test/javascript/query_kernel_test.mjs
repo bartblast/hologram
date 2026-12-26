@@ -42,6 +42,165 @@ describe("QueryKernel", () => {
       .filter((row) => matches(row, filter))
       .map((row) => row.username);
 
+  describe("chainRows()", () => {
+    const LABEL = "MyApp.Label";
+    const NOTE = "MyApp.Note";
+    const TASK = "MyApp.Task";
+
+    const inverse = (type, forward, reference = false) => ({
+      forward,
+      reference,
+      sort: [],
+      toMany: true,
+      type,
+    });
+
+    // The tab's own `tasks` reverses `labels`. The rules in force read the given one.
+    const define = (redefined) => {
+      globalThis.Hologram.sync = {
+        model: {
+          [LABEL]: {
+            attributes: {id: "id"},
+            inverses: {tasks: inverse(TASK, "labels")},
+            redefinedInverses: redefined
+              ? {tasks: {...redefined, isRedefined: true}}
+              : {},
+            relationships: {},
+          },
+          [NOTE]: {
+            attributes: {id: "id"},
+            relationships: {
+              label: {toMany: false, type: LABEL},
+              labels: {toMany: true, type: LABEL},
+              tasks: {toMany: true, type: TASK},
+            },
+          },
+          [TASK]: {
+            attributes: {id: "id"},
+            relationships: {
+              labels: {toMany: true, type: LABEL},
+              old_labels: {toMany: true, type: LABEL},
+            },
+          },
+        },
+      };
+
+      Model.reset();
+    };
+
+    const ids = (chain) =>
+      QueryKernel.chainRows({id: "l1"}, LABEL, chain).map(({id}) => id);
+
+    beforeEach(() => {
+      LocalDatabase.reset();
+      define(null);
+
+      LocalDatabase.putRow(LABEL, {id: "l1"});
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.replaceFacts(TASK, "labels", "t1", ["l1"]);
+      LocalDatabase.replaceFacts(TASK, "old_labels", "t2", ["l1"]);
+      LocalDatabase.replaceFacts(LABEL, "tasks", "l1", ["t1"]);
+    });
+
+    it("reads the ids filed for an inverse no rules redefined", () => {
+      assert.deepStrictEqual(ids(["tasks"]), ["t1"]);
+    });
+
+    it("reads a redefined inverse of a to-many off the rows whose relationship names the row", () => {
+      define(inverse(TASK, "old_labels"));
+
+      assert.deepStrictEqual(ids(["tasks"]), ["t2"]);
+    });
+
+    it("folds a pending edge into a redefined inverse", () => {
+      define(inverse(TASK, "old_labels"));
+
+      const batch = new Batch("tasks");
+
+      batch.append({
+        entity_id: "t1",
+        entity_type: TASK,
+        op: "add_relationship",
+        relationship: "old_labels",
+        target_id: "l1",
+      });
+
+      Overlay.push(batch);
+
+      try {
+        assert.deepStrictEqual(ids(["tasks"]), ["t1", "t2"]);
+      } finally {
+        Overlay.reset();
+      }
+    });
+
+    it("reads a redefined inverse of a to-one by the reference field", () => {
+      define(inverse(NOTE, "label", true));
+      LocalDatabase.putRow(NOTE, {id: "n1", label_id: "l1"});
+      LocalDatabase.putRow(NOTE, {id: "n2", label_id: null});
+
+      assert.deepStrictEqual(ids(["tasks"]), ["n1"]);
+    });
+
+    it("follows a link after a redefined inverse from the type it leads to", () => {
+      define(inverse(NOTE, "labels"));
+      LocalDatabase.putRow(NOTE, {id: "n1"});
+      LocalDatabase.replaceFacts(NOTE, "labels", "n1", ["l1"]);
+      LocalDatabase.replaceFacts(NOTE, "tasks", "n1", ["t2"]);
+
+      assert.deepStrictEqual(ids(["tasks", "tasks"]), ["t2"]);
+    });
+
+    it("reads an inverse the tab holds a derived field in place of", () => {
+      const model = globalThis.Hologram.sync.model;
+
+      model[LABEL].inverses = {};
+
+      model[LABEL].derived = {
+        tasks: {
+          definition: {
+            query: {
+              cardinality: "set",
+              entity: NOTE,
+              filter: [],
+              include: {},
+              skip: null,
+              sort: [["id", "asc"]],
+              source: {chain: ["notes"], owner: LABEL},
+              take: null,
+            },
+          },
+          entity: NOTE,
+          kind: "set",
+        },
+      };
+
+      model[LABEL].redefinedInverses = {
+        tasks: {...inverse(TASK, "old_labels"), isRedefined: true},
+      };
+
+      Model.reset();
+
+      assert.deepStrictEqual(ids(["tasks"]), ["t2"]);
+      assert.deepStrictEqual(ids(["tasks", "old_labels"]), ["l1"]);
+    });
+
+    it("leaves the tab's own inverse to the queries of a page", () => {
+      define(inverse(TASK, "old_labels"));
+
+      const filter = [
+        {
+          filter: [["id", "==", "t1"]],
+          quantifier: "any",
+          source: ["tasks"],
+        },
+      ];
+
+      assert.isTrue(QueryKernel.matches({id: "l1"}, filter, LABEL));
+    });
+  });
+
   describe("matches() - equality and membership", () => {
     it("matches a value", () => {
       assert.deepEqual(matching([["priority", "==", 3]]), ["bob"]);

@@ -3075,6 +3075,102 @@ describe("Tabs", () => {
         }
       });
 
+      // The tab that leads can be of the build before, whose inverse of the name reverses what the
+      // store's set does, and hands on its rules.
+      it("keeps an inverse set it worked out from the store when the group's rules redefine it", async () => {
+        const {model, policyDigest} = globalThis.Hologram.sync;
+
+        const inverse = (forward) => ({
+          forward,
+          reference: false,
+          sort: [],
+          toMany: true,
+          type: "MyApp.Task",
+        });
+
+        globalThis.Hologram.sync.policyDigest = "0123456789abcdef";
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {tasks: inverse("tags")},
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {
+              old_tags: {toMany: true, type: "MyApp.Tag"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {tasks: ["t2"]},
+                id: "g1",
+                inverses: {tasks: ["MyApp.Task", "old_tags"]},
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              {
+                ...record("t1", "stored"),
+                facts: {old_tags: [], tags: ["g1"]},
+              },
+              {
+                ...record("t2", "stored"),
+                facts: {old_tags: ["g1"], tags: []},
+              },
+            ],
+          });
+
+          await follow();
+          SyncStream.receiveFrame.restore();
+
+          Tabs.receive(
+            state("place-3", {
+              rules: {
+                policy_digest: "fedcba9876543210",
+                protocol_version: 1,
+                rules: {
+                  "MyApp.Tag": {
+                    derived: {},
+                    inverses: {tasks: inverse("old_tags")},
+                    operations: [],
+                    policy: {},
+                  },
+                },
+              },
+            }),
+          );
+
+          await waitForEventLoop();
+
+          assert.equal(
+            globalThis.Hologram.sync.policyDigest,
+            "fedcba9876543210",
+          );
+
+          const [stored] = LocalDatabase.records(["MyApp.Tag g1"]);
+
+          assert.deepStrictEqual(stored.facts, {tasks: ["t1"]});
+
+          assert.deepStrictEqual(stored.inverses, {
+            tasks: ["MyApp.Task", "tags"],
+          });
+        } finally {
+          Object.assign(globalThis.Hologram.sync, {model, policyDigest});
+          Model.reset();
+        }
+      });
+
       it("works out an inverse set the store's row names another way", async () => {
         const model = globalThis.Hologram.sync.model;
 

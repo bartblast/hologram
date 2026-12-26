@@ -2605,6 +2605,436 @@ describe("Elixir_Hologram_Auth", () => {
     });
   });
 
+  // A deploy can repoint an inverse the rules read. A tab opened before it keeps its own, with the
+  // sets filed under it, while the rules it's handed go by the new one.
+  describe("quantifiers over an inverse the rules handed over redefine", () => {
+    const plans = (quantifier, source) => ({
+      filter: [["title", "==", "Plans"]],
+      quantifier,
+      source,
+    });
+
+    // Hands over the given rules, and the inverse of the given type they were written against.
+    const handOver = (type, inverse, policies) => {
+      defineModel();
+
+      const model = globalThis.Hologram.sync.model;
+
+      model[DOCUMENT].relationships.old_folder = {toMany: false, type: FOLDER};
+      model[DOCUMENT].relationships.old_tags = {toMany: true, type: TAG};
+      model[FOLDER].relationships.tags = {toMany: true, type: TAG};
+      Object.assign(model[DOCUMENT], {constraints: {}, defaults: {}});
+
+      const entries = Object.fromEntries(
+        Object.entries(policies).map(([policyType, policy]) => [
+          policyType,
+          {derived: {}, inverses: {}, operations: ["read"], policy},
+        ]),
+      );
+
+      entries[type] ??= {derived: {}, inverses: {}, operations: [], policy: {}};
+      entries[type].inverses = {documents: {toMany: true, ...inverse}};
+
+      Model.replaceRules(entries);
+    };
+
+    const oldTags = {forward: "old_tags", reference: false, type: DOCUMENT};
+
+    // The sets a test files are of relationships only this model has.
+    beforeEach(() => {
+      handOver(TAG, oldTags, {});
+    });
+
+    afterEach(() => {
+      LocalDatabase.actorEntityId = null;
+    });
+
+    const putDocument = (id, title, facts = {}, overrides = {}) => {
+      LocalDatabase.putRow(DOCUMENT, {id, title, ...overrides});
+
+      for (const [name, targetIds] of Object.entries(facts)) {
+        LocalDatabase.replaceFacts(DOCUMENT, name, id, targetIds);
+      }
+    };
+
+    const reads = (entity) => can(Type.nil(), Type.atom("read"), entity);
+    const tag = () => Model.box(TAG, {id: TAG_ID, name: "urgent"});
+
+    const tagReads = (predicate) => {
+      handOver(TAG, oldTags, {
+        [TAG]: {read: [rule({predicates: [predicate]})]},
+      });
+
+      return reads(tag());
+    };
+
+    it("grants an any by a row the redefined inverse holds", () => {
+      putDocument(DOC, "Plans", {old_tags: [TAG_ID]});
+
+      assert.deepStrictEqual(
+        tagReads(plans("any", ["documents"])),
+        Type.boolean(true),
+      );
+    });
+
+    it("grants nothing on an any by a row the tab's own inverse alone holds", () => {
+      putDocument(DOC, "Plans", {tags: [TAG_ID]});
+      LocalDatabase.replaceFacts(TAG, "documents", TAG_ID, [DOC]);
+
+      assert.deepStrictEqual(
+        tagReads(plans("any", ["documents"])),
+        Type.boolean(false),
+      );
+    });
+
+    it("reads a redefined inverse of a to-one", () => {
+      const inverse = {forward: "old_folder", reference: true, type: DOCUMENT};
+      const predicates = [plans("any", ["documents"])];
+      const folder = () => Model.box(FOLDER, {id: FOLDER_ID, parent_id: null});
+
+      handOver(FOLDER, inverse, {[FOLDER]: {read: [rule({predicates})]}});
+
+      putDocument(DOC, "Plans", {}, {folder_id: FOLDER_ID});
+      assert.deepStrictEqual(reads(folder()), Type.boolean(false));
+
+      putDocument(DOC, "Plans", {}, {old_folder_id: FOLDER_ID});
+      assert.deepStrictEqual(reads(folder()), Type.boolean(true));
+    });
+
+    it("reads a redefined inverse after another hop", () => {
+      const predicates = [plans("any", ["tags", "documents"])];
+
+      handOver(TAG, oldTags, {[DOCUMENT]: {read: [rule({predicates})]}});
+
+      LocalDatabase.putRow(TAG, {id: TAG_ID, name: "urgent"});
+      putDocument(DOC, "Notes", {tags: [TAG_ID]});
+      putDocument(OTHER_DOC, "Plans", {old_tags: [TAG_ID]});
+
+      assert.deepStrictEqual(reads(document()), Type.boolean(true));
+    });
+
+    it("reads the rows of the type a redefined inverse leads to", () => {
+      const inverse = {forward: "tags", reference: false, type: FOLDER};
+
+      const predicates = [
+        {
+          filter: [["name", "==", "Plans"]],
+          quantifier: "any",
+          source: ["documents", "parent"],
+        },
+      ];
+
+      handOver(TAG, inverse, {[TAG]: {read: [rule({predicates})]}});
+
+      LocalDatabase.putRow(FOLDER, {id: PARENT_ID, name: "Plans"});
+      LocalDatabase.putRow(FOLDER, {id: FOLDER_ID, parent_id: PARENT_ID});
+      LocalDatabase.replaceFacts(FOLDER, "tags", FOLDER_ID, [TAG_ID]);
+
+      assert.deepStrictEqual(reads(tag()), Type.boolean(true));
+    });
+
+    describe("with the server's verdict on the row", () => {
+      const KEY = "read:00112233aabbccdd";
+
+      const tagReadsByVerdict = (predicate) => {
+        handOver(TAG, oldTags, {
+          [TAG]: {read: [rule({predicates: [predicate]})]},
+        });
+
+        globalThis.Hologram.sync.model[TAG].verdicts = {
+          read: {reads: [DOCUMENT], verdict: KEY},
+        };
+
+        Model.reset();
+
+        LocalDatabase.actorEntityId = ALICE;
+        LocalDatabase.putRow(TAG, {
+          id: TAG_ID,
+          name: "urgent",
+          $verdicts: {[KEY]: true},
+        });
+
+        return can(Type.bitstring(ALICE), Type.atom("read"), tag());
+      };
+
+      it("answers a none a held row of the redefined inverse matches without it", () => {
+        putDocument(DOC, "Plans", {old_tags: [TAG_ID]});
+
+        assert.deepStrictEqual(
+          tagReadsByVerdict(plans("none", ["documents"])),
+          Type.boolean(false),
+        );
+      });
+
+      it("answers by it when only the tab's own inverse holds a matching row", () => {
+        putDocument(DOC, "Plans", {tags: [TAG_ID]});
+        LocalDatabase.replaceFacts(TAG, "documents", TAG_ID, [DOC]);
+
+        assert.deepStrictEqual(
+          tagReadsByVerdict(plans("none", ["documents"])),
+          Type.boolean(true),
+        );
+      });
+    });
+
+    it("answers no over the row after a change to the type a redefined inverse leads to", () => {
+      const inverse = {forward: "tags", reference: false, type: FOLDER};
+
+      const predicates = [
+        {
+          filter: [],
+          quantifier: "any",
+          source: {name: ["tags", "documents"], outer: 1},
+        },
+      ];
+
+      const update = rule({new: {predicates}});
+
+      const asks = () =>
+        Elixir_Hologram_Auth["can?/4"](
+          Type.nil(),
+          Type.atom("update"),
+          document(),
+          Type.keywordList([[Type.atom("title"), Type.bitstring("x")]]),
+        );
+
+      LocalDatabase.putRow(TAG, {id: TAG_ID, name: "urgent"});
+      LocalDatabase.putRow(FOLDER, {id: FOLDER_ID, name: null});
+      LocalDatabase.replaceFacts(DOCUMENT, "tags", DOC, [TAG_ID]);
+      LocalDatabase.replaceFacts(FOLDER, "tags", FOLDER_ID, [TAG_ID]);
+
+      const policies = {[DOCUMENT]: {"update:title": [update]}};
+
+      // Of its own, the inverse leads to the changed type, which leaves the set open.
+      handOver(TAG, inverse, policies);
+      assert.deepStrictEqual(asks(), Type.boolean(true));
+
+      handOver(TAG, oldTags, policies);
+      LocalDatabase.replaceFacts(DOCUMENT, "old_tags", OTHER_DOC, [TAG_ID]);
+      LocalDatabase.putRow(DOCUMENT, {id: OTHER_DOC, title: "x"});
+      assert.deepStrictEqual(asks(), Type.boolean(false));
+    });
+  });
+
+  // A deploy can define a derived field the rules read anew, and swap a name between a derived field
+  // and an inverse. The tab keeps its own for its pages, while the rules it's handed go by the new
+  // one.
+  describe("derived fields the rules handed over redefine", () => {
+    const scalar = (definition, overrides = {}) => ({
+      definition,
+      kind: "scalar",
+      type: "string",
+      values: null,
+      ...overrides,
+    });
+
+    const suffixed = (name, suffix) =>
+      scalar({concat: [{name}, {value: suffix}]});
+
+    // Whether the entity can be read by a rule of the given predicates, handed over with the given
+    // derived fields and inverses of each type.
+    const reads = (entity, predicates, entries) => {
+      const ruled = entity.data["atom(__struct__)"][1].value.replace(
+        "Elixir.",
+        "",
+      );
+
+      Model.replaceRules(
+        Object.fromEntries(
+          [DOCUMENT, FOLDER, TAG].map((type) => [
+            type,
+            {
+              derived: {},
+              inverses: {},
+              operations: ["read"],
+              policy: type === ruled ? {read: [rule({predicates})]} : {},
+              ...entries[type],
+            },
+          ]),
+        ),
+      );
+
+      return can(Type.nil(), Type.atom("read"), entity);
+    };
+
+    const tag = () => Model.box(TAG, {id: TAG_ID, name: "urgent"});
+
+    it("reads the definition handed over", () => {
+      const entries = {[DOCUMENT]: {derived: {label: suffixed("title", "?")}}};
+      const entity = document({title: "Plans"});
+
+      assert.deepStrictEqual(
+        reads(entity, [["label", "==", "Plans?"]], entries),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(
+        reads(entity, [["label", "==", "Plans!"]], entries),
+        Type.boolean(false),
+      );
+    });
+
+    it("reads a redefined definition through another redefined one", () => {
+      const derived = {
+        label: suffixed("title", "?"),
+        shout: suffixed("label", "#"),
+      };
+
+      assert.deepStrictEqual(
+        reads(document({title: "Plans"}), [["shout", "==", "Plans?#"]], {
+          [DOCUMENT]: {derived},
+        }),
+        Type.boolean(true),
+      );
+    });
+
+    it("reads a redefined definition on a row a path leads to", () => {
+      LocalDatabase.putRow(FOLDER, {id: FOLDER_ID, name: "Plans"});
+
+      assert.deepStrictEqual(
+        reads(
+          document({folder_id: FOLDER_ID}),
+          [[["folder", "shout"], "==", "Plans?"]],
+          {[FOLDER]: {derived: {shout: suffixed("name", "?")}}},
+        ),
+        Type.boolean(true),
+      );
+    });
+
+    it("reads a redefined definition on a row of a quantifier's set", () => {
+      LocalDatabase.putRow(DOCUMENT, {
+        folder_id: FOLDER_ID,
+        id: DOC,
+        title: "Plans",
+      });
+
+      const predicates = [
+        {
+          filter: [["label", "==", "Plans?"]],
+          quantifier: "any",
+          source: ["documents"],
+        },
+      ];
+
+      assert.deepStrictEqual(
+        reads(Model.box(FOLDER, {id: FOLDER_ID}), predicates, {
+          [DOCUMENT]: {derived: {label: suffixed("title", "?")}},
+        }),
+        Type.boolean(true),
+      );
+    });
+
+    it("orders by the values a redefined enum declares", () => {
+      const rank = scalar(
+        {value: "high"},
+        {type: "enum", values: ["low", "high"]},
+      );
+
+      assert.deepStrictEqual(
+        reads(document(), [["rank", ">", "low"]], {
+          [DOCUMENT]: {derived: {rank}},
+        }),
+        Type.boolean(true),
+      );
+    });
+
+    // As the text the tab's own label holds, the later year would come first.
+    it("orders by the type a redefined field declares", () => {
+      const label = scalar({value: "10000-01-01"}, {type: "date"});
+
+      assert.deepStrictEqual(
+        reads(document(), [["label", ">", "9999-01-01"]], {
+          [DOCUMENT]: {derived: {label}},
+        }),
+        Type.boolean(true),
+      );
+    });
+
+    it("reads a derived field the tab holds an inverse in place of", () => {
+      assert.deepStrictEqual(
+        reads(tag(), [["documents", "==", "urgent!"]], {
+          [TAG]: {derived: {documents: suffixed("name", "!")}},
+        }),
+        Type.boolean(true),
+      );
+    });
+
+    // The held rows of a derived set decide nothing, whatever the tab's own inverse holds.
+    it("grants nothing on a derived set the tab holds an inverse in place of", () => {
+      LocalDatabase.putRow(DOCUMENT, {id: DOC, title: "Plans"});
+      LocalDatabase.replaceFacts(TAG, "documents", TAG_ID, [DOC]);
+
+      const query = {
+        cardinality: "set",
+        entity: DOCUMENT,
+        filter: [],
+        include: {},
+        skip: null,
+        sort: [["id", "asc"]],
+        source: {chain: ["other_documents"], owner: TAG},
+        take: 2,
+      };
+
+      const documents = {definition: {query}, entity: DOCUMENT, kind: "set"};
+
+      assert.deepStrictEqual(
+        reads(tag(), [{filter: [], quantifier: "any", source: ["documents"]}], {
+          [TAG]: {derived: {documents}},
+        }),
+        Type.boolean(false),
+      );
+    });
+
+    it("grants by a held row of an inverse the tab holds a derived field in place of", () => {
+      const inverse = {
+        forward: "folder",
+        reference: true,
+        toMany: true,
+        type: DOCUMENT,
+      };
+
+      LocalDatabase.putRow(DOCUMENT, {
+        folder_id: FOLDER_ID,
+        id: DOC,
+        title: "Plans",
+      });
+
+      assert.deepStrictEqual(
+        reads(
+          Model.box(FOLDER, {id: FOLDER_ID}),
+          [
+            {
+              filter: [["title", "==", "Plans"]],
+              quantifier: "any",
+              source: ["recent_documents"],
+            },
+          ],
+          {[FOLDER]: {inverses: {recent_documents: inverse}}},
+        ),
+        Type.boolean(true),
+      );
+    });
+
+    it("reads the tab's own definition again once later rules bring it back", () => {
+      const entity = document({title: "Plans"});
+      const predicates = [["label", "==", "Plans!"]];
+
+      assert.deepStrictEqual(
+        reads(entity, predicates, {
+          [DOCUMENT]: {derived: {label: suffixed("title", "?")}},
+        }),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(
+        reads(entity, predicates, {
+          [DOCUMENT]: {derived: {label: suffixed("title", "!")}},
+        }),
+        Type.boolean(true),
+      );
+    });
+  });
+
   // Cases this side alone has: a none or an all the held rows leave open is answered by the
   // server's verdict, carried on the row's last frame, while nothing this client wrote since may
   // have moved it.

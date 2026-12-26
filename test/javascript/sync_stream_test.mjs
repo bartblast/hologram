@@ -21,6 +21,7 @@ import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import QueryKernel from "../../assets/js/query_kernel.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -4363,6 +4364,247 @@ describe("SyncStream", () => {
       eventSource.listeners.sync_rules({data: envelope()});
 
       assert.equal(animationFrames.length, 1);
+    });
+
+    // A deploy can define a derived field the rules read another way with the model left the same,
+    // while the pages of this tab go by its own definition, and by its own inverses.
+    describe("with a derived field the server defines another way", () => {
+      const TAG = "MyApp.Tag";
+
+      const count = (chain, entity) => ({
+        definition: {
+          query: {
+            cardinality: "count",
+            entity,
+            filter: [],
+            include: {},
+            skip: null,
+            sort: [["id", "asc"]],
+            source: {chain, owner: TAG},
+            take: null,
+          },
+        },
+        kind: "scalar",
+        type: "integer",
+        values: null,
+      });
+
+      const inverse = (type) => ({
+        forward: "tags",
+        reference: false,
+        sort: [],
+        toMany: true,
+        type,
+      });
+
+      const label = (value) => ({
+        definition: {value},
+        kind: "scalar",
+        type: "string",
+        values: null,
+      });
+
+      const handOver = (entry) =>
+        eventSource.listeners.sync_rules({
+          data: JSON.stringify({
+            policy_digest: "fedcba9876543210",
+            protocol_version: 1,
+            rules: {
+              [DOC]: {derived: {}, inverses: {}, operations: [], policy},
+              [TAG]: {
+                derived: {},
+                inverses: {},
+                operations: [],
+                policy: {},
+                ...entry,
+              },
+            },
+          }),
+        });
+
+      const term = (entity, include) => ({
+        cardinality: "set",
+        entity,
+        filter: [],
+        include,
+        skip: null,
+        sort: [["id", "asc"]],
+        take: null,
+      });
+
+      const included = (include) =>
+        QueryKernel.run(term(TAG, include))[0].includes;
+
+      beforeEach(() => {
+        const model = globalThis.Hologram.sync.model;
+
+        model[DOC].relationships = {tags: {toMany: true, type: TAG}};
+
+        model[TAG] = {
+          attributes: {id: "id"},
+          derived: {doc_count: count(["docs"], DOC), label: label("own")},
+          inverses: {docs: inverse(DOC)},
+          operations: [],
+          policy: {},
+          relationships: {
+            parts: {toMany: true, type: DOC},
+            tags: {toMany: true, type: TAG},
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(TAG, {id: "g1"});
+        LocalDatabase.putRow(DOC, {id: "d1"});
+        LocalDatabase.replaceFacts(DOC, "tags", "d1", ["g1"]);
+        LocalDatabase.replaceFacts(TAG, "docs", "g1", ["d1"]);
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      // The server's definition goes on through a relationship only the type its inverse leads to
+      // has.
+      it("computes the page's by its own when the server's reads through an inverse leading elsewhere", () => {
+        handOver({
+          derived: {doc_count: count(["docs", "parts"], DOC)},
+          inverses: {docs: inverse(TAG)},
+        });
+
+        assert.deepStrictEqual(included({doc_count: null}), {doc_count: 1});
+      });
+
+      it("shows the page an inverse the server has a derived field in place of", () => {
+        handOver({derived: {docs: label("handed")}});
+
+        const {docs} = included({docs: term(DOC, {})});
+
+        assert.deepStrictEqual(
+          docs.map(({row}) => row.id),
+          ["d1"],
+        );
+      });
+
+      it("shows the page a derived field the server has an inverse in place of", () => {
+        handOver({inverses: {label: inverse(DOC)}});
+
+        assert.deepStrictEqual(included({label: null}), {label: "own"});
+        assert.isFalse(LocalDatabase.knowsSet(TAG, "label"));
+      });
+    });
+
+    // A deploy can repoint an inverse the rules read, while the sets this tab filed under its name,
+    // and the pages reading them, go by its own.
+    describe("with an inverse that reverses something else on the server", () => {
+      const TAG = "MyApp.Tag";
+
+      const inverse = (forward) => ({
+        forward,
+        reference: false,
+        sort: [],
+        toMany: true,
+        type: DOC,
+      });
+
+      const handOver = (docs) =>
+        eventSource.listeners.sync_rules({
+          data: JSON.stringify({
+            policy_digest: "fedcba9876543210",
+            protocol_version: 1,
+            rules: {
+              [DOC]: {derived: {}, inverses: {}, operations: [], policy},
+              [TAG]: {
+                derived: {},
+                inverses: {docs},
+                operations: [],
+                policy: {},
+              },
+            },
+          }),
+        });
+
+      const docIds = () => LocalDatabase.baseTargetIds(TAG, "docs", "g1");
+
+      beforeEach(() => {
+        const model = globalThis.Hologram.sync.model;
+
+        model[DOC].relationships = {
+          old_tags: {toMany: true, type: TAG},
+          tags: {toMany: true, type: TAG},
+        };
+
+        model[TAG] = {
+          attributes: {id: "id"},
+          derived: {},
+          inverses: {docs: inverse("tags")},
+          operations: [],
+          policy: {},
+          relationships: {},
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(TAG, {id: "g1"});
+        LocalDatabase.putRow(DOC, {id: "d1"});
+        LocalDatabase.putRow(DOC, {id: "d2"});
+        LocalDatabase.replaceFacts(DOC, "tags", "d1", ["g1"]);
+        LocalDatabase.replaceFacts(DOC, "old_tags", "d2", ["g1"]);
+        LocalDatabase.replaceFacts(TAG, "docs", "g1", ["d1"]);
+
+        handOver(inverse("old_tags"));
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      it("shows the page the set it showed, whatever type the server's leads to", () => {
+        handOver({...inverse("tags"), type: TAG});
+
+        const term = (entity, include) => ({
+          cardinality: "set",
+          entity,
+          filter: [],
+          include,
+          skip: null,
+          sort: [["id", "asc"]],
+          take: null,
+        });
+
+        const [{includes}] = QueryKernel.run(term(TAG, {docs: term(DOC, {})}));
+
+        assert.deepStrictEqual(
+          includes.docs.map(({row}) => row.id),
+          ["d1"],
+        );
+      });
+
+      it("writes the set down as what this tab's inverse reverses", () => {
+        const [record] = LocalDatabase.records([`${TAG} g1`]);
+
+        assert.deepStrictEqual(record.facts, {docs: ["d1"]});
+        assert.deepStrictEqual(record.inverses, {docs: [DOC, "tags"]});
+      });
+
+      it("moves the set with the pairs this tab's inverse reverses alone", () => {
+        eventSource.listeners.sync_deltas({
+          data: JSON.stringify({
+            cursor: "place-2",
+            deltas: {
+              put_relationship: {
+                [DOC]: [{id: "d2", relationship: "tags", target_id: "g1"}],
+                [TAG]: [{id: "g1", relationship: "docs", target_id: "d3"}],
+              },
+            },
+            inverses: {[TAG]: {docs: [DOC, "old_tags"]}},
+            log_seq: 9,
+            protocol_version: 1,
+          }),
+        });
+
+        assert.deepStrictEqual(docIds(), new Set(["d1", "d2"]));
+      });
     });
 
     it("leaves the page where it is", () => {
