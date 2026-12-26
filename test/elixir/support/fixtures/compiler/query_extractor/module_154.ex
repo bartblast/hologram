@@ -172,6 +172,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module154 do
     take(messages, ^count)
   end
 
+  def refused_forty_calls_deep(messages) do
+    function = Enum.reduce(1..40, &only_zero/1, fn _index, acc -> wrap_rescuing(acc) end)
+    count = apply_one(function, 1)
+
+    take(messages, ^count)
+  end
+
   def reused_from_two_places(messages) do
     outer_function = make_caller()
     inner_function = make_caller_elsewhere()
@@ -199,6 +206,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module154 do
   end
 
   # Called through the module, so the build runs it for real.
+  def run_in_failing_task(function, value) do
+    fn -> function.(value) end
+    |> Task.async()
+    |> Task.await(:infinity)
+  end
+
+  # Called through the module, so the build runs it for real.
   def run_in_task(function, value) do
     fn ->
       try do
@@ -214,6 +228,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module154 do
   def wrapped_forty_times(messages) do
     function = Enum.reduce(1..40, &same/1, fn _index, acc -> wrap(acc) end)
     count = apply_one(function, 1)
+
+    take(messages, ^count)
+  end
+
+  def wrapped_in_failing_task(messages) do
+    function = wrap(wrap(&same/1))
+    count = __MODULE__.run_in_failing_task(function, 1)
 
     take(messages, ^count)
   end
@@ -316,6 +337,8 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module154 do
 
   defp map_each(list, function), do: Enum.map(list, function)
 
+  defp only_zero(0), do: 0
+
   defp ping(x), do: apply_one(fn y -> ping(y) end, x)
 
   # The new value is made without a call the build runs, like x + 1: one would raise the rescued
@@ -357,4 +380,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module154 do
   end
 
   defp wrap(function), do: fn x -> apply_one(function, x) end
+
+  # Each function calls the one it wraps twice, even when the first call is refused.
+  defp wrap_rescuing(function) do
+    fn x ->
+      [x, x]
+      |> __MODULE__.rescuing_each(function)
+      |> hd()
+    end
+  end
 end

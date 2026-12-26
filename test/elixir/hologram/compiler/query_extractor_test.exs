@@ -858,6 +858,48 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert query.take == 2
     end
 
+    test "merges keywords sharing the functions a followed call and real code made", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :merged_keywords, ir_plt)
+
+      assert query.take == 31
+    end
+
+    test "merges maps sharing the functions a followed call and real code made", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :merged_maps, ir_plt)
+
+      assert query.take == 31
+    end
+
+    test "reads concatenated keywords sharing the functions a followed call and real code made",
+         %{
+           ir_plt: ir_plt
+         } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :concatenated_keywords, ir_plt)
+
+      assert query.take == 31
+    end
+
+    test "refuses comparing keywords sharing the functions a followed call and real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :compared_keywords in .+ passes two .+ to Keyword\.equal\?\/2/,
+                   fn -> derived_definition(Module152, :compared_keywords, ir_plt) end
+    end
+
+    test "refuses merging maps keyed by a followed function and the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :merged_maps_keyed_by_functions in .+ passes two functions made in \S+Module151\.wrap\/1 to :maps\.merge\/2/,
+                   fn ->
+                     derived_definition(Module152, :merged_maps_keyed_by_functions, ir_plt)
+                   end
+    end
+
     test "locates a refusal in a function on the stack of the call running it", %{ir_plt: ir_plt} do
       fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
       fn_line = source_line(fixture, "fn opts -> Map.new(opts).missing end")
@@ -871,7 +913,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
             #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.missing_reader/0
             #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
             #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn/1
-            #{@app} lib/my_app/member.ex:57: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+            #{@app} lib/my_app/member.ex:62: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->
@@ -1140,6 +1182,30 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert_raise Hologram.CompileError,
                    ~r/derived field :endless_rescued in .+ recursively calls .+Module154\.rescued_/,
                    fn -> derived_definition(Module152, :endless_rescued, ir_plt) end
+    end
+
+    # The timeout is for a walk that goes on after the refusal, calling 2^40 functions.
+    @tag timeout: 10_000
+    test "refuses at once a call many functions deep when a helper the build runs rescues the refusal",
+         %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :refused_forty_calls_deep in .+ calls .+Module154\.only_zero\/1 with 1, which no clause matches/,
+                   fn -> derived_definition(Module152, :refused_forty_calls_deep, ir_plt) end
+    end
+
+    # The task is linked to the process running the walk, which crashes with it.
+    @tag :capture_log
+    test "names the other process when it refuses a nested function in a linked task", %{
+      ir_plt: ir_plt
+    } do
+      {pid, ref} =
+        spawn_monitor(fn -> derived_definition(Module152, :wrapped_in_failing_task, ir_plt) end)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, {%Hologram.CompileError{} = error, _stack}},
+                     5_000
+
+      assert Exception.message(error) =~
+               ~r/derived field :wrapped_in_failing_task in .+ runs a function in another process/
     end
 
     test "reads a value holding an improper list", %{ir_plt: ir_plt} do

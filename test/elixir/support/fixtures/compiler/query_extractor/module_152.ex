@@ -52,6 +52,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:compared_keywords) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.compared_keywords()
+    |> Derived.lower()
+  end
+
   def __derived_definition__(:compared_maps) do
     Module36
     |> Derived.field([:channel, :messages])
@@ -63,6 +70,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     Module36
     |> Derived.field([:channel, :messages])
     |> Module151.computed_module()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:concatenated_keywords) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.concatenated_keywords()
     |> Derived.lower()
   end
 
@@ -332,6 +346,27 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:merged_keywords) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.merged_keywords()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:merged_maps) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.merged_maps()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:merged_maps_keyed_by_functions) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.merged_maps_keyed_by_functions()
+    |> Derived.lower()
+  end
+
   def __derived_definition__(:nested_helper) do
     Module36
     |> Derived.field([:channel, :messages])
@@ -406,6 +441,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     Module36
     |> Derived.field([:channel, :messages])
     |> Module151.refusal_in_fn()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:refused_forty_calls_deep) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.refused_forty_calls_deep()
     |> Derived.lower()
   end
 
@@ -549,6 +591,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:wrapped_in_failing_task) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.wrapped_in_failing_task()
+    |> Derived.lower()
+  end
+
   def __derived_definition__(:wrapped_twice) do
     Module36
     |> Derived.field([:channel, :messages])
@@ -564,78 +613,85 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
       capture_ending_after_three_rounds: {"lib/my_app/member.ex", 4},
       captures_on_two_lines: {"lib/my_app/member.ex", 5},
       compared_functions: {"lib/my_app/member.ex", 6},
-      compared_maps: {"lib/my_app/member.ex", 7},
-      computed_module: {"lib/my_app/member.ex", 8},
-      endless_across_processes: {"lib/my_app/member.ex", 9},
-      endless_across_processes_with_equal_functions: {"lib/my_app/member.ex", 10},
-      endless_capture: {"lib/my_app/member.ex", 11},
-      endless_doubling: {"lib/my_app/member.ex", 12},
-      endless_fn: {"lib/my_app/member.ex", 13},
-      endless_in_another_process: {"lib/my_app/member.ex", 14},
-      endless_rescued: {"lib/my_app/member.ex", 15},
-      endless_through_capture_written_twice: {"lib/my_app/member.ex", 16},
-      endless_through_counting_capture_written_twice: {"lib/my_app/member.ex", 17},
-      endless_through_helper: {"lib/my_app/member.ex", 18},
-      endless_through_kept_function: {"lib/my_app/member.ex", 19},
-      endless_through_kept_function_with_equal_one: {"lib/my_app/member.ex", 20},
-      endless_through_three_helpers: {"lib/my_app/member.ex", 21},
-      endless_through_two_helpers: {"lib/my_app/member.ex", 22},
-      equal_values: {"lib/my_app/member.ex", 23},
-      fn_made_inside_fn: {"lib/my_app/member.ex", 24},
-      fn_on_two_lines: {"lib/my_app/member.ex", 25},
-      fns_in_fn: {"lib/my_app/member.ex", 26},
-      fns_in_two_clauses: {"lib/my_app/member.ex", 27},
-      fns_on_one_line: {"lib/my_app/member.ex", 28},
-      function_set: {"lib/my_app/member.ex", 29},
-      functions_in_guard: {"lib/my_app/member.ex", 30},
-      functions_in_keywords: {"lib/my_app/member.ex", 31},
-      functions_tied_below_greatest: {"lib/my_app/member.ex", 32},
-      greater_function: {"lib/my_app/member.ex", 33},
-      greatest_function: {"lib/my_app/member.ex", 34},
-      keeping_function: {"lib/my_app/member.ex", 35},
-      kept_function: {"lib/my_app/member.ex", 36},
-      keyed_by_functions: {"lib/my_app/member.ex", 37},
-      least_and_greatest_function: {"lib/my_app/member.ex", 38},
-      local_capture_in_own_clause: {"lib/my_app/member.ex", 39},
-      local_captures: {"lib/my_app/member.ex", 40},
-      macro_captures: {"lib/my_app/member.ex", 41},
-      made_by_helper: {"lib/my_app/member.ex", 42},
-      made_in_own_clause: {"lib/my_app/member.ex", 43},
-      making_picker: {"lib/my_app/member.ex", 44},
-      map_in_guard: {"lib/my_app/member.ex", 45},
-      map_keys: {"lib/my_app/member.ex", 46},
-      nested_helper: {"lib/my_app/member.ex", 47},
-      nested_same_fn: {"lib/my_app/member.ex", 48},
-      nested_same_fn_alone: {"lib/my_app/member.ex", 49},
-      not_a_module: {"lib/my_app/member.ex", 50},
-      other_arity_by_real_code: {"lib/my_app/member.ex", 51},
-      other_fn_by_real_code: {"lib/my_app/member.ex", 52},
-      read_module: {"lib/my_app/member.ex", 53},
-      reentered_helper: {"lib/my_app/member.ex", 54},
-      reentry_ending_after_one_round: {"lib/my_app/member.ex", 55},
-      refusal_in_capture: {"lib/my_app/member.ex", 56},
-      refusal_in_fn: {"lib/my_app/member.ex", 57},
-      reused_from_two_places: {"lib/my_app/member.ex", 58},
-      reused_in_its_argument: {"lib/my_app/member.ex", 59},
-      same_capture_by_real_code: {"lib/my_app/member.ex", 60},
-      same_fn_by_real_code: {"lib/my_app/member.ex", 61},
-      same_fn_in_guard: {"lib/my_app/member.ex", 62},
-      same_fn_in_head: {"lib/my_app/member.ex", 63},
-      same_fn_in_keys: {"lib/my_app/member.ex", 64},
-      same_stage_capture_by_real_code: {"lib/my_app/member.ex", 65},
-      size_of_map_keyed_by_functions: {"lib/my_app/member.ex", 66},
-      sorted_by_erlang: {"lib/my_app/member.ex", 67},
-      sorted_by_functions: {"lib/my_app/member.ex", 68},
-      sorted_capture_and_fn: {"lib/my_app/member.ex", 69},
-      sorted_descending: {"lib/my_app/member.ex", 70},
-      sorted_equal_functions: {"lib/my_app/member.ex", 71},
-      sorted_functions: {"lib/my_app/member.ex", 72},
-      sorted_stage_capture: {"lib/my_app/member.ex", 73},
-      sorted_tuples: {"lib/my_app/member.ex", 74},
-      stage_captures: {"lib/my_app/member.ex", 75},
-      undefined: {"lib/my_app/member.ex", 76},
-      wrapped_forty_times: {"lib/my_app/member.ex", 77},
-      wrapped_twice: {"lib/my_app/member.ex", 78}
+      compared_keywords: {"lib/my_app/member.ex", 7},
+      compared_maps: {"lib/my_app/member.ex", 8},
+      computed_module: {"lib/my_app/member.ex", 9},
+      concatenated_keywords: {"lib/my_app/member.ex", 10},
+      endless_across_processes: {"lib/my_app/member.ex", 11},
+      endless_across_processes_with_equal_functions: {"lib/my_app/member.ex", 12},
+      endless_capture: {"lib/my_app/member.ex", 13},
+      endless_doubling: {"lib/my_app/member.ex", 14},
+      endless_fn: {"lib/my_app/member.ex", 15},
+      endless_in_another_process: {"lib/my_app/member.ex", 16},
+      endless_rescued: {"lib/my_app/member.ex", 17},
+      endless_through_capture_written_twice: {"lib/my_app/member.ex", 18},
+      endless_through_counting_capture_written_twice: {"lib/my_app/member.ex", 19},
+      endless_through_helper: {"lib/my_app/member.ex", 20},
+      endless_through_kept_function: {"lib/my_app/member.ex", 21},
+      endless_through_kept_function_with_equal_one: {"lib/my_app/member.ex", 22},
+      endless_through_three_helpers: {"lib/my_app/member.ex", 23},
+      endless_through_two_helpers: {"lib/my_app/member.ex", 24},
+      equal_values: {"lib/my_app/member.ex", 25},
+      fn_made_inside_fn: {"lib/my_app/member.ex", 26},
+      fn_on_two_lines: {"lib/my_app/member.ex", 27},
+      fns_in_fn: {"lib/my_app/member.ex", 28},
+      fns_in_two_clauses: {"lib/my_app/member.ex", 29},
+      fns_on_one_line: {"lib/my_app/member.ex", 30},
+      function_set: {"lib/my_app/member.ex", 31},
+      functions_in_guard: {"lib/my_app/member.ex", 32},
+      functions_in_keywords: {"lib/my_app/member.ex", 33},
+      functions_tied_below_greatest: {"lib/my_app/member.ex", 34},
+      greater_function: {"lib/my_app/member.ex", 35},
+      greatest_function: {"lib/my_app/member.ex", 36},
+      keeping_function: {"lib/my_app/member.ex", 37},
+      kept_function: {"lib/my_app/member.ex", 38},
+      keyed_by_functions: {"lib/my_app/member.ex", 39},
+      least_and_greatest_function: {"lib/my_app/member.ex", 40},
+      local_capture_in_own_clause: {"lib/my_app/member.ex", 41},
+      local_captures: {"lib/my_app/member.ex", 42},
+      macro_captures: {"lib/my_app/member.ex", 43},
+      made_by_helper: {"lib/my_app/member.ex", 44},
+      made_in_own_clause: {"lib/my_app/member.ex", 45},
+      making_picker: {"lib/my_app/member.ex", 46},
+      map_in_guard: {"lib/my_app/member.ex", 47},
+      map_keys: {"lib/my_app/member.ex", 48},
+      merged_keywords: {"lib/my_app/member.ex", 49},
+      merged_maps: {"lib/my_app/member.ex", 50},
+      merged_maps_keyed_by_functions: {"lib/my_app/member.ex", 51},
+      nested_helper: {"lib/my_app/member.ex", 52},
+      nested_same_fn: {"lib/my_app/member.ex", 53},
+      nested_same_fn_alone: {"lib/my_app/member.ex", 54},
+      not_a_module: {"lib/my_app/member.ex", 55},
+      other_arity_by_real_code: {"lib/my_app/member.ex", 56},
+      other_fn_by_real_code: {"lib/my_app/member.ex", 57},
+      read_module: {"lib/my_app/member.ex", 58},
+      reentered_helper: {"lib/my_app/member.ex", 59},
+      reentry_ending_after_one_round: {"lib/my_app/member.ex", 60},
+      refusal_in_capture: {"lib/my_app/member.ex", 61},
+      refusal_in_fn: {"lib/my_app/member.ex", 62},
+      refused_forty_calls_deep: {"lib/my_app/member.ex", 63},
+      reused_from_two_places: {"lib/my_app/member.ex", 64},
+      reused_in_its_argument: {"lib/my_app/member.ex", 65},
+      same_capture_by_real_code: {"lib/my_app/member.ex", 66},
+      same_fn_by_real_code: {"lib/my_app/member.ex", 67},
+      same_fn_in_guard: {"lib/my_app/member.ex", 68},
+      same_fn_in_head: {"lib/my_app/member.ex", 69},
+      same_fn_in_keys: {"lib/my_app/member.ex", 70},
+      same_stage_capture_by_real_code: {"lib/my_app/member.ex", 71},
+      size_of_map_keyed_by_functions: {"lib/my_app/member.ex", 72},
+      sorted_by_erlang: {"lib/my_app/member.ex", 73},
+      sorted_by_functions: {"lib/my_app/member.ex", 74},
+      sorted_capture_and_fn: {"lib/my_app/member.ex", 75},
+      sorted_descending: {"lib/my_app/member.ex", 76},
+      sorted_equal_functions: {"lib/my_app/member.ex", 77},
+      sorted_functions: {"lib/my_app/member.ex", 78},
+      sorted_stage_capture: {"lib/my_app/member.ex", 79},
+      sorted_tuples: {"lib/my_app/member.ex", 80},
+      stage_captures: {"lib/my_app/member.ex", 81},
+      undefined: {"lib/my_app/member.ex", 82},
+      wrapped_forty_times: {"lib/my_app/member.ex", 83},
+      wrapped_in_failing_task: {"lib/my_app/member.ex", 84},
+      wrapped_twice: {"lib/my_app/member.ex", 85}
     }
   end
 

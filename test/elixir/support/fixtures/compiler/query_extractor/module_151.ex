@@ -39,6 +39,13 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def compared_keywords(messages) do
+    equal? = Keyword.equal?(__MODULE__.default_options(), default_options())
+    count = if equal?, do: 1, else: 2
+
+    take(messages, ^count)
+  end
+
   def compared_maps(messages) do
     first = %{wrap(1) => 1}
     second = %{wrap(2) => 1}
@@ -57,6 +64,20 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
 
     take(messages, ^count)
   end
+
+  def concatenated_keywords(messages) do
+    options = [limit: 3] ++ __MODULE__.default_options() ++ default_options()
+
+    count =
+      [Keyword.get(options, :limit)]
+      |> Enum.map(Keyword.get(options, :multiply))
+      |> Enum.map(options[:add])
+      |> hd()
+
+    take(messages, ^count)
+  end
+
+  def default_options, do: [add: &add_one/1, limit: 5, multiply: fn value -> value * 10 end]
 
   def equal_values(messages) do
     first = wrap(1)
@@ -234,6 +255,33 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     first = wrap(1)
     second = wrap(1)
     count = map_size(%{first => 1, second => 2})
+
+    take(messages, ^count)
+  end
+
+  def merged_keywords(messages) do
+    given_options = Keyword.put(default_options(), :limit, 3)
+    options = Keyword.merge(__MODULE__.default_options(), given_options)
+
+    take(messages, ^computed_count(options))
+  end
+
+  def merged_maps(messages) do
+    defaults = Map.new(__MODULE__.default_options())
+
+    given_options =
+      default_options()
+      |> Map.new()
+      |> Map.put(:limit, 3)
+
+    options = Map.merge(defaults, given_options)
+
+    take(messages, ^computed_count(options))
+  end
+
+  def merged_maps_keyed_by_functions(messages) do
+    merged = Map.merge(%{__MODULE__.wrap(1) => 1}, %{wrap(1) => 2})
+    count = map_size(merged)
 
     take(messages, ^count)
   end
@@ -435,6 +483,15 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
   def wrap_capture, do: &wrap/1
 
   def wrap_twice(value), do: fn _x -> [value, value] end
+
+  defp add_one(value), do: value + 1
+
+  defp computed_count(options) do
+    [options[:limit]]
+    |> Enum.map(options[:multiply])
+    |> Enum.map(options[:add])
+    |> hd()
+  end
 
   defp equal_count(first, second) when first == second, do: 1
 

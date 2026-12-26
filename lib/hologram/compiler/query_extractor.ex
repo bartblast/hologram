@@ -32,6 +32,85 @@ defmodule Hologram.Compiler.QueryExtractor do
   # code, which can rescue the refusal and carry on with a value the walk never decided.
   @derived_refusal_key {__MODULE__, :derived_refusal}
 
+  # The calls that never compare the values they're given, only keys, each with what its arguments are:
+  # a map, the pairs of a keyword list or a plain map, one or more keys, or values. The maps functions
+  # are the ones the Map functions compile to. Access calls the module of a struct, so its containers
+  # are pairs (see key_functions/2).
+  @key_comparing_calls %{
+    {Access, :fetch, 2} => [:pairs, :keys],
+    {Access, :fetch!, 2} => [:pairs, :keys],
+    {Access, :get, 2} => [:pairs, :keys],
+    {Access, :get, 3} => [:pairs, :keys, :values],
+    {Keyword, :delete, 2} => [:pairs, :keys],
+    {Keyword, :delete_first, 2} => [:pairs, :keys],
+    {Keyword, :drop, 2} => [:pairs, :keys],
+    {Keyword, :fetch, 2} => [:pairs, :keys],
+    {Keyword, :fetch!, 2} => [:pairs, :keys],
+    {Keyword, :from_keys, 2} => [:keys, :values],
+    {Keyword, :get, 2} => [:pairs, :keys],
+    {Keyword, :get, 3} => [:pairs, :keys, :values],
+    {Keyword, :get_values, 2} => [:pairs, :keys],
+    {Keyword, :has_key?, 2} => [:pairs, :keys],
+    {Keyword, :intersect, 2} => [:pairs, :pairs],
+    {Keyword, :keys, 1} => [:pairs],
+    {Keyword, :keyword?, 1} => [:pairs],
+    {Keyword, :merge, 2} => [:pairs, :pairs],
+    {Keyword, :new, 1} => [:pairs],
+    {Keyword, :pop, 2} => [:pairs, :keys],
+    {Keyword, :pop, 3} => [:pairs, :keys, :values],
+    {Keyword, :pop!, 2} => [:pairs, :keys],
+    {Keyword, :pop_first, 2} => [:pairs, :keys],
+    {Keyword, :pop_first, 3} => [:pairs, :keys, :values],
+    {Keyword, :pop_values, 2} => [:pairs, :keys],
+    {Keyword, :put, 3} => [:pairs, :keys, :values],
+    {Keyword, :put_new, 3} => [:pairs, :keys, :values],
+    {Keyword, :replace, 3} => [:pairs, :keys, :values],
+    {Keyword, :replace!, 3} => [:pairs, :keys, :values],
+    {Keyword, :split, 2} => [:pairs, :keys],
+    {Keyword, :take, 2} => [:pairs, :keys],
+    {Keyword, :to_list, 1} => [:pairs],
+    {Keyword, :validate, 2} => [:pairs, :pairs],
+    {Keyword, :validate!, 2} => [:pairs, :pairs],
+    {Keyword, :values, 1} => [:pairs],
+    {Map, :delete, 2} => [:map, :keys],
+    {Map, :drop, 2} => [:map, :keys],
+    {Map, :fetch, 2} => [:map, :keys],
+    {Map, :fetch!, 2} => [:map, :keys],
+    {Map, :from_keys, 2} => [:keys, :values],
+    {Map, :from_struct, 1} => [:map],
+    {Map, :get, 2} => [:map, :keys],
+    {Map, :get, 3} => [:map, :keys, :values],
+    {Map, :has_key?, 2} => [:map, :keys],
+    {Map, :intersect, 2} => [:map, :map],
+    {Map, :keys, 1} => [:map],
+    {Map, :merge, 2} => [:map, :map],
+    {Map, :new, 1} => [:pairs],
+    {Map, :pop, 2} => [:map, :keys],
+    {Map, :pop, 3} => [:map, :keys, :values],
+    {Map, :pop!, 2} => [:map, :keys],
+    {Map, :put, 3} => [:map, :keys, :values],
+    {Map, :put_new, 3} => [:map, :keys, :values],
+    {Map, :replace, 3} => [:map, :keys, :values],
+    {Map, :replace!, 3} => [:map, :keys, :values],
+    {Map, :split, 2} => [:map, :keys],
+    {Map, :take, 2} => [:map, :keys],
+    {Map, :to_list, 1} => [:map],
+    {Map, :values, 1} => [:map],
+    {:erlang, :++, 2} => [:values, :values],
+    {:maps, :find, 2} => [:keys, :map],
+    {:maps, :from_keys, 2} => [:keys, :values],
+    {:maps, :get, 2} => [:keys, :map],
+    {:maps, :intersect, 2} => [:map, :map],
+    {:maps, :is_key, 2} => [:keys, :map],
+    {:maps, :keys, 1} => [:map],
+    {:maps, :merge, 2} => [:map, :map],
+    {:maps, :put, 3} => [:keys, :values, :map],
+    {:maps, :remove, 2} => [:keys, :map],
+    {:maps, :to_list, 1} => [:map],
+    {:maps, :update, 3} => [:keys, :values, :map],
+    {:maps, :values, 1} => [:map]
+  }
+
   # The helpers that were running where each anonymous function was made, by the function's id and the
   # values it captured, with the flag of the walk they belong to. Kept here, since a function holding
   # them would differ from an equal one made elsewhere (see outer_helpers/3).
@@ -81,8 +160,9 @@ defmodule Hologram.Compiler.QueryExtractor do
   when an update names a key the map doesn't have or updates what is no map, when a call is
   recursive or undefined, when a captured function is undefined, when the order of two functions
   decides what a call returns, when a call the walk follows and one the build runs made two functions
-  that can be equal and both are passed on together, when a query stage or `Hologram.Entity.Derived`
-  refuses what it is given, and when the body uses a construct the walk doesn't cover yet.
+  that can be equal and both are passed on together to a call that may compare them, when a query
+  stage or `Hologram.Entity.Derived` refuses what it is given, and when the body uses a construct the
+  walk doesn't cover yet.
   """
   @spec derived_definition(module, atom, PLT.t()) :: {Derived.definition(), list(module)}
   def derived_definition(entity_type, name, ir_plt) do
@@ -1201,10 +1281,16 @@ defmodule Hologram.Compiler.QueryExtractor do
     # The MFA alone, never the whole frame: a frame carries the line the walk last reached inside
     # that function, so one helper called from two lines would otherwise read as two functions.
     if mfa in active_helpers(context) do
-      compile_error!(
-        "#{context.subject} recursively calls #{inspect(module)}.#{function}/#{arity} - recursive helpers can't be resolved at build time",
-        context
-      )
+      # Once a function ran in another process, every running helper can count (see outer_helpers/3), so
+      # there may be no recursion at all.
+      message =
+        if ran_in_other_process?(context) do
+          other_process_message(context)
+        else
+          "#{context.subject} recursively calls #{inspect(module)}.#{function}/#{arity} - recursive helpers can't be resolved at build time"
+        end
+
+      compile_error!(message, context)
     end
 
     record_derived_read(module)
@@ -1277,6 +1363,26 @@ defmodule Hologram.Compiler.QueryExtractor do
       :undefined -> false
     end
   end
+
+  # The functions a call that compares keys only can compare, by what the argument is (see
+  # @key_comparing_calls). Anything of another shape than expected counts whole.
+  defp key_functions(:values, _values), do: []
+
+  defp key_functions(:map, map) when is_map(map) do
+    map
+    |> Map.keys()
+    |> held_functions()
+  end
+
+  defp key_functions(:pairs, map) when is_non_struct_map(map), do: key_functions(:map, map)
+
+  defp key_functions(:pairs, [{key, _value} | rest]),
+    do: held_functions(key) ++ key_functions(:pairs, rest)
+
+  defp key_functions(:pairs, [head | tail]),
+    do: held_functions(head) ++ key_functions(:pairs, tail)
+
+  defp key_functions(_kind, term), do: held_functions(term)
 
   # A call the build runs for real. Only the function it was asked to call is reported as missing:
   # one that exists and fails on a call of its own raises what it raises.
@@ -1453,6 +1559,9 @@ defmodule Hologram.Compiler.QueryExtractor do
   # was. When nothing is remembered for the function, calling any running helper is enough. A loop
   # through a remembered function made only outside the loop isn't seen, as in run(call, call) with
   # call = fn function -> run(function, function) end.
+  #
+  # In another process, such a refusal is raised there. When that process is linked to the walk's, as a
+  # task is, and doesn't rescue it, the build crashes with it instead of refusing the field.
   defp outer_helpers({id, _closure_env} = function, {stack, running_functions}, context) do
     inside_same_fn? = Enum.any?(running_functions, fn {running_id, _env} -> running_id == id end)
 
@@ -1505,12 +1614,15 @@ defmodule Hologram.Compiler.QueryExtractor do
   defp raise_recorded_refusal!(context) do
     reraise_recorded_refusal!()
 
-    if walk_process?(context) and :atomics.get(context.derived.other_process_run, 1) == 1 do
+    if walk_process?(context) and ran_in_other_process?(context) do
       compile_error!(other_process_message(context), context)
     end
 
     :ok
   end
+
+  defp ran_in_other_process?(context),
+    do: :atomics.get(context.derived.other_process_run, 1) == 1
 
   # A project module whose function a derived field's walk follows, runs or captures is one whose edit
   # can change the definition - Elixir's own modules never change between compiles of an app.
@@ -1574,7 +1686,8 @@ defmodule Hologram.Compiler.QueryExtractor do
 
   # One function can be made both by a call the walk follows and by one the build runs, as in
   # [__MODULE__.wrap(1), wrap(1)]. The two are equal in the code and different in the build, so anything
-  # given both is refused, whether it compares them or not.
+  # given both is refused, whether it compares them or not. Only the calls known to compare nothing but
+  # keys go through, like the ones merging options (see refuse_unknown_functions!/4).
   #
   # Known limits, where such a pair isn't seen:
   #
@@ -1621,7 +1734,12 @@ defmodule Hologram.Compiler.QueryExtractor do
   # given: their order, or whether two of them are equal.
   defp refuse_unknown_functions!(module, function, args, context) do
     refuse_function_order!(module, function, args, context)
-    refuse_same_function!(args, "#{inspect(module)}.#{function}/#{length(args)}", context)
+
+    if not value_blind_call?(module, function, args) do
+      refuse_same_function!(args, "#{inspect(module)}.#{function}/#{length(args)}", context)
+    end
+
+    :ok
   end
 
   # What ran at any place the running function was made is passed on to the functions it makes, as the
@@ -1949,6 +2067,20 @@ defmodule Hologram.Compiler.QueryExtractor do
       "#{context.subject} updates #{inspect(value)}, which is not a map - the code raises BadMapError there",
       context
     )
+  end
+
+  # Whether what a call does can't depend on whether two of the functions it's given are equal: it
+  # compares keys only, and no key holds a function.
+  defp value_blind_call?(module, function, args) do
+    case Map.fetch(@key_comparing_calls, {module, function, length(args)}) do
+      {:ok, kinds} ->
+        kinds
+        |> Enum.zip(args)
+        |> Enum.all?(fn {kind, arg} -> key_functions(kind, arg) == [] end)
+
+      :error ->
+        false
+    end
   end
 
   defp walk_process?(context), do: self() == context.derived.process
