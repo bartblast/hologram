@@ -3589,6 +3589,7 @@ describe("SyncStream", () => {
       actor_entity_id: "entity-2",
       actor_key: "u2",
       identity_tag: "2.tag-2",
+      inverses: {"MyApp.User": {teams: ["MyApp.Team", "members"]}},
       sync_tokens_digest: "digest-1",
       user_row: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
     };
@@ -3623,6 +3624,7 @@ describe("SyncStream", () => {
         actorEntityId: "entity-2",
         actorKey: "u2",
         identityTag: "2.tag-2",
+        inverses: frame.inverses,
         syncTokensDigest: "digest-1",
         userRow: frame.user_row,
       });

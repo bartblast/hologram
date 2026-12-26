@@ -89,6 +89,41 @@ defmodule Hologram.Sync.FrameTest do
     :persistent_term.put({History, :client_digest, Model.digest()}, @client_digest)
   end
 
+  describe "carried_inverses/1" do
+    test "says what the inverses the rows state reverse, and no others" do
+      rows = %{
+        put_entity: %{
+          "Hologram.Test.Fixtures.Entity.Module2" => [%{id: "id_1", c: "first"}],
+          "Hologram.Test.Fixtures.Entity.Module30" => [
+            %{id: "id_2", body: "a"},
+            %{id: "id_3", body: "b", followers: []}
+          ],
+          "Hologram.Test.Fixtures.Entity.Module61" => [%{id: "id_4"}]
+        }
+      }
+
+      assert carried_inverses(rows) == %{
+               "Hologram.Test.Fixtures.Entity.Module30" => %{
+                 followers: ["Hologram.Test.Fixtures.Entity.Module30", "follows"]
+               }
+             }
+    end
+
+    test "answers nothing for rows that state no inverse set" do
+      rows = %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module30" => [%{id: "id_1"}]}}
+
+      assert carried_inverses(rows) == %{}
+    end
+
+    test "answers nothing for no rows, without reading the data model" do
+      Model.hold()
+      on_exit(&Model.release/0)
+
+      assert carried_inverses(%{}) == %{}
+      assert carried_inverses(nil) == %{}
+    end
+  end
+
   describe "deltas/4" do
     defp news(overrides) do
       Map.merge(%{appeared: [], edges: [], patched: [], unsynced: []}, overrides)
@@ -878,7 +913,7 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_identity_envelope/5" do
+  describe "encode_identity_envelope/6" do
     test "wraps who the session is now in a sync_identity SSE event envelope" do
       user_id = "3rrX7lDxWDEFgiyP0LHGP9"
 
@@ -932,6 +967,25 @@ defmodule Hologram.Sync.FrameTest do
         encode_identity_envelope(42, user_id, "1.tag", user_rows, sync_tokens_digest)
 
       assert Jason.decode!(data)["sync_tokens_digest"] == sync_tokens_digest
+    end
+
+    test "says what the inverse sets the user's row states reverse" do
+      user_id = "3rrX7lDxWDEFgiyP0LHGP9"
+      user_rows = %{put_entity: %{"MyApp.Tag" => [%{id: user_id, posts: []}]}}
+      inverses = %{"MyApp.Tag" => %{posts: ["MyApp.Post", "tags"]}}
+
+      "event: sync_identity\nid: 42\ndata: " <> data =
+        encode_identity_envelope(42, user_id, "1.tag", user_rows, nil, inverses)
+
+      assert Jason.decode!(data)["inverses"] == %{
+               "MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}
+             }
+    end
+
+    test "leaves the inverses out when the user's row states none" do
+      user_rows = %{put_entity: %{"MyApp.User" => [%{id: "id_1"}]}}
+
+      refute encode_identity_envelope(42, "id_1", "1.tag", user_rows, nil, %{}) =~ "inverses"
     end
 
     test "names no row when there's none to carry" do

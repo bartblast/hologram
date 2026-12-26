@@ -51,6 +51,7 @@ describe("MountData", () => {
     syncApplied: {replicaId: "replica-id", seq: 5},
     syncCountTypes: {count: "integer"},
     syncCounts: {count: 3},
+    syncInverses: {"MyApp.Tag": {posts: ["MyApp.Post", "tags"]}},
     syncLazyKeys: {lazy: ["key"]},
     syncLogSeq: "sync-log-seq",
     syncPoint: "sync-point",

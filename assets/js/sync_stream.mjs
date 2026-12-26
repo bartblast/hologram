@@ -245,6 +245,7 @@ export default class SyncStream {
         actorEntityId: frame.actor_entity_id,
         actorKey: frame.actor_key,
         identityTag: frame.identity_tag,
+        inverses: frame.inverses,
         syncTokensDigest: frame.sync_tokens_digest,
         userRow: frame.user_row,
       });

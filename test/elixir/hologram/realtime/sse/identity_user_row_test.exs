@@ -12,6 +12,7 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Inverses
   alias Hologram.Test.Fixtures.Entity.Module14
 
   use_module_stub :query_cache
@@ -58,6 +59,16 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
     |> Plug.Conn.fetch_query_params()
   end
 
+  # The user entity of the fixtures declares no inverse of a to-many, so one of its attributes is
+  # taken for one.
+  defp stub_user_inverse do
+    on_exit(&Inverses.reset_cache/0)
+
+    :persistent_term.put({Inverses, nil}, %{
+      "Hologram.Test.Fixtures.Entity.Module14" => %{email: ["MyApp.Team", "members"]}
+    })
+  end
+
   # The tab holds the new user's row before its stream fills it, as a page's first render does.
   test "tells the client the new user's row with who its session is now" do
     user =
@@ -77,6 +88,7 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
 
     assert row["id"] == user.id
     assert row["email"] == "sse_identity_1@example.com"
+    refute updated_conn.resp_body =~ "inverses"
     refute Map.has_key?(row, "password_hash")
   end
 
@@ -115,6 +127,24 @@ defmodule Hologram.Realtime.SSE.IdentityUserRowTest do
       end)
 
     assert identity_payload(updated_conn)["sync_tokens_digest"] == @sync_tokens_digest
+  end
+
+  test "says what the inverse sets the row states reverse" do
+    stub_user_inverse()
+
+    user =
+      %{email: "sse_identity_6@example.com", password_hash: "hash_6tVb"}
+      |> Module14.new()
+      |> DB.create!()
+
+    send(self(), {:identity_changed, "session-1", user.id, "1.tag"})
+
+    {:cont, updated_conn, _session_id, _user_id, nil} =
+      process_message(prepared_conn(), "session-1", nil)
+
+    assert identity_payload(updated_conn)["inverses"] == %{
+             "Hologram.Test.Fixtures.Entity.Module14" => %{"email" => ["MyApp.Team", "members"]}
+           }
   end
 
   # The dispatcher can find the log replaced while the row is read.

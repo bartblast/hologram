@@ -98,6 +98,7 @@ describe("BootData", () => {
       syncApplied: {replicaId: "my_replica_id", seq: 5},
       syncCountTypes: {count: "integer"},
       syncCounts: {count: 3},
+      syncInverses: {"MyApp.Tag": {posts: ["MyApp.Post", "tags"]}},
       syncLazyKeys: {lazy: ["key"]},
       syncLogSeq: "my_sync_log_seq",
       syncPoint: "my_sync_point",

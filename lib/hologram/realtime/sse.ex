@@ -1681,11 +1681,18 @@ defmodule Hologram.Realtime.SSE do
   defp tell_identity(conn, user_id, identity_tag) do
     id = System.unique_integer([:positive, :monotonic])
 
-    {user_rows, sync_tokens_digest} =
+    {user_rows, sync_tokens_digest, inverses} =
       Renderer.try_session_user_rows(user_id, fn -> of_current_model?(conn) end)
 
     chunk_data =
-      Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest)
+      Frame.encode_identity_envelope(
+        id,
+        user_id,
+        identity_tag,
+        user_rows,
+        sync_tokens_digest,
+        inverses
+      )
 
     case Plug.Conn.chunk(conn, chunk_data) do
       {:ok, conn} -> {:cont, conn}

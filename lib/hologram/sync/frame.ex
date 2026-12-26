@@ -40,6 +40,27 @@ defmodule Hologram.Sync.Frame do
           | {:refused, String.t(), :limit | :raised | :stale}
 
   @doc """
+  Returns what each inverse set the given rows state reverses, by type and by the inverse's name, the
+  way a frame says it of its own rows (see `encode_deltas_envelope/8`). The rows are spelled the way a
+  page carries them (see `Hologram.Sync.Carry.take/1`), in the names of the current model, and nil is
+  no rows.
+
+  Reads the data model only when there are rows, and raises then while the data model is under a hold
+  (see `Hologram.Sync.Inverses.meanings/1`).
+  """
+  @spec carried_inverses(map | nil) :: Inverses.meanings()
+  def carried_inverses(%{put_entity: rows_by_type}) do
+    deltas =
+      for {type, rows} <- rows_by_type, row <- rows do
+        %{data: row, op: :put_entity, type: type}
+      end
+
+    stated_inverses(deltas, Inverses.meanings())
+  end
+
+  def carried_inverses(_no_rows), do: %{}
+
+  @doc """
   Turns what a session worked out for one client into the deltas a frame carries.
 
   A row that appeared travels whole, because a client that did not have it needs all of it, with
@@ -348,7 +369,7 @@ defmodule Hologram.Sync.Frame do
 
   A resync a change of identity sends names the tag of the identity it is for (see
   `Hologram.Runtime.Session.identity_tag/1`), so a client that already followed that change from
-  `encode_identity_envelope/5` lets it pass instead of dropping its rows a second time.
+  `encode_identity_envelope/6` lets it pass instead of dropping its rows a second time.
   """
   @spec encode_resync_envelope(integer, atom, String.t() | nil) :: String.t()
   def encode_resync_envelope(id, reason, identity_tag \\ nil) do
@@ -369,6 +390,9 @@ defmodule Hologram.Sync.Frame do
   one of its rows (see `Hologram.Sync.FinalSeq.sync_tokens_digest/0`), or is nil when there's no row
   or its numbers were taken under no digest.
 
+  What the inverse sets the row states reverse travels beside it, under `inverses` (see
+  `carried_inverses/1`), and the key is left out when it states none.
+
   Sent on every stream of a session whose identity changed, whether or not it syncs, so that every
   tab hears it from its own stream, whichever tab leads its group. It carries no replica pair: each
   tab takes one from its next handshake, which mints a pair for it alone.
@@ -378,9 +402,17 @@ defmodule Hologram.Sync.Frame do
           Server.identity_id() | nil,
           String.t() | nil,
           map | nil,
-          String.t() | nil
+          String.t() | nil,
+          Inverses.meanings()
         ) :: String.t()
-  def encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest) do
+  def encode_identity_envelope(
+        id,
+        user_id,
+        identity_tag,
+        user_rows,
+        sync_tokens_digest,
+        inverses \\ %{}
+      ) do
     payload =
       %{
         actor_entity_id: Auth.canonical_id(user_id),
@@ -390,6 +422,7 @@ defmodule Hologram.Sync.Frame do
       }
       |> maybe_put_identity_tag(identity_tag)
       |> maybe_put_user_rows(user_rows)
+      |> maybe_put_inverses(inverses)
 
     "event: sync_identity\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
   end
@@ -593,11 +626,12 @@ defmodule Hologram.Sync.Frame do
     Map.put(payload, :identity_tag, identity_tag)
   end
 
+  defp maybe_put_inverses(payload, stated) when stated == %{}, do: payload
+
+  defp maybe_put_inverses(payload, stated), do: Map.put(payload, :inverses, stated)
+
   defp maybe_put_inverses(payload, deltas, inverses) do
-    case stated_inverses(deltas, inverses) do
-      stated when stated == %{} -> payload
-      stated -> Map.put(payload, :inverses, stated)
-    end
+    maybe_put_inverses(payload, stated_inverses(deltas, inverses))
   end
 
   defp maybe_put_user_rows(payload, nil), do: payload
