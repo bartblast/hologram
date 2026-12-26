@@ -10320,6 +10320,102 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert stored_stop(stop).area_id == oslo.id
   end
 
+  # Each write gets what it does when sent alone. The outdated update would land over the newer edit of the hub,
+  # and give the visit a title, only if the batch was refused otherwise, as in "lands an old batch that only
+  # lands when none of its writes is filled from the oplog".
+  test "leaves out an outdated old update beside a create with a nil the oplog can't fill" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:area, :city, :keeper, :title]))
+    note = %Value{term: {:name, [:spot, :area, :label]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :hub, Stop, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true),
+        visit_member(Visit, :note, :string, optional: true)
+      ]),
+      [
+        visit_member(Stop, :area, Stop, backfill: %Value{term: {:name, [:hub]}}, optional: true),
+        %{
+          op: :update_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :note,
+          changes: [backfill: note, optional: false]
+        },
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:note]}},
+          optional: true
+        ),
+        %{
+          op: :delete_attribute,
+          entity_type: Visit,
+          line: 1,
+          name: :note,
+          opts: [old_clients_get: %Value{term: {:value, "N"}}]
+        },
+        %{op: :delete_relationship, entity_type: Stop, name: :hub},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    oslo = create_stop(%{label: "Oslo"})
+    closed = create_stop(%{open: false})
+    stop = create_stop(%{area_id: closed.id})
+    set_revisions(Stop, stop.id, %{"area_id" => stamp_ago(60)})
+    log_old_edit(Stop, stop.id, 20, %{"hub_id" => closed.id})
+
+    id = Entity.generate_id()
+    new_data = %{"note" => nil, "spot_id" => stop.id}
+    update = stop_update(stop, %{"hub_id" => oslo.id})
+    create = typed_write("create", Visit, id, new_data, stamp: stamp_ago(29))
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope([update, create]), server())
+
+      assert overridden_values == %{"0" => %{"hub_id" => oslo.id}}
+    end)
+
+    assert stored_stop(stop).area_id == closed.id
+    assert %Visit{title: nil} = EntityOperations.get(Visit, id)
+  end
+
+  # The update settles the city as nil, which leaves the visit without its title however the create itself is
+  # rewritten. The next way no write settles a field, so the newer city stays, and the title still takes the code
+  # from the oplog.
+  test "lands an old batch that only lands when none of its writes settles a field" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    title = %Value{term: {:concat, [name: [:spot, :city], value: " ", name: [:spot, :code]]}}
+    names = [:code, :name]
+
+    stand_logged(
+      Enum.concat([
+        base,
+        Enum.map(names, &visit_member(Stop, &1, :string, optional: true)),
+        [visit_member(Visit, :spot, Stop, optional: true)]
+      ]),
+      Enum.concat([
+        [
+          visit_member(Stop, :city, :string,
+            backfill: %Value{term: {:name, [:name]}},
+            optional: true
+          ),
+          visit_member(Visit, :title, :string, backfill: title)
+        ],
+        Enum.map(names, &%{op: :delete_attribute, entity_type: Stop, name: &1}),
+        [%{op: :delete_relationship, entity_type: Visit, name: :spot}]
+      ])
+    )
+
+    stop = create_stop(%{city: "Oslo"})
+    set_revisions(Stop, stop.id, %{"city" => stamp_ago(10)})
+    log_removal(Stop, stop.id, %{"code" => "N1", "name" => "Oslo"})
+    log_fill(Stop, stop.id, %{"city" => "Oslo"})
+
+    assert title_beside(stop_update(stop, %{"name" => nil}), stop) == "Oslo N1"
+    assert stored_stop(stop).city == "Oslo"
+  end
+
   # Rewritten as a whole, the second update has nothing left, so its stamp isn't checked.
   test "lands an old batch with a stamp too far ahead on a write that only holds what the oplog says" do
     {oslo, none} = stand_logged_spot()
