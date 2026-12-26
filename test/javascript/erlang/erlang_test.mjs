@@ -18309,6 +18309,7 @@ describe("Erlang", () => {
       "name",
       "arity",
       "env",
+      "refc",
       "type",
     ];
 
@@ -18334,6 +18335,7 @@ describe("Erlang", () => {
         name: Type.atom(name),
         arity: Type.integer(arity),
         env: Type.list(),
+        refc: Type.atom("undefined"),
         type: Type.atom("external"),
       });
 
@@ -18439,6 +18441,7 @@ describe("Erlang", () => {
         ),
         arity: Type.integer(0),
         env: Type.list(),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18480,6 +18483,7 @@ describe("Erlang", () => {
         ),
         arity: Type.integer(1),
         env: Type.list([Type.integer(123)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18530,6 +18534,7 @@ describe("Erlang", () => {
         ),
         arity: Type.integer(2),
         env: Type.list([Type.integer(10), Type.integer(20)]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });
@@ -18565,6 +18570,7 @@ describe("Erlang", () => {
         name: Type.atom("-a/2-fun-0-"),
         arity: Type.integer(1),
         env: Type.list([Type.integer(1), Type.atom("b")]),
+        refc: Type.integer(1),
         type: Type.atom("local"),
       });
     });

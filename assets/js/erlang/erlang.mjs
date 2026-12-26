@@ -5836,6 +5836,7 @@ const Erlang = {
       "new_index",
       "new_uniq",
       "pid",
+      "refc",
       "type",
       "uniq",
     ]);
@@ -5897,6 +5898,8 @@ const Erlang = {
       name,
       arity,
       env: Type.list(identity.env),
+      // References to a fun aren't counted, so it's always the count of a fun just made.
+      refc: Type.integer(1),
       type: Type.atom("local"),
     };
 

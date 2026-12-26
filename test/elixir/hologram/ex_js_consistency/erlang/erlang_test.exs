@@ -10085,6 +10085,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.fun_info(fun, :arity) == {:arity, 1}
     end
 
+    test "external function, refc item" do
+      assert :erlang.fun_info(&Module1.fun_1/1, :refc) == {:refc, :undefined}
+    end
+
+    test "local function just made, refc item" do
+      my_var = wrap_term(123)
+      fun = fn x -> x + my_var end
+
+      assert :erlang.fun_info(fun, :refc) == {:refc, 1}
+    end
+
     test "raises ArgumentError if the first arg is not a fun" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a fun"),
