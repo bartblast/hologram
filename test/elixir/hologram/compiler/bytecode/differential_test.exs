@@ -298,11 +298,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":binary", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:binary, tmp_dir,
       args: binary_args(),
-      other_modules: [:lists],
-      skipped: [
-        # every call that doesn't raise reaches erlang:binary_to_list/3, which the client lacks
-        bin_to_list: 3
-      ]
+      other_modules: [:lists]
     )
   end
 
