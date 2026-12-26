@@ -1896,11 +1896,16 @@ describe("PageMount", () => {
       callbacks.forEach((callback) => callback());
     };
 
-    // All the pages stand under one URL, since nothing moves the address bar back in a test.
-    const mountPage = async (name, beforeMount = () => null) => {
+    // All the pages stand under one URL, since nothing moves the address bar back in a test. The
+    // page being left has been saved before the frame, and goes on running until it.
+    const mountPage = async (
+      name,
+      {beforeFrame = () => null, beforeMount = () => null} = {},
+    ) => {
       const payload = pagePayload(name);
 
       await Navigation.loadNewPage("/target", payload);
+      await beforeFrame();
       runFrame();
       beforeMount();
 
@@ -1944,6 +1949,9 @@ describe("PageMount", () => {
     const storedActions = (historyId) =>
       storedSnapshot(historyId).pendingActions;
 
+    const storedAwaitingActions = (historyId) =>
+      storedSnapshot(historyId).awaitingActions;
+
     const storedActionNames = (historyId) =>
       storedActions(historyId).map((entry) => nameOf(entry.action));
 
@@ -1964,6 +1972,15 @@ describe("PageMount", () => {
       IdentityTracker.init("tag-1");
       PageUser.identityPeriod = IdentityTracker.period;
       await PageSnapshots.put(historyId, snapshot.url, snapshot, true);
+    };
+
+    const hidePage = () => {
+      const listenStub = sinon.stub(window, "addEventListener");
+      BackForward.listenForPagehide();
+      const handlePagehide = listenStub.firstCall.args[1];
+      listenStub.restore();
+
+      handlePagehide();
     };
 
     const announceChunk = async (digest) => {
@@ -2319,13 +2336,15 @@ describe("PageMount", () => {
       changesStub.returns(changes);
 
       try {
-        const historyId = await mountPage("PageA", () => {
-          ActionScheduler.schedule(
-            actionNamed("my_action", 100),
-            PageEpochs.domEpoch,
-          );
+        const historyId = await mountPage("PageA", {
+          beforeMount: () => {
+            ActionScheduler.schedule(
+              actionNamed("my_action", 100),
+              PageEpochs.domEpoch,
+            );
 
-          changesStub.returns(changes + 1);
+            changesStub.returns(changes + 1);
+          },
         });
 
         await mountPage("PageB");
@@ -2461,15 +2480,6 @@ describe("PageMount", () => {
     // The page goes on running between its save and the moment it's left.
     describe("are stored as they are when the page is left", () => {
       let etsSaveStub;
-
-      const hidePage = () => {
-        const listenStub = sinon.stub(window, "addEventListener");
-        BackForward.listenForPagehide();
-        const handlePagehide = listenStub.firstCall.args[1];
-        listenStub.restore();
-
-        handlePagehide();
-      };
 
       beforeEach(() => {
         etsSaveStub = sinon.stub(EtsStorage, "save");
@@ -2821,7 +2831,7 @@ describe("PageMount", () => {
       // Until the next page mounts, a broadcast finds its target among the left page's components.
       it("run after Back when they come before the next page's mount", async () => {
         const historyId = await mountPage("PageA");
-        await mountPage("PageB", () => push("my_action"));
+        await mountPage("PageB", {beforeMount: () => push("my_action")});
         clock.tick(1000);
         assert.deepStrictEqual(ran, []);
 
@@ -3029,8 +3039,11 @@ describe("PageMount", () => {
         stateOf(ComponentRegistry.getComponentStruct(page));
 
       // Starts an action that awaits until it's settled, on the page on screen. It stops the way
-      // Task.await/1 does, so that other actions can run meanwhile.
-      const startAwaiting = async () => {
+      // Task.await/1 does, so that other actions can run meanwhile. The count of changes of the
+      // logged-in user is the one it's dispatched under.
+      const startAwaiting = async (
+        actorKeyChanges = PageUser.actorKeyChanges(),
+      ) => {
         const settling = {};
 
         const promise = new Promise((resolve, reject) => {
@@ -3040,7 +3053,13 @@ describe("PageMount", () => {
 
         bodies.awaiting_action = () => ActionLock.suspend(promise);
 
-        ActionScheduler.enqueue(actionNamed("awaiting_action"));
+        ActionQueue.enqueue(
+          actionNamed("awaiting_action"),
+          PageEpochs.registryEpoch,
+          actorKeyChanges,
+        );
+
+        ActionRunner.run();
         await clock.tickAsync(0);
 
         return {
@@ -3114,6 +3133,7 @@ describe("PageMount", () => {
         sendCommandStub.restore();
         Interpreter.callNamedFunction.restore();
         Renderer.refreshDerived.restore();
+        BackForward.untaggedEntriesMayBeStale = false;
 
         // The ones a test expects it takes out itself.
         assert.deepStrictEqual(rejections, []);
@@ -3372,17 +3392,139 @@ describe("PageMount", () => {
         );
       });
 
-      it("don't hold their component in another document", async () => {
+      it("have another document ask for their page instead of restoring it", async () => {
         const historyId = await mountPage("PageA");
         await startAwaiting();
+        await mountPage("PageB");
+
+        await startAnotherDocument(historyId);
+        await goTo(historyId);
+
+        assert.equal(pageName(), "PageB");
+        sinon.assert.calledOnce(fetchPageStub);
+
+        assert.deepStrictEqual(
+          fetchPageStub.firstCall.args[0].data[0],
+          storedSnapshot(historyId).pageModule,
+        );
+      });
+
+      it("don't keep another document from restoring their page when they settle between its save and a navigation's frame", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+
+        await mountPage("PageB", {
+          beforeFrame: async () => {
+            assert.equal(storedAwaitingActions(historyId).length, 1);
+            await action.resolve(resultWith("late"));
+          },
+        });
+
+        await clock.tickAsync(0);
+        assert.deepStrictEqual(storedAwaitingActions(historyId), []);
+
+        await startAnotherDocument(historyId);
+        await goToAndRender(historyId);
+
+        assert.equal(pageName(), "PageA");
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        sinon.assert.notCalled(fetchPageStub);
+      });
+
+      it("don't keep another document from restoring their page when they settle between its save and pagehide", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+
+        BackForward.savePageSnapshot(true);
+        assert.equal(storedAwaitingActions(historyId).length, 1);
+
+        await action.resolve(resultWith("late"));
+        hidePage();
+        assert.deepStrictEqual(storedAwaitingActions(historyId), []);
+
         await mountPage("PageB");
         await startAnotherDocument(historyId);
         await goToAndRender(historyId);
 
-        recordState("my_action");
-        ActionScheduler.enqueue(actionNamed("my_action"));
+        assert.equal(pageName(), "PageA");
+        assert.deepStrictEqual(pageState(), stateWith("late"));
+        sinon.assert.notCalled(fetchPageStub);
+      });
 
-        assert.equal(ran.at(-1), "my_action on PageA");
+      // Some browsers don't fire beforeunload, which saves the page.
+      it("are stored as they are when a page restored in the same document is left through a document load with no save before", async () => {
+        const historyId = await mountPage("PageA");
+        const action = await startAwaiting();
+        await mountPage("PageB");
+        await goToAndRender(historyId);
+
+        await action.resolve(resultWith("late"));
+        assert.equal(storedAwaitingActions(historyId).length, 1);
+
+        hidePage();
+        assert.deepStrictEqual(storedAwaitingActions(historyId), []);
+      });
+
+      it("have another document ask for their page when they start between its save and the moment it's left", async () => {
+        const historyId = await mountPage("PageA");
+        await mountPage("PageB", {beforeFrame: startAwaiting});
+        await clock.tickAsync(0);
+
+        assert.equal(storedAwaitingActions(historyId).length, 1);
+
+        await startAnotherDocument(historyId);
+        await goTo(historyId);
+
+        assert.equal(pageName(), "PageB");
+        sinon.assert.calledOnce(fetchPageStub);
+      });
+
+      // Once the page is left, nothing tells any more that its own mount changed the user.
+      it("put their action and command when they start between the page's save and its leaving, for the user the page's mount took up", async () => {
+        const changes = PageUser.actorKeyChanges();
+        const changesStub = sinon.stub(PageUser, "actorKeyChanges");
+        changesStub.returns(changes);
+
+        recordState("next_action");
+
+        try {
+          const historyId = await mountPage("PageA", {
+            beforeMount: () => changesStub.returns(changes + 1),
+          });
+
+          let action;
+
+          await mountPage("PageB", {
+            beforeFrame: async () => {
+              action = await startAwaiting(changes);
+            },
+          });
+
+          await goToAndRender(historyId);
+
+          await action.resolve(
+            resultWith("late", {
+              nextAction: Type.actionStruct({
+                name: Type.atom("next_action"),
+                params: Type.map(),
+              }),
+              nextCommand: Type.commandStruct({
+                name: Type.atom("my_command"),
+                params: Type.map(),
+              }),
+            }),
+          );
+        } finally {
+          changesStub.restore();
+        }
+
+        assert.deepStrictEqual(ran, [
+          "awaiting_action on PageA",
+          "next_action on PageA",
+        ]);
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.notCalled(warnStub);
       });
 
       it("share their list with the snapshot another document stored", async () => {

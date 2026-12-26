@@ -146,16 +146,10 @@ export default class PageMount {
 
     PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
 
-    const restoredAwaitingActions = awaitingActions ?? [];
-
-    // The promises of the actions another document awaited went with it. Nothing would ever release
-    // the components that wait for them, so the page starts with none. The list itself is emptied,
-    // since the snapshot stays in memory and has to share the page's list, like the one above.
-    if (!AwaitingActions.isLive(restoredAwaitingActions)) {
-      restoredAwaitingActions.length = 0;
-    }
-
-    AwaitingActions.restore(PageEpochs.registryEpoch, restoredAwaitingActions);
+    // Empty when another document took the snapshot, which would be refused otherwise (see
+    // BackForward.#refusalOf). Taken over all the same, since the snapshot stays in memory and has to
+    // share the page's list, like the one above.
+    AwaitingActions.restore(PageEpochs.registryEpoch, awaitingActions ?? []);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {

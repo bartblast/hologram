@@ -117,10 +117,12 @@ export default class BackForward {
   // says a navigation is under way (see #isNavigationUnderWay).
   static #popstatesDeciding = 0;
 
-  // What the stored copy of the page last saved or restored has of its scheduled actions: the page's
-  // list (see PendingActions), the entries the copy has, and the scroll position it was saved with,
-  // null for a restored page. Null until a page is saved or restored.
-  static #savedPendingActions = null;
+  // What the stored copy of the page last saved or restored has of the actions the page waits for:
+  // the entries of its scheduled ones (see PendingActions) and of the ones it awaits (see
+  // AwaitingActions). With the page's list of scheduled actions, which tells the page, and the scroll
+  // position the copy was saved with, null for a restored page. Null until a page is saved or
+  // restored.
+  static #savedActions = null;
 
   // For each snapshot restore in flight, the chunks it waits for (see #loadSnapshotChunks).
   static #restoresInFlight = new Set();
@@ -657,10 +659,10 @@ export default class BackForward {
       $.untaggedEntriesMayBeStale = true;
 
       const isPageRecorded =
-        $.#savedPendingActions?.list ===
+        $.#savedActions?.list ===
         PendingActions.list(PageEpochs.componentsEpoch);
 
-      if (!isPageRecorded || $.#havePendingActionsChanged()) {
+      if (!isPageRecorded || $.#haveActionsChanged()) {
         $.savePageSnapshot(true);
 
         if (EtsStorage.isRestored) {
@@ -875,15 +877,17 @@ export default class BackForward {
     }
   }
 
-  // Saves the page on screen again when the scheduled actions it waits for changed since it was
-  // saved, as it goes on running until it is left. The snapshot in memory shares the page's list, but
-  // the stored copy doesn't: one that still names an action that has run would have another
-  // document run it again, and one that lacks an action scheduled since would lose it. The scroll
-  // position stays the one saved before, since on Back or Forward the browser can have scrolled to
-  // the position of the entry it went to by now.
+  // Saves the page on screen again when the actions it waits for, the scheduled ones or the ones it
+  // awaits, changed since it was saved, as it goes on running until it is left. The snapshot in
+  // memory shares the page's lists, but the stored copy doesn't: one that still names a scheduled
+  // action that has run would have another document run it again, and one that lacks an action
+  // scheduled since would lose it. One that still names an awaited action that has finished would be
+  // refused there for nothing, and one that lacks an action awaited since would be restored without
+  // its result (see #refusalOf). The scroll position stays the one saved before, since on Back or
+  // Forward the browser can have scrolled to the position of the entry it went to by now.
   static async savePageAgainIfActionsChanged() {
-    if ($.#havePendingActionsChanged()) {
-      await $.savePageSnapshot(false, $.#savedPendingActions.scrollPosition);
+    if ($.#haveActionsChanged()) {
+      await $.savePageSnapshot(false, $.#savedActions.scrollPosition);
     }
   }
 
@@ -926,6 +930,7 @@ export default class BackForward {
 
     ActionScheduler.refreshPendingActions(PageEpochs.componentsEpoch);
 
+    const awaitingActions = AwaitingActions.list(PageEpochs.componentsEpoch);
     const pendingActions = PendingActions.list(PageEpochs.componentsEpoch);
 
     // A restored page is scrolled to its own position in the frame of its first render. Until then
@@ -933,15 +938,16 @@ export default class BackForward {
     const scrollPosition = awaitedScrollPosition ??
       savedScrollPosition ?? [window.scrollX, window.scrollY];
 
-    $.#savedPendingActions = {
+    $.#savedActions = {
+      awaitingEntries: [...awaitingActions],
       list: pendingActions,
-      entries: [...pendingActions],
+      pendingEntries: [...pendingActions],
       scrollPosition: scrollPosition,
     };
 
     const pageSnapshot = {
       // The asynchronous actions the page still awaits, by reference like the scheduled ones below.
-      awaitingActions: AwaitingActions.list(PageEpochs.componentsEpoch),
+      awaitingActions: awaitingActions,
       // The server's numbers the page is showing, which a document loaded later has no other way
       // to get back (see DataLayer.restoreCounts).
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
@@ -1257,16 +1263,21 @@ export default class BackForward {
     );
   }
 
-  // Whether the scheduled actions the page on screen waits for are other ones than its stored copy
-  // has. False when the last save or restore was of another page.
-  static #havePendingActionsChanged() {
-    const list = PendingActions.list(PageEpochs.componentsEpoch);
-    const saved = $.#savedPendingActions;
+  // Whether the actions the page on screen waits for, the scheduled ones or the ones it awaits, are
+  // other ones than its stored copy has. False when the last save or restore was of another page.
+  static #haveActionsChanged() {
+    const awaitingActions = AwaitingActions.list(PageEpochs.componentsEpoch);
+    const pendingActions = PendingActions.list(PageEpochs.componentsEpoch);
+    const saved = $.#savedActions;
+
+    const areOthers = (savedEntries, list) =>
+      savedEntries.length !== list.length ||
+      savedEntries.some((entry, index) => entry !== list[index]);
 
     return (
-      saved?.list === list &&
-      (saved.entries.length !== list.length ||
-        saved.entries.some((entry, index) => entry !== list[index]))
+      saved?.list === pendingActions &&
+      (areOthers(saved.awaitingEntries, awaitingActions) ||
+        areOthers(saved.pendingEntries, pendingActions))
     );
   }
 
@@ -1490,11 +1501,11 @@ export default class BackForward {
     }
   }
 
-  // Why the snapshot can't be restored right now, or null when it can: "address", "identity", "page"
-  // or "code", the first that holds. The target is what it would be restored into: whether the
-  // document was loaded for the snapshot's entry (isDocumentLoad), the digest of the page's bundle
-  // there (pageDigest), and the URL the snapshot was found under, or null when it isn't asked about
-  // yet (url).
+  // Why the snapshot can't be restored right now, or null when it can: "address", "identity",
+  // "page", "code" or "awaiting", the first that holds. The target is what it would be restored
+  // into: whether the document was loaded for the snapshot's entry (isDocumentLoad), the digest of
+  // the page's bundle there (pageDigest), and the URL the snapshot was found under, or null when it
+  // isn't asked about yet (url).
   //
   // - "address": app code has changed the entry's URL since the snapshot was found, and it is of the
   //   page under the old one. On a document load the URL doesn't count while a Back or Forward
@@ -1511,6 +1522,9 @@ export default class BackForward {
   //   which the server has just answered. The page it stands in for decided to deny the request, and
   //   the snapshot doesn't hold which code of that page decided, so the requested page is asked for
   //   again, which also runs its middleware with its current code.
+  // - "awaiting": the page was left during an asynchronous action, in another document. The action's
+  //   promise went with that document, so its result can never come, and running the action again
+  //   would repeat its side effects.
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
     const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 
@@ -1539,7 +1553,17 @@ export default class BackForward {
       PageCode.chunksDigest(),
     );
 
-    return isErrorPageToAskForAgain || !isOfCurrentCode ? "code" : null;
+    if (isErrorPageToAskForAgain || !isOfCurrentCode) {
+      return "code";
+    }
+
+    // A snapshot taken before snapshots saved the awaited actions has none.
+    const awaitingActions = pageSnapshot.awaitingActions ?? [];
+
+    return awaitingActions.length > 0 &&
+      !AwaitingActions.isLive(awaitingActions)
+      ? "awaiting"
+      : null;
   }
 
   // Why the snapshot a Back or Forward in a document found under the given URL can't be restored,
@@ -1624,15 +1648,17 @@ export default class BackForward {
   // #restoreAnswers).
   static #restore(pageSnapshot) {
     // Before the mount, which can drop some of them.
-    const savedEntries = [...(pageSnapshot.pendingActions ?? [])];
+    const awaitingEntries = [...(pageSnapshot.awaitingActions ?? [])];
+    const pendingEntries = [...(pageSnapshot.pendingActions ?? [])];
 
     // The snapshot is of the identity that lasts now, so the page belongs to the period that lasts
     // now, whichever document took it.
     PageMount.restorePageState(pageSnapshot, IdentityTracker.period);
 
-    $.#savedPendingActions = {
+    $.#savedActions = {
+      awaitingEntries: awaitingEntries,
       list: PendingActions.list(PageEpochs.componentsEpoch),
-      entries: savedEntries,
+      pendingEntries: pendingEntries,
       scrollPosition: null,
     };
 
