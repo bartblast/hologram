@@ -3281,6 +3281,40 @@ defmodule Hologram.Realtime.SSETest do
       assert result.resp_body == "Handshake identity mismatch"
     end
 
+    test "returns 4xx and closes the connection when the handshake is older than the last page switch" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      handshake_id = "test-handshake-#{:erlang.unique_integer([:positive])}"
+
+      SubscriptionRegistry.attach_connection(instance_id, "old-session", nil, self(), [], 20)
+
+      Handshake.insert(
+        handshake_id,
+        [{{:notifications, "c1"}, nil}],
+        {instance_id, "new-session", nil},
+        System.system_time(:millisecond) + Handshake.stash_ttl_ms()
+      )
+
+      # In a process of its own, since opening a stream caps the heap of the process it runs in.
+      result =
+        fn ->
+          :get
+          |> Plug.Test.conn(
+            "/?instance_id=#{instance_id}&handshake_id=#{handshake_id}&switch_number=10"
+          )
+          |> Plug.Test.init_test_session(%{hologram_session_id: "new-session"})
+          |> stream(server_wait_ms: 50)
+        end
+        |> Task.async()
+        |> Task.await()
+
+      assert result.halted == true
+      assert result.status == 400
+      assert result.resp_body == "Handshake older than the last page switch"
+      assert Plug.Conn.get_resp_header(result, "connection") == ["close"]
+      assert SubscriptionRegistry.identity_of(instance_id) == {"old-session", nil}
+      assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
     test "returns 4xx when the claimed session_id differs from the stashed identity (same user_id)" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       user_id = "test-user-#{:erlang.unique_integer([:positive])}"
@@ -3474,7 +3508,10 @@ defmodule Hologram.Realtime.SSETest do
       checked_at = System.system_time(:millisecond)
       sub_key = {:room_a, "page"}
 
-      SubscriptionRegistry.attach_connection(instance_id, nil, nil, self(), [{sub_key, nil}])
+      SubscriptionRegistry.attach_connection(instance_id, "test-session-id", nil, self(), [
+        {sub_key, nil}
+      ])
+
       Tombstone.insert({{:instance, instance_id}, :room_a}, checked_at)
 
       {bindings, resp_body} =

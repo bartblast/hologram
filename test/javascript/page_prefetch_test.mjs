@@ -838,7 +838,12 @@ describe("PagePrefetch", () => {
 
     // The page request of a click waits for the subscriptions of the page on screen to be bound.
     describe("while the subscriptions of the page on screen are being bound", () => {
-      let answerBinding, binding, fetchStub, instanceId, loadAfreshStub;
+      let answerBinding,
+        binding,
+        fetchStub,
+        instanceId,
+        instanceToken,
+        loadAfreshStub;
 
       const click = () =>
         PagePrefetch.load(loadPrefetchedPageAction, eventTargetNode);
@@ -872,7 +877,9 @@ describe("PagePrefetch", () => {
         IdentityTracker.init("1.tag-1");
 
         instanceId = App.instanceId;
+        instanceToken = App.instanceToken;
         App.instanceId = "test-instance-id";
+        App.instanceToken = "test-instance-token";
 
         binding = Client.bindSubscriptions(
           Math.max(PageEpochs.domEpoch, PageEpochs.registryEpoch),
@@ -883,6 +890,7 @@ describe("PagePrefetch", () => {
         fetchStub.restore();
         loadAfreshStub.restore();
         App.instanceId = instanceId;
+        App.instanceToken = instanceToken;
         PagePrefetch.pages = new Map();
         App.subscriptionReceiptRegistry.releaseClaims();
 

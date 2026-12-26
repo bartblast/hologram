@@ -348,6 +348,7 @@ describe("PageMount", () => {
         "initialChunkDigests",
         "initialPageDigest",
         "instanceId",
+        "instanceToken",
         "replicaId",
         "replicaToken",
       ];
@@ -889,6 +890,7 @@ describe("PageMount", () => {
           componentRegistryEntries: Type.map(),
           identityPeriod: IdentityTracker.period,
           instanceId: "restored-instance",
+          instanceToken: "restored-instance-token",
           pageDigest: pageDigest,
           pageModule: snapshotModule,
           pageParams: Type.map(),
@@ -897,7 +899,7 @@ describe("PageMount", () => {
           url: ownUrl(),
         });
 
-        let digestStub, instanceId, restoring;
+        let digestStub, instanceId, instanceToken, restoring;
 
         // The restore waits for the page's bundle, which restoredBundleArrives() brings.
         const restore = async (historyId, digest, scrollPosition = [0, 0]) => {
@@ -927,6 +929,7 @@ describe("PageMount", () => {
 
         beforeEach(() => {
           instanceId = App.instanceId;
+          instanceToken = App.instanceToken;
           digestStub = sinon.stub(Client, "fetchPageDigest");
           dataLayer.saved = sinon.stub().resolves(null);
         });
@@ -935,6 +938,7 @@ describe("PageMount", () => {
           digestStub.restore();
           sessionStorage.clear();
           App.instanceId = instanceId;
+          App.instanceToken = instanceToken;
           document.head
             .querySelectorAll('script[src*="RestoredPage"]')
             .forEach((script) => script.remove());
@@ -1599,6 +1603,7 @@ describe("PageMount", () => {
           {
             componentRegistryEntries: ComponentRegistry.entries,
             instanceId: App.instanceId,
+            instanceToken: App.instanceToken,
             pageModule: receiptsPageModule,
             pageParams: Type.map(),
             requestedPage: null,
@@ -1671,6 +1676,7 @@ describe("PageMount", () => {
     let assetPathEntries,
       frames,
       instanceId,
+      instanceToken,
       originalHistoryId,
       originalPagePath,
       renderStub;
@@ -1685,6 +1691,7 @@ describe("PageMount", () => {
       assetPathEntries = AssetPathRegistry.entries;
       frames = [];
       instanceId = App.instanceId;
+      instanceToken = App.instanceToken;
       originalHistoryId = BackForward.historyId;
       originalPagePath = BackForward.pagePath;
 
@@ -1711,6 +1718,7 @@ describe("PageMount", () => {
 
       clearIdentityTracker();
       App.instanceId = instanceId;
+      App.instanceToken = instanceToken;
       AssetPathRegistry.entries = assetPathEntries;
       BackForward.historyId = originalHistoryId;
       PageUser.identityPeriod = null;
@@ -2035,6 +2043,7 @@ describe("PageMount", () => {
       executeStub,
       frames,
       instanceId,
+      instanceToken,
       originalHistoryId,
       originalPagePath,
       warnStub;
@@ -2055,6 +2064,7 @@ describe("PageMount", () => {
       chunkDigests = PageCode.chunkDigests;
       frames = [];
       instanceId = App.instanceId;
+      instanceToken = App.instanceToken;
       originalHistoryId = BackForward.historyId;
       originalPagePath = BackForward.pagePath;
       ran = [];
@@ -2093,6 +2103,7 @@ describe("PageMount", () => {
       forgetChunks();
       clearIdentityTracker();
       App.instanceId = instanceId;
+      App.instanceToken = instanceToken;
       AssetPathRegistry.entries = assetPathEntries;
       BackForward.historyId = originalHistoryId;
       BackForward.pagePath = originalPagePath;

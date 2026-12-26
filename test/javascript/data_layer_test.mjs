@@ -4983,13 +4983,15 @@ describe("DataLayer", () => {
         target,
       });
 
-      let originalDataLayer, originalInstanceId;
+      let originalDataLayer, originalInstanceId, originalInstanceToken;
 
       beforeEach(() => {
         originalDataLayer = Hologram.dataLayer;
         originalInstanceId = App.instanceId;
+        originalInstanceToken = App.instanceToken;
 
         App.instanceId = "test-instance-id";
+        App.instanceToken = "test-instance-token";
         Hologram.dataLayer = DataLayer;
         IdentityTracker.init("1.tag-1");
 
@@ -5005,6 +5007,7 @@ describe("DataLayer", () => {
         DataLayer.catchUpTimer = null;
 
         App.instanceId = originalInstanceId;
+        App.instanceToken = originalInstanceToken;
         ComponentRegistry.clear();
         Hologram.dataLayer = originalDataLayer;
       });

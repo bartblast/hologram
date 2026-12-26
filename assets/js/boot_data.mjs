@@ -104,6 +104,7 @@ export default class BootData {
     globalThis.Hologram.initialChunkDigests = bootData.chunks;
     globalThis.Hologram.initialPageDigest = bootData.pageDigest;
     globalThis.Hologram.instanceId = bootData.instanceId;
+    globalThis.Hologram.instanceToken = bootData.instanceToken;
     globalThis.Hologram.replicaId = bootData.replicaId;
     globalThis.Hologram.replicaToken = bootData.replicaToken;
     globalThis.Hologram.userSeal = bootData.userSeal;

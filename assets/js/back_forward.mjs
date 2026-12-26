@@ -965,6 +965,7 @@ export default class BackForward {
       identityPeriod: PageUser.identityPeriod,
       identityTag: IdentityTracker.tagFor(PageUser.identityPeriod),
       instanceId: App.instanceId,
+      instanceToken: App.instanceToken,
       // What the fields reading lazy types last showed, for the page to show again when it is
       // restored (see DataLayer.restoreAnswers).
       lazyAnswers: Hologram.dataLayer?.pageAnswers() ?? [],

@@ -26,6 +26,7 @@ describe("BootData", () => {
     "initialChunkDigests",
     "initialPageDigest",
     "instanceId",
+    "instanceToken",
     "replicaId",
     "replicaToken",
     "userSeal",
@@ -41,6 +42,7 @@ describe("BootData", () => {
       csrfToken: "my_csrf_token",
       identityTag: "my_identity_tag",
       instanceId: instanceId,
+      instanceToken: `${instanceId}-token`,
       pageDigest: "my_page_digest",
       userSeal: "my_user_seal",
     });
@@ -188,6 +190,8 @@ describe("BootData", () => {
 
       assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
       assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
+
+      assert.equal(globalThis.Hologram.instanceToken, "my_instance_id-token");
       assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
     });
 

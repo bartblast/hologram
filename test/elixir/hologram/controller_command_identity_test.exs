@@ -13,6 +13,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.CSRFProtection
@@ -96,6 +97,10 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     serialized_map_data = [
       ["ainstance_id", serialize_binary("test-instance-id")],
+      [
+        serialize_binary("instance_token"),
+        serialize_binary(InstanceToken.issue("test-instance-id"))
+      ],
       ["amodule", "a#{module}"],
       ["aname", "a#{name}"],
       ["aparams", %{"t" => "m", "d" => serialized_params}],

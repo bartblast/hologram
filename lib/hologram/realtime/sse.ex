@@ -1014,20 +1014,27 @@ defmodule Hologram.Realtime.SSE do
         {kept_bindings, removed_keys} =
           split_removed_bindings(validated_bindings, claimed, checked_at)
 
-        {conn, sync_session} =
-          listening_conn
-          |> attach_validated_subscriptions(kept_bindings)
-          |> prepare()
-          |> watch_client(adapter)
-          |> start_syncing(user_id)
+        case attach_validated_subscriptions(listening_conn, kept_bindings) do
+          # The client does a new handshake then, with the receipts of the page it shows now. The
+          # process has joined topics by now, so it doesn't serve the connection's next request.
+          :stale ->
+            listening_conn
+            |> close_after_stream()
+            |> reject_4xx("Handshake older than the last page switch")
 
-        # Sent this late so that it's handled after everything queued while the stream opened. A switch
-        # or a grant among that can bind a removed key again, with a receipt the client has to keep.
-        if removed_keys != [], do: send(self(), {:emit_removed_while_opening, removed_keys})
+          attached_conn ->
+            {conn, sync_session} =
+              attached_conn
+              |> prepare()
+              |> watch_client(adapter)
+              |> start_syncing(user_id)
 
-        message_pump(conn, session_id, user_id, [
-          {:sync_session, sync_session} | message_pump_opts
-        ])
+            maybe_send_removed_while_opening(removed_keys)
+
+            message_pump(conn, session_id, user_id, [
+              {:sync_session, sync_session} | message_pump_opts
+            ])
+        end
 
       :error ->
         reject_4xx(conn, "Handshake redemption failed")
@@ -1041,7 +1048,7 @@ defmodule Hologram.Realtime.SSE do
   # subscribes without entering the blocking message-pump loop.
   @doc false
   @spec attach_validated_subscriptions(Plug.Conn.t(), [{{any, String.t()}, term | nil}]) ::
-          Plug.Conn.t()
+          Plug.Conn.t() | :stale
   def attach_validated_subscriptions(initial_conn, validated_bindings) do
     conn = Plug.Conn.fetch_query_params(initial_conn)
 
@@ -1049,7 +1056,7 @@ defmodule Hologram.Realtime.SSE do
     session_id = Session.get_session_id(conn)
     user_id = Session.get_user_id(conn)
 
-    validated_channels =
+    attach_result =
       SubscriptionRegistry.attach_connection(
         instance_id,
         session_id,
@@ -1059,12 +1066,18 @@ defmodule Hologram.Realtime.SSE do
         parse_switch_number(conn.query_params["switch_number"])
       )
 
-    Enum.each(validated_channels, fn channel ->
-      topic = Realtime.channel_topic(channel)
-      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
-    end)
+    case attach_result do
+      :stale ->
+        :stale
 
-    conn
+      validated_channels ->
+        Enum.each(validated_channels, fn channel ->
+          topic = Realtime.channel_topic(channel)
+          Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+        end)
+
+        conn
+    end
   end
 
   # Public so tests can exercise the pure refresh-list build without entering
@@ -1494,6 +1507,16 @@ defmodule Hologram.Realtime.SSE do
       end
 
     Plug.Conn.assign(conn, :hologram_sync_waiting, {session, waiting_size + added_size})
+  end
+
+  defp maybe_send_removed_while_opening([]), do: :ok
+
+  # Called this late so that the message is handled after everything queued while the stream opened.
+  # A switch or a grant among that can bind a removed key again, with a receipt the client has to
+  # keep.
+  defp maybe_send_removed_while_opening(removed_keys) do
+    send(self(), {:emit_removed_while_opening, removed_keys})
+    :ok
   end
 
   # sobelow_skip ["XSS.SendResp"]

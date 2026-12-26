@@ -118,6 +118,7 @@ export default class PageMount {
       awaitingActions,
       componentRegistryEntries,
       instanceId,
+      instanceToken,
       pageModule,
       pageParams,
       pendingActions,
@@ -157,6 +158,7 @@ export default class PageMount {
     }
 
     App.instanceId = instanceId;
+    App.instanceToken = instanceToken;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);
 
     // The clock can have gone back since the document that saved the snapshot, whose stream can

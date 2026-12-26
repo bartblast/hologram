@@ -14,6 +14,7 @@ defmodule Hologram.RouterTest do
   alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SSE
   alias Hologram.Reflection
   alias Hologram.Runtime.CSRFProtection
@@ -213,7 +214,8 @@ defmodule Hologram.RouterTest do
       Code.ensure_loaded!(Module2)
 
       body =
-        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance"],["amodule","a#{Module2}"],) <>
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance"],) <>
+          ~s(["sinstance_token","s#{InstanceToken.issue("test-instance")}"],["amodule","a#{Module2}"],) <>
           ~s(["aname","amy_command"],["aparams",{"t":"m","d":[]}],) <>
           ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target"]]}])
 
@@ -243,6 +245,10 @@ defmodule Hologram.RouterTest do
           "t" => "m",
           "d" => [
             ["ainstance_id", "b074657374696e7374616e6365"],
+            [
+              "b0#{Base.encode16("instance_token", case: :lower)}",
+              "b0#{Base.encode16(InstanceToken.issue("testinstance"), case: :lower)}"
+            ],
             ["amodule", "a#{Module2}"],
             ["aname", "amy_command"],
             ["aparams", %{"t" => "m", "d" => []}],
@@ -396,7 +402,11 @@ defmodule Hologram.RouterTest do
           "t" => "m",
           "d" => [
             ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}],
-            ["ainstance_id", "b074657374696e7374616e6365"]
+            ["ainstance_id", "b074657374696e7374616e6365"],
+            [
+              "b0#{Base.encode16("instance_token", case: :lower)}",
+              "b0#{Base.encode16(InstanceToken.issue("testinstance"), case: :lower)}"
+            ]
           ]
         }
       ]
@@ -526,7 +536,8 @@ defmodule Hologram.RouterTest do
       {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
 
       body =
-        ~s({"instance_id":"my_instance_id","number":1,"ops":[["release","my_key"]],) <>
+        ~s({"instance_id":"my_instance_id",) <>
+          ~s("instance_token":"#{InstanceToken.issue("my_instance_id")}","number":1,"ops":[["release","my_key"]],) <>
           ~s("replaces":[],"token":"my_token"})
 
       conn =
@@ -559,6 +570,7 @@ defmodule Hologram.RouterTest do
         )
         |> Map.put(:body_params, %{
           "instance_id" => "my_instance_id",
+          "instance_token" => InstanceToken.issue("my_instance_id"),
           "number" => 1,
           "ops" => [["release", "my_key"]],
           "replaces" => [],
@@ -674,7 +686,11 @@ defmodule Hologram.RouterTest do
           "t" => "m",
           "d" => [
             ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}],
-            ["ainstance_id", "b074657374696e7374616e6365"]
+            ["ainstance_id", "b074657374696e7374616e6365"],
+            [
+              "b0#{Base.encode16("instance_token", case: :lower)}",
+              "b0#{Base.encode16(InstanceToken.issue("testinstance"), case: :lower)}"
+            ]
           ]
         }
       ]
