@@ -4088,6 +4088,63 @@ describe("Erlang_Re", () => {
       ]);
     });
 
+    it("doesn't start inside a character that can't start a match", () => {
+      const runGlobal = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          Type.atom("global"),
+          ...opts.map((opt) => Type.atom(opt)),
+        ]);
+
+      const matches = (...indexes) =>
+        Type.tuple([
+          Type.atom("match"),
+          Type.list(
+            indexes.map(([start, length]) =>
+              Type.list([
+                Type.tuple([Type.integer(start), Type.integer(length)]),
+              ]),
+            ),
+          ),
+        ]);
+
+      assert.deepEqual(runGlobal("€€", "\\S\\C"), matches([0, 4]));
+
+      assert.deepEqual(
+        runGlobal("€€", "\\S\\C", "no_start_optimize"),
+        matches([0, 4], [4, 2]),
+      );
+
+      assert.deepEqual(runGlobal("€", "(?=\\S)\\C"), matches([0, 1]));
+
+      assert.deepEqual(
+        runGlobal("€", "(?=\\S)\\C", "no_start_optimize"),
+        matches([0, 1], [1, 1], [2, 1]),
+      );
+
+      assert.deepEqual(runGlobal("€", "\\C"), matches([0, 1], [1, 1], [2, 1]));
+    });
+
+    it("doesn't match when fewer bytes are left than a match has characters", () => {
+      const runUnicode = (subject, pattern, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          ...opts.map((opt) => Type.atom(opt)),
+        ]);
+
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runUnicode("b", "(aaa|b\\1?)\\C*"), nomatch);
+
+      assertMatchResult(
+        runUnicode("b", "(aaa|b\\1?)\\C*", "no_start_optimize"),
+        [
+          [0, 1],
+          [0, 1],
+        ],
+      );
+    });
+
     it("a repeated \\X gives back joined characters together", () => {
       const runUnicode = (subject, pattern) =>
         run(Type.bitstring(subject), Type.bitstring(pattern), [

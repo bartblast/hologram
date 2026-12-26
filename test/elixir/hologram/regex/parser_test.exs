@@ -71,6 +71,17 @@ defmodule Hologram.Regex.ParserTest do
                {:ok, concat([{:start_option, "LF", nil}, lit(?a)])}
     end
 
+    test "in front for the skipped starts of a pattern with \\C" do
+      assert {:ok, {:concatenation, items}} = parse("(*UTF)a\\C{2}", newline: :crlf)
+
+      assert Enum.take(items, 4) == [
+               {:start_option, "skipsTornStart", nil},
+               {:start_option, "minLength", 3},
+               {:start_option, "skipsStartInsideCrlf", nil},
+               {:start_option, "UTF", nil}
+             ]
+    end
+
     test "in front with the needed character" do
       assert parse("(*CRLF)a*b", []) ==
                {:ok,

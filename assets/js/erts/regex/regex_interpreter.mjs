@@ -30,6 +30,7 @@ import {
 
 import {
   byteAt,
+  bytesLeft,
   characterEnd,
   isTorn,
   nextBytePosition,
@@ -67,7 +68,16 @@ class AcceptSignal {
   }
 }
 
-class CommitSignal {}
+// The signals of the verbs that make a match fail. The call is the innermost
+// subroutine call open at the verb, or null.
+class VerbSignal {
+  constructor(call, position) {
+    this.call = call;
+    this.position = position;
+  }
+}
+
+class CommitSignal extends VerbSignal {}
 
 // Thrown when a match limit is exceeded, with the limit's name as Erlang
 // reports it. The whole match ends, reporting no match or the limit.
@@ -77,18 +87,14 @@ class LimitSignal {
   }
 }
 
-class PruneSignal {}
+class PruneSignal extends VerbSignal {}
 
 // Thrown when a subroutine call would repeat itself forever
 class RecursionLoopSignal {}
 
-class SkipSignal {
-  constructor(position) {
-    this.position = position;
-  }
-}
+class SkipSignal extends VerbSignal {}
 
-class ThenSignal {}
+class ThenSignal extends VerbSignal {}
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
@@ -250,6 +256,22 @@ export default class RegexInterpreter {
     let start = startPosition;
 
     while (start <= maxStartPosition) {
+      // A start is inside a character when the last match ended there, or after a (*SKIP) to
+      // there. PCRE2 skips it when it knows what a match can start with, see putTornStarts().
+      if (settings.skipsTornStart && isTorn(start)) {
+        if (opts.anchored === true) return null;
+
+        if (start < maxStartPosition) start = characterEnd(subject, start);
+      }
+
+      // PCRE2 compares the least number of characters with the number of bytes left
+      if (
+        subject.length - start < settings.minLength &&
+        bytesLeft(subject, start) < settings.minLength
+      ) {
+        return null;
+      }
+
       if (neededPosition < start) {
         neededPosition = neededCharacterPosition(
           settings,
@@ -888,17 +910,6 @@ export default class RegexInterpreter {
       : newlineLengthAt(state.newline, state.subject, position) > 0;
   }
 
-  // Returns true for verb signals that a lookaround or subroutine boundary
-  // confines: the attempt inside the boundary just fails.
-  static #isConfinableVerbSignal(signal) {
-    return (
-      signal instanceof CommitSignal ||
-      signal instanceof PruneSignal ||
-      signal instanceof SkipSignal ||
-      signal instanceof ThenSignal
-    );
-  }
-
   // Returns true for a class that PCRE2 compiles like the one character in it.
   static #isOneCharacterClass(node) {
     return !node.negated && $.#hasOneCharacter(node);
@@ -1024,6 +1035,8 @@ export default class RegexInterpreter {
   // Tries the branches of an alternation in order. The matcher receives a branch,
   // the state it runs with and its index.
   static #matchBranches(branches, state, matcher) {
+    const savedCaptures = $.#saveCaptures(state);
+    const savedReportedStart = state.shared.reportedStart;
     let branchState = state;
 
     for (const [index, branch] of branches.entries()) {
@@ -1032,6 +1045,10 @@ export default class RegexInterpreter {
       } catch (signal) {
         // (*THEN) skips to the next branch of the innermost alternation
         if (!(signal instanceof ThenSignal)) throw signal;
+
+        // The signal skips the restores inside the branch
+        $.#restoreCaptures(state, savedCaptures);
+        state.shared.reportedStart = savedReportedStart;
       }
 
       // Option settings leak lexically into subsequent branches, matching PCRE2
@@ -1205,7 +1222,7 @@ export default class RegexInterpreter {
           return {accepted: true, found: true};
         }
 
-        if ($.#isConfinableVerbSignal(signal)) return {found: false};
+        if (signal instanceof VerbSignal) return {found: false};
 
         throw signal;
       }
@@ -1591,14 +1608,20 @@ export default class RegexInterpreter {
               : $.#matchNode(target, targetState, position, callContinuation);
         } catch (signal) {
           // Verb signals act only within the call: (*ACCEPT) ends it
-          // successfully at its position, the other verbs make it fail. An
-          // (*ACCEPT) that runs after the call ended isn't the call's.
+          // successfully at its position, the other verbs make it fail. A
+          // verb that runs after the call ended isn't the call's. For the
+          // other verbs PCRE2 only compares the number of the called group, so
+          // one in an outer call of the same group makes this call fail too.
+          // Copied on purpose to match the server.
           if (
             signal instanceof AcceptSignal &&
             signal.call === targetState.openCall
           ) {
             matched = callContinuation(signal.position);
-          } else if ($.#isConfinableVerbSignal(signal)) {
+          } else if (
+            signal instanceof VerbSignal &&
+            signal.call?.number === number
+          ) {
             matched = false;
           } else {
             throw signal;
@@ -1812,7 +1835,7 @@ export default class RegexInterpreter {
       case "commit":
         if (matchRest()) return true;
 
-        throw new CommitSignal();
+        throw new CommitSignal(state.openCall);
 
       case "fail":
         return $.#failAt(state, position);
@@ -1830,7 +1853,7 @@ export default class RegexInterpreter {
       case "prune":
         if (matchRest()) return true;
 
-        throw new PruneSignal();
+        throw new PruneSignal(state.openCall);
 
       case "skip": {
         if (matchRest()) return true;
@@ -1843,16 +1866,16 @@ export default class RegexInterpreter {
           // Without a matching mark, a named (*SKIP) is ignored
           if (mark === undefined) return false;
 
-          throw new SkipSignal(mark.position);
+          throw new SkipSignal(state.openCall, mark.position);
         }
 
-        throw new SkipSignal(position);
+        throw new SkipSignal(state.openCall, position);
       }
 
       case "then":
         if (matchRest()) return true;
 
-        throw new ThenSignal();
+        throw new ThenSignal(state.openCall);
 
       default:
         throw new Error(`unsupported verb for interpretation: ${node.verb}`);

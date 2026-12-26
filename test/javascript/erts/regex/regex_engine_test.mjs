@@ -222,10 +222,21 @@ describe("RegexEngine", () => {
       assert.isUndefined(skips("[^a]b"));
       assert.isTrue(skips("[^a]b", {newline: "crlf"}));
       assert.isUndefined(skips("(*LF)[^a]b", {newline: "crlf"}));
-      assert.isTrue(skips("^\\n", {newline: "crlf"}));
+      assert.isTrue(skips("^\\n", {newline: "crlf", multiline: true}));
 
       assert.isUndefined(
-        skips("^\\n", {newline: "crlf", no_start_optimize: true}),
+        skips("^\\n", {
+          newline: "crlf",
+          multiline: true,
+          no_start_optimize: true,
+        }),
+      );
+    });
+
+    it("tells which starts are skipped after a match that ends inside a character", () => {
+      assert.deepEqual(
+        compileAst("a\\C{2}", {unicode: true}).startOptionSettings,
+        {minLength: 3, skipsTornStart: true},
       );
     });
   });
@@ -1253,6 +1264,12 @@ describe("RegexEngine", () => {
         {start: 0, end: 0.25, captures: [null]},
         {start: 0.25, end: 1, captures: [null]},
         {start: 1, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("goes on from the next character when a match can't start inside one", () => {
+      assert.deepEqual(matchGlobal("\\S\\C", "€€", {unicode: true}), [
+        {start: 0, end: 1.25, captures: [null]},
       ]);
     });
 

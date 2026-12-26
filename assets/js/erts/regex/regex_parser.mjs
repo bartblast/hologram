@@ -8,6 +8,7 @@ import {ERTS} from "./regex_deps.mjs";
 import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
+import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
 // the AST node it produces (minus the content).
@@ -298,6 +299,7 @@ export default class RegexParser {
   // Also true with a possessive repeat of a group, which PCRE2 makes atomic
   #hasAtomicGroup = false;
   #hasBranchReset = false;
+  #hasSingleByte = false;
   #kViolationPosition = null;
   #lookaroundDepth = 0;
   #lookbehindBranchCount = 0;
@@ -318,13 +320,20 @@ export default class RegexParser {
     const parsedAst = parser.#parsePattern();
     parser.#reportDeferredErrors(parsedAst);
 
-    // Has to come first: PCRE2 compiles a repeat that's possessive in the pattern in
-    // another way than one that it makes possessive itself
-    const ast = putCrlfStarts(parsedAst, opts, {
+    const settings = {
       newlineType: parser.#newlineType,
       ucp: parser.#ucp,
       unicode: parser.#unicode,
-    });
+    };
+
+    // These two have to come first: PCRE2 compiles a repeat that's possessive in the
+    // pattern in another way than one that it makes possessive itself
+    const crlfAst = putCrlfStarts(parsedAst, opts, settings);
+
+    const ast =
+      parser.#hasSingleByte && parser.#unicode
+        ? putTornStarts(crlfAst, opts, settings)
+        : crlfAst;
 
     parser.#autoPossessify(ast, opts);
 
@@ -1582,6 +1591,7 @@ export default class RegexParser {
     }
 
     if (char === "C") {
+      this.#hasSingleByte = true;
       this.#position++;
       return {type: "singleByte"};
     }

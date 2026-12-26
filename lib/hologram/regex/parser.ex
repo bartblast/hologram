@@ -17,6 +17,7 @@ defmodule Hologram.Regex.Parser do
   alias Hologram.Regex.LookbehindCaptures
   alias Hologram.Regex.LookbehindLengths
   alias Hologram.Regex.NeededCharacter
+  alias Hologram.Regex.TornStarts
 
   defmodule State do
     @moduledoc false
@@ -25,6 +26,7 @@ defmodule Hologram.Regex.Parser do
               extended_more: false,
               group_count: 0,
               has_atomic_group: false,
+              has_single_byte: false,
               lookbehind_count: 0,
               newline: :lf,
               no_auto_capture: false,
@@ -36,6 +38,7 @@ defmodule Hologram.Regex.Parser do
             extended_more: boolean,
             group_count: non_neg_integer,
             has_atomic_group: boolean,
+            has_single_byte: boolean,
             lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
@@ -172,9 +175,9 @@ defmodule Hologram.Regex.Parser do
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture`, `:caseless`,
   `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
   making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, in a pattern with a
-  lookbehind also `:multiline` and `:ungreedy`, and when the newline can be CR LF also `:dotall`,
-  `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns `:error` when the pattern
-  uses a construct the parser doesn't handle.
+  lookbehind also `:multiline` and `:ungreedy`, and when the newline can be CR LF, or in a Unicode
+  pattern with a `\\C`, also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others.
+  Returns `:error` when the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -199,14 +202,19 @@ defmodule Hologram.Regex.Parser do
 
       settings = Map.take(end_state, [:newline, :ucp, :unicode])
 
-      # Has to come first: PCRE2 compiles a repeat that's possessive in the pattern in another way
-      # than one that it makes possessive itself
+      # These two have to come first: PCRE2 compiles a repeat that's possessive in the pattern in
+      # another way than one that it makes possessive itself
       crlf_ast = CrlfStarts.put(ast, opts, settings)
+
+      torn_ast =
+        if end_state.has_single_byte and unicode?,
+          do: TornStarts.put(crlf_ast, opts, settings),
+          else: crlf_ast
 
       possessified_ast =
         if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
-          do: AutoPossessifier.run(crlf_ast, opts, settings),
-          else: crlf_ast
+          do: AutoPossessifier.run(torn_ast, opts, settings),
+          else: torn_ast
 
       # Comes after AutoPossessifier, since a possessive repeat counts here
       marked_ast =
@@ -666,7 +674,9 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_escape([?X | rest], state), do: {{:grapheme_cluster}, rest, state}
 
-  defp parse_escape([?C | rest], state), do: {{:single_byte}, rest, state}
+  defp parse_escape([?C | rest], state) do
+    {{:single_byte}, rest, %{state | has_single_byte: true}}
+  end
 
   defp parse_escape([char | _rest] = chars, state) when char in ?1..?9 do
     parse_digit_escape(chars, state)

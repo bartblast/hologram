@@ -427,6 +427,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.LookbehindLengths,
                Hologram.Regex.NeededCharacter,
                Hologram.Regex.Parser,
+               Hologram.Regex.TornStarts,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns

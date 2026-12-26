@@ -76,6 +76,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex.LookbehindLengths,
     HologramRegex.NeededCharacter,
     HologramRegex.Parser,
+    HologramRegex.TornStarts,
     StringUnicode,
     UnicodeDifferences,
     UnicodeRuns

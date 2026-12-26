@@ -3,6 +3,8 @@ defmodule Hologram.Regex.CrlfStartsTest do
 
   alias Hologram.Regex.Parser
 
+  @multiline [:multiline, newline: :crlf]
+
   # The parser calls put/3, which puts the start option in front, but the needed character can come
   # before it.
   defp skips?(source, opts \\ [newline: :crlf]) do
@@ -57,30 +59,30 @@ defmodule Hologram.Regex.CrlfStartsTest do
     end
 
     test "is true for an explicit newline when every branch starts with ^" do
-      assert skips?("^\\n")
-      assert skips?("^\\n|^a")
-      assert skips?("(^\\n)")
-      assert skips?("(?>^)\\n")
-      assert skips?("(?i:^)\\n")
-      assert skips?("(?|^)\\n")
-      assert skips?("(?:^)+\\n")
-      assert skips?("(?i)^\\n")
-      assert skips?("a{0}^\\n")
-      assert skips?("(*MARK:a)^\\n")
-      assert skips?("(?(DEFINE)a)^\\n")
-      assert skips?("(?=^)\\s\\n{0}")
-      assert skips?("(?(?=^)^\\n|a)")
-      refute skips?("^\\n|a")
-      refute skips?("(?:^)?\\n")
-      refute skips?("(?!^)\\n")
-      refute skips?("(?<=^)\\n")
-      refute skips?("(?:)^\\n")
+      assert skips?("^\\n", @multiline)
+      assert skips?("^\\n|^a", @multiline)
+      assert skips?("(^\\n)", @multiline)
+      assert skips?("(?>^)\\n", @multiline)
+      assert skips?("(?i:^)\\n", @multiline)
+      assert skips?("(?|^)\\n", @multiline)
+      assert skips?("(?:^)+\\n", @multiline)
+      assert skips?("(?i)^\\n", @multiline)
+      assert skips?("a{0}^\\n", @multiline)
+      assert skips?("(*MARK:a)^\\n", @multiline)
+      assert skips?("(?(DEFINE)a)^\\n", @multiline)
+      assert skips?("(?=^)\\s\\n{0}", @multiline)
+      assert skips?("(?(?=^)^\\n|a)", @multiline)
+      refute skips?("^\\n|a", @multiline)
+      refute skips?("(?:^)?\\n", @multiline)
+      refute skips?("(?!^)\\n", @multiline)
+      refute skips?("(?<=^)\\n", @multiline)
+      refute skips?("(?:)^\\n", @multiline)
       refute skips?("()\\n")
-      refute skips?("(?(?=a)^\\n|^)")
-      refute skips?("(a)?(?(1)^\\n|^)")
-      refute skips?("(*F:x)^\\n|^\\n")
-      refute skips?("(*ACCEPT:x)^\\n|^\\n")
-      assert skips?("(*COMMIT:x)^\\n")
+      refute skips?("(?(?=a)^\\n|^)", @multiline)
+      refute skips?("(a)?(?(1)^\\n|^)", @multiline)
+      refute skips?("(*F:x)^\\n|^\\n", @multiline)
+      refute skips?("(*ACCEPT:x)^\\n|^\\n", @multiline)
+      assert skips?("(*COMMIT:x)^\\n", @multiline)
     end
 
     test "is true for an explicit newline when every branch starts with .* that can stop at a newline" do
@@ -146,21 +148,22 @@ defmodule Hologram.Regex.CrlfStartsTest do
     end
 
     test "is false when every match starts with LF" do
-      refute skips?("(?=^)\\n")
-      refute skips?("(?=^)\\n|(?=^)(\\n)")
-      refute skips?("(?=^)(?!a)[\\n]")
-      refute skips?("(?=^)$\\K(?i)(?:)\\n+")
-      refute skips?("(?=^)(?(DEFINE)a)\\n")
-      refute skips?("(?=^)(?(?=a)\\n|\\n)")
-      refute skips?("(?=a|^b){0}\\n")
-      assert skips?("(?=^)(?:\\n|a)")
-      assert skips?("(?=^)\\n|^a")
-      assert skips?("(?=^)\\n?\\n")
-      assert skips?("(?=^)a{0}\\n")
-      assert skips?("(?=^)[\\n\\n]")
-      assert skips?("(?=^)^\\n")
-      assert skips?("(?=^)(?(?=a)\\n)")
-      assert skips?("(?=a|^b){0}(?:\\n|a)")
+      refute skips?("(?=^)\\n", @multiline)
+      refute skips?("(?=^)\\n|(?=^)(\\n)", @multiline)
+      refute skips?("(?=^)(?!a)[\\n]", @multiline)
+      refute skips?("(?=^)$\\K(?i)(?:)\\n+", @multiline)
+      refute skips?("(?=^)(?(DEFINE)a)\\n", @multiline)
+      refute skips?("(?=^)(?(?=a)\\n|\\n)", @multiline)
+      refute skips?("(?=a|^b){0}\\n", @multiline)
+      assert skips?("(?=^)(?:\\n|a)", @multiline)
+      assert skips?("(?=^)\\n|^a", @multiline)
+      assert skips?("(?=^)\\n?\\n", @multiline)
+      assert skips?("(?=^)a{0}\\n", @multiline)
+      assert skips?("(?=^)[\\n\\n]", @multiline)
+      assert skips?("(?=^)^\\n", @multiline)
+      assert skips?("(?=^)(?(?=a)\\n)", @multiline)
+      assert skips?("(?=a|^b){0}(?:\\n|a)", @multiline)
+      refute skips?("(?:^|\\K)\\n")
     end
 
     test "looks into the lookahead of a condition, and not into a condition right inside another one" do
@@ -179,10 +182,10 @@ defmodule Hologram.Regex.CrlfStartsTest do
     end
 
     test "passes over a condition that is always false" do
-      assert skips?("(?(DEFINE)a)+^\\n")
-      assert skips?("(?(VERSION>=99)a)^\\n")
-      refute skips?("(?(VERSION>=99)a|^)\\n")
-      refute skips?("(?(VERSION>=10)^)\\n")
+      assert skips?("(?(DEFINE)a)+^\\n", @multiline)
+      assert skips?("(?(VERSION>=99)a)^\\n", @multiline)
+      refute skips?("(?(VERSION>=99)a|^)\\n", @multiline)
+      refute skips?("(?(VERSION>=10)^)\\n", @multiline)
     end
 
     test "doesn't count .* in a possessive repeat with a counted number of times" do
@@ -190,7 +193,7 @@ defmodule Hologram.Regex.CrlfStartsTest do
       assert skips?("(?:.*){1,2}\\n")
       refute skips?("(?:.*){1}+\\n")
       refute skips?("(?:.*){2,}+\\n")
-      assert skips?("(?:^){2}+\\n")
+      assert skips?("(?:^){2}+\\n", @multiline)
       assert skips?("(?>.*)++\\n")
       refute skips?("(?>.*)+\\n")
       refute skips?("(?>.*){2,}+\\n")

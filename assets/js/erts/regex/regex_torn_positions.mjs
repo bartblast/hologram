@@ -1,5 +1,7 @@
 "use strict";
 
+import {ERTS} from "./regex_deps.mjs";
+
 // In unicode mode \C takes one UTF-8 byte, so it can stop inside a character.
 // Such a torn position is the character's JS string index plus a quarter per
 // byte: in a 4-byte character at index 5 the bytes start at 5, 5.25, 5.5 and
@@ -21,6 +23,13 @@ export function byteAt(text, position) {
   return byteNumber === 0
     ? ((0xf00 >> byteLength) & 0xff) | bits
     : 0x80 | (bits & 0x3f);
+}
+
+// Returns the number of UTF-8 bytes from the position to the end of the text.
+export function bytesLeft(text, position) {
+  const rest = text.slice(Math.floor(position));
+
+  return ERTS.utf8Encoder.encode(rest).length - (position % 1) * 4;
 }
 
 // Returns the position after the character that the position is in or at.

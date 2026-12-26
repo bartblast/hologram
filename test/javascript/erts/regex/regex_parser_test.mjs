@@ -4360,6 +4360,21 @@ describe("RegexParser", () => {
         );
       });
 
+      it("puts the skipped starts of a pattern with \\C in front", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*UTF)a\\C{2}", {newline: "crlf"}).items.slice(
+            0,
+            4,
+          ),
+          [
+            {type: "startOption", name: "skipsTornStart", value: null},
+            {type: "startOption", name: "minLength", value: 3},
+            {type: "startOption", name: "skipsStartInsideCrlf", value: null},
+            {type: "startOption", name: "UTF", value: null},
+          ],
+        );
+      });
+
       it("puts the needed character in front", () => {
         const crlf = {type: "startOption", name: "CRLF", value: null};
 

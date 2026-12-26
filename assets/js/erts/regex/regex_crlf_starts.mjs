@@ -21,73 +21,125 @@ const OPTIONS_OF_LETTERS = {
   xx: ["x", "xx"],
 };
 
-// Returns the given tree, with a start option in front when a match can't start
-// between the CR and LF of a CRLF pair, except at the position where the run
-// starts. It's worked out here so that the engine, which more pages download, only
-// reads it. No verb has the option's name, which is the setting that
-// startOptionSettings() reads it into. The settings are the ones in effect, after the
-// pattern's start options.
-//
-// WARNING: must give the same tree as Hologram.Regex.CrlfStarts.put/3.
-export function putCrlfStarts(ast, opts, settings) {
-  const canBeCrlf =
-    ERTS.regex.newlineLengthAt(settings.newlineType, "\r\n", 0) ===
-    "\r\n".length;
+// Returns the first byte that PCRE2 knows every match to start with, twice its value and one
+// more when its case doesn't matter. Returns null when PCRE2 knows of none, and undefined for
+// a node that leaves the first byte to what comes after it.
+export function firstCodeUnit(node, flags) {
+  switch (node.type) {
+    case "alternation": {
+      // An option setting in a branch also applies to the branches after it
+      const [first, ...rest] = node.branches.map((branch) => {
+        const result = firstCodeUnit(branch, flags);
+        flags = nextBranchFlags(branch, flags);
 
-  if (!canBeCrlf || !skipsStartInsideCrlf(ast, opts, settings)) return ast;
+        return result;
+      });
 
-  return {
-    type: "concatenation",
-    items: [
-      {type: "startOption", name: "skipsStartInsideCrlf", value: null},
-      ...listItems(ast),
-    ],
-  };
-}
+      return rest.every((result) => result === first) ? first : null;
+    }
 
-// Returns the letters of the options in effect after an option setting. Setting or unsetting
-// x also unsets xx.
-function applyOptionLetters(letters, {reset, set, unset}) {
-  const [added, removed] = [set, unset].map((part) =>
-    (part.match(/a[DPSTW]?|xx|./g) ?? []).flatMap(
-      (letter) => OPTIONS_OF_LETTERS[letter] ?? letter,
-    ),
-  );
+    case "anchor":
+      return node.kind === "lineStart" && flags.multiline ? null : undefined;
 
-  if (added.includes("x") !== added.includes("xx") || removed.includes("x")) {
-    removed.push("xx");
+    case "class":
+    case "literal": {
+      const {chars, negated} = describeItem(node, flags) ?? {};
+      if (negated || !(chars?.length < 3)) return null;
+
+      const isCaseless = flags.caseless || chars.length > 1;
+
+      const bytes = flags.unicode
+        ? ERTS.utf8Encoder.encode(String.fromCodePoint(chars[0]))
+        : chars;
+
+      return isCaseless && flags.unicode && bytes.length > 1
+        ? null
+        : bytes[0] * 2 + isCaseless;
+    }
+
+    case "concatenation": {
+      let result;
+
+      for (const item of node.items) {
+        const {type} = item.type === "quantifier" ? item.item : item;
+
+        if (result === undefined) {
+          result = firstCodeUnit(item, flags);
+          flags = nextBranchFlags(item, flags);
+        } else if (type === "backreference" && item.min === 0) {
+          // PCRE2 forgets the first byte at an optional backreference right after it or after
+          // other backreferences, so ()(*COMMIT)a\1?\C and ()(*COMMIT)a\1+\1?\C don't match in
+          // "€a". Copied on purpose to match the server.
+          return null;
+        } else if (!["backreference", "optionSetting", "verb"].includes(type)) {
+          break;
+        }
+      }
+
+      return result;
+    }
+
+    case "conditional":
+      if (node.condition.kind === "define") return undefined;
+
+      return node.no === null
+        ? null
+        : firstCodeUnit(
+            {type: "alternation", branches: [node.yes, node.no]},
+            flags,
+          );
+
+    case "lookaround":
+    case "matchStartReset":
+    case "optionSetting":
+    case "startOption":
+      return undefined;
+
+    case "optionGroup":
+      return firstCodeUnit(
+        node.content,
+        ERTS.regex.applyOptionSetting(flags, node),
+      );
+
+    case "quantifier": {
+      const result = firstCodeUnit(node.item, flags);
+
+      return node.min === 0 && result !== undefined ? null : result;
+    }
+
+    case "verb":
+      return node.verb === "accept" ? null : undefined;
+
+    default:
+      return node.content === undefined
+        ? null
+        : firstCodeUnit(node.content, flags);
   }
+}
 
-  const kept = reset
-    ? letters.filter((letter) => !"imnsxx".includes(letter))
-    : letters;
-
-  return [...new Set([...kept, ...added])].filter(
-    (letter) => !removed.includes(letter),
+// Returns true for an item that PCRE2 repeats as a group.
+export function isGroup({content, type}) {
+  return (
+    content !== undefined || type === "conditional" || type === "subroutine"
   );
 }
 
-// PCRE2 puts some possessive repeats in an atomic group, as an ordinary repeat.
-function atomicGreedyRepeat(node) {
-  return {type: "atomicGroup", content: {...node, mode: "greedy"}};
-}
-
-// Returns true when PCRE2 finds that a match can start with LF but not with CR. A port of
-// set_start_bits() in pcre2_study.c for a pattern without an explicit CR or LF, where
-// only a class can match one of the two but not the other.
+// Returns whether a match can start with CR and with LF, or null when PCRE2 doesn't know what a
+// match can start with. A port of set_start_bits() in pcre2_study.c. The two can be wrong
+// in a pattern with an explicit CR or LF. In any other only a class can match one of the
+// two but not the other.
 //
-// PCRE2 gives up at many items, and then it doesn't know what a match can start with,
-// like at a condition or a property, or after 1000 groups. So [\t-\f]b|\p{L} doesn't match
-// in "a\r\nb". It also doesn't always look into a lookahead, see
+// PCRE2 gives up at many items, like at a condition or a property, or after 1000 groups. So
+// [\t-\f]b|\p{L} doesn't match in "a\r\nb". It also doesn't always look into a lookahead, see
 // dropLookaheadsBeforeCharacter(), but it does look into an optional negative one, so
 // (?!\s)?[\t-\f]b doesn't match there either. Copied on purpose to match the server.
-function canStartWithLfOnly(ast, startFlags) {
+export function knownStarts(ast, startFlags) {
+  let hasCr = false;
   let hasLf = false;
   let visitedGroupCount = 0;
 
   // The visits return true when every match takes a character by the end of the node,
-  // false when what follows matters too, and null when PCRE2 gives up. An item that can
-  // match CR also gives null, since the answer is known then.
+  // false when what follows matters too, and null when PCRE2 gives up.
 
   const visit = (node, flags) => {
     return isOverGroupLimit() ? null : visitBranches(node, flags);
@@ -184,18 +236,18 @@ function canStartWithLfOnly(ast, startFlags) {
         : !isOptional;
     }
 
-    // The types that match neither CR nor LF
-    if ("Sdhw".includes(item?.type ?? "none")) return !isOptional;
+    if ("DRSWdhsvw".includes(item?.type ?? "none")) {
+      if ("DRWsv".includes(item.type)) hasCr = hasLf = true;
+
+      return !isOptional;
+    }
 
     // PCRE2 also gives up at a negated class of characters above U+00FF
-    if (
-      item?.low === undefined ||
-      item.low[0x0d] ||
-      (item.listsOnlyHigh && item.negated)
-    ) {
+    if (item?.low === undefined || (item.listsOnlyHigh && item.negated)) {
       return null;
     }
 
+    hasCr ||= item.low[0x0d] === true;
     hasLf ||= item.low[0x0a] === true;
 
     return !isOptional;
@@ -265,7 +317,83 @@ function canStartWithLfOnly(ast, startFlags) {
     );
   };
 
-  return visit(ast, startFlags) === true && hasLf;
+  return visit(ast, startFlags) === true ? {hasCr, hasLf} : null;
+}
+
+export function listItems(node) {
+  return node.type === "concatenation" ? node.items : [node];
+}
+
+// Returns the given tree, with a start option in front when a match can't start
+// between the CR and LF of a CRLF pair, except at the position where the run
+// starts. It's worked out here so that the engine, which more pages download, only
+// reads it. No verb has the option's name, which is the setting that
+// startOptionSettings() reads it into. The settings are the ones in effect, after the
+// pattern's start options.
+//
+// WARNING: must give the same tree as Hologram.Regex.CrlfStarts.put/3.
+export function putCrlfStarts(ast, opts, settings) {
+  const canBeCrlf =
+    ERTS.regex.newlineLengthAt(settings.newlineType, "\r\n", 0) ===
+    "\r\n".length;
+
+  if (!canBeCrlf || !skipsStartInsideCrlf(ast, opts, settings)) return ast;
+
+  return {
+    type: "concatenation",
+    items: [
+      {type: "startOption", name: "skipsStartInsideCrlf", value: null},
+      ...listItems(ast),
+    ],
+  };
+}
+
+// Returns the flags in effect at the start of a pattern, with the letters of all the options
+// that are set.
+export function startFlags(opts, {ucp, unicode}) {
+  return {
+    ascii: [],
+    caseless: opts.caseless === true,
+    letters: Object.entries({
+      i: opts.caseless,
+      J: opts.dupnames,
+      m: opts.multiline,
+      n: opts.no_auto_capture,
+      s: opts.dotall,
+      U: opts.ungreedy,
+      x: opts.extended,
+    }).flatMap(([letter, isSet]) => (isSet === true ? letter : [])),
+    multiline: opts.multiline === true,
+    ucp,
+    unicode,
+  };
+}
+
+// Returns the letters of the options in effect after an option setting. Setting or unsetting
+// x also unsets xx.
+function applyOptionLetters(letters, {reset, set, unset}) {
+  const [added, removed] = [set, unset].map((part) =>
+    (part.match(/a[DPSTW]?|xx|./g) ?? []).flatMap(
+      (letter) => OPTIONS_OF_LETTERS[letter] ?? letter,
+    ),
+  );
+
+  if (added.includes("x") !== added.includes("xx") || removed.includes("x")) {
+    removed.push("xx");
+  }
+
+  const kept = reset
+    ? letters.filter((letter) => !"imnsxx".includes(letter))
+    : letters;
+
+  return [...new Set([...kept, ...added])].filter(
+    (letter) => !removed.includes(letter),
+  );
+}
+
+// PCRE2 puts some possessive repeats in an atomic group, as an ordinary repeat.
+function atomicGreedyRepeat(node) {
+  return {type: "atomicGroup", content: {...node, mode: "greedy"}};
 }
 
 // Returns the item that PCRE2 compiles the given one to, where it matters for what a match
@@ -401,13 +529,6 @@ function isEmptyNegativeLookahead(
   );
 }
 
-// Returns true for an item that PCRE2 repeats as a group.
-function isGroup({content, type}) {
-  return (
-    content !== undefined || type === "conditional" || type === "subroutine"
-  );
-}
-
 // Returns true for a lookaround, also one repeated a fixed number of times, since each copy
 // is a lookaround.
 function isLookaround({item, max, min, type}) {
@@ -473,10 +594,6 @@ function listBranches(node) {
   return node.content?.branches ?? [node.content];
 }
 
-function listItems(node) {
-  return node.type === "concatenation" ? node.items : [node];
-}
-
 // Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
 // lookahead.
 function looksBack({direction, lengths}) {
@@ -502,7 +619,7 @@ function nextBranchFlags(branch, flags) {
 // start with, so when that can be LF but not CR, it jumps over the CR and does start at
 // the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. One case isn't: after a
 // (*SKIP) to the LF, PCRE2 moves the start past it anyway.
-function skipsStartInsideCrlf(ast, opts, {ucp, unicode}) {
+function skipsStartInsideCrlf(ast, opts, settings) {
   const groupNumbers = new Map();
   const names = new Set();
   const references = [];
@@ -552,27 +669,15 @@ function skipsStartInsideCrlf(ast, opts, {ucp, unicode}) {
 
   if (!isOptimized) return !hasNewline;
 
-  if (hasNewline) {
-    if (startsWithLf(ast)) return false;
-  } else {
-    const flags = {
-      ascii: [],
-      caseless: opts.caseless === true,
-      letters: Object.entries({
-        i: opts.caseless,
-        J: opts.dupnames,
-        m: opts.multiline,
-        n: opts.no_auto_capture,
-        s: opts.dotall,
-        U: opts.ungreedy,
-        x: opts.extended,
-      }).flatMap(([letter, isSet]) => (isSet === true ? letter : [])),
-      multiline: opts.multiline === true,
-      ucp,
-      unicode,
-    };
+  const flags = startFlags(opts, settings);
 
-    if (!canStartWithLfOnly(ast, flags)) return true;
+  if (hasNewline) {
+    // PCRE2 checks for that before it looks for a ^ or .* at the start, so (?=^)\n doesn't
+    // count as starting with ^
+    if (firstCodeUnit(ast, flags) >> 1 === 0x0a) return false;
+  } else {
+    const starts = knownStarts(ast, flags);
+    if (starts === null || starts.hasCr || !starts.hasLf) return true;
   }
 
   const referencedBits = new Set(
@@ -720,64 +825,6 @@ function startsAtLineStart(node, flags, referencedBits) {
 
     default:
       return false;
-  }
-}
-
-// Returns true when PCRE2 knows that every match starts with LF. It checks for that
-// before it looks for a ^ or .* at the start, so (?=^)\n doesn't count as starting
-// with ^. Returns undefined for a node that leaves the first character to what comes
-// after it.
-function startsWithLf(node) {
-  switch (node.type) {
-    case "alternation": {
-      const [first, ...rest] = node.branches.map(startsWithLf);
-
-      return rest.every((result) => result === first) ? first : false;
-    }
-
-    case "anchor":
-      return node.kind === "lineStart" ? false : undefined;
-
-    case "class":
-      return (
-        !node.negated &&
-        isOneCharacter(node.items) &&
-        (node.items[0].codePoint ?? node.items[0].from) === 0x0a
-      );
-
-    case "concatenation":
-      return node.items
-        .map(startsWithLf)
-        .find((result) => result !== undefined);
-
-    case "conditional":
-      if (node.condition.kind === "define") return undefined;
-
-      return (
-        node.no !== null &&
-        startsWithLf({type: "alternation", branches: [node.yes, node.no]})
-      );
-
-    case "literal":
-      return node.codePoint === 0x0a;
-
-    case "lookaround":
-    case "matchStartReset":
-    case "optionSetting":
-    case "startOption":
-      return undefined;
-
-    case "quantifier": {
-      const result = startsWithLf(node.item);
-
-      return node.min === 0 && result !== undefined ? false : result;
-    }
-
-    case "verb":
-      return node.verb === "accept" ? false : undefined;
-
-    default:
-      return node.content !== undefined && startsWithLf(node.content);
   }
 }
 

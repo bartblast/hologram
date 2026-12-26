@@ -59,30 +59,30 @@ describe("RegexCrlfStarts", () => {
     });
 
     it("is true for an explicit newline when every branch starts with ^", () => {
-      assert.isTrue(skips("^\\n"));
-      assert.isTrue(skips("^\\n|^a"));
-      assert.isTrue(skips("(^\\n)"));
-      assert.isTrue(skips("(?>^)\\n"));
-      assert.isTrue(skips("(?i:^)\\n"));
-      assert.isTrue(skips("(?|^)\\n"));
-      assert.isTrue(skips("(?:^)+\\n"));
-      assert.isTrue(skips("(?i)^\\n"));
-      assert.isTrue(skips("a{0}^\\n"));
-      assert.isTrue(skips("(*MARK:a)^\\n"));
-      assert.isTrue(skips("(?(DEFINE)a)^\\n"));
-      assert.isTrue(skips("(?=^)\\s\\n{0}"));
-      assert.isTrue(skips("(?(?=^)^\\n|a)"));
-      assert.isFalse(skips("^\\n|a"));
-      assert.isFalse(skips("(?:^)?\\n"));
-      assert.isFalse(skips("(?!^)\\n"));
-      assert.isFalse(skips("(?<=^)\\n"));
-      assert.isFalse(skips("(?:)^\\n"));
+      assert.isTrue(skips("^\\n", {multiline: true}));
+      assert.isTrue(skips("^\\n|^a", {multiline: true}));
+      assert.isTrue(skips("(^\\n)", {multiline: true}));
+      assert.isTrue(skips("(?>^)\\n", {multiline: true}));
+      assert.isTrue(skips("(?i:^)\\n", {multiline: true}));
+      assert.isTrue(skips("(?|^)\\n", {multiline: true}));
+      assert.isTrue(skips("(?:^)+\\n", {multiline: true}));
+      assert.isTrue(skips("(?i)^\\n", {multiline: true}));
+      assert.isTrue(skips("a{0}^\\n", {multiline: true}));
+      assert.isTrue(skips("(*MARK:a)^\\n", {multiline: true}));
+      assert.isTrue(skips("(?(DEFINE)a)^\\n", {multiline: true}));
+      assert.isTrue(skips("(?=^)\\s\\n{0}", {multiline: true}));
+      assert.isTrue(skips("(?(?=^)^\\n|a)", {multiline: true}));
+      assert.isFalse(skips("^\\n|a", {multiline: true}));
+      assert.isFalse(skips("(?:^)?\\n", {multiline: true}));
+      assert.isFalse(skips("(?!^)\\n", {multiline: true}));
+      assert.isFalse(skips("(?<=^)\\n", {multiline: true}));
+      assert.isFalse(skips("(?:)^\\n", {multiline: true}));
       assert.isFalse(skips("()\\n"));
-      assert.isFalse(skips("(?(?=a)^\\n|^)"));
-      assert.isFalse(skips("(a)?(?(1)^\\n|^)"));
-      assert.isFalse(skips("(*F:x)^\\n|^\\n"));
-      assert.isFalse(skips("(*ACCEPT:x)^\\n|^\\n"));
-      assert.isTrue(skips("(*COMMIT:x)^\\n"));
+      assert.isFalse(skips("(?(?=a)^\\n|^)", {multiline: true}));
+      assert.isFalse(skips("(a)?(?(1)^\\n|^)", {multiline: true}));
+      assert.isFalse(skips("(*F:x)^\\n|^\\n", {multiline: true}));
+      assert.isFalse(skips("(*ACCEPT:x)^\\n|^\\n", {multiline: true}));
+      assert.isTrue(skips("(*COMMIT:x)^\\n", {multiline: true}));
     });
 
     it("is true for an explicit newline when every branch starts with .* that can stop at a newline", () => {
@@ -148,21 +148,22 @@ describe("RegexCrlfStarts", () => {
     });
 
     it("is false when every match starts with LF", () => {
-      assert.isFalse(skips("(?=^)\\n"));
-      assert.isFalse(skips("(?=^)\\n|(?=^)(\\n)"));
-      assert.isFalse(skips("(?=^)(?!a)[\\n]"));
-      assert.isFalse(skips("(?=^)$\\K(?i)(?:)\\n+"));
-      assert.isFalse(skips("(?=^)(?(DEFINE)a)\\n"));
-      assert.isFalse(skips("(?=^)(?(?=a)\\n|\\n)"));
-      assert.isFalse(skips("(?=a|^b){0}\\n"));
-      assert.isTrue(skips("(?=^)(?:\\n|a)"));
-      assert.isTrue(skips("(?=^)\\n|^a"));
-      assert.isTrue(skips("(?=^)\\n?\\n"));
-      assert.isTrue(skips("(?=^)a{0}\\n"));
-      assert.isTrue(skips("(?=^)[\\n\\n]"));
-      assert.isTrue(skips("(?=^)^\\n"));
-      assert.isTrue(skips("(?=^)(?(?=a)\\n)"));
-      assert.isTrue(skips("(?=a|^b){0}(?:\\n|a)"));
+      assert.isFalse(skips("(?=^)\\n", {multiline: true}));
+      assert.isFalse(skips("(?=^)\\n|(?=^)(\\n)", {multiline: true}));
+      assert.isFalse(skips("(?=^)(?!a)[\\n]", {multiline: true}));
+      assert.isFalse(skips("(?=^)$\\K(?i)(?:)\\n+", {multiline: true}));
+      assert.isFalse(skips("(?=^)(?(DEFINE)a)\\n", {multiline: true}));
+      assert.isFalse(skips("(?=^)(?(?=a)\\n|\\n)", {multiline: true}));
+      assert.isFalse(skips("(?=a|^b){0}\\n", {multiline: true}));
+      assert.isTrue(skips("(?=^)(?:\\n|a)", {multiline: true}));
+      assert.isTrue(skips("(?=^)\\n|^a", {multiline: true}));
+      assert.isTrue(skips("(?=^)\\n?\\n", {multiline: true}));
+      assert.isTrue(skips("(?=^)a{0}\\n", {multiline: true}));
+      assert.isTrue(skips("(?=^)[\\n\\n]", {multiline: true}));
+      assert.isTrue(skips("(?=^)^\\n", {multiline: true}));
+      assert.isTrue(skips("(?=^)(?(?=a)\\n)", {multiline: true}));
+      assert.isTrue(skips("(?=a|^b){0}(?:\\n|a)", {multiline: true}));
+      assert.isFalse(skips("(?:^|\\K)\\n"));
     });
 
     it("looks into the lookahead of a condition, and not into a condition right inside another one", () => {
@@ -181,10 +182,10 @@ describe("RegexCrlfStarts", () => {
     });
 
     it("passes over a condition that is always false", () => {
-      assert.isTrue(skips("(?(DEFINE)a)+^\\n"));
-      assert.isTrue(skips("(?(VERSION>=99)a)^\\n"));
-      assert.isFalse(skips("(?(VERSION>=99)a|^)\\n"));
-      assert.isFalse(skips("(?(VERSION>=10)^)\\n"));
+      assert.isTrue(skips("(?(DEFINE)a)+^\\n", {multiline: true}));
+      assert.isTrue(skips("(?(VERSION>=99)a)^\\n", {multiline: true}));
+      assert.isFalse(skips("(?(VERSION>=99)a|^)\\n", {multiline: true}));
+      assert.isFalse(skips("(?(VERSION>=10)^)\\n", {multiline: true}));
     });
 
     it("doesn't count .* in a possessive repeat with a counted number of times", () => {
@@ -192,7 +193,7 @@ describe("RegexCrlfStarts", () => {
       assert.isTrue(skips("(?:.*){1,2}\\n"));
       assert.isFalse(skips("(?:.*){1}+\\n"));
       assert.isFalse(skips("(?:.*){2,}+\\n"));
-      assert.isTrue(skips("(?:^){2}+\\n"));
+      assert.isTrue(skips("(?:^){2}+\\n", {multiline: true}));
       assert.isTrue(skips("(?>.*)++\\n"));
       assert.isFalse(skips("(?>.*)+\\n"));
       assert.isFalse(skips("(?>.*){2,}+\\n"));

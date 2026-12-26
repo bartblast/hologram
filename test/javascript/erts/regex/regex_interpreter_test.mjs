@@ -1407,6 +1407,50 @@ describe("RegexInterpreter", () => {
         });
       });
 
+      it("doesn't start inside a character that can't start a match", () => {
+        const startPosition = 0.25;
+
+        assert.deepEqual(matchUnicode("\\S\\C", "éab", {startPosition}), {
+          start: 1,
+          end: 3,
+        });
+
+        assert.isNull(matchUnicode("\\S\\C", "€", {startPosition}));
+
+        assert.deepEqual(
+          matchUnicode("\\S\\C", "€", {startPosition, no_start_optimize: true}),
+          {start: 0.25, end: 1},
+        );
+
+        assert.isNull(
+          matchUnicode("\\S\\C", "éab", {startPosition, anchored: true}),
+        );
+      });
+
+      it("doesn't start inside a character after a (*SKIP) to there", () => {
+        assert.isNull(matchUnicode("\\S\\C(*SKIP)\\Cb", "€€ab"));
+
+        assert.deepEqual(
+          matchUnicode("\\S\\C(*SKIP)\\Cb", "€€ab", {no_start_optimize: true}),
+          {start: 1.25, end: 4},
+        );
+      });
+
+      it("doesn't start with fewer bytes left than a match has characters", () => {
+        assert.isNull(matchUnicode("\\S*\\C{2}", "a"));
+        assert.isNull(matchUnicode("(aaa|b\\1?)\\C*", "b"));
+
+        assert.deepEqual(matchUnicode("(aaa|b\\1?)\\C*", "bé"), {
+          start: 0,
+          end: 2,
+        });
+
+        assert.deepEqual(
+          matchUnicode("(aaa|b\\1?)\\C*", "b", {no_start_optimize: true}),
+          {start: 0, end: 1},
+        );
+      });
+
       it("matches the rest of the character with items that match everything", () => {
         for (const item of [
           ".",
@@ -1833,6 +1877,39 @@ describe("RegexInterpreter", () => {
             {start: 0, end: 3},
           );
         });
+      });
+
+      it("doesn't end a call at a verb that runs after it", () => {
+        for (const verb of ["(*COMMIT)", "(*PRUNE)", "(*SKIP)"]) {
+          assert.isNull(match(`(b)(?1)${verb}c|b$`, "bb", {anchored: true}));
+        }
+
+        assert.isNull(match("(b)(?1)(*COMMIT)c|b", "bbb"));
+      });
+
+      it("restores the captures and the reported start of a branch that (*THEN) ends", () => {
+        assert.deepEqual(matchFull("(a)(?:(?1)\\K(*THEN)b|ac)", "aac"), {
+          start: 0,
+          end: 3,
+          captures: [null, {start: 0, end: 1}],
+        });
+
+        assert.deepEqual(matchFull("(a)(?:(?1)(b)(*THEN)c|ab)", "aab"), {
+          start: 0,
+          end: 3,
+          captures: [null, {start: 0, end: 1}, null],
+        });
+
+        assert.deepEqual(matchFull("(?:(a)(*THEN)b|ac)", "ac"), {
+          start: 0,
+          end: 2,
+          captures: [null, null],
+        });
+      });
+
+      // Like the server, which only compares the numbers of the called groups
+      it("ends a call at a verb in an outer call of the same group", () => {
+        assert.isNull(match("(?1)c|(a(?1)(*COMMIT)b|a)", "aaac"));
       });
 
       it("matches named call", () => {

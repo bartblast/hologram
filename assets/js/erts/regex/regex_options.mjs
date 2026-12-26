@@ -74,13 +74,13 @@ function neededCharacterRegexp(codePoint, isCaseless) {
 // field left out when no verb sets it: newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
 // UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
-// true when the parser put it there (see putCrlfStarts()), neededCharacter is a
-// regexp for the character that the parser found in every match (see
-// putNeededCharacter()), and matchLimit and matchLimitRecursion
-// hold the lowest value among their verbs. The limits
-// matter only to the interpreter, which takes the lower of a limit verb and the
-// run limit, and uses a limit verb in place of the default when no run limit is
-// given.
+// true when the parser put it there (see putCrlfStarts()), skipsTornStart and
+// minLength are what the parser found about a pattern with \C (see
+// putTornStarts()), neededCharacter is a regexp for the character that the parser
+// found in every match (see putNeededCharacter()), and matchLimit and
+// matchLimitRecursion hold the lowest value among their verbs. The limits matter
+// only to the interpreter, which takes the lower of a limit verb and the run
+// limit, and uses a limit verb in place of the default when no run limit is given.
 export function startOptionSettings(ast) {
   const settings = {};
 
@@ -102,12 +102,16 @@ export function startOptionSettings(ast) {
         settings.matchLimit ?? Infinity,
         item.value,
       );
+    } else if (item.name === "minLength") {
+      settings.minLength = item.value;
     } else if (item.name === "neededCaselessCharacter") {
       settings.neededCharacter = neededCharacterRegexp(item.value, true);
     } else if (item.name === "neededCharacter") {
       settings.neededCharacter = neededCharacterRegexp(item.value, false);
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
+    } else if (item.name === "skipsTornStart") {
+      settings.skipsTornStart = true;
     } else if (item.name === "UCP") {
       settings.ucp = true;
     } else if (item.name === "UTF" || item.name === "UTF8") {

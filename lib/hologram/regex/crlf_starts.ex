@@ -26,7 +26,134 @@ defmodule Hologram.Regex.CrlfStarts do
   # Newline conventions with a two-char CR LF sequence.
   @newline_pair_conventions [:any, :anycrlf, :crlf]
 
+  # The shorthands that PCRE2 knows the characters of, and the ones among them that match CR and LF.
+  @known_types ~c"DRSWdhsvw"
+  @newline_types ~c"DRWsv"
+
   defguardp is_newline_code_point(code_point) when code_point in [?\n, ?\r]
+
+  @doc """
+  Returns the first byte that PCRE2 knows every match to start with, as the byte and whether its case
+  doesn't matter. Returns `:none` when PCRE2 knows of none, and `nil` for a node that leaves the first
+  byte to what comes after it.
+  """
+  @spec first_code_unit(tuple, AutoPossessifier.item_options()) :: {byte, boolean} | :none | nil
+  def first_code_unit({:alternation, branches}, options) do
+    # An option setting in a branch also applies to the branches after it
+    {[first | rest], _options} =
+      Enum.map_reduce(branches, options, fn branch, options ->
+        {first_code_unit(branch, options), next_branch_options(branch, options)}
+      end)
+
+    if Enum.all?(rest, &(&1 == first)), do: first, else: :none
+  end
+
+  def first_code_unit({:anchor, kind}, options) do
+    if kind == "lineStart" and options.flags.multiline, do: :none
+  end
+
+  def first_code_unit({:concatenation, items}, options) do
+    {result, _options} =
+      Enum.reduce_while(items, {nil, options}, fn
+        item, {nil, options} ->
+          {:cont, {first_code_unit(item, options), next_branch_options(item, options)}}
+
+        # PCRE2 forgets the first byte at an optional backreference right after it or after other
+        # backreferences, so ()(*COMMIT)a\1?\C and ()(*COMMIT)a\1+\1?\C don't match in "€a". Copied on
+        # purpose to match the server.
+        {:quantifier, 0, _max, _mode, {:backreference, _number, _name}}, {_byte, options} ->
+          {:halt, {:none, options}}
+
+        {:quantifier, _min, _max, _mode, {:backreference, _number, _name}}, acc ->
+          {:cont, acc}
+
+        item, acc when elem(item, 0) in [:backreference, :option_setting, :verb] ->
+          {:cont, acc}
+
+        _item, acc ->
+          {:halt, acc}
+      end)
+
+    result
+  end
+
+  def first_code_unit({:conditional, {:define_condition}, _yes, _no}, _options), do: nil
+
+  def first_code_unit({:conditional, _condition, _yes, nil}, _options), do: :none
+
+  def first_code_unit({:conditional, _condition, yes, no}, options) do
+    first_code_unit({:alternation, [yes, no]}, options)
+  end
+
+  def first_code_unit({:option_group, reset?, set, unset, content}, options) do
+    setting = {:option_setting, reset?, set, unset}
+
+    first_code_unit(content, AutoPossessifier.apply_option_setting(options, setting))
+  end
+
+  def first_code_unit({:quantifier, min, _max, _mode, item}, options) do
+    result = first_code_unit(item, options)
+
+    if min == 0 and result != nil, do: :none, else: result
+  end
+
+  def first_code_unit({:verb, verb, _name}, _options), do: if(verb == "accept", do: :none)
+
+  def first_code_unit(node, options) when elem(node, 0) in [:class, :literal] do
+    case AutoPossessifier.describe_item(node, options) do
+      %{chars: [char | variants], negated?: false} when length(variants) < 2 ->
+        first_byte(char, options.flags.caseless or variants != [], options.unicode?)
+
+      _other ->
+        :none
+    end
+  end
+
+  def first_code_unit(node, _options)
+      when elem(node, 0) in [:lookaround, :match_start_reset, :option_setting, :start_option],
+      do: nil
+
+  def first_code_unit(node, options) do
+    case list_branches(node) do
+      [] -> :none
+      _branches -> first_code_unit(elem(node, tuple_size(node) - 1), options)
+    end
+  end
+
+  @doc """
+  Returns true for an item that PCRE2 repeats as a group.
+  """
+  @spec group?(tuple) :: boolean
+  def group?({:subroutine, _number, _name}), do: true
+
+  def group?(node), do: list_branches(node) != []
+
+  @doc """
+  Returns whether a match can start with CR and with LF, or `nil` when PCRE2 doesn't know what a match
+  can start with. A port of `set_start_bits()` in `pcre2_study.c`. The two can be wrong in a pattern
+  with an explicit CR or LF. In any other only a class can match one of the two but not the other.
+
+  PCRE2 gives up at many items, like at a condition or a property, or after 1000 groups. So
+  `[\\t-\\f]b|\\p{L}` doesn't match in `"a\\r\\nb"`. It also doesn't always look into a lookahead, see
+  `drop_lookaheads_before_character/1`, but it does look into an optional negative one, so
+  `(?!\\s)?[\\t-\\f]b` doesn't match there either. Copied on purpose to match the server.
+  """
+  @spec known_starts(tuple, AutoPossessifier.item_options()) ::
+          %{cr?: boolean, lf?: boolean} | nil
+  def known_starts(ast, options) do
+    case visit(ast, options, %{cr?: false, lf?: false, visited_groups: 0}) do
+      {true, state} -> Map.take(state, [:cr?, :lf?])
+      _unknown -> nil
+    end
+  end
+
+  @doc """
+  Returns the items of a concatenation, or the node itself in a list.
+  """
+  @spec list_items(tuple) :: list(tuple)
+  def list_items({:concatenation, items}), do: items
+
+  def list_items(node), do: [node]
 
   @doc """
   Returns the given tree, with a start option in front when a match can't start inside a CRLF pair.
@@ -45,6 +172,44 @@ defmodule Hologram.Regex.CrlfStarts do
       ast
     end
   end
+
+  @doc """
+  Returns the options in effect at the start of a pattern, with the letters of all the ones that are
+  set.
+  """
+  @spec start_options(list, %{
+          optional(atom) => any,
+          ucp: boolean,
+          unicode: boolean
+        }) :: AutoPossessifier.item_options()
+  def start_options(opts, settings) do
+    letters = [
+      caseless: "i",
+      dotall: "s",
+      dupnames: "J",
+      extended: "x",
+      multiline: "m",
+      no_auto_capture: "n",
+      ungreedy: "U"
+    ]
+
+    opts
+    |> AutoPossessifier.initial_options(settings)
+    |> Map.put(
+      :letters,
+      for({opt, letter} <- letters, opt in opts, into: MapSet.new(), do: letter)
+    )
+  end
+
+  defp add_newlines(%{type: type}, state) when type in @newline_types do
+    %{state | cr?: true, lf?: true}
+  end
+
+  defp add_newlines(%{low: %MapSet{} = low}, state) do
+    %{state | cr?: state.cr? or ?\r in low, lf?: state.lf? or ?\n in low}
+  end
+
+  defp add_newlines(_item, state), do: state
 
   # Returns the options in effect after an option setting. The letters are the ones of all the options,
   # and setting or unsetting x also unsets xx.
@@ -115,21 +280,6 @@ defmodule Hologram.Regex.CrlfStarts do
       nil -> {[], options}
       item -> {[{item, options}], options}
     end
-  end
-
-  # Returns true when PCRE2 finds that a match can start with LF but not with CR. A port of
-  # set_start_bits() in pcre2_study.c for a pattern without an explicit CR or LF, where only a class
-  # can match one of the two but not the other.
-  #
-  # PCRE2 gives up at many items, and then it doesn't know what a match can start with, like at a
-  # condition or a property, or after 1000 groups. So [\t-\f]b|\p{L} doesn't match in "a\r\nb". It also
-  # doesn't always look into a lookahead, see drop_lookaheads_before_character/1, but it does look into
-  # an optional negative one, so (?!\s)?[\t-\f]b doesn't match there either. Copied on purpose to match
-  # the server.
-  defp can_start_with_lf_only?(ast, options) do
-    {result, state} = visit(ast, options, %{lf?: false, visited_groups: 0})
-
-    result == true and state.lf?
   end
 
   defp collect({:backreference, number, name}, state) do
@@ -288,6 +438,35 @@ defmodule Hologram.Regex.CrlfStarts do
     end)
   end
 
+  # Past ASCII, characters in Unicode mode have case forms with other first bytes
+  defp first_byte(char, caseless?, true) when char > 127 do
+    if caseless? do
+      :none
+    else
+      <<byte, _rest::binary>> = <<char::utf8>>
+      {byte, false}
+    end
+  end
+
+  defp first_byte(char, caseless?, _unicode?), do: {char, caseless?}
+
+  # PCRE2 takes a character with more than two case forms, like a caseless k, for a property, and
+  # gives up at an optional one
+  defp gives_up?(%{chars: chars, negated?: negated?}, optional?) do
+    negated? or (optional? and length(chars) > 2)
+  end
+
+  # PCRE2 also gives up at a negated class of characters above U+00FF
+  defp gives_up?(%{lists_only_high?: true, negated?: true}, _optional?), do: true
+
+  defp gives_up?(%{low: %MapSet{}}, _optional?), do: false
+
+  defp gives_up?(%{type: type}, _optional?) do
+    type not in @known_types and type not in @newline_types
+  end
+
+  defp gives_up?(_item, _optional?), do: true
+
   # PCRE2 keeps the groups inside and the referenced groups as bits of a 32-bit number, and those
   # above 31 all share bit 0. So a backreference to one of them counts as one to each: in a pattern
   # with 40 groups, \32 keeps .* from counting in (.*) as group 40 too. Copied on purpose to match
@@ -295,29 +474,6 @@ defmodule Hologram.Regex.CrlfStarts do
   defp group_bit(number) when number > 31, do: 0
 
   defp group_bit(number), do: number
-
-  # Returns true for an item that PCRE2 gives up at, or that can match CR.
-  #
-  # PCRE2 takes a character with more than two case forms, like a caseless k, for a property, and gives
-  # up at an optional one.
-  defp gives_up?(%{chars: chars, negated?: negated?}, optional?) do
-    negated? or (optional? and length(chars) > 2)
-  end
-
-  # The types that match neither CR nor LF
-  defp gives_up?(%{type: type}, _optional?), do: type not in ~c"Sdhw"
-
-  # PCRE2 also gives up at a negated class of characters above U+00FF
-  defp gives_up?(%{lists_only_high?: true, negated?: true}, _optional?), do: true
-
-  defp gives_up?(%{low: %MapSet{} = low}, _optional?), do: ?\r in low
-
-  defp gives_up?(_item, _optional?), do: true
-
-  # Returns true for an item that PCRE2 repeats as a group.
-  defp group?({:subroutine, _number, _name}), do: true
-
-  defp group?(node), do: list_branches(node) != []
 
   # Returns the branches of a group, or an empty list for any other item. An atomic script run has one
   # branch, since PCRE2 puts its branches in an atomic group inside it.
@@ -347,10 +503,6 @@ defmodule Hologram.Regex.CrlfStarts do
   defp list_content_branches({:alternation, branches}), do: branches
 
   defp list_content_branches(content), do: [content]
-
-  defp list_items({:concatenation, items}), do: items
-
-  defp list_items(node), do: [node]
 
   defp list_option_letters(part) do
     ~r/a[DPSTW]?|xx|./
@@ -386,6 +538,14 @@ defmodule Hologram.Regex.CrlfStarts do
       _item, flags ->
         flags
     end)
+  end
+
+  # The same for the options that a character is read with.
+  defp next_branch_options(branch, options) do
+    branch
+    |> list_items()
+    |> Enum.filter(&(elem(&1, 0) == :option_setting))
+    |> Enum.reduce(options, &AutoPossessifier.apply_option_setting(&2, &1))
   end
 
   # Returns true for an item that PCRE2 compiles to nothing, or passes over when it looks for the
@@ -425,11 +585,14 @@ defmodule Hologram.Regex.CrlfStarts do
       :no_start_optimize in opts or "NO_START_OPT" in state.names ->
         not state.newline?
 
-      state.newline? and starts_with_lf(ast) ->
+      # PCRE2 checks for that before it looks for a ^ or .* at the start, so (?=^)\n doesn't count as
+      # starting with ^
+      state.newline? and
+          match?({?\n, _caseless?}, first_code_unit(ast, start_options(opts, settings))) ->
         false
 
       not state.newline? and
-          not can_start_with_lf_only?(ast, start_options(opts, settings)) ->
+          known_starts(ast, start_options(opts, settings)) != %{cr?: false, lf?: true} ->
         true
 
       true ->
@@ -441,27 +604,6 @@ defmodule Hologram.Regex.CrlfStarts do
 
         starts_at_line_start?(ast, flags, referenced_bits(state))
     end
-  end
-
-  # Returns the options in effect at the start of a pattern, with the letters of all the ones that are
-  # set.
-  defp start_options(opts, settings) do
-    letters = [
-      caseless: "i",
-      dotall: "s",
-      dupnames: "J",
-      extended: "x",
-      multiline: "m",
-      no_auto_capture: "n",
-      ungreedy: "U"
-    ]
-
-    opts
-    |> AutoPossessifier.initial_options(settings)
-    |> Map.put(
-      :letters,
-      for({opt, letter} <- letters, opt in opts, into: MapSet.new(), do: letter)
-    )
   end
 
   # Returns true when every branch starts with ^ or .*, looking into groups, lookaheads and assertion
@@ -593,56 +735,6 @@ defmodule Hologram.Regex.CrlfStarts do
 
   defp starts_at_line_start?(_node, _flags, _bits), do: false
 
-  # Returns true when PCRE2 knows that every match starts with LF. It checks for that before it looks
-  # for a ^ or .* at the start, so (?=^)\n doesn't count as starting with ^. Returns nil for a node
-  # that leaves the first character to what comes after it.
-  defp starts_with_lf({:alternation, branches}) do
-    [first | rest] = Enum.map(branches, &starts_with_lf/1)
-
-    if Enum.all?(rest, &(&1 == first)), do: first, else: false
-  end
-
-  defp starts_with_lf({:anchor, kind}), do: if(kind == "lineStart", do: false)
-
-  defp starts_with_lf({:class, false, [{:literal, code_point}]}), do: code_point == ?\n
-
-  defp starts_with_lf({:class, false, [{:range, ?\n, ?\n}]}), do: true
-
-  defp starts_with_lf({:concatenation, items}) do
-    items
-    |> Enum.map(&starts_with_lf/1)
-    |> Enum.find(&(&1 != nil))
-  end
-
-  defp starts_with_lf({:conditional, {:define_condition}, _yes, _no}), do: nil
-
-  defp starts_with_lf({:conditional, _condition, _yes, nil}), do: false
-
-  defp starts_with_lf({:conditional, _condition, yes, no}) do
-    starts_with_lf({:alternation, [yes, no]})
-  end
-
-  defp starts_with_lf({:literal, code_point}), do: code_point == ?\n
-
-  defp starts_with_lf({:quantifier, min, _max, _mode, item}) do
-    result = starts_with_lf(item)
-
-    if min == 0 and result, do: false, else: result
-  end
-
-  defp starts_with_lf({:verb, verb, _name}), do: if(verb == "accept", do: false)
-
-  defp starts_with_lf(node)
-       when elem(node, 0) in [:lookaround, :match_start_reset, :option_setting, :start_option],
-       do: nil
-
-  defp starts_with_lf(node) do
-    case list_branches(node) do
-      [] -> false
-      _branches -> starts_with_lf(elem(node, tuple_size(node) - 1))
-    end
-  end
-
   # Returns true for a step whose item PCRE2 knows takes a character.
   defp takes_known_character?(nil), do: false
 
@@ -663,16 +755,15 @@ defmodule Hologram.Regex.CrlfStarts do
 
       case AutoPossessifier.describe_item(item, options) do
         %{chars: chars, negated?: negated?} -> not negated? and (length(chars) < 3 or itself?)
-        %{type: type} -> itself? and type in ~c"DRSWdhsvw"
+        %{type: type} -> itself? and type in @known_types
         _other -> false
       end
     end
   end
 
   # The visits return true when every match takes a character by the end of the node, false when what
-  # follows matters too, and nil when PCRE2 gives up. An item that can match CR also gives nil, since
-  # the answer is known then. With it they return the state: whether a match can start with LF so far
-  # and the number of visited groups.
+  # follows matters too, and nil when PCRE2 gives up. With it they return the state: whether a match can
+  # start with CR and with LF so far, and the number of visited groups.
   defp visit(node, options, state) do
     case count_group(state) do
       {nil, state} ->
@@ -711,11 +802,9 @@ defmodule Hologram.Regex.CrlfStarts do
   defp visit_character(node, options, optional?, state) do
     item = AutoPossessifier.describe_item(node, options)
 
-    cond do
-      gives_up?(item, optional?) -> {nil, state}
-      match?(%{low: _low}, item) -> {not optional?, %{state | lf?: state.lf? or ?\n in item.low}}
-      true -> {not optional?, state}
-    end
+    if gives_up?(item, optional?),
+      do: {nil, state},
+      else: {not optional?, add_newlines(item, state)}
   end
 
   # Visits copies of a repeated group until the answer is known, or until one visits no group, since

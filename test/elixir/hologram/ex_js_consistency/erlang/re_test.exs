@@ -1780,6 +1780,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{0, 3}, {1, -1}]}
     end
 
+    test "doesn't start inside a character that can't start a match" do
+      opts = [:unicode, :global]
+      unoptimized_opts = [:no_start_optimize | opts]
+
+      assert :re.run("€€", "\\S\\C", opts) == {:match, [[{0, 4}]]}
+      assert :re.run("€€", "\\S\\C", unoptimized_opts) == {:match, [[{0, 4}], [{4, 2}]]}
+      assert :re.run("€", "(?=\\S)\\C", opts) == {:match, [[{0, 1}]]}
+
+      assert :re.run("€", "(?=\\S)\\C", unoptimized_opts) ==
+               {:match, [[{0, 1}], [{1, 1}], [{2, 1}]]}
+
+      assert :re.run("€", "\\C", opts) == {:match, [[{0, 1}], [{1, 1}], [{2, 1}]]}
+    end
+
+    test "doesn't match when fewer bytes are left than a match has characters" do
+      assert :re.run("b", "(aaa|b\\1?)\\C*", [:unicode]) == :nomatch
+
+      assert :re.run("b", "(aaa|b\\1?)\\C*", [:unicode, :no_start_optimize]) ==
+               {:match, [{0, 1}, {0, 1}]}
+    end
+
     test "a repeated \\X gives back joined characters together" do
       assert :re.run("🇫🇷🇩🇪", "\\X*\\X", [:unicode]) == {:match, [{0, 8}]}
       assert :re.run("🇫🇷🇩🇪", "^\\X*🇩", [:unicode]) == :nomatch
