@@ -483,6 +483,7 @@ defmodule Hologram.Compiler do
           CallGraph.module_info_plt(call_graph)
         ),
       ir_plt: ir_plt,
+      pausable_execution?: call_graph.pausable_execution?,
       runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
     }
 

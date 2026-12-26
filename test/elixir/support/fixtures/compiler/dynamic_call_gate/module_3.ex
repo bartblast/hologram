@@ -1,4 +1,5 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
+# credo:disable-for-this-file Credo.Check.Refactor.Apply
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module1
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module2
@@ -103,6 +104,47 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
     {build(Module2), Task.async(__MODULE__, :build, [component.state.module])}
   end
 
+  # The functions named runner_* call build/1 through a function that runs the one its args name, which
+  # is itself called with apply/3, held in a variable or run by another such function. Each but
+  # runner_in_variable_alone/0 also calls build/1 with a written module, which alone would keep its site
+  # closed.
+  def runner_applied(component) do
+    {build(Module2),
+     apply(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])}
+  end
+
+  def runner_applied_with_literal do
+    {build(Module2), apply(:proc_lib, :spawn_link, [__MODULE__, :build, [Module2]])}
+  end
+
+  def runner_applied_with_literal_alone do
+    apply(:proc_lib, :spawn_link, [__MODULE__, :build, [Module2]])
+  end
+
+  def runner_in_variable(component) do
+    runner = :proc_lib
+    {build(Module2), runner.spawn_link(__MODULE__, :build, [component.state.module])}
+  end
+
+  def runner_in_variable_alone do
+    runner = :proc_lib
+    runner.spawn_link(__MODULE__, :build, [Module2])
+  end
+
+  def runner_name_in_variable(component) do
+    function = :spawn_link
+
+    {
+      build(Module2),
+      apply(:proc_lib, function, [__MODULE__, :build, [component.state.module]])
+    }
+  end
+
+  def runner_spawned(component) do
+    {build(Module2),
+     spawn(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])}
+  end
+
   def spawning_indirectly_with_literal(builder) do
     {build(Module2), spawn_link(builder, :build, [Module2])}
   end
@@ -133,6 +175,66 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def through_two_inlined(component) do
     {calling_inlined_with_literal(), inlined_calling_inlined(component.state.module)}
+  end
+
+  # The functions named unknown_function_* hold the name of build/1 in a variable. Each but
+  # unknown_function_alone/0 also calls it with a written module, which alone would keep its site closed.
+  def unknown_function_alone do
+    function = :build
+    apply(__MODULE__, function, [Module2])
+  end
+
+  def unknown_function_applied(component) do
+    function = :build
+    {build(Module2), apply(__MODULE__, function, [component.state.module])}
+  end
+
+  def unknown_function_applied_with_literal do
+    function = :build
+    {build(Module2), apply(__MODULE__, function, [Module2])}
+  end
+
+  def unknown_function_captured do
+    function = :build
+    {build(Module2), Function.capture(__MODULE__, function, 1)}
+  end
+
+  def unknown_function_from_pattern(:build = function, component) do
+    {build(Module2), apply(__MODULE__, function, [component.state.module])}
+  end
+
+  def unknown_function_spawned(component) do
+    function = :build
+    {build(Module2), spawn(__MODULE__, function, [component.state.module])}
+  end
+
+  # The functions named unknown_target_* hold the target, which names the module and the function, in
+  # a variable. Each but the first also calls it with a written module.
+  def unknown_target_and_unrelated_call(module, function, component) do
+    target = {__MODULE__, :build_in_agent, [component.state.module]}
+    {Registry.dispatch(:registry, :key, target), apply(module, function, [Module2, Module2])}
+  end
+
+  def unknown_target_dispatched(component) do
+    target = {__MODULE__, :build_in_agent, [component.state.module]}
+    {build_in_agent(nil, Module2), Registry.dispatch(:registry, :key, target)}
+  end
+
+  def unknown_target_evaluated(component) do
+    target = {__MODULE__, :build, [component.state.module]}
+    {build(Module2), :rpc.parallel_eval([target])}
+  end
+
+  def unknown_target_mapped(component) do
+    target = {__MODULE__, :build_in_agent}
+    {build_in_agent(nil, Module2), :rpc.pmap(target, [component.state.module], [1])}
+  end
+
+  def written_function_dispatched(component) do
+    {
+      build_in_agent(nil, Module2),
+      Registry.dispatch(:registry, :key, fn entries -> {entries, component.state.module} end)
+    }
   end
 
   # Nothing the function calls inlines inlined_calling_inlined/1, which passes its parameter on.

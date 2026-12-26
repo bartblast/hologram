@@ -48,6 +48,48 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def capture_on_variable(module), do: &module.build/1
 
+  def child_start_in_anonymous_function(module, schema) do
+    fn -> %{id: 1, start: {module, :build, [schema]}} end
+  end
+
+  def child_start_on_literal_module(schema), do: %{id: 1, start: {Module2, :build, [schema]}}
+
+  def child_start_on_literal_module_with_variable_args(args),
+    do: %{id: 1, start: {Module2, :build, args}}
+
+  def child_start_on_variable(module, schema), do: %{id: 1, start: {module, :build, [schema]}}
+
+  def child_start_on_variable_with_variable_args(module, args),
+    do: %{id: 1, start: {module, :build, args}}
+
+  def child_start_with_literal(module), do: %{id: 1, start: {module, :build, [Module2]}}
+
+  def child_start_with_no_args(module), do: %{id: 1, start: {module, :build, []}}
+
+  def child_start_with_state_value(module, component),
+    do: %{id: 1, start: {module, :build, [component.state.schema]}}
+
+  def child_start_with_variable_function_name(module, function, schema),
+    do: %{id: 1, start: {module, function, [schema]}}
+
+  # Each function name differs, so that each call is listed on its own.
+  def child_starts_naming_function(module, schema, args) do
+    [
+      %{id: 1, start: {:proc_lib, :start_link, [module, :init, [schema]]}},
+      %{id: 2, start: {:proc_lib, :start_link, [Module2, :init_args, args]}},
+      %{id: 3, start: {:proc_lib, :start_link, [Module2, :init_literal_module, [schema]]}},
+      %{id: 4, start: {Agent, :update, [:agent, module, :update, [schema]]}}
+    ]
+  end
+
+  def child_starts_repeated(module, schema) do
+    [
+      %{id: 1, start: {module, :run, [schema]}},
+      %{id: 2, start: {module, :build, [schema]}},
+      %{id: 3, start: {module, :run, [schema]}}
+    ]
+  end
+
   def front_arg_on_literal_module(schema), do: Agent.get(:agent, Module2, :build, [schema])
 
   def front_arg_on_literal_module_with_variable_args(args),
