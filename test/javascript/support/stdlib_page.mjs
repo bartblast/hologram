@@ -136,6 +136,17 @@ function defineInternalState() {
   );
 }
 
+// Calls the function and returns its result, or throws what it throws.
+async function callOrThrow(module, name, args) {
+  const outcome = await callRaw(moduleProxy(module), name, args, true);
+
+  if ("thrown" in outcome) {
+    throw outcome.thrown;
+  }
+
+  return outcome.returned;
+}
+
 function moduleProxy(module) {
   return (
     globalThis[Interpreter.moduleJsName(module)] ??
@@ -181,25 +192,163 @@ async function runInit(callbacks, module, name, args) {
     : {config: outcome.returned};
 }
 
+// The context ExUnit's runner starts a module's setup_all callbacks with.
+async function moduleContext(module) {
+  const testModule = await callOrThrow(module, "__ex_unit__", []);
+  const config = await callOrThrow(module, "__ex_unit__", [
+    Type.atom("config"),
+  ]);
+
+  return Type.mapMerge(
+    Type.mapGet(testModule, Type.atom("tags")),
+    Type.map([
+      [Type.atom("async"), Type.mapGet(config, Type.atom("async?"))],
+      [Type.atom("module"), Type.atom(module)],
+    ]),
+  );
+}
+
+// Seeds the random numbers as ExUnit's runner does before each test, with 0 as the seed of the run, as
+// in mix test --seed 0, so that each run draws the same numbers. The draws in these tests then go
+// through the compiled functions of :rand, not the Math.random() path an app's draws take without a
+// seed. It works because a test runs in the process that is seeded here. Once each test has a process
+// of its own (#2304), the seed has to be set in that one.
+async function seedRandomNumbers(module, name) {
+  const seed = Type.tuple([
+    await callOrThrow("erlang", "phash2", [Type.atom(module)]),
+    await callOrThrow("erlang", "phash2", [Type.atom(name)]),
+    Type.integer(0),
+  ]);
+
+  await callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
+}
+
+// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
+// test_pid is the same for every test until each has a process of its own (#2304). Two things ExUnit
+// does are left out:
+// - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
+// - capture_log has no effect.
+async function testContext(module, name, context) {
+  const testModule = await callOrThrow(module, "__ex_unit__", []);
+  const config = await callOrThrow(module, "__ex_unit__", [
+    Type.atom("config"),
+  ]);
+  const isAsync = Type.mapGet(config, Type.atom("async?"));
+  const nameAtom = Type.atom(name);
+
+  const test = Type.listToArray(
+    Type.mapGet(testModule, Type.atom("tests")),
+  ).find((test) =>
+    Interpreter.isStrictlyEqual(Type.mapGet(test, Type.atom("name")), nameAtom),
+  );
+
+  const tags = Type.mapMerge(
+    Type.mapGet(test, Type.atom("tags")),
+    Type.map([
+      [Type.atom("async"), isAsync],
+      [Type.atom("module"), Type.atom(module)],
+      [Type.atom("test"), nameAtom],
+      // ExUnit ignores the group of a module that isn't async.
+      [
+        Type.atom("test_group"),
+        Type.isTrue(isAsync)
+          ? Type.mapGet(config, Type.atom("group"))
+          : Type.nil(),
+      ],
+    ]),
+  );
+
+  return Type.mapPut(
+    Type.mapMerge(context, tags),
+    Type.atom("test_pid"),
+    await callOrThrow("erlang", "self", []),
+  );
+}
+
+// Runs the module's callbacks of the kind, setup_all or setup, with the context the function gives.
+// Returns the context to go on with, or the result as JSON when there is none.
+async function runSetup(module, kind, buildContext) {
+  try {
+    const context = await buildContext();
+    const returned = await callOrThrow(module, "__ex_unit__", [
+      Type.atom(kind),
+      context,
+    ]);
+
+    // typeOf takes a value that isn't a term too, like one a broken port returns.
+    return Type.typeOf(returned) === "map"
+      ? {context: returned}
+      : {result: resultJson(encodeOutcome({returned}))};
+  } catch (error) {
+    return {result: resultJson(encodeOutcome({thrown: error}))};
+  }
+}
+
+// Runs the setup_all callbacks of the ExUnit module, and opens its scope with the context they
+// returned. Without one the scope stays closed.
+async function openExUnitScope({configs}, module) {
+  clearProcessState();
+
+  const {context, result} = await runSetup(module, "setup_all", () =>
+    moduleContext(module),
+  );
+
+  if (result === undefined) {
+    configs.push(context);
+  }
+
+  return JSON.stringify({init: result});
+}
+
+// Runs the test as ExUnit does, after the setup callbacks of its module and its describe block, which
+// share a process with it. Without a context from them the test doesn't run.
+//
+// The state is cleared before the setup callbacks, which also drops the tables setup_all made. On the
+// BEAM those live until the module's tests are done, so a test that needs one fails here.
+async function runExUnitCase({configs}, module, name) {
+  clearProcessState();
+
+  const {context, result} = await runSetup(module, "setup", async () => {
+    await seedRandomNumbers(module, name);
+    return testContext(module, name, configs.at(-1));
+  });
+
+  if (result !== undefined) {
+    return JSON.stringify({init: result});
+  }
+
+  return JSON.stringify({
+    case: resultJson(
+      await callResult(moduleProxy(module), name, [context], true),
+    ),
+  });
+}
+
 // The functions below take the state of the suite's run:
-// - callbacks: the suite's callbacks as "name/arity".
+// - callbacks: the suite's callbacks as "name/arity". An ExUnit suite has none here.
 // - configs: the config each open scope gave, innermost last, after the one the suite starts with. A
-//   scope is the suite itself or one of its groups.
+//   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
+//   gives a context, and there's nothing before it.
+// - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
-// - init: only when the init callback didn't return a config.
+// - init: only when the init callback didn't return a config, or the setup callbacks no context.
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
 //
 // The steps are awaited, since they can be compiled as async.
 
 // Calls end_per_group with the config of the innermost open scope, or end_per_suite when the group
-// is null, and closes the scope.
-export async function closeScope({callbacks, configs}, module, group) {
+// is null, and closes the scope. An ExUnit module has no end callback.
+export async function closeScope({callbacks, configs, kind}, module, group) {
   clearProcessState();
 
   const config = configs.pop();
+
+  if (kind === "elixir") {
+    return JSON.stringify({});
+  }
 
   const [name, args] =
     group === null
@@ -213,8 +362,14 @@ export async function closeScope({callbacks, configs}, module, group) {
 
 // Calls init_per_group with the config of the innermost open scope, or init_per_suite when the group
 // is null, and opens the scope with the config it returned. Without one the scope stays closed.
-export async function openScope({callbacks, configs}, module, group) {
+export async function openScope(run, module, group) {
+  if (run.kind === "elixir") {
+    return openExUnitScope(run, module);
+  }
+
   clearProcessState();
+
+  const {callbacks, configs} = run;
 
   const [name, args] =
     group === null
@@ -233,9 +388,14 @@ export async function openScope({callbacks, configs}, module, group) {
 // Runs the case as Common Test does, between init_per_testcase, which gets the config of the
 // innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
 // init_per_testcase returned, and don't run without one.
-export async function runCase({callbacks, configs}, module, name) {
+export async function runCase(run, module, name) {
+  if (run.kind === "elixir") {
+    return runExUnitCase(run, module, name);
+  }
+
   clearProcessState();
 
+  const {callbacks, configs} = run;
   const nameAtom = Type.atom(name);
 
   const {config, result} = await runInit(

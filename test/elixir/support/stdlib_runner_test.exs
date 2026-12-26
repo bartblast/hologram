@@ -4,6 +4,11 @@ defmodule Hologram.Test.StdlibRunnerTest do
   import ExUnit.CaptureIO
   import Hologram.Test.StdlibRunner
 
+  alias Hologram.Test.Fixtures.Stdlib.ContextCases
+  alias Hologram.Test.Fixtures.Stdlib.RaisingContextCases
+  alias Hologram.Test.Fixtures.Stdlib.SecondContextCases
+  alias Hologram.Test.Fixtures.Stdlib.SkippedCases
+  alias Hologram.Test.Fixtures.Stdlib.SkippedModule
   alias Hologram.Test.StdlibPage
   alias Hologram.Test.StdlibSuite
   alias Wallaby.HTTPClient
@@ -16,13 +21,16 @@ defmodule Hologram.Test.StdlibRunnerTest do
   @moduletag :tmp_dir
 
   # What the functions of a hand-written page answer: a promise that never settles, an error that
-  # ChromeDriver reports in place of an answer, the result of a case that passed, and the results of
-  # an init callback that skipped and of one that returned ok.
+  # ChromeDriver reports in place of an answer, the result of a case that passed, the results of an
+  # init callback that skipped and of one that returned ok, and the one of a callback that threw a
+  # skip.
   @hang_js "new Promise(() => {})"
   @error_js "(() => { throw new Error('my_error'); })()"
   @ok_result_js ~s/JSON.stringify({ok: {atom: "ok"}})/
   @ok_js "{case: #{@ok_result_js}}"
   @skip_js ~s/JSON.stringify({ok: {tuple: [{atom: "skip"}, {atom: "my_reason"}]}})/
+
+  @throw_skip_js ~s/JSON.stringify({error: {kind: {atom: "throw"}, value: {tuple: [{atom: "skip"}, {atom: "my_reason"}]}, topFrame: null}})/
 
   describe "run/4" do
     test "runs an OTP suite, with a new browser after a case that hangs", %{tmp_dir: tmp_dir} do
@@ -455,6 +463,125 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert details =~ ~s'left:  "ABC"\nright: "abc"'
     end
+
+    test "runs the setup callbacks of an ExUnit file and passes the context to its tests",
+         %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/context_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+        |> Enum.map(&{&1.module, &1.name, &1.callback?, &1.status})
+
+      assert results == [
+               {ContextCases, :"test gets the tags of its module and its own", false, :passed},
+               {ContextCases, :"test gets what the runner and the callbacks add", false, :passed},
+               {ContextCases, :"test has a process of its own", false, :passed},
+               {ContextCases, :"test draws the server's numbers", false, :passed},
+               {ContextCases, :"test block gets the tags of its describe block", false, :passed},
+               {ContextCases, :"test block runs the callbacks of its module first", false,
+                :passed},
+               {ContextCases, :"test block has a process of its own", false, :passed},
+               {ContextCases, :"test after the block", false, :passed},
+               {ContextCases, :"test has a setup that raises", false,
+                {:failed, "setup failed: ** (ArgumentError) my message"}},
+               {ContextCases, :"test has a setup that throws a skip", false,
+                {:failed, "setup failed: ** (throw) {:skip, :my_reason}"}},
+               {SecondContextCases, :"test gets the context of its own module", false, :passed},
+               {RaisingContextCases, :setup_all, true, {:failed, "** (ArgumentError) my message"}}
+             ]
+    end
+
+    test "opens the scope of an ExUnit module again after a test that hangs",
+         %{tmp_dir: tmp_dir} do
+      # A test passes only while the scope of its module is open.
+      page = %{
+        open: "(globalThis.openModule = module, {})",
+        case:
+          "name === 'a' && module === 'Elixir.MyModule1' ? #{@hang_js} : " <>
+            "globalThis.openModule === module ? #{@ok_js} : #{@error_js}",
+        close: "(globalThis.openModule = null, {})"
+      }
+
+      assert run_ex_unit_pages(tmp_dir, page) == [
+               {MyModule1, :a, false, {:failed, {:timeout, 1_000}}},
+               {MyModule1, :b, false, :passed},
+               {MyModule2, :a, false, :passed},
+               {MyModule2, :b, false, :passed}
+             ]
+    end
+
+    test "gives only the failed setup_all of an ExUnit module, and runs the other modules",
+         %{tmp_dir: tmp_dir} do
+      # ExUnit has no skip values, so throwing one is a failure too.
+      for {result_js, message} <- [
+            {@ok_result_js, "returned :ok"},
+            {@throw_skip_js, "** (throw) {:skip, :my_reason}"},
+            {@skip_js, "returned {:skip, :my_reason}"}
+          ] do
+        page = %{open: "module === 'Elixir.MyModule1' ? {init: #{result_js}} : {}"}
+
+        assert run_ex_unit_pages(tmp_dir, page) == [
+                 {MyModule1, :setup_all, true, {:failed, message}},
+                 {MyModule2, :a, false, :passed},
+                 {MyModule2, :b, false, :passed}
+               ]
+      end
+    end
+
+    test "skips the tests that ExUnit's tags and the test helper leave out", %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/skipped_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+
+      # The module's setup_all, which raises, would have a result.
+      assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [
+               {SkippedCases, :"test not tagged", :passed},
+               {SkippedCases, :"test skipped", {:skipped, "due to skip tag"}},
+               {SkippedCases, :"test skipped with a reason", {:skipped, "my reason"}},
+               {SkippedCases, :"test left out", {:skipped, "due to left_out filter"}},
+               {SkippedCases, :"test brought back", :passed},
+               {SkippedCases, :"test brought back, but skipped", {:skipped, "due to skip tag"}},
+               {SkippedModule, :"test in a skipped module", {:skipped, "due to skip tag"}}
+             ]
+    end
+
+    test "gives a skipped case no result when it's among the ones not to run", %{
+      tmp_dir: tmp_dir
+    } do
+      tmp_dir
+      |> Path.join("page.html")
+      |> write_page([])
+
+      suite = %{
+        ex_unit_suite(tmp_dir)
+        | skipped: %{{MyModule1, :a} => "my reason", {MyModule2, :a} => "my reason"}
+      }
+
+      results = run(suite, "page.html", tmp_dir, not_run: [{MyModule1, :a}])
+
+      assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [
+               {MyModule1, :b, :passed},
+               {MyModule2, :a, {:skipped, "my reason"}},
+               {MyModule2, :b, :passed}
+             ]
+    end
+
+    test "leaves out a case by its name in every module, or in the module it's given with",
+         %{tmp_dir: tmp_dir} do
+      tmp_dir
+      |> Path.join("page.html")
+      |> write_page(%{})
+
+      results =
+        tmp_dir
+        |> ex_unit_suite()
+        |> run("page.html", tmp_dir, not_run: [{MyModule1, :a}, :b])
+
+      assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [{MyModule2, :a, :passed}]
+    end
   end
 
   @doc false
@@ -482,6 +609,20 @@ defmodule Hologram.Test.StdlibRunnerTest do
     |> Enum.filter(&(&1 =~ ~r/--hologram-test-run=#{System.pid()}( |$)/))
   end
 
+  # An ExUnit suite with two modules that have the same two tests.
+  defp ex_unit_suite(beam_dir) do
+    modules = [MyModule1, MyModule2]
+
+    %StdlibSuite{
+      beam_dir: beam_dir,
+      cases:
+        for(module <- modules, name <- [:a, :b], do: %{module: module, name: name, groups: []}),
+      kind: :elixir,
+      modules: modules,
+      callbacks: []
+    }
+  end
+
   defp run_built_suite(suite, tmp_dir, opts) do
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
@@ -489,6 +630,21 @@ defmodule Hologram.Test.StdlibRunnerTest do
     page = StdlibPage.build!(suite, static_dir)
 
     run(suite, page, static_dir, opts)
+  end
+
+  # Runs an ExUnit suite with a hand-written page. Returns the results, each as
+  # {module, name, callback?, status}.
+  defp run_ex_unit_pages(tmp_dir, answers) do
+    tmp_dir
+    |> Path.join("page.html")
+    |> write_page(answers)
+
+    results =
+      tmp_dir
+      |> ex_unit_suite()
+      |> run("page.html", tmp_dir, case_timeout: 1_000, log_dir: tmp_dir)
+
+    Enum.map(results, &{&1.module, &1.name, &1.callback?, &1.status})
   end
 
   # Runs a suite with a case in a nested group, one in the group around it and one in none, with a
@@ -538,8 +694,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
     <script>
     const answer = async (value) => JSON.stringify(await value);
 
-    globalThis.openScope = (_module, group) => answer(#{answers[:open] || "{}"});
-    globalThis.runCase = (_module, name) => answer(#{answers[:case] || @ok_js});
+    globalThis.openScope = (module, group) => answer(#{answers[:open] || "{}"});
+    globalThis.runCase = (module, name) => answer(#{answers[:case] || @ok_js});
     globalThis.closeScope = (_module, group) => answer(#{answers[:close] || "{}"});
     </script>
     """)
