@@ -8333,7 +8333,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: true, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -8358,7 +8358,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
              )
     end
 
@@ -8526,7 +8526,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -8558,7 +8558,8 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert js =~ ~r/globalThis\.Hologram\.config = \{errorOverlay: \w+, liveReload: false, /
+      assert js =~
+               ~r/globalThis\.Hologram\.config = \{errorOverlay: \w+, inspectLimit: \d+, liveReload: false, /
     end
 
     test "no JS imports", %{encode_plt: encode_plt, ir_plt: ir_plt, runtime_mfas: runtime_mfas} do
@@ -9955,13 +9956,13 @@ defmodule Hologram.CompilerTest do
       end)
     end
 
-    test "names the error overlay, live reload, write batch limit and client stack traces settings" do
+    test "names the error overlay, inspect limit, live reload, write batch limit and client stack traces settings" do
       Application.put_env(:hologram, :client_error_overlay, true)
       Application.put_env(:hologram, :client_stacktraces, false)
       System.put_env("HOLOGRAM_ENV", "test")
 
       assert client_config() ==
-               "{errorOverlay: true, liveReload: true, maxBatchSize: 8000000, stacktraces: false}"
+               "{errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false}"
     end
 
     test "moves with the error overlay setting" do

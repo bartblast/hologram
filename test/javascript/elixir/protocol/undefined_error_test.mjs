@@ -185,6 +185,17 @@ describe("Elixir_Protocol_UndefinedError", () => {
       );
     });
 
+    it("value wider than 80 columns", () => {
+      const text = "a".repeat(40);
+
+      const value = Type.tuple([Type.bitstring(text), Type.bitstring(text)]);
+
+      assert.equal(
+        message("MyProtocol1", value),
+        expectedMessage("Tuple", `{"${text}",\n     "${text}"}`),
+      );
+    });
+
     it("with description", () => {
       assert.equal(
         message(

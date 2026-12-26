@@ -10,6 +10,11 @@ export default class Config {
   static batchEnvelopeSize = 64_000;
 
   static clientFetchTimeoutMs = 3000;
+
+  // How many items inspect prints when the runtime bundle carries no default of the server's Elixir
+  // (see inspectLimit()): the default of the :limit option in Elixir 1.20.
+  static defaultInspectLimit = 200;
+
   static fetchPageTimeoutMs = 3000;
 
   // How many bytes the JSON of a batch's writes may take when the runtime bundle carries no limit of
@@ -44,5 +49,13 @@ export default class Config {
   // batch over it is refused in the action that makes it.
   static batchLimit() {
     return globalThis.Hologram.config?.maxBatchSize ?? Config.maxBatchSize;
+  }
+
+  // The default of inspect's :limit option in the Elixir the app was built with, which the runtime
+  // bundle carries, as it depends on the Elixir version.
+  static inspectLimit() {
+    return (
+      globalThis.Hologram.config?.inspectLimit ?? Config.defaultInspectLimit
+    );
   }
 }

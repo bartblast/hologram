@@ -701,6 +701,7 @@ export function defineRuntimeGlobals() {
   // to off, matching how the suite ran before the shadow call stack existed.
   globalThis.Hologram.config ??= {
     errorOverlay: false,
+    inspectLimit: 200,
     liveReload: false,
     stacktraces: false,
   };

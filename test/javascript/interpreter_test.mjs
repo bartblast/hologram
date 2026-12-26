@@ -13010,6 +13010,10 @@ describe("Interpreter", () => {
     });
 
     describe("deeply nested terms", () => {
+      const noLimit = Type.keywordList([
+        [Type.atom("limit"), Type.atom("infinity")],
+      ]);
+
       // Each shape wraps a term and puts the given text before and after the term's own text.
       const shapes = {
         aliasKeyList: {
@@ -13094,7 +13098,7 @@ describe("Interpreter", () => {
           );
 
           // Not assert.equal(), as a failure would print both texts
-          assert.isTrue(Interpreter.inspect(term) === expected);
+          assert.isTrue(Interpreter.inspect(term, noLimit) === expected);
         });
 
         it(`${name}, around the 100th level`, () => {
@@ -13106,7 +13110,7 @@ describe("Interpreter", () => {
               "5",
             );
 
-            assert.equal(Interpreter.inspect(term), expected);
+            assert.equal(Interpreter.inspect(term, noLimit), expected);
           }
         });
       }
@@ -13137,7 +13141,7 @@ describe("Interpreter", () => {
               leafText,
             );
 
-            assert.equal(Interpreter.inspect(term), expected);
+            assert.equal(Interpreter.inspect(term, noLimit), expected);
           }
         }
       });
@@ -13146,7 +13150,7 @@ describe("Interpreter", () => {
         const {term, expected} = build(mix, 250, Type.integer(5), "5");
         const range = Type.mapPut(Type.range(1, 5, 1), Type.atom("step"), term);
 
-        assert.equal(Interpreter.inspect(range), `1..5//${expected}`);
+        assert.equal(Interpreter.inspect(range, noLimit), `1..5//${expected}`);
       });
 
       it("the same nested term in several places", () => {
@@ -13154,6 +13158,7 @@ describe("Interpreter", () => {
 
         const result = Interpreter.inspect(
           Type.list([term, Type.tuple([term]), term]),
+          noLimit,
         );
 
         assert.equal(result, `[${expected}, {${expected}}, ${expected}]`);
@@ -13170,6 +13175,7 @@ describe("Interpreter", () => {
             Type.atom("custom_options"),
             Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
           ],
+          [Type.atom("limit"), Type.atom("infinity")],
         ]);
 
         const {term, expected} = build(
@@ -13180,6 +13186,604 @@ describe("Interpreter", () => {
         );
 
         assert.equal(Interpreter.inspect(term, opts), expected);
+      });
+    });
+
+    describe("limit option", () => {
+      const inspectWithLimit = (term, limit) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([[Type.atom("limit"), limit]]),
+        );
+
+      const integers = (...values) =>
+        values.map((value) => Type.integer(value));
+
+      it("counts the items of a list", () => {
+        const term = Type.list(integers(1, 2, 3));
+
+        assert.equal(inspectWithLimit(term, Type.integer(2)), "[1, 2, ...]");
+        assert.equal(inspectWithLimit(term, Type.integer(3)), "[1, 2, 3]");
+      });
+
+      it("counts the items of a tuple", () => {
+        const term = Type.tuple(integers(1, 2, 3));
+
+        assert.equal(inspectWithLimit(term, Type.integer(2)), "{1, 2, ...}");
+        assert.equal(inspectWithLimit(term, Type.integer(3)), "{1, 2, 3}");
+      });
+
+      it("counts the pairs of a keyword list and what their values hold", () => {
+        const term = Type.keywordList([
+          [Type.atom("a"), Type.list(integers(1, 2))],
+          [Type.atom("b"), Type.integer(3)],
+          [Type.atom("c"), Type.integer(4)],
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(4)),
+          "[a: [1, 2], b: 3, ...]",
+        );
+      });
+
+      it("counts the pairs of a map with atom keys", () => {
+        const term = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+        assert.equal(inspectWithLimit(term, Type.integer(0)), "%{...}");
+        assert.equal(inspectWithLimit(term, Type.integer(1)), "%{a: 1}");
+      });
+
+      it("counts the pairs of a map with other keys and what the keys and values hold", () => {
+        const term = Type.map([
+          [Type.tuple(integers(1, 2)), Type.tuple(integers(3, 4))],
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(1)),
+          "%{{...} => {...}}",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "%{{1, 2} => {...}}",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(4)),
+          "%{{1, 2} => {3, ...}}",
+        );
+      });
+
+      it("is shared by nested containers", () => {
+        const term = Type.list([
+          Type.list(integers(1, 2)),
+          Type.list(integers(3, 4)),
+          Type.list(integers(5)),
+        ]);
+
+        assert.equal(inspectWithLimit(term, Type.integer(3)), "[[1, 2], ...]");
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(4)),
+          "[[1, 2], [...], ...]",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(5)),
+          "[[1, 2], [3, ...], ...]",
+        );
+      });
+
+      it("counts the tail of an improper list only inside the tail", () => {
+        assert.equal(
+          inspectWithLimit(Type.improperList(integers(1, 2)), Type.integer(1)),
+          "[1 | 2]",
+        );
+
+        assert.equal(
+          inspectWithLimit(
+            Type.improperList([Type.integer(1), Type.tuple(integers(2))]),
+            Type.integer(1),
+          ),
+          "[1 | {...}]",
+        );
+
+        assert.equal(
+          inspectWithLimit(
+            Type.improperList(integers(1, 2, 3)),
+            Type.integer(1),
+          ),
+          "[1, ...]",
+        );
+
+        const term = Type.list([
+          Type.improperList([
+            Type.integer(1),
+            Type.integer(2),
+            Type.tuple(integers(3, 4)),
+          ]),
+          ...integers(5, 6, 7),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(5)),
+          "[[1, 2 | {3, ...}], 5, 6, ...]",
+        );
+      });
+
+      it("counts a range as one item", () => {
+        const term = Type.tuple([
+          Type.range(1, 2, 1),
+          Type.range(3, 4, 1),
+          Type.range(5, 6, 1),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(2)),
+          "{1..2, 3..4, ...}",
+        );
+      });
+
+      it("prints empty containers whatever the limit", () => {
+        for (const limit of integers(0, -1)) {
+          assert.equal(inspectWithLimit(Type.list(), limit), "[]");
+          assert.equal(inspectWithLimit(Type.tuple(), limit), "{}");
+          assert.equal(inspectWithLimit(Type.map(), limit), "%{}");
+        }
+      });
+
+      it("zero and negative", () => {
+        const term = Type.list(integers(1, 2, 3));
+
+        assert.equal(inspectWithLimit(term, Type.integer(0)), "[...]");
+        assert.equal(inspectWithLimit(term, Type.integer(-1)), "[...]");
+      });
+
+      it("float", () => {
+        assert.equal(
+          inspectWithLimit(Type.list(integers(1, 2, 3, 4)), Type.float(1.5)),
+          "[1, 2, ...]",
+        );
+      });
+
+      it(":infinity", () => {
+        const values = Array.from({length: 1_000}, (_item, index) => index);
+
+        assert.equal(
+          inspectWithLimit(
+            Type.list(integers(...values)),
+            Type.atom("infinity"),
+          ),
+          `[${values.join(", ")}]`,
+        );
+      });
+
+      it("defaults to the limit in the client config", () => {
+        const values = Array.from({length: 201}, (_item, index) => index);
+        const term = Type.list(integers(...values));
+        const originalConfig = globalThis.Hologram.config;
+
+        try {
+          globalThis.Hologram.config = {inspectLimit: 200};
+
+          assert.equal(
+            Interpreter.inspect(term),
+            `[${values.slice(0, 200).join(", ")}, ...]`,
+          );
+
+          globalThis.Hologram.config = {inspectLimit: 3};
+          assert.equal(Interpreter.inspect(term), "[0, 1, 2, ...]");
+        } finally {
+          globalThis.Hologram.config = originalConfig;
+        }
+      });
+
+      it("the last of repeated options counts", () => {
+        const opts = Type.keywordList([
+          [Type.atom("limit"), Type.integer(1)],
+          [Type.atom("limit"), Type.integer(2)],
+        ]);
+
+        assert.equal(
+          Interpreter.inspect(Type.list(integers(1, 2, 3)), opts),
+          "[1, 2, ...]",
+        );
+      });
+    });
+
+    describe("pretty and width options", () => {
+      const inspectPretty = (term, width) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList([
+            [Type.atom("pretty"), Type.boolean(true)],
+            [
+              Type.atom("width"),
+              typeof width === "number" ? Type.integer(width) : width,
+            ],
+          ]),
+        );
+
+      const integers = (...values) =>
+        values.map((value) => Type.integer(value));
+
+      it("list of texts, which fills the lines", () => {
+        const term = Type.list(integers(1, 2, 3, 4, 5));
+
+        assert.equal(inspectPretty(term, 15), "[1, 2, 3, 4, 5]");
+        assert.equal(inspectPretty(term, 14), "[1, 2, 3, 4,\n 5]");
+        assert.equal(inspectPretty(term, 9), "[1, 2, 3,\n 4, 5]");
+        assert.equal(inspectPretty(term, 0), "[1,\n 2,\n 3,\n 4,\n 5]");
+      });
+
+      it("list of ranges, which count as texts", () => {
+        const term = Type.list([
+          Type.range(1, 2, 1),
+          Type.range(3, 4, 1),
+          Type.range(5, 6, 2),
+        ]);
+
+        assert.equal(inspectPretty(term, 12), "[1..2, 3..4,\n 5..6//2]");
+      });
+
+      it("list with a nested container, which prints an item per line", () => {
+        const term = Type.list([
+          Type.atom("a"),
+          Type.tuple(integers(1, 2)),
+          Type.atom("b"),
+        ]);
+
+        assert.equal(inspectPretty(term, 9), "[\n  :a,\n  {1, 2},\n  :b\n]");
+      });
+
+      it("improper list", () => {
+        assert.equal(
+          inspectPretty(Type.improperList(integers(1, 2, 3)), 6),
+          "[1,\n 2 |\n 3]",
+        );
+
+        assert.equal(
+          inspectPretty(
+            Type.improperList([
+              Type.atom("a"),
+              Type.atom("b"),
+              Type.tuple(integers(1, 2)),
+            ]),
+            6,
+          ),
+          "[\n  :a,\n  :b |\n  {1,\n   2}\n]",
+        );
+
+        assert.equal(
+          inspectPretty(
+            Type.improperList([
+              Type.tuple(integers(1)),
+              Type.integer(2),
+              Type.integer(3),
+            ]),
+            6,
+          ),
+          "[\n  {1},\n  2 |\n  3\n]",
+        );
+      });
+
+      it("keyword list", () => {
+        const term = Type.keywordList([
+          [Type.atom("a"), Type.integer(1)],
+          [Type.atom("b"), Type.integer(2)],
+        ]);
+
+        assert.equal(inspectPretty(term, 12), "[a: 1, b: 2]");
+        assert.equal(inspectPretty(term, 11), "[\n  a: 1,\n  b: 2\n]");
+      });
+
+      it("tuple", () => {
+        assert.equal(
+          inspectPretty(
+            Type.tuple([
+              ...integers(1, 2),
+              Type.tuple(integers(3, 4)),
+              Type.integer(5),
+            ]),
+            9,
+          ),
+          "{1, 2,\n {3, 4},\n 5}",
+        );
+      });
+
+      it("map with atom keys", () => {
+        const term = Type.map([
+          [
+            Type.atom("a"),
+            Type.map([[Type.atom("b"), Type.list(integers(1, 2, 3))]]),
+          ],
+        ]);
+
+        assert.equal(
+          inspectPretty(term, 10),
+          "%{\n  a: %{\n    b: [1,\n     2, 3]\n  }\n}",
+        );
+      });
+
+      it("map with other keys", () => {
+        const term = Type.map([[Type.bitstring("a"), Type.integer(1)]]);
+
+        assert.equal(inspectPretty(term, 11), '%{"a" => 1}');
+        assert.equal(inspectPretty(term, 10), '%{\n  "a" => 1\n}');
+      });
+
+      it("bitstring", () => {
+        assert.equal(
+          inspectPretty(
+            Bitstring.fromBytes(new Uint8Array([1, 2, 3, 4, 200])),
+            10,
+          ),
+          "<<1, 2, 3,\n  4, 200>>",
+        );
+
+        assert.equal(
+          inspectPretty(
+            Type.bitstring([
+              0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1,
+            ]),
+            10,
+          ),
+          "<<1, 2,\n  3::size(3)>>",
+        );
+      });
+
+      it("empty containers, which never break", () => {
+        assert.equal(inspectPretty(Type.list(), 0), "[]");
+        assert.equal(inspectPretty(Type.tuple(), 0), "{}");
+        assert.equal(inspectPretty(Type.map(), 0), "%{}");
+      });
+
+      it("text wider than the width, which never breaks", () => {
+        assert.equal(inspectPretty(Type.bitstring("a b"), 0), '"a b"');
+      });
+
+      it("counts the width in bytes", () => {
+        const term = Type.list([
+          Type.bitstring("ééééé"),
+          Type.bitstring("ééééé"),
+        ]);
+
+        assert.equal(inspectPretty(term, 28), '["ééééé", "ééééé"]');
+        assert.equal(inspectPretty(term, 27), '["ééééé",\n "ééééé"]');
+      });
+
+      it("width of :infinity", () => {
+        assert.equal(
+          inspectPretty(
+            Type.list(
+              integers(...Array.from({length: 100}, (_item, index) => index)),
+            ),
+            Type.atom("infinity"),
+          ),
+          `[${Array.from({length: 100}, (_item, index) => index).join(", ")}]`,
+        );
+      });
+
+      it("width defaults to 80", () => {
+        const opts = Type.keywordList([
+          [Type.atom("pretty"), Type.boolean(true)],
+        ]);
+
+        const listOf = (count) =>
+          Type.list([
+            Type.bitstring("a".repeat(count)),
+            Type.bitstring("a".repeat(36)),
+          ]);
+
+        assert.equal(
+          Interpreter.inspect(listOf(36), opts),
+          `["${"a".repeat(36)}", "${"a".repeat(36)}"]`,
+        );
+
+        assert.equal(
+          Interpreter.inspect(listOf(37), opts),
+          `["${"a".repeat(37)}",\n "${"a".repeat(36)}"]`,
+        );
+      });
+
+      it("width without pretty is ignored", () => {
+        const term = Type.list(integers(1, 2, 3));
+
+        for (const width of [Type.integer(0), Type.atom("abc")]) {
+          assert.equal(
+            Interpreter.inspect(
+              term,
+              Type.keywordList([[Type.atom("width"), width]]),
+            ),
+            "[1, 2, 3]",
+          );
+        }
+      });
+
+      it("with limit", () => {
+        const opts = Type.keywordList([
+          [Type.atom("limit"), Type.integer(2)],
+          [Type.atom("pretty"), Type.boolean(true)],
+          [Type.atom("width"), Type.integer(6)],
+        ]);
+
+        assert.equal(
+          Interpreter.inspect(Type.list(integers(1, 2, 3)), opts),
+          "[1, 2,\n ...]",
+        );
+      });
+    });
+
+    describe("custom_options option", () => {
+      const inspectSorted = (sortMaps) =>
+        Interpreter.inspect(
+          Type.map([
+            [Type.atom("__struct__"), Type.integer(2)],
+            [Type.atom("__exception__"), Type.integer(1)],
+          ]),
+          Type.keywordList([
+            [
+              Type.atom("custom_options"),
+              Type.keywordList([[Type.atom("sort_maps"), sortMaps]]),
+            ],
+          ]),
+        );
+
+      it("any truthy sort_maps sorts", () => {
+        assert.equal(
+          inspectSorted(Type.integer(1)),
+          "%{__exception__: 1, __struct__: 2}",
+        );
+      });
+    });
+
+    describe("refused options", () => {
+      const list = Type.list([Type.integer(1)]);
+
+      const inspectWith = (term, opts) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries(opts).map(([name, value]) => [
+              Type.atom(name),
+              value,
+            ]),
+          ),
+        );
+
+      it("raises FunctionClauseError if an option isn't a pair", () => {
+        for (const option of [
+          Type.atom("abc"),
+          Type.tuple([Type.atom("limit"), Type.integer(1), Type.integer(2)]),
+        ]) {
+          assertBoxedError(
+            () => Interpreter.inspect(list, Type.list([option])),
+            "FunctionClauseError",
+            "no function clause matching in anonymous fn/2 in Kernel.struct/2",
+          );
+        }
+      });
+
+      it("raises FunctionClauseError if the options are an improper list", () => {
+        const opts = Type.improperList([
+          Type.tuple([Type.atom("limit"), Type.integer(1)]),
+          Type.atom("abc"),
+        ]);
+
+        assertBoxedError(
+          () => Interpreter.inspect(list, opts),
+          "FunctionClauseError",
+          'no function clause matching in Enum."-reduce/3-lists^foldl/2-0-"/3',
+        );
+      });
+
+      it("ignores unknown options", () => {
+        const opts = Type.list([
+          Type.tuple([Type.bitstring("limit"), Type.integer(0)]),
+          Type.tuple([Type.atom("abc"), Type.integer(0)]),
+        ]);
+
+        assert.equal(Interpreter.inspect(list, opts), "[1]");
+      });
+
+      it("raises ArithmeticError if the limit isn't a number", () => {
+        assertBoxedError(
+          () => inspectWith(list, {limit: Type.atom("abc")}),
+          "ArithmeticError",
+          "bad argument in arithmetic expression: :abc - 1",
+        );
+
+        // An empty JS array is <= 0
+        assertBoxedError(
+          () => inspectWith(list, {limit: Type.tuple()}),
+          "ArithmeticError",
+          "bad argument in arithmetic expression: {} - 1",
+        );
+      });
+
+      it("doesn't read the limit when no container has items", () => {
+        const opts = {limit: Type.atom("abc")};
+
+        assert.equal(inspectWith(Type.integer(1), opts), "1");
+        assert.equal(inspectWith(Type.list(), opts), "[]");
+      });
+
+      it("raises CaseClauseError if pretty isn't a boolean", () => {
+        // The limit is checked later
+        assertBoxedError(
+          () =>
+            inspectWith(list, {limit: Type.atom("abc"), pretty: Type.nil()}),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(Type.nil()),
+        );
+      });
+
+      it("raises FunctionClauseError if the width isn't :infinity or a non-negative integer", () => {
+        // Inspect.Algebra.group/1 of the document of [1], in a group of its own
+        const group = (doc) =>
+          Type.tuple([Type.atom("doc_group"), doc, Type.atom("normal")]);
+
+        const doc = group(
+          group(
+            Type.improperList([
+              Type.improperList([
+                Type.bitstring("["),
+                Type.tuple([
+                  Type.atom("doc_nest"),
+                  Type.bitstring("1"),
+                  Type.integer(1),
+                  Type.atom("always"),
+                ]),
+              ]),
+              Type.bitstring("]"),
+            ]),
+          ),
+        );
+
+        for (const width of [
+          Type.atom("abc"),
+          Type.integer(-1),
+          Type.float(1.5),
+        ]) {
+          assertBoxedError(
+            () => inspectWith(list, {pretty: Type.boolean(true), width}),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg("Inspect.Algebra.format/2", [
+              doc,
+              width,
+            ]),
+          );
+        }
+      });
+
+      it("raises for the limit before the width", () => {
+        assertBoxedError(
+          () =>
+            inspectWith(list, {
+              limit: Type.atom("abc"),
+              pretty: Type.boolean(true),
+              width: Type.atom("abc"),
+            }),
+          "ArithmeticError",
+          "bad argument in arithmetic expression: :abc - 1",
+        );
+      });
+
+      it("raises FunctionClauseError if custom_options isn't a list and a map is printed", () => {
+        const opts = {custom_options: Type.atom("abc")};
+
+        assert.equal(inspectWith(list, opts), "[1]");
+        assert.equal(inspectWith(Type.range(1, 2, 1), opts), "1..2");
+
+        assertBoxedError(
+          () => inspectWith(Type.map(), opts),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("Keyword.get/3", [
+            Type.atom("abc"),
+            Type.atom("sort_maps"),
+            Type.nil(),
+          ]),
+        );
       });
     });
 

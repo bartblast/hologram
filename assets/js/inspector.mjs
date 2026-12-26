@@ -1,8 +1,9 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
-import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
+import Config from "./config.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
+import InspectAlgebra from "./inspect_algebra.mjs";
 import Interpreter from "./interpreter.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import Type from "./type.mjs";
@@ -48,26 +49,15 @@ const TEXT_ESCAPE_REGEX =
 // Prints terms the way Kernel.inspect/2 does.
 export default class Inspector {
   // TODO: use String.Chars (to_string/1) protocol for structs
-  // TODO: implement opts param
   static inspect(term, opts) {
-    switch (Type.typeOf(term)) {
-      case "list":
-      case "map":
-      case "tuple":
-        return DeepWalk.fold(
-          term,
-          (nested, depth, results) =>
-            Inspector._inspectStep(nested, depth, results, opts),
-          Inspector.#inspectedChildrenOf,
-        );
+    const options = Inspector.#parseOptions(opts);
 
-      // The other terms have nothing to walk, so they're spared its cost
-      default:
-        return Inspector._inspectStep(term, 0, null, opts);
-    }
+    const doc = InspectAlgebra.group(Inspector.#termDoc(term, options));
+
+    return InspectAlgebra.format(doc, options.width);
   }
 
-  static inspectAtom(term, _opts) {
+  static inspectAtom(term) {
     const atomStr = Type.atomToString(term);
 
     if (Type.isBoolean(term) || Type.isNil(term)) {
@@ -88,59 +78,128 @@ export default class Inspector {
     return Interpreter.inspectAtomAs("literal", atomStr);
   }
 
-  // It runs for every nested term. It isn't a # method, as the es2021 bundle turns a call to a
-  // private static method into a checked one.
-  static _inspectStep(term, depth, results, opts) {
-    // Cases ordered by expected frequency (most common first)
-    switch (Type.typeOf(term)) {
-      case "atom":
-        return Inspector.inspectAtom(term, opts);
+  // Based on Inspect.Map.to_assoc/3
+  static *#assocItemDoc([key, value], limit) {
+    const keyResult = yield {term: key, limit};
+    const valueResult = yield {term: value, limit: keyResult.limit};
 
-      case "map":
-        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+    return {
+      doc: InspectAlgebra.concat(
+        InspectAlgebra.concat(keyResult.doc, Type.bitstring(" => ")),
+        valueResult.doc,
+      ),
+      limit: valueResult.limit,
+    };
+  }
 
-        return Inspector.#inspectMap(term, depth, results, opts);
-
-      case "bitstring":
-        return Inspector.#inspectBitstring(term, opts);
-
-      case "list":
-        if (depth === MAX_DEPTH && !Type.isEmptyList(term)) {
-          return DeepWalk.cut(term, results);
-        }
-
-        return Inspector.#inspectList(term, depth, results, opts);
-
-      case "integer":
-        return Type.integerToBigInt(term).toString();
-
-      case "tuple":
-        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
-
-        return Inspector.#inspectTuple(term, depth, results, opts);
-
-      case "anonymous_function":
-        return Inspector.#inspectAnonymousFunction(term, opts);
-
-      case "float":
-        return Inspector.#inspectFloat(term, opts);
-
-      case "pid":
-        return Inspector.#inspectPid(term, opts);
-
-      case "reference":
-        return Inspector.#inspectReference(term, opts);
-
-      case "port":
-        return Inspector.#inspectPort(term, opts);
-
-      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
-      case "native_record":
-        return ErlangTermPrinter.print(term);
-
-      default:
-        return Inspector.#inspectUnboxed(term);
+  static #bitstringDoc(term) {
+    if (Bitstring.isPrintableText(term)) {
+      return Type.bitstring(
+        `"${Inspector.#escapeText(Bitstring.cachedText(term))}"`,
+      );
     }
+
+    const leftoverBitCount = Bitstring.leftoverBitCount(term);
+    const itemTexts = Array.from(Bitstring.toBytes(term), String);
+
+    if (leftoverBitCount > 0) {
+      const leftoverBits = Number(itemTexts.at(-1)) >>> (8 - leftoverBitCount);
+
+      itemTexts[itemTexts.length - 1] =
+        `${leftoverBits}::size(${leftoverBitCount})`;
+    }
+
+    const itemsDoc = Inspector.#joinDocs(
+      itemTexts.map((text) => Type.bitstring(text)),
+      true,
+    );
+
+    return InspectAlgebra.group(
+      InspectAlgebra.concat(
+        InspectAlgebra.concat(
+          Type.bitstring("<<"),
+          InspectAlgebra.nest(itemsDoc, 2),
+        ),
+        Type.bitstring(">>"),
+      ),
+    );
+  }
+
+  // Prints the items until the limit runs out, each with what the ones before it left of the limit.
+  // breakMode is the :break option of Elixir's function. The last item of an improper list is its
+  // tail.
+  // Based on Inspect.Algebra.container_doc_with_opts/6
+  static *#containerDoc(items, limit, config) {
+    const {left, right, breakMode, itemDoc, isImproper = false} = config;
+
+    if (items.length === 0) {
+      return {
+        doc: InspectAlgebra.concat(Type.bitstring(left), Type.bitstring(right)),
+        limit,
+      };
+    }
+
+    const docs = [];
+    const headCount = isImproper ? items.length - 1 : items.length;
+    let isSimple = breakMode === "maybe";
+
+    for (let i = 0; i < headCount; ++i) {
+      // A tuple is a JS array, which compares with a number
+      if (typeof limit === "number" && limit <= 0) {
+        docs.push(Type.bitstring("..."));
+        break;
+      }
+
+      const result = yield* itemDoc(items[i], Inspector.#decrementLimit(limit));
+
+      let doc = result.doc;
+      limit = result.limit;
+      isSimple = isSimple && InspectAlgebra.isSimple(doc);
+
+      if (isImproper && i === headCount - 1) {
+        // What the tail takes of the limit isn't passed on, as in Elixir
+        const tailResult = yield* itemDoc(
+          items[headCount],
+          Inspector.#decrementLimit(limit),
+        );
+
+        isSimple = isSimple && InspectAlgebra.isSimple(tailResult.doc);
+        doc = Inspector.#joinDocs([doc, tailResult.doc], isSimple, " |");
+      }
+
+      docs.push(doc);
+    }
+
+    const isFlex = isSimple || breakMode === "flex";
+    const itemsDoc = Inspector.#joinDocs(docs, isFlex);
+    const leftDoc = Type.bitstring(left);
+    const rightDoc = Type.bitstring(right);
+
+    const doc = isFlex
+      ? InspectAlgebra.concat(
+          InspectAlgebra.concat(leftDoc, InspectAlgebra.nest(itemsDoc, 1)),
+          rightDoc,
+        )
+      : InspectAlgebra.glue(
+          InspectAlgebra.nest(InspectAlgebra.glue(leftDoc, "", itemsDoc), 2),
+          "",
+          rightDoc,
+        );
+
+    return {doc: InspectAlgebra.group(doc), limit};
+  }
+
+  // The limit the next item of a container is printed with.
+  // Based on call_container_fun/3
+  static #decrementLimit(limit) {
+    if (typeof limit !== "number") {
+      Interpreter.raiseBifError("badarith", "erlang", "-", [
+        limit,
+        Type.integer(1),
+      ]);
+    }
+
+    return limit <= 0 ? limit : limit - 1;
   }
 
   // Spells printable text the way a string or charlist literal does: the
@@ -160,7 +219,7 @@ export default class Inspector {
     });
   }
 
-  static #inspectAnonymousFunction(term, _opts) {
+  static #inspectAnonymousFunction(term) {
     if (term.capturedModule) {
       return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
     }
@@ -183,46 +242,6 @@ export default class Inspector {
     return `#Function<${id}/${term.arity} in ${moduleName}${definition}>`;
   }
 
-  static #inspectBitstring(term, _opts) {
-    if (Bitstring.isPrintableText(term)) {
-      return `"${Inspector.#escapeText(Bitstring.cachedText(term))}"`;
-    }
-
-    const bytes = Bitstring.toBytes(term);
-    const leftoverBitCount = Bitstring.leftoverBitCount(term);
-
-    if (leftoverBitCount === 0) {
-      return `<<${bytes.join(", ")}>>`;
-    }
-
-    const leftoverBitsValue = bytes.at(-1) >>> (8 - leftoverBitCount);
-    const leftoverBitsStr = `${leftoverBitsValue}::size(${leftoverBitCount}`;
-
-    if (bytes.length > 1) {
-      return `<<${bytes.slice(0, -1).join(", ")}, ${leftoverBitsStr})>>`;
-    }
-
-    return `<<${leftoverBitsStr})>>`;
-  }
-
-  // Returns the terms _inspectStep() goes into from the given term, or null for a term it prints as
-  // a whole. A keyword list doesn't show its tuples, so their keys and values count as its items.
-  static #inspectedChildrenOf(term) {
-    switch (Type.typeOf(term)) {
-      case "anonymous_function":
-      case "native_record":
-        return null;
-
-      case "list":
-        return Inspector.#isPrintedAsKeywordList(term)
-          ? Type.listToArray(term).flatMap((item) => Type.tupleToArray(item))
-          : DeepWalk.childrenOf(term);
-
-      default:
-        return DeepWalk.childrenOf(term);
-    }
-  }
-
   // Mirrors Elixir's Inspect.Float: whole floats from 1.0 up to (not including)
   // 1.0e16 print as their integer digits plus ".0", the rest as the shortest
   // round-tripping form. No float term holds Infinity or NaN: JS interop boxes
@@ -230,7 +249,7 @@ export default class Inspector {
   // branch for them only keeps a value from a runtime bug printable, as
   // JavaScript writes it.
   // Deps: [:erlang.float_to_binary/2]
-  static #inspectFloat(term, _opts) {
+  static #inspectFloat(term) {
     const value = Type.floatToNumber(term);
 
     if (!Number.isFinite(value)) {
@@ -248,120 +267,17 @@ export default class Inspector {
     );
   }
 
-  // The texts are put together with +=, as join() would copy the nested text again at every level.
-  static #inspectItems(items, depth, results, opts) {
-    let text = "";
+  static #inspectLeafList(term) {
+    if (Type.isEmptyList(term)) return "[]";
 
-    for (const item of items) {
-      if (text !== "") text += ", ";
-      text += Inspector._inspectStep(item, depth + 1, results, opts);
-    }
+    const text = Array.from(Type.listItems(term), (item) =>
+      String.fromCodePoint(Type.integerToNumber(item)),
+    ).join("");
 
-    return text;
+    return `~c"${Inspector.#escapeText(text)}"`;
   }
 
-  // The keys and values count as nested directly in the list, see #inspectedChildrenOf().
-  static #inspectKeywordList(term, depth, results, opts) {
-    let text = "";
-
-    for (const item of Type.listItems(term)) {
-      const [key, value] = Type.tupleToArray(item);
-
-      if (text !== "") text += ", ";
-
-      text +=
-        Interpreter.inspectAtomAs("key", Type.atomToString(key)) +
-        " " +
-        Inspector._inspectStep(value, depth + 1, results, opts);
-    }
-
-    return `[${text}]`;
-  }
-
-  static #inspectList(term, depth, results, opts) {
-    if (Inspector.#isPrintableCharlist(term)) {
-      const text = Array.from(Type.listItems(term), (item) =>
-        String.fromCodePoint(Type.integerToNumber(item)),
-      ).join("");
-
-      return `~c"${Inspector.#escapeText(text)}"`;
-    }
-
-    if (Inspector.#isPrintedAsKeywordList(term)) {
-      return Inspector.#inspectKeywordList(term, depth, results, opts);
-    }
-
-    if (Type.isProperList(term)) {
-      return `[${Inspector.#inspectItems(Type.listItems(term), depth, results, opts)}]`;
-    }
-
-    const items = Type.listToArray(term);
-
-    const headsText = Inspector.#inspectItems(
-      items.slice(0, -1),
-      depth,
-      results,
-      opts,
-    );
-
-    const tailText = Inspector._inspectStep(
-      items.at(-1),
-      depth + 1,
-      results,
-      opts,
-    );
-
-    return `[${headsText} | ${tailText}]`;
-  }
-
-  // TODO: inspect structs
-  // Deps: [:lists.sort/1]
-  static #inspectMap(term, depth, results, opts) {
-    if (Inspector.#isPrintedAsRange(term)) {
-      return Inspector.#inspectRange(term, depth, results, opts);
-    }
-
-    const optCustomOptions =
-      Interpreter.accessKeywordListElement(opts, Type.atom("custom_options")) ||
-      Type.keywordList();
-
-    const optSortMaps =
-      Interpreter.accessKeywordListElement(
-        optCustomOptions,
-        Type.atom("sort_maps"),
-      ) || Type.boolean(false);
-
-    // The sorted pairs stay an array: a map rebuilt from them wouldn't keep
-    // their order.
-    const pairs = Type.isTrue(optSortMaps)
-      ? Array.from(
-          Type.listItems(
-            Erlang_Lists["sort/1"](
-              Type.list(Type.mapEntries(term).map((pair) => Type.tuple(pair))),
-            ),
-          ),
-          (tuple) => Type.tupleToArray(tuple),
-        )
-      : Type.mapEntries(term);
-
-    const isAtomKeyMap = Inspector.#isAtomKeyMapPairs(pairs);
-
-    let itemsStr = "";
-
-    for (const [key, value] of pairs) {
-      if (itemsStr !== "") itemsStr += ", ";
-
-      itemsStr += isAtomKeyMap
-        ? Interpreter.inspectAtomAs("key", Type.atomToString(key)) + " "
-        : Inspector._inspectStep(key, depth + 1, results, opts) + " => ";
-
-      itemsStr += Inspector._inspectStep(value, depth + 1, results, opts);
-    }
-
-    return "%{" + itemsStr + "}";
-  }
-
-  static #inspectPid(term, _opts) {
+  static #inspectPid(term) {
     const [id, serial, creation] = term.segments;
 
     const localIncarnationId = NodeTable.getLocalIncarnationId(
@@ -372,7 +288,7 @@ export default class Inspector {
     return `#PID<${localIncarnationId}.${id}.${serial}>`;
   }
 
-  static #inspectPort(term, _opts) {
+  static #inspectPort(term) {
     const [id, creation] = term.segments;
 
     const localIncarnationId = NodeTable.getLocalIncarnationId(
@@ -383,35 +299,13 @@ export default class Inspector {
     return `#Port<${localIncarnationId}.${id}>`;
   }
 
-  // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one.
-  static #inspectRange(term, depth, results, opts) {
-    const first = Type.mapGet(term, Type.atom("first"));
-    const last = Type.mapGet(term, Type.atom("last"));
-    const step = Type.mapGet(term, Type.atom("step"));
-
-    const inspectNested = (nested) =>
-      Inspector._inspectStep(nested, depth + 1, results, opts);
-
-    const isStepShown =
-      !Interpreter.isStrictlyEqual(step, Type.integer(1)) ||
-      !Interpreter.isAtLeast(last, first);
-
-    const stepStr = isStepShown ? `//${inspectNested(step)}` : "";
-
-    return `${inspectNested(first)}..${inspectNested(last)}${stepStr}`;
-  }
-
-  static #inspectReference(term, _opts) {
+  static #inspectReference(term) {
     const localIncarnationId = NodeTable.getLocalIncarnationId(
       term.node,
       term.creation,
     );
 
     return `#Reference<${localIncarnationId}.${term.idWords.toReversed().join(".")}>`;
-  }
-
-  static #inspectTuple(term, depth, results, opts) {
-    return `{${Inspector.#inspectItems(Type.tupleToArray(term), depth, results, opts)}}`;
   }
 
   // A value no boxed type describes - a query term, which the query stages
@@ -493,5 +387,297 @@ export default class Inspector {
         Type.mapHas(term, Type.atom(name)),
       )
     );
+  }
+
+  static #joinDocs(docs, isFlex, separator = ",") {
+    let result = docs.at(-1);
+
+    for (let i = docs.length - 2; i >= 0; --i) {
+      const left = InspectAlgebra.concat(docs[i], Type.bitstring(separator));
+
+      result = isFlex
+        ? InspectAlgebra.flexGlue(left, " ", result)
+        : InspectAlgebra.glue(left, " ", result);
+    }
+
+    return result;
+  }
+
+  // Based on Inspect.List.keyword/2
+  static *#keywordItemDoc([key, value], limit) {
+    const keyText = Interpreter.inspectAtomAs("key", Type.atomToString(key));
+    const result = yield {term: value, limit};
+
+    return {
+      doc: InspectAlgebra.concat(
+        Type.bitstring(keyText),
+        InspectAlgebra.concat(Type.bitstring(" "), result.doc),
+      ),
+      limit: result.limit,
+    };
+  }
+
+  // Returns the document of a term that is printed as a whole.
+  static #leafDoc(term) {
+    // Cases ordered by expected frequency (most common first)
+    switch (Type.typeOf(term)) {
+      case "atom":
+        return Type.bitstring(Inspector.inspectAtom(term));
+
+      case "bitstring":
+        return Inspector.#bitstringDoc(term);
+
+      case "integer":
+        return Type.bitstring(Type.integerToBigInt(term).toString());
+
+      case "list":
+        return Type.bitstring(Inspector.#inspectLeafList(term));
+
+      case "anonymous_function":
+        return Type.bitstring(Inspector.#inspectAnonymousFunction(term));
+
+      case "float":
+        return Type.bitstring(Inspector.#inspectFloat(term));
+
+      case "pid":
+        return Type.bitstring(Inspector.#inspectPid(term));
+
+      case "reference":
+        return Type.bitstring(Inspector.#inspectReference(term));
+
+      case "port":
+        return Type.bitstring(Inspector.#inspectPort(term));
+
+      // Elixir prints a native record in Erlang syntax, with :io_lib.format("~p", [record]).
+      case "native_record":
+        return Type.bitstring(ErlangTermPrinter.print(term));
+
+      default:
+        return Type.bitstring(Inspector.#inspectUnboxed(term));
+    }
+  }
+
+  static #listDoc(term, limit) {
+    const items = Type.listToArray(term);
+
+    if (Inspector.#isPrintedAsKeywordList(term)) {
+      return Inspector.#containerDoc(items, limit, {
+        left: "[",
+        right: "]",
+        breakMode: "strict",
+        itemDoc: Inspector.#keywordItemDoc,
+      });
+    }
+
+    return Inspector.#containerDoc(items, limit, {
+      left: "[",
+      right: "]",
+      breakMode: "maybe",
+      itemDoc: Inspector.#termItemDoc,
+      isImproper: !Type.isProperList(term),
+    });
+  }
+
+  // TODO: inspect structs
+  static #mapDoc(term, limit, options) {
+    if (Inspector.#isPrintedAsRange(term)) {
+      return Inspector.#rangeDoc(term, limit);
+    }
+
+    const pairs = Inspector.#mapPairs(term, options);
+
+    return Inspector.#containerDoc(pairs, limit, {
+      left: "%{",
+      right: "}",
+      breakMode: "strict",
+      itemDoc: Inspector.#isAtomKeyMapPairs(pairs)
+        ? Inspector.#keywordItemDoc
+        : Inspector.#assocItemDoc,
+    });
+  }
+
+  // The sorted pairs stay an array: a map rebuilt from them wouldn't keep their order.
+  // Deps: [:lists.sort/1]
+  static #mapPairs(term, {customOptions}) {
+    const sortMaps = Type.atom("sort_maps");
+
+    if (!Type.isList(customOptions)) {
+      Interpreter.raiseFunctionClauseError("Keyword", "get", 3, [
+        customOptions,
+        sortMaps,
+        Type.nil(),
+      ]);
+    }
+
+    const pairs = Type.mapEntries(term);
+
+    const isSorted = Type.isTruthy(
+      Interpreter.accessKeywordListElement(customOptions, sortMaps, Type.nil()),
+    );
+
+    return isSorted
+      ? Type.listToArray(
+          Erlang_Lists["sort/1"](
+            Type.list(pairs.map((pair) => Type.tuple(pair))),
+          ),
+        )
+      : pairs;
+  }
+
+  // Returns the generator that builds the document of a term with other terms in it, or null for a
+  // term printed as a whole. The generator yields each nested term with the limit to print it with,
+  // and gets back its document with what is left of the limit. It returns the same for its term.
+  static #nestedDoc(term, limit, options) {
+    switch (Type.typeOf(term)) {
+      case "list":
+        return Type.isEmptyList(term) || Inspector.#isPrintableCharlist(term)
+          ? null
+          : Inspector.#listDoc(term, limit);
+
+      case "map":
+        return Inspector.#mapDoc(term, limit, options);
+
+      case "tuple":
+        return Inspector.#containerDoc(Type.tupleToArray(term), limit, {
+          left: "{",
+          right: "}",
+          breakMode: "flex",
+          itemDoc: Inspector.#termItemDoc,
+        });
+
+      default:
+        return null;
+    }
+  }
+
+  // Returns the options the printer reads. The last one with a given key counts, and the unknown
+  // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
+  // compares the limit with 0 and raises only when it subtracts from it.
+  // Based on Inspect.Opts.new/1 and Kernel.inspect/2
+  static #parseOptions(opts) {
+    const values = {
+      custom_options: Type.list(),
+      limit: Type.integer(Config.inspectLimit()),
+      pretty: Type.boolean(false),
+      width: Type.integer(80),
+    };
+
+    const items = Type.listToArray(opts);
+    const headCount = Type.isProperList(opts) ? items.length : items.length - 1;
+
+    for (let i = 0; i < headCount; ++i) {
+      if (!Type.isTupleOfSize(items[i], 2)) {
+        Interpreter.raiseFunctionClauseError("Kernel", "-struct/2-fun-0-", 2);
+      }
+
+      const [key, value] = Type.tupleToArray(items[i]);
+      const name = Type.atomText(key);
+
+      if (name !== null && Object.hasOwn(values, name)) values[name] = value;
+    }
+
+    if (!Type.isProperList(opts)) {
+      Interpreter.raiseFunctionClauseError(
+        "Enum",
+        "-reduce/3-lists^foldl/2-0-",
+        3,
+      );
+    }
+
+    if (!Type.isBoolean(values.pretty)) {
+      Interpreter.raiseCaseClauseError(values.pretty);
+    }
+
+    let limit = values.limit;
+
+    if (Type.isInteger(limit) || Type.isFloat(limit)) {
+      limit = Type.isInteger(limit)
+        ? Number(Type.integerToBigInt(limit))
+        : Type.floatToNumber(limit);
+    } else if (Type.atomText(limit) === "infinity") {
+      limit = Infinity;
+    }
+
+    return {
+      customOptions: values.custom_options,
+      limit,
+      width: Type.isTrue(values.pretty) ? values.width : Type.atom("infinity"),
+    };
+  }
+
+  // Mirrors Inspect.Range: the step is left out only when a range without it would get the same one,
+  // and the fields take nothing of the limit.
+  static *#rangeDoc(term, limit) {
+    const first = Type.mapGet(term, Type.atom("first"));
+    const last = Type.mapGet(term, Type.atom("last"));
+    const step = Type.mapGet(term, Type.atom("step"));
+
+    const isStepShown =
+      !Interpreter.isStrictlyEqual(step, Type.integer(1)) ||
+      !Interpreter.isAtLeast(last, first);
+
+    const firstResult = yield {term: first, limit};
+    const lastResult = yield {term: last, limit};
+    let endDoc = lastResult.doc;
+
+    if (isStepShown) {
+      const stepResult = yield {term: step, limit};
+
+      endDoc = InspectAlgebra.concat(
+        endDoc,
+        InspectAlgebra.concat(Type.bitstring("//"), stepResult.doc),
+      );
+    }
+
+    return {
+      doc: InspectAlgebra.concat(
+        firstResult.doc,
+        InspectAlgebra.concat(Type.bitstring(".."), endDoc),
+      ),
+      limit,
+    };
+  }
+
+  // Returns the document of the term. The generators of the containers being printed are kept in an
+  // array rather than on the JS stack, as terms can nest deeper than the stack allows.
+  static #termDoc(term, options) {
+    const generators = [];
+    let request = {term, limit: options.limit};
+
+    while (true) {
+      const generator = Inspector.#nestedDoc(
+        request.term,
+        request.limit,
+        options,
+      );
+
+      let result;
+
+      if (generator === null) {
+        result = {doc: Inspector.#leafDoc(request.term), limit: request.limit};
+      } else {
+        generators.push(generator);
+      }
+
+      while (true) {
+        if (generators.length === 0) return result.doc;
+
+        // The first call of a generator ignores the result, there is none for it yet
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const {done, value} = generators.at(-1).next(result);
+
+        if (!done) {
+          request = value;
+          break;
+        }
+
+        generators.pop();
+        result = value;
+      }
+    }
+  }
+
+  static *#termItemDoc(term, limit) {
+    return yield {term, limit};
   }
 }
