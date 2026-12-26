@@ -37,8 +37,54 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
     assert String.replace(output, ~r/\e\[\d+m/, "") =~ "warning: #{expected}\n\n"
   end
 
+  # Checks the lines right under the message. The ones of the test's own callers follow them.
+  defp assert_current_stacktrace(fun, expected_entries) do
+    output = capture_io(:stderr, fun)
+    lines = Enum.map_join(expected_entries, &"  #{&1}\n")
+
+    assert output =~ "my warning\n#{lines}"
+  end
+
+  defp current_stacktrace_entry(function, line) do
+    "#{Path.relative_to_cwd(__ENV__.file)}:#{line}: #{inspect(__MODULE__)}.#{function}"
+  end
+
   defp env(data) do
     struct!(%{__ENV__ | module: nil, function: nil, file: @file_path, line: 7}, data)
+  end
+
+  # Each call is put in a list, so that it isn't a tail call. With an :ok after it the compiler still
+  # makes it one, since the call gives :ok too.
+  @warn_line __ENV__.line + 2
+  defp warn_from_inner do
+    [IO.warn("my warning")]
+  end
+
+  @outer_line __ENV__.line + 2
+  defp warn_from_outer do
+    [warn_from_inner()]
+  end
+
+  @tail_outer_line __ENV__.line + 2
+  defp warn_through_tail_call do
+    [tail_caller()]
+  end
+
+  defp tail_caller, do: warn_from_inner()
+
+  @recursive_warn_line __ENV__.line + 2
+  defp warn_from_recursive(0) do
+    [IO.warn("my warning")]
+  end
+
+  @recursive_line __ENV__.line + 2
+  defp warn_from_recursive(count) do
+    [warn_from_recursive(count - 1)]
+  end
+
+  @recursive_outer_line __ENV__.line + 2
+  defp warn_from_recursive_outer do
+    [warn_from_recursive(3)]
   end
 
   describe "inspect/1" do
@@ -168,9 +214,14 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/1" do
-    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # These client-only tests have no counterpart here, but standard_devices_test.exs in
     # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
     # "goes to :io.put_chars/2 once another process has the name standard_error"
+    # "current stacktrace, name standard_error held by another process"
+    #
+    # These have none either:
+    # "current stacktrace, at most 6 entries" (ExUnit raises the limit)
+    # "current stacktrace, client stacktraces off"
 
     test "handles string message" do
       output =
@@ -188,6 +239,28 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         end)
 
       assert output =~ "hello world"
+    end
+
+    test "current stacktrace, callers, innermost first" do
+      assert_current_stacktrace(&warn_from_outer/0, [
+        current_stacktrace_entry("warn_from_inner/0", @warn_line),
+        current_stacktrace_entry("warn_from_outer/0", @outer_line)
+      ])
+    end
+
+    test "current stacktrace, caller that made a tail call" do
+      assert_current_stacktrace(&warn_through_tail_call/0, [
+        current_stacktrace_entry("warn_from_inner/0", @warn_line),
+        current_stacktrace_entry("warn_through_tail_call/0", @tail_outer_line)
+      ])
+    end
+
+    test "current stacktrace, recursive calls" do
+      assert_current_stacktrace(&warn_from_recursive_outer/0, [
+        current_stacktrace_entry("warn_from_recursive/1", @recursive_warn_line),
+        current_stacktrace_entry("warn_from_recursive/1", @recursive_line),
+        current_stacktrace_entry("warn_from_recursive_outer/0", @recursive_outer_line)
+      ])
     end
   end
 

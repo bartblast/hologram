@@ -194,12 +194,18 @@ defmodule HologramFeatureTests.IOTest do
   end
 
   describe "IO.warn/1" do
-    feature "prints iodata to the console", %{session: session} do
+    feature "prints iodata and the current stacktrace to the console", %{session: session} do
+      line = line_of(~s'IO.warn(["a", ?b, ["c"]])')
+
       session
       |> visit(IOPage)
       |> record_console("warn")
       |> click(button("Warn"))
-      |> await_printed([["abc"]])
+      |> await_printed([
+        [
+          "abc\n  (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3"
+        ]
+      ])
     end
   end
 

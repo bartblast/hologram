@@ -389,6 +389,119 @@ describe("Elixir_IO", () => {
         sinon.assert.notCalled(consoleWarnStub);
       });
     });
+
+    describe("current stacktrace", () => {
+      const message = Type.bitstring("my warning");
+
+      const pushFrame = (functionName, line, hidden = false) =>
+        ERTS.callStack.push({
+          module: "MyModule",
+          moduleIsAtom: false,
+          function: functionName,
+          arityOrArgs: 1,
+          file: "lib/my_module.ex",
+          line,
+          errorInfo: null,
+          hidden,
+          site: 0,
+        });
+
+      const entry = (functionName, line) =>
+        `lib/my_module.ex:${line}: MyModule.${functionName}/1`;
+
+      // Goes through the module proxy, so that the port has a frame of its own, as in a bundle.
+      const warnThroughProxy = () => globalThis.Elixir_IO["warn/1"](message);
+
+      const assertWarning = (entries) => {
+        assert.deepStrictEqual(warnThroughProxy(), Type.atom("ok"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleWarnStub,
+          ["my warning", ...entries].join("\n  "),
+        );
+      };
+
+      beforeEach(() => {
+        Interpreter.defineManuallyPortedFunction(
+          "IO",
+          "warn/1",
+          "public",
+          warn,
+        );
+
+        ERTS.callStack.reset();
+        globalThis.Hologram.config.stacktraces = true;
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        ERTS.callStack.reset();
+        delete globalThis.Elixir_IO;
+      });
+
+      it("callers, innermost first", () => {
+        pushFrame("outer", 3);
+        pushFrame("inner", 7);
+
+        assertWarning([entry("inner", 7), entry("outer", 3)]);
+      });
+
+      it("at most 6 entries", () => {
+        for (let i = 1; i <= 8; ++i) {
+          pushFrame(`fun_${i}`, i);
+        }
+
+        assertWarning([8, 7, 6, 5, 4, 3].map((i) => entry(`fun_${i}`, i)));
+      });
+
+      it("caller that made a tail call", () => {
+        pushFrame("outer", 3);
+        pushFrame("tail_caller", 5, true);
+        pushFrame("inner", 7);
+
+        assertWarning([entry("inner", 7), entry("outer", 3)]);
+      });
+
+      it("recursive calls", () => {
+        pushFrame("outer", 3);
+        pushFrame("recursive", 5);
+        pushFrame("recursive", 5);
+        pushFrame("recursive", 5);
+        pushFrame("recursive", 7);
+
+        assertWarning([
+          entry("recursive", 7),
+          entry("recursive", 5),
+          entry("outer", 3),
+        ]);
+      });
+
+      // Client-only: on the BEAM it would take the name from the test VM's own device.
+      it("name standard_error held by another process", () => {
+        withScheduler((putChars) => {
+          Scheduler.unregister(Type.atom("standard_error"));
+          Scheduler.register(Type.atom("standard_error"), Scheduler.current());
+
+          pushFrame("outer", 3);
+          pushFrame("inner", 7);
+          warnThroughProxy();
+
+          assertWarningPutToStandardError(putChars, "my warning", [
+            entry("inner", 7),
+            entry("outer", 3),
+          ]);
+
+          sinon.assert.notCalled(consoleWarnStub);
+        });
+      });
+
+      // Client-only: the server always has a stacktrace.
+      it("client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+
+        assertWarning([]);
+      });
+    });
   });
 
   describe("warn/2", () => {

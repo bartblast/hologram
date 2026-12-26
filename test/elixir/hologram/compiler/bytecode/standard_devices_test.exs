@@ -195,9 +195,14 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
                 "warning: my warning\n└─ lib/my_module.ex:7: MyModule (module)\n\n"}
              ]
 
-      # The lines after the message are the ones of the stacktrace, which the client leaves out.
-      assert [{:put_chars, :unicode, "warning: my warning\n" <> _rest}] =
+      # The lines after the message are the ones of the current stacktrace, the caller first.
+      assert [{:put_chars, :unicode, "warning: my warning\n  " <> entries}] =
                standard_error_requests(fn -> assert IO.warn("my warning") == :ok end)
+
+      assert entries =~
+               ~r/^\S+standard_devices_test\.exs:\d+: anonymous fn\/0 in #{inspect(__MODULE__)}\./
+
+      assert String.ends_with?(entries, "\n\n")
 
       assert [{:put_chars, :unicode, "warning: my warning\n" <> _rest}] =
                standard_error_requests(fn ->

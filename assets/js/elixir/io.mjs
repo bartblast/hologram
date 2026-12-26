@@ -29,7 +29,10 @@ const Elixir_IO = {
 
   // Deps: [IO.warn/2]
   "warn/1": (message) => {
-    return Elixir_IO["warn/2"](message, Type.list());
+    // The first two entries are the ones of Process.info/2 and of this function.
+    const stacktrace = Type.listToArray(currentStacktrace()).slice(2);
+
+    return Elixir_IO["warn/2"](message, Type.list(stacktrace));
   },
 
   // Prints the message and where it's from as a warning of the console. Once the name standard_error
@@ -112,6 +115,29 @@ function browserDevicePid(device) {
   }
 
   return pid !== null && ERTS.standardDevices.isDevice(pid) ? pid : null;
+}
+
+// What Process.info(self(), :current_stacktrace) gives to a function of this module, or an empty list
+// with client stacktraces off, since there are no frames then. The entry of Process.info/2, which the
+// client doesn't call, counts towards the most entries a stacktrace has.
+function currentStacktrace() {
+  if (!globalThis.Hologram.config.stacktraces) {
+    return Type.list();
+  }
+
+  const processInfoFrame = {
+    module: "Process",
+    function: "info",
+    arityOrArgs: 2,
+    file: null,
+    line: null,
+    errorInfo: null,
+  };
+
+  return ERTS.callStack.boxFrames([
+    processInfoFrame,
+    ...ERTS.callStack.snapshot(),
+  ]);
 }
 
 // Based on: :elixir_errors.emit_diagnostic/6
