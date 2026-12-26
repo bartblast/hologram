@@ -1,6 +1,7 @@
 "use strict";
 
 import LocalDatabase from "./local_database.mjs";
+import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
 import QueryCheck from "./query_check.mjs";
 import QuerySpelling from "./query_spelling.mjs";
@@ -598,6 +599,7 @@ export default class PageAnswers {
       return known === null ? null : BigInt(known);
     };
 
+    const foreignInverses = Model.foreignInverses(mountData.syncInverses);
     const movedKeys = new Set();
     const unchangedKeys = new Set();
 
@@ -659,6 +661,10 @@ export default class PageAnswers {
         isAsRead(type, id) &&
         (LocalDatabase.logSeq(type, id) !== null ||
           !movedKeys.has(`${type} ${id}`)),
+
+      // Whether the page's node reverses something else under the given inverse's name than this build.
+      isForeignInverse: (type, name) =>
+        foreignInverses.get(type)?.has(name) ?? false,
 
       // A row the page didn't bring that the render would have read as it is held here. With its seq
       // of the log not known, it is one when it is held only on an earlier word of the server's, and no

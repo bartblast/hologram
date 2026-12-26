@@ -477,26 +477,7 @@ defmodule HologramFeatureTests.QueriesTest do
       |> mark_this_page_load()
       |> rename_label_messages()
 
-    DB.transaction(fn ->
-      Enum.each([rows.bye, rows.hi], fn message ->
-        message
-        |> delete_relationship(:labels, rows.later.id)
-        |> DB.update!()
-      end)
-
-      DB.delete!(Label, rows.later.id)
-
-      later =
-        %{name: "later"}
-        |> Label.new()
-        |> DB.create!()
-
-      rows.hi
-      |> add_relationship(:labels, later.id)
-      |> DB.update!()
-
-      :ok
-    end)
+    remake_later_with_hi(rows)
 
     session
     |> await_renamed_label_messages("put_entity")
@@ -506,6 +487,99 @@ defmodule HologramFeatureTests.QueriesTest do
       "bye/off-topic; hi"
     )
     |> assert_same_page_load()
+  end
+
+  # In the next three the server's build has the inverse reverse another relationship than the bundle
+  # the tab runs, as after a deploy that repoints it, so what it says of a label's messages isn't
+  # what the tab's inverse holds.
+  feature "adds a message to a label's inverse the server repointed", %{session: session} do
+    rows = seed_busy_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> repoint_label_messages(rows.again)
+
+    rows.bye
+    |> add_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> await_repointed_label_messages("put_relationship")
+    |> assert_text(css("#label_messages"), ~r/^urgent: bye, hi, there$/)
+    |> assert_same_page_load()
+  end
+
+  feature "removes a message from a label's inverse the server repointed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> repoint_label_messages(rows.hi)
+
+    rows.there
+    |> delete_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> await_repointed_label_messages("unsync_relationship")
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi$/)
+    |> assert_same_page_load()
+  end
+
+  # Later is deleted and made again, so the tab gets it as a whole row, with its messages.
+  feature "reads the messages of a new label whose inverse the server repointed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> repoint_label_messages(rows.there)
+
+    remake_later_with_hi(rows)
+
+    session
+    |> await_repointed_label_messages("put_entity")
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; hi"
+    )
+    |> assert_same_page_load()
+  end
+
+  # The store is one a build with the inverse repointed left. The page renders none of later's
+  # messages, so after the reload the tab has them from the store.
+  feature "reads a label's messages from a store whose inverse a deploy repointed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session
+    |> visit(Page8)
+    |> await_local_fill()
+    |> await_durable_writes()
+    |> repoint_stored_label_messages(rows.there)
+    |> mark_document()
+    |> reload()
+    |> wait_for_unmarked_document()
+    |> await_page_mount(Page8)
+    |> await_local_fill()
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; bye,hi"
+    )
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi, there$/)
   end
 
   # Chatty is general (there at 3), quiet is the empty channel, and early is later (bye at 2, hi
@@ -888,10 +962,40 @@ defmodule HologramFeatureTests.QueriesTest do
     )
   end
 
+  # Waits until the server has told label messages of the other relationship with the given op, so a
+  # test can't pass because nothing was repointed.
+  defp await_repointed_label_messages(session, op) do
+    await_script(session, ~s|return globalThis.__repointedOps.has("#{op}");|)
+  end
+
   # Waits until the server has told label messages under the new name with the given op, so a test
   # can't pass because nothing was renamed.
   defp await_renamed_label_messages(session, op) do
     await_script(session, ~s|return globalThis.__renamedOps.has("#{op}");|)
+  end
+
+  # Deletes later and makes it again with hi alone, in one transaction.
+  defp remake_later_with_hi(rows) do
+    DB.transaction(fn ->
+      Enum.each([rows.bye, rows.hi], fn message ->
+        message
+        |> delete_relationship(:labels, rows.later.id)
+        |> DB.update!()
+      end)
+
+      DB.delete!(Label, rows.later.id)
+
+      later =
+        %{name: "later"}
+        |> Label.new()
+        |> DB.create!()
+
+      rows.hi
+      |> add_relationship(:labels, later.id)
+      |> DB.update!()
+
+      :ok
+    end)
   end
 
   # From here on, what the server tells this page of a label's messages comes under a name the
@@ -922,6 +1026,96 @@ defmodule HologramFeatureTests.QueriesTest do
       return parsed;
     };
     """)
+  end
+
+  # From here on, what the server tells this page of a label's messages is of another relationship of
+  # a message, which only the given message has: its sets hold that message alone, its edges name it,
+  # and the frame says the inverse reverses that relationship. The meaning is replaced only where the
+  # server states one, so the tests fail when it doesn't.
+  defp repoint_label_messages(session, message) do
+    execute_script(session, """
+    const originalParse = JSON.parse;
+    const repointedOps = new Set();
+
+    globalThis.__repointedOps = repointedOps;
+
+    JSON.parse = (...args) => {
+      const parsed = originalParse(...args);
+      const meanings = parsed?.inverses?.["#{inspect(Label)}"];
+
+      if (meanings?.messages) {
+        meanings.messages = ["#{inspect(Message)}", "draft_labels"];
+      }
+
+      for (const [op, byType] of Object.entries(parsed?.deltas ?? {})) {
+        for (const item of byType["#{inspect(Label)}"] ?? []) {
+          if (item.relationship === "messages") {
+            item.target_id = "#{message.id}";
+            repointedOps.add(op);
+          } else if (item.messages) {
+            item.messages = ["#{message.id}"];
+            repointedOps.add(op);
+          }
+        }
+      }
+
+      return parsed;
+    };
+    """)
+  end
+
+  # Makes the messages of the two stored labels the ones of another relationship of a message, which
+  # only the given message has, as a tab of a build with the inverse repointed stores them. Only a
+  # record that says what the set reverses is changed.
+  defp repoint_stored_label_messages(session, message) do
+    script = """
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const transaction = db.transaction("entities", "readwrite");
+
+        let repointed = 0;
+
+        transaction.objectStore("entities").openCursor().onsuccess = (event) => {
+          const cursor = event.target.result;
+
+          if (cursor === null) {
+            return;
+          }
+
+          const record = cursor.value;
+
+          if (record.type === "#{inspect(Label)}" && record.inverses?.messages) {
+            record.facts.messages = ["#{message.id}"];
+            record.inverses.messages = ["#{inspect(Message)}", "draft_labels"];
+            cursor.update(record);
+            repointed++;
+          }
+
+          cursor.continue();
+        };
+
+        transaction.onabort = () => reject(transaction.error);
+
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(repointed);
+        };
+      };
+    }));
+    """
+
+    assert script_result(session, script) == 2, "the store doesn't say what the sets reverse"
+
+    session
   end
 
   # Two products so the parent's ordering picks a definite one to pass down, and reviews split

@@ -1526,6 +1526,7 @@ defmodule Hologram.ControllerTest do
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_inverses: %{"MyApp.Tag" => %{posts: ["MyApp.Post", "tags"]}},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_seq: "9007199254740995",
           sync_point: "9007199254740993",
@@ -1579,6 +1580,7 @@ defmodule Hologram.ControllerTest do
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
+               :syncInverses,
                :syncLazyKeys,
                :syncLogSeq,
                :syncPoint,
@@ -1680,6 +1682,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncInverses"] == %{"MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogSeq"] == "9007199254740995"
       assert decoded["syncPoint"] == "9007199254740993"
@@ -1703,6 +1706,7 @@ defmodule Hologram.ControllerTest do
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_inverses: %{"MyApp.Tag" => %{posts: ["MyApp.Post", "tags"]}},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_seq: "9007199254740995",
           sync_point: "9007199254740993",
@@ -1783,6 +1787,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncInverses"] == %{"MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogSeq"] == "9007199254740995"
       assert decoded["syncPoint"] == "9007199254740993"
@@ -1857,6 +1862,7 @@ defmodule Hologram.ControllerTest do
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
+               :syncInverses,
                :syncLazyKeys,
                :syncLogSeq,
                :syncPoint,

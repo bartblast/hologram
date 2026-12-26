@@ -1301,6 +1301,44 @@ describe("PageAnswers", () => {
       });
     });
 
+    describe("isForeignInverse()", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.model[TASK].inverses = {
+          blocked: {
+            forward: "blockers",
+            reference: false,
+            sort: [],
+            toMany: true,
+            type: TASK,
+          },
+        };
+
+        Model.reset();
+      });
+
+      it("holds for a name the page's server reverses something else under", () => {
+        const {isForeignInverse} = mounted({
+          syncInverses: {[TASK]: {blocked: [TASK, "duplicates"]}},
+        });
+
+        assert.isTrue(isForeignInverse(TASK, "blocked"));
+      });
+
+      it("doesn't hold for a name it reverses the same under", () => {
+        const {isForeignInverse} = mounted({
+          syncInverses: {[TASK]: {blocked: [TASK, "blockers"]}},
+        });
+
+        assert.isFalse(isForeignInverse(TASK, "blocked"));
+      });
+
+      it("doesn't hold for a page that says nothing of its inverses", () => {
+        const {isForeignInverse} = mounted();
+
+        assert.isFalse(isForeignInverse(TASK, "blocked"));
+      });
+    });
+
     describe("isLeftOut()", () => {
       it("doesn't hold for a row the page brought", () => {
         const {isLeftOut} = mounted();

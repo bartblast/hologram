@@ -18,6 +18,15 @@ defmodule Hologram.Sync.FrameTest do
   alias Hologram.Test.Fixtures.Entity.Module3
 
   @cursor "g8uxAAAAZQ"
+
+  @inverses %{
+    "Hologram.Test.Fixtures.Entity.Module2" => %{c: ["MyApp.Post", "authors"]},
+    "MyApp.Tag" => %{
+      drafts: ["MyApp.Post", "draft_tags"],
+      posts: ["MyApp.Post", "tags"]
+    }
+  }
+
   @sync_tokens_digest "ffeeddccbbaa99887766554433221100"
 
   use_module_stub :query_cache
@@ -78,6 +87,41 @@ defmodule Hologram.Sync.FrameTest do
     on_exit(&History.reset_cache/0)
 
     :persistent_term.put({History, :client_digest, Model.digest()}, @client_digest)
+  end
+
+  describe "carried_inverses/1" do
+    test "says what the inverses the rows state reverse, and no others" do
+      rows = %{
+        put_entity: %{
+          "Hologram.Test.Fixtures.Entity.Module2" => [%{id: "id_1", c: "first"}],
+          "Hologram.Test.Fixtures.Entity.Module30" => [
+            %{id: "id_2", body: "a"},
+            %{id: "id_3", body: "b", followers: []}
+          ],
+          "Hologram.Test.Fixtures.Entity.Module61" => [%{id: "id_4"}]
+        }
+      }
+
+      assert carried_inverses(rows) == %{
+               "Hologram.Test.Fixtures.Entity.Module30" => %{
+                 followers: ["Hologram.Test.Fixtures.Entity.Module30", "follows"]
+               }
+             }
+    end
+
+    test "answers nothing for rows that state no inverse set" do
+      rows = %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module30" => [%{id: "id_1"}]}}
+
+      assert carried_inverses(rows) == %{}
+    end
+
+    test "answers nothing for no rows, without reading the data model" do
+      Model.hold()
+      on_exit(&Model.release/0)
+
+      assert carried_inverses(%{}) == %{}
+      assert carried_inverses(nil) == %{}
+    end
   end
 
   describe "deltas/4" do
@@ -355,7 +399,7 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_deltas_envelope/7" do
+  describe "encode_deltas_envelope/8" do
     test "spells a put's verdicts as a $verdicts object beside the row's values" do
       row = Module2.new(a: true, c: "first")
 
@@ -382,6 +426,77 @@ defmodule Hologram.Sync.FrameTest do
       "event: sync_deltas\nid: 42\ndata: " <> json = String.trim_trailing(envelope, "\n")
 
       Jason.decode!(json)["deltas"]
+    end
+
+    defp deltas_inverses(deltas) do
+      "event: sync_deltas\nid: 42\ndata: " <> json =
+        encode_deltas_envelope(42, @cursor, deltas, nil, nil, nil, nil, @inverses)
+
+      Jason.decode!(json)["inverses"]
+    end
+
+    defp tag_delta(op, data), do: %{data: data, id: "id_1", op: op, type: "MyApp.Tag"}
+
+    test "says what the inverses a put row states reverse, and no others" do
+      assert deltas_inverses([tag_delta(:put_entity, %{id: "id_1", posts: ["id_2"]})]) == %{
+               "MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}
+             }
+    end
+
+    test "says what an inverse a row states with no rows reverses" do
+      assert deltas_inverses([tag_delta(:put_entity, %{id: "id_1", posts: []})]) == %{
+               "MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}
+             }
+    end
+
+    test "says what the inverses a patch states reverse" do
+      assert deltas_inverses([tag_delta(:patch_entity, %{"$revisions": %{}, drafts: ["id_2"]})]) ==
+               %{"MyApp.Tag" => %{"drafts" => ["MyApp.Post", "draft_tags"]}}
+    end
+
+    test "says what the inverse an edge moves reverses, added or removed" do
+      for op <- [:put_relationship, :unsync_relationship] do
+        assert deltas_inverses([tag_delta(op, %{relationship: "posts", target_id: "id_2"})]) == %{
+                 "MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}
+               }
+      end
+    end
+
+    test "says what the inverses of several deltas and types reverse" do
+      deltas = [
+        tag_delta(:put_entity, %{id: "id_1", posts: []}),
+        tag_delta(:put_relationship, %{relationship: "drafts", target_id: "id_2"}),
+        put_entity(Module2.new(a: true, c: "first"), %{})
+      ]
+
+      assert deltas_inverses(deltas) == %{
+               "Hologram.Test.Fixtures.Entity.Module2" => %{"c" => ["MyApp.Post", "authors"]},
+               "MyApp.Tag" => %{
+                 "drafts" => ["MyApp.Post", "draft_tags"],
+                 "posts" => ["MyApp.Post", "tags"]
+               }
+             }
+    end
+
+    test "leaves the inverses out when no delta states one" do
+      envelope =
+        encode_deltas_envelope(
+          42,
+          @cursor,
+          [
+            tag_delta(:put_entity, %{id: "id_1", name: "news"}),
+            tag_delta(:put_relationship, %{relationship: "topics", target_id: "id_2"}),
+            tag_delta(:unsync_entity, %{posts: []}),
+            unsync_entity("id_3", Module2)
+          ],
+          nil,
+          nil,
+          nil,
+          nil,
+          @inverses
+        )
+
+      refute envelope =~ "inverses"
     end
 
     test "carries a hashed drop as its salt and digests, under its type" do
@@ -650,7 +765,7 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_query_envelope/3" do
+  describe "encode_query_envelope/4" do
     defp query_payload(scope, log_seq \\ nil) do
       "event: sync_query\nid: 42\ndata: " <> json = encode_query_envelope(42, scope, log_seq)
 
@@ -720,6 +835,34 @@ defmodule Hologram.Sync.FrameTest do
              }
     end
 
+    test "says what the inverses the links are of reverse, and no others" do
+      links = [
+        %{
+          data: %{relationship: "posts", target_id: "id_2"},
+          id: "id_1",
+          op: :put_relationship,
+          type: "MyApp.Tag"
+        },
+        %{
+          data: %{relationship: "tags", target_id: "id_1"},
+          id: "id_2",
+          op: :put_relationship,
+          type: "MyApp.Post"
+        }
+      ]
+
+      "event: sync_query\nid: 42\ndata: " <> json =
+        encode_query_envelope(42, {:held, %{}, links}, nil, @inverses)
+
+      assert Jason.decode!(json)["inverses"] == %{
+               "MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}
+             }
+    end
+
+    test "leaves the inverses out of a held answer with no link of one" do
+      refute encode_query_envelope(42, {:held, %{}, []}, nil, @inverses) =~ "inverses"
+    end
+
     test "says why a query is refused" do
       assert query_payload({:refused, "my_key", :stale}) == %{
                "key" => "my_key",
@@ -770,7 +913,7 @@ defmodule Hologram.Sync.FrameTest do
     end
   end
 
-  describe "encode_identity_envelope/5" do
+  describe "encode_identity_envelope/6" do
     test "wraps who the session is now in a sync_identity SSE event envelope" do
       user_id = "3rrX7lDxWDEFgiyP0LHGP9"
 
@@ -824,6 +967,25 @@ defmodule Hologram.Sync.FrameTest do
         encode_identity_envelope(42, user_id, "1.tag", user_rows, sync_tokens_digest)
 
       assert Jason.decode!(data)["sync_tokens_digest"] == sync_tokens_digest
+    end
+
+    test "says what the inverse sets the user's row states reverse" do
+      user_id = "3rrX7lDxWDEFgiyP0LHGP9"
+      user_rows = %{put_entity: %{"MyApp.Tag" => [%{id: user_id, posts: []}]}}
+      inverses = %{"MyApp.Tag" => %{posts: ["MyApp.Post", "tags"]}}
+
+      "event: sync_identity\nid: 42\ndata: " <> data =
+        encode_identity_envelope(42, user_id, "1.tag", user_rows, nil, inverses)
+
+      assert Jason.decode!(data)["inverses"] == %{
+               "MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}
+             }
+    end
+
+    test "leaves the inverses out when the user's row states none" do
+      user_rows = %{put_entity: %{"MyApp.User" => [%{id: "id_1"}]}}
+
+      refute encode_identity_envelope(42, "id_1", "1.tag", user_rows, nil, %{}) =~ "inverses"
     end
 
     test "names no row when there's none to carry" do

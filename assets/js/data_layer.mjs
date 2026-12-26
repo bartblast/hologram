@@ -885,6 +885,7 @@ export default class DataLayer {
 
       const filed = Deltas.apply(mountData.syncRows, {
         insertOnly: true,
+        inverses: mountData.syncInverses,
         logSeq: isUnderHeldDigest ? (mountData.syncLogSeq ?? null) : null,
         syncTokensDigest,
       });
@@ -952,14 +953,22 @@ export default class DataLayer {
   // would each send under it from their own counter.
   //
   // `syncTokensDigest` is the digest of the sync tokens the numbers of `userRow` were taken under,
-  // or null when they were taken under none.
+  // or null when they were taken under none. `inverses` is what the inverse sets `userRow` states
+  // reverse, or undefined when the message says nothing of them.
   //
   // `heldSync` is whether the stream the tab is leaving held a sync session, which a tab that ends
   // up following has to close (see #moveGroup).
   //
   // Answers whether the tab moved to another user.
   static followIdentity(
-    {actorEntityId, actorKey, identityTag, syncTokensDigest = null, userRow},
+    {
+      actorEntityId,
+      actorKey,
+      identityTag,
+      inverses,
+      syncTokensDigest = null,
+      userRow,
+    },
     {heldSync = SyncStream.heldSync} = {},
   ) {
     // This stream's server side has moved to an identity this tab can't take for the latest, so
@@ -1009,7 +1018,7 @@ export default class DataLayer {
 
         // The tab gives up its place below.
         $.#markFiledRefilled(
-          Deltas.apply(userRow, {insertOnly: true, syncTokensDigest}),
+          Deltas.apply(userRow, {insertOnly: true, inverses, syncTokensDigest}),
         );
 
         LocalDatabase.noteCarriedPoint(null, null);

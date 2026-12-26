@@ -3,8 +3,11 @@ defmodule Hologram.Sync.OutboxTest do
 
   import Hologram.Sync.Outbox
 
+  alias Hologram.Entity.Model
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Entity.Module2
+  alias Hologram.Test.Fixtures.Entity.Module30
 
   @cursor "g8uxAAAAZQ"
   @marker {:sync_synced, :all, nil, nil}
@@ -177,6 +180,53 @@ defmodule Hologram.Sync.OutboxTest do
 
       assert deltas_chunk == Frame.encode_deltas_envelope(deltas_id, @cursor, [], 7, 9, nil, 11)
       assert held_chunk == Frame.encode_query_envelope(held_id, {:held, %{}, []}, 11)
+    end
+
+    # What the chunks of a deltas and a held message each say the inverses reverse, both naming
+    # Module30's `followers`, the inverse of its `follows`.
+    defp told_inverses(opts) do
+      edge = %{
+        data: %{relationship: "followers", target_id: "id_2"},
+        id: "id_1",
+        op: :put_relationship,
+        type: "Hologram.Test.Fixtures.Entity.Module30"
+      }
+
+      outbox = new(self(), opts)
+      {:ok, once} = put(outbox, {:sync_deltas, @cursor, [edge], 7, 9})
+      {:ok, _twice} = put(once, {:sync_query, {:held, %{}, [edge]}})
+
+      for _message <- 1..2 do
+        assert_receive {:sync_frame, _session, chunk}
+        [_event, _id, "data: " <> json | _rest] = String.split(chunk, "\n")
+
+        Jason.decode!(json)["inverses"]
+      end
+    end
+
+    test "says what the inverse sets in the deltas and held chunks reverse" do
+      inverses = %{
+        "Hologram.Test.Fixtures.Entity.Module30" => %{
+          "followers" => ["Hologram.Test.Fixtures.Entity.Module30", "follows"]
+        }
+      }
+
+      assert told_inverses([]) == [inverses, inverses]
+    end
+
+    test "says what the inverse sets reverse in the names of the lens's tab" do
+      {:ok, lens} =
+        Lens.build(Model.empty(), [
+          %{op: :rename_relationship, entity_type: Module30, from: :likes, to: :follows}
+        ])
+
+      inverses = %{
+        "Hologram.Test.Fixtures.Entity.Module30" => %{
+          "followers" => ["Hologram.Test.Fixtures.Entity.Module30", "likes"]
+        }
+      }
+
+      assert told_inverses(lens: Lens.resolve(lens, [Module30])) == [inverses, inverses]
     end
 
     test "sends the message as the term it is when raw" do

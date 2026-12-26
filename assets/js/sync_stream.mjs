@@ -250,6 +250,7 @@ export default class SyncStream {
         actorEntityId: frame.actor_entity_id,
         actorKey: frame.actor_key,
         identityTag: frame.identity_tag,
+        inverses: frame.inverses,
         syncTokensDigest: frame.sync_tokens_digest,
         userRow: frame.user_row,
       });
@@ -311,7 +312,7 @@ export default class SyncStream {
       }
 
       if (frame.scope === "held") {
-        $.#receiveHeld(frame.ids, frame.links, frame.log_seq);
+        $.#receiveHeld(frame);
 
         return;
       }
@@ -529,7 +530,10 @@ export default class SyncStream {
 
         $.noteServedModel(frame.data_model_digest);
 
-        const written = Deltas.apply(frame.deltas, {logSeq: frame.log_seq});
+        const written = Deltas.apply(frame.deltas, {
+          inverses: frame.inverses,
+          logSeq: frame.log_seq,
+        });
 
         // The whole row is here, and the group is handed the frame, so no tab has to be told of it.
         for (const [type, rows] of Object.entries(
@@ -745,9 +749,10 @@ export default class SyncStream {
 
   // The rows the session found this client may read, as the tab leading the group tells of them: the
   // ids, the links at them, and the rows a tab that follows can hold only as a page carried them,
-  // or not at all. `landed` are that tab's marks on those rows (see Batches.landedOn).
-  static receiveGroupHeld(idsByType, links, records, landed) {
-    $.#relink(idsByType, links);
+  // or not at all. `landed` are that tab's marks on those rows (see Batches.landedOn), and `inverses`
+  // is what the inverse sets among the links reverse on the server.
+  static receiveGroupHeld(idsByType, links, records, landed, inverses) {
+    $.#relink(idsByType, links, inverses);
 
     LazyQueries.takeHeldRecords(records, landed);
 
@@ -959,7 +964,7 @@ export default class SyncStream {
   // The rows the session found this client may read, out of a page it was shown, as type -> ids, and
   // the links at them (see #relink). From here on the stream vouches for the rows, so they are
   // stored, each with how far the log went when the session read them.
-  static #receiveHeld(idsByType, links, logSeq) {
+  static #receiveHeld({ids: idsByType, inverses, links, log_seq: logSeq}) {
     // What a frame before it left (see LocalDatabase.discardUnstored).
     LocalDatabase.discardUnstored();
 
@@ -975,7 +980,7 @@ export default class SyncStream {
       }
     }
 
-    $.#relink(idsByType, links);
+    $.#relink(idsByType, links, inverses);
 
     LocalDatabase.workOutConfirmedInverses(idsByType);
 
@@ -1041,6 +1046,12 @@ export default class SyncStream {
         records: LocalDatabase.records(told),
       };
 
+      // The links go out as the session told them, since a tab of another build judges them by its own
+      // inverses.
+      if (inverses !== undefined) {
+        message.inverses = inverses;
+      }
+
       // As a frame names its write (see tell).
       if (stored !== null) {
         message.writeId = Durability.writeId;
@@ -1073,7 +1084,23 @@ export default class SyncStream {
   // Files the links the session told with the given rows, as type -> relationship -> id -> target
   // ids, and takes every other pair naming those rows out of the rows here: it may have been removed
   // while this client wasn't told. Both in one step, so that no render finds a standing pair missing.
-  static #relink(idsByType, links) {
+  //
+  // The links of an inverse that reverses something else here than the given meanings say are passed
+  // over (see Model.foreignInverses): they neither keep a pair nor file one.
+  static #relink(idsByType, statedLinks, inverses) {
+    const foreign = Model.foreignInverses(inverses);
+
+    const links = Object.fromEntries(
+      Object.entries(statedLinks).map(([type, relationships]) => [
+        type,
+        Object.fromEntries(
+          Object.entries(relationships).filter(
+            ([name]) => !foreign.get(type)?.has(name),
+          ),
+        ),
+      ]),
+    );
+
     for (const [type, ids] of Object.entries(idsByType)) {
       LocalDatabase.deleteFactsNaming(type, new Set(ids), {
         kept: links,
