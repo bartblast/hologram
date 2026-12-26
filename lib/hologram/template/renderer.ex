@@ -2768,7 +2768,7 @@ defmodule Hologram.Template.Renderer do
     # the last rebuild it did (see Hologram.Sync.Rebuild). The policy digest is the one a cursor names
     # the rules by, so the browser can tell a page whose verdicts and sets were judged by other rules
     # than its stored rows were. The log seq says how far the log went when the rows were read, as a
-    # sync frame's does (see Hologram.Sync.Frame.encode_deltas_envelope/7), so every logged change in
+    # sync frame's does (see Hologram.Sync.Frame.encode_deltas_envelope/8), so every logged change in
     # them is at or below it. A page carrying no rows has nothing to say it of, and names none. It's
     # read apart from the digest of the sync tokens, so after a failover it can be of another log than
     # the digest says. The browser drops it then, with every other seq, once it's told the new digest.

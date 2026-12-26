@@ -227,7 +227,7 @@ defmodule Hologram.Sync.Session do
   what `Hologram.Sync.Live.part/6` answers, which it defaults to - a reader for the same reason.
 
   `:outbox` holds the options of the outbox frames go out through, none by default (see
-  `Hologram.Sync.Outbox.new/2`).
+  `Hologram.Sync.Outbox.new/2`). It's given the `:lens` beside them.
 
   `:synced_types` are the entity types the client is sent rows of, the types this build syncs (see
   `Hologram.DB.QueryCache.synced_types/0`) by default - fewer for a client built against an older
@@ -266,6 +266,11 @@ defmodule Hologram.Sync.Session do
     lens = Keyword.get(opts, :lens)
     synced_types = Keyword.get(opts, :synced_types) || QueryCache.synced_types()
 
+    outbox_opts =
+      opts
+      |> Keyword.get(:outbox, [])
+      |> Keyword.put(:lens, lens)
+
     state = %{
       actor_user_id: Keyword.get(opts, :actor_user_id),
       announced: MapSet.new(),
@@ -294,7 +299,7 @@ defmodule Hologram.Sync.Session do
       # The user entity type, when the client is sent it lazily (see `admit_user_row/1`).
       lazy_user_type: lazy_user_type(synced_types),
       lens: lens,
-      outbox: Outbox.new(client, Keyword.get(opts, :outbox, [])),
+      outbox: Outbox.new(client, outbox_opts),
       page: Keyword.fetch!(opts, :page),
       page_types: MapSet.new(),
       # A returning client's frames claim no place until a chunk of its gap is told: until then it
@@ -1278,7 +1283,7 @@ defmodule Hologram.Sync.Session do
 
   # What the client is told of the rows it presents (see `Hologram.Sync.Pot.verify/5`). It is told
   # first which of them it holds from here on, and always, however few: it can wait for that before
-  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/3`). The links that stand at
+  # it presents more (see `Hologram.Sync.Frame.encode_query_envelope/4`). The links that stand at
   # them go with that, and are told again after it, since that names no number and so claims none of
   # the client's own batches. A label of no lazy type the client is sent rows of is passed over. The
   # held ones are added to what the session knows, which a catch-up's read of what the client holds
