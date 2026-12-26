@@ -654,6 +654,140 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       assert query.take == 1
     end
 
+    test "refuses comparing the order of two functions", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "if first < second, do: 1, else: 2")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :compared_functions in .+ orders functions with :erlang\.<\/2/,
+                   fn -> derived_definition(Module152, :compared_functions, ir_plt) end
+    end
+
+    test "refuses comparing the order of two maps with one function key each", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :compared_maps in .+ orders functions with :erlang\.<\/2/,
+                   fn -> derived_definition(Module152, :compared_maps, ir_plt) end
+    end
+
+    test "refuses comparing the order of two functions in a guard", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "lesser_count(wrap(1), wrap(2))")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :functions_in_guard in .+ orders functions with :erlang\.<\/2/,
+                   fn -> derived_definition(Module152, :functions_in_guard, ir_plt) end
+    end
+
+    test "refuses picking the greater of two functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :greater_function in .+ orders functions with :erlang\.max\/2/,
+                   fn -> derived_definition(Module152, :greater_function, ir_plt) end
+    end
+
+    test "refuses picking the greatest of a list of functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :greatest_function in .+ orders functions with Enum\.max\/1/,
+                   fn -> derived_definition(Module152, :greatest_function, ir_plt) end
+    end
+
+    test "refuses picking the least and the greatest of a list of functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :least_and_greatest_function in .+ orders functions with Enum\.min_max\/1/,
+                   fn -> derived_definition(Module152, :least_and_greatest_function, ir_plt) end
+    end
+
+    test "refuses sorting functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_functions in .+ orders functions with Enum\.sort\/1/,
+                   fn -> derived_definition(Module152, :sorted_functions, ir_plt) end
+    end
+
+    test "refuses sorting functions with an Erlang function", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_by_erlang in .+ orders functions with :lists\.usort\/1/,
+                   fn -> derived_definition(Module152, :sorted_by_erlang, ir_plt) end
+    end
+
+    test "refuses sorting functions in descending order", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_descending in .+ orders functions with Enum\.sort\/2/,
+                   fn -> derived_definition(Module152, :sorted_descending, ir_plt) end
+    end
+
+    test "refuses sorting a captured query stage among remote captures", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_stage_capture in .+ orders functions with Enum\.sort\/1/,
+                   fn -> derived_definition(Module152, :sorted_stage_capture, ir_plt) end
+    end
+
+    test "refuses a call reading the order of a map keyed by functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :keyed_by_functions in .+ passes a map with functions in its keys to :maps\.values\/1/,
+                   fn -> derived_definition(Module152, :keyed_by_functions, ir_plt) end
+    end
+
+    test "reads the size of a set of functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :function_set, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "reads the size of a map keyed by functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :size_of_map_keyed_by_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "reads the type and size of a map keyed by functions in a guard", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :map_in_guard, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "sorts tuples holding functions when their other elements decide the order", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :sorted_tuples, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "sorts equal functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :sorted_equal_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "sorts a fn before a remote capture", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :sorted_capture_and_fn, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "picks the greatest value when only lesser ones differ by a function", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_tied_below_greatest, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "runs a call given a keyword list holding functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_in_keywords, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "sorts by a mapper and a sorter", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :sorted_by_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
     test "locates a refusal in a function on the stack of the call running it", %{ir_plt: ir_plt} do
       fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
       fn_line = source_line(fixture, "fn opts -> Map.new(opts).missing end")
@@ -667,7 +801,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
             #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.missing_reader/0
             #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
             #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn/1
-            #{@app} lib/my_app/member.ex:44: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+            #{@app} lib/my_app/member.ex:55: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->

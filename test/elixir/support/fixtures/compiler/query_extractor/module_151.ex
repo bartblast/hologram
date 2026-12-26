@@ -31,6 +31,22 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def compared_functions(messages) do
+    first = wrap(1)
+    second = wrap(2)
+    count = if first < second, do: 1, else: 2
+
+    take(messages, ^count)
+  end
+
+  def compared_maps(messages) do
+    first = %{wrap(1) => 1}
+    second = %{wrap(2) => 1}
+    count = if first < second, do: 1, else: 2
+
+    take(messages, ^count)
+  end
+
   def computed_module(messages) do
     module = wrap_term(String)
 
@@ -106,6 +122,69 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def function_set(messages) do
+    count =
+      [wrap(1), wrap(2)]
+      |> MapSet.new()
+      |> MapSet.size()
+
+    take(messages, ^count)
+  end
+
+  def functions_in_guard(messages) do
+    count = lesser_count(wrap(1), wrap(2))
+
+    take(messages, ^count)
+  end
+
+  def functions_in_keywords(messages) do
+    count =
+      [first: wrap(1), second: wrap(2)]
+      |> Keyword.keys()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def functions_tied_below_greatest(messages) do
+    count =
+      [{1, wrap(1)}, {1, wrap(2)}, {2, wrap(3)}]
+      |> Enum.max()
+      |> elem(0)
+
+    take(messages, ^count)
+  end
+
+  def greater_function(messages) do
+    count = length([max(wrap(1), wrap(2))])
+
+    take(messages, ^count)
+  end
+
+  def greatest_function(messages) do
+    count = length([Enum.max([wrap(1), wrap(2)])])
+
+    take(messages, ^count)
+  end
+
+  def keyed_by_functions(messages) do
+    count =
+      %{wrap(1) => 1, wrap(2) => 2}
+      |> Map.values()
+      |> hd()
+
+    take(messages, ^count)
+  end
+
+  def least_and_greatest_function(messages) do
+    count =
+      [wrap(1), wrap(2)]
+      |> Enum.min_max()
+      |> tuple_size()
+
+    take(messages, ^count)
+  end
+
   def local_captures(messages) do
     first = &wrap/1
     second = &wrap/1
@@ -145,6 +224,12 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def map_in_guard(messages) do
+    count = key_count(%{wrap(1) => 1, wrap(2) => 2})
+
+    take(messages, ^count)
+  end
+
   def map_keys(messages) do
     first = wrap(1)
     second = wrap(1)
@@ -177,6 +262,84 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def size_of_map_keyed_by_functions(messages) do
+    count = map_size(%{wrap(1) => 1, wrap(2) => 2})
+
+    take(messages, ^count)
+  end
+
+  def sorted_by_erlang(messages) do
+    count = length(:lists.usort([wrap(1), wrap(2)]))
+
+    take(messages, ^count)
+  end
+
+  def sorted_by_functions(messages) do
+    count =
+      [1, 2]
+      |> Enum.sort_by(fn value -> value end, fn left, right -> left >= right end)
+      |> hd()
+
+    take(messages, ^count)
+  end
+
+  def sorted_capture_and_fn(messages) do
+    last =
+      [&String.length/1, wrap(1)]
+      |> Enum.sort()
+      |> List.last()
+
+    count = if last == (&String.length/1), do: 1, else: 2
+
+    take(messages, ^count)
+  end
+
+  def sorted_descending(messages) do
+    count =
+      [wrap(1), wrap(2)]
+      |> Enum.sort(:desc)
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def sorted_equal_functions(messages) do
+    count =
+      [wrap(1), wrap(1)]
+      |> Enum.sort()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def sorted_functions(messages) do
+    count =
+      [wrap(1), wrap(2)]
+      |> Enum.sort()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def sorted_stage_capture(messages) do
+    count =
+      [&Stage.count/1, &String.length/1]
+      |> Enum.sort()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  def sorted_tuples(messages) do
+    count =
+      [{2, wrap(1)}, {1, wrap(2)}]
+      |> Enum.sort()
+      |> hd()
+      |> elem(0)
+
+    take(messages, ^count)
+  end
+
   def stage_captures(messages) do
     first = &Stage.count/1
     second = &Stage.count/1
@@ -197,6 +360,12 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
 
     take(messages, ^count)
   end
+
+  defp key_count(map) when is_map(map) and map_size(map) > 1, do: map_size(map)
+
+  defp lesser_count(first, second) when first < second, do: 1
+
+  defp lesser_count(_first, _second), do: 2
 
   # Generated, so that both clauses' functions have the same text on the same line.
   for name <- [:first, :second] do

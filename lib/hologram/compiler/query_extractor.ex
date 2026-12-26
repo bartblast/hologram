@@ -42,6 +42,24 @@ defmodule Hologram.Compiler.QueryExtractor do
   # from here, since a stack it held would tell it from an equal one made elsewhere.
   @running_call_key {__MODULE__, :running_call}
 
+  # The calls that never read the order of a map they're given, besides those of guards and the
+  # comparisons that tell only whether two values are equal (see order_free_call?/3).
+  @order_free_calls [
+    {Map, :fetch, 2},
+    {Map, :fetch!, 2},
+    {Map, :get, 2},
+    {Map, :get, 3},
+    {Map, :has_key?, 2},
+    {MapSet, :member?, 2},
+    {MapSet, :size, 1},
+    {:maps, :find, 2},
+    {:maps, :get, 2},
+    {:maps, :get, 3},
+    {:maps, :is_key, 2}
+  ]
+
+  @ordering_operators [:<, :>, :"=<", :>=, :max, :min]
+
   @doc """
   Resolves the definition of the given derived field of the given entity type by walking the
   field's clause of the type's `__derived_definition__/1` over its IR - the way a body calling a
@@ -61,9 +79,9 @@ defmodule Hologram.Compiler.QueryExtractor do
   anything but a query stage, `Hologram.Entity.Derived` or a query builder, when a builder the body
   calls returns no query term or is no module of the project, when a known value matches no clause,
   when an update names a key the map doesn't have or updates what is no map, when a call is
-  recursive or undefined, when a captured function is undefined, when a query stage or
-  `Hologram.Entity.Derived` refuses what it is given, and when the body uses a construct the walk
-  doesn't cover yet.
+  recursive or undefined, when a captured function is undefined, when the order of two functions
+  decides what a call returns, when a query stage or `Hologram.Entity.Derived` refuses what it is
+  given, and when the body uses a construct the walk doesn't cover yet.
   """
   @spec derived_definition(module, atom, PLT.t()) :: {Derived.definition(), list(module)}
   def derived_definition(entity_type, name, ir_plt) do
@@ -441,6 +459,37 @@ defmodule Hologram.Compiler.QueryExtractor do
 
     anonymous_closure!(arity, {id, closure_env, clause, closure_context}, context)
   end
+
+  # The id of the function a closure of the walk stands for, or nil for a function real code made.
+  defp closure_id(function) do
+    with {:type, :local} <- Function.info(function, :type),
+         {:module, __MODULE__} <- Function.info(function, :module),
+         {:env, [{id, _closure_env, _clause, _context}]} <- Function.info(function, :env) do
+      id
+    else
+      _made_by_real_code -> nil
+    end
+  end
+
+  # Whether a value holds a map whose order depends on a closure of the walk: one with several keys
+  # and a closure in one of them.
+  defp closure_keyed_map?([head | tail]),
+    do: closure_keyed_map?(head) or closure_keyed_map?(tail)
+
+  defp closure_keyed_map?(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> closure_keyed_map?()
+  end
+
+  defp closure_keyed_map?(map) when is_map(map) do
+    (map_size(map) > 1 and holds_closure?(Map.keys(map))) or
+      map
+      |> Map.to_list()
+      |> closure_keyed_map?()
+  end
+
+  defp closure_keyed_map?(_value), do: false
 
   # Every refusal here is raised while sweeping modules that are ALREADY COMPILED, so the BEAM
   # stacktrace names this module rather than the code the developer wrote. The location travels in
@@ -850,6 +899,41 @@ defmodule Hologram.Compiler.QueryExtractor do
     {module, function, arity, [file: source_file(module), line: line]}
   end
 
+  # Whether the order of two values is decided by two functions whose order the build doesn't know: the
+  # first place where they differ, as Erlang compares them, holds such functions.
+  defp function_order?([head_1 | tail_1], [head_2 | tail_2]) do
+    if head_1 == head_2 do
+      function_order?(tail_1, tail_2)
+    else
+      function_order?(head_1, head_2)
+    end
+  end
+
+  defp function_order?(tuple_1, tuple_2)
+       when is_tuple(tuple_1) and is_tuple(tuple_2) and tuple_size(tuple_1) == tuple_size(tuple_2) do
+    function_order?(Tuple.to_list(tuple_1), Tuple.to_list(tuple_2))
+  end
+
+  # Maps of one size are compared by their keys first, then by the values, in the order of the keys.
+  defp function_order?(map_1, map_2)
+       when is_map(map_1) and is_map(map_2) and map_size(map_1) == map_size(map_2) do
+    {keys_1, values_1} = sorted_keys_and_values(map_1)
+    {keys_2, values_2} = sorted_keys_and_values(map_2)
+
+    if keys_1 === keys_2 do
+      function_order?(values_1, values_2)
+    else
+      function_order?(keys_1, keys_2)
+    end
+  end
+
+  defp function_order?(function_1, function_2)
+       when is_function(function_1) and is_function(function_2) do
+    function_1 != function_2 and not known_function_order?(function_1, function_2)
+  end
+
+  defp function_order?(_value_1, _value_2), do: false
+
   defp guard_call(module, function, args) do
     {:known, apply(module, function, args)}
   rescue
@@ -881,8 +965,14 @@ defmodule Hologram.Compiler.QueryExtractor do
          context
        ) do
     case guard_values(args, env, & &1, context) do
-      {:known, arg_values} -> guard_call(module, function, arg_values)
-      unknown_or_failed -> unknown_or_failed
+      {:known, arg_values} ->
+        # Checked outside guard_call/3, which takes anything raised for a guard that fails.
+        refuse_function_order!(module, function, arg_values, context)
+
+        guard_call(module, function, arg_values)
+
+      unknown_or_failed ->
+        unknown_or_failed
     end
   end
 
@@ -964,6 +1054,25 @@ defmodule Hologram.Compiler.QueryExtractor do
       true -> :no_match
     end
   end
+
+  # Whether a value holds a closure of the walk at any depth, map keys included.
+  defp holds_closure?([head | tail]), do: holds_closure?(head) or holds_closure?(tail)
+
+  defp holds_closure?(function) when is_function(function), do: closure_id(function) != nil
+
+  defp holds_closure?(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> holds_closure?()
+  end
+
+  defp holds_closure?(map) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> holds_closure?()
+  end
+
+  defp holds_closure?(_value), do: false
 
   # Tells every anonymous function of a function clause from the others, as the compiler does: by the
   # clause and by its number there, nested functions included. Each is wrapped with its id rather than
@@ -1149,6 +1258,8 @@ defmodule Hologram.Compiler.QueryExtractor do
   # A call the build runs for real. Only the function it was asked to call is reported as missing:
   # one that exists and fails on a call of its own raises what it raises.
   defp known_call!(module, function, args, context) do
+    refuse_function_order!(module, function, args, context)
+
     value = with_running_call(context, fn -> apply(module, function, args) end)
 
     raise_recorded_refusal!(context)
@@ -1172,12 +1283,33 @@ defmodule Hologram.Compiler.QueryExtractor do
       end
   end
 
+  # Whether two different functions are ordered in the build as in the code. Two made by real code are,
+  # unless they captured closures of the walk (see refuse_function_order!/4).
+  # Elixir puts every remote capture after the other functions, so a closure is ordered right against
+  # one too, unless it stands for a remote capture itself (see capture!/4). The rest is ordered by
+  # module, by the function's place in the compiled module and by the values it captured, in an order
+  # the Erlang compiler picks. The IR shows neither the place nor that order.
+  defp known_function_order?(function_1, function_2) do
+    case {closure_id(function_1), closure_id(function_2)} do
+      {nil, nil} -> true
+      {nil, id} -> known_order_against_real?(id, function_1)
+      {id, nil} -> known_order_against_real?(id, function_2)
+      _two_closures -> false
+    end
+  end
+
   defp known_keys(map) do
     map
     |> Map.keys()
     |> Enum.sort()
     |> Enum.map_join(", ", &inspect/1)
   end
+
+  defp known_order_against_real?({:remote_capture, _module, _function, _arity}, _real_function),
+    do: false
+
+  defp known_order_against_real?(_closure_id, real_function),
+    do: Function.info(real_function, :type) == {:type, :external}
 
   # Whether a call builds a struct of values the build knows, as a struct literal does - also the one a
   # module attribute holds, which the IR may spell as such a call (see
@@ -1215,6 +1347,45 @@ defmodule Hologram.Compiler.QueryExtractor do
   defp no_clause_message(subject, module, function, arg_values) do
     "#{subject} calls #{inspect(module)}.#{function}/#{length(arg_values)} with #{Enum.map_join(arg_values, ", ", &inspect/1)}, which no clause matches - the code raises FunctionClauseError there"
   end
+
+  # The functions allowed in guards read a map's size, type or one key. The ones that order two values
+  # are the exception.
+  defp order_free_call?(:erlang, function, arity) do
+    function not in @ordering_operators and
+      (:erl_internal.guard_bif(function, arity) or :erl_internal.comp_op(function, arity))
+  end
+
+  defp order_free_call?(module, function, arity),
+    do: {module, function, arity} in @order_free_calls
+
+  # Whether what a call returns depends on the order of two functions the build doesn't know. A sorted
+  # list is checked by its neighbours: values that differ first in the same place end up next to each
+  # other. For the greatest or the least value only the order against that one matters.
+  defp orders_functions?(:erlang, function, [left, right]) when function in @ordering_operators,
+    do: function_order?(left, right)
+
+  defp orders_functions?(Enum, :sort, [[_head | _tail] = list]), do: sorts_functions?(list)
+
+  defp orders_functions?(Enum, :sort, [[_head | _tail] = list, direction])
+       when direction in [:asc, :desc],
+       do: sorts_functions?(list)
+
+  defp orders_functions?(:lists, function, [[_head | _tail] = list])
+       when function in [:sort, :usort],
+       do: sorts_functions?(list)
+
+  defp orders_functions?(module, function, [[_head | _tail] = list])
+       when module in [Enum, :lists] and function in [:max, :min] do
+    picked = apply(module, function, [list])
+
+    Enum.any?(list, &function_order?(&1, picked))
+  end
+
+  defp orders_functions?(Enum, :min_max, [list]) do
+    orders_functions?(Enum, :min, [list]) or orders_functions?(Enum, :max, [list])
+  end
+
+  defp orders_functions?(_module, _function, _args), do: false
 
   defp other_process_message(context) do
     "#{context.subject} runs a function in another process - the build follows a query builder in one process"
@@ -1316,6 +1487,40 @@ defmodule Hologram.Compiler.QueryExtractor do
 
     if walking? and is_nil(Process.get(@derived_refusal_key)) do
       Process.put(@derived_refusal_key, {error, stacktrace})
+    end
+
+    :ok
+  end
+
+  # The order of functions is refused only where a call the build runs shows it, and only when it
+  # decides the result, so sorting [{1, fun_1}, {2, fun_2}] is fine. A map keyed by functions is refused
+  # in any call that can read its order.
+  #
+  # Known limits, where the order isn't seen:
+  #
+  #   * a project function the build runs sorts the functions itself
+  #   * the call is given the function that orders them, as in Enum.sort_by(list, mapper),
+  #     Enum.max(list, sorter) or Enum.reduce(list, &max/2), or is made through apply/3
+  #   * what it sorts is a stream
+  #   * the functions were made by real code and captured closures of the walk
+  defp refuse_function_order!(module, function, args, context) do
+    if holds_closure?(args) do
+      arity = length(args)
+      spelled = "#{inspect(module)}.#{function}/#{arity}"
+
+      if closure_keyed_map?(args) and not order_free_call?(module, function, arity) do
+        compile_error!(
+          "#{context.subject} passes a map with functions in its keys to #{spelled} - the order of the keys depends on the compiled code, which the build can't see",
+          context
+        )
+      end
+
+      if orders_functions?(module, function, args) do
+        compile_error!(
+          "#{context.subject} orders functions with #{spelled} - which one comes first depends on the compiled code, which the build can't see",
+          context
+        )
+      end
     end
 
     :ok
@@ -1501,6 +1706,19 @@ defmodule Hologram.Compiler.QueryExtractor do
         running_functions: [function_key | running_functions],
         stack: [own_frame | outer_frames]
     }
+  end
+
+  defp sorted_keys_and_values(map) do
+    map
+    |> Enum.sort_by(fn {key, _value} -> key end)
+    |> Enum.unzip()
+  end
+
+  defp sorts_functions?(list) do
+    list
+    |> Enum.sort()
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn [left, right] -> function_order?(left, right) end)
   end
 
   # A dot on a set reads further through its rows, as a derived field's body reads a chain through a
