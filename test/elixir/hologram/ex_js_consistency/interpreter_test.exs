@@ -221,6 +221,32 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect(&DateTime.now/2) == "&DateTime.now/2"
     end
 
+    test "anonymous function, remote function capture, Erlang module" do
+      assert Kernel.inspect(&:lists.map/2, []) == "&:lists.map/2"
+    end
+
+    test "anonymous function, remote function capture, Erlang module whose name needs quoting" do
+      capture = Function.capture(:"a-b", :c, 1)
+
+      assert Kernel.inspect(capture, []) == ~s(&:"a-b".c/1)
+    end
+
+    test "anonymous function, remote function capture, Elixir module that isn't an alias" do
+      capture = Function.capture(:"Elixir.a-b", :c, 1)
+
+      assert Kernel.inspect(capture, []) == ~s(&:"Elixir.a-b".c/1)
+    end
+
+    test "anonymous function, remote function capture, function whose name needs quoting" do
+      capture = Function.capture(MyModule, :"foo bar", 1)
+
+      assert Kernel.inspect(capture, []) == ~s(&MyModule."foo bar"/1)
+    end
+
+    test "anonymous function, remote function capture, operator" do
+      assert Kernel.inspect(&Kernel.+/2, []) == "&:erlang.+/2"
+    end
+
     test "atom, true" do
       assert Kernel.inspect(true, []) == "true"
     end

@@ -4327,6 +4327,26 @@ describe("Interpreter", () => {
       );
     });
 
+    it("quotes the names of a capture that need it", () => {
+      // &:"a-b"."my fun"/1
+      const fun = Type.functionCapture(
+        ":a-b",
+        "my fun",
+        1,
+        waitingClauses,
+        context,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          'the function &:"a-b"."my fun"/1',
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
     it("names the caller when given", () => {
       const fun = Type.anonymousFunction(1, waitingClauses, context);
 
@@ -12399,6 +12419,50 @@ describe("Interpreter", () => {
 
         assert.equal(Interpreter.inspect(anonFun), "&MyModule.my_fun/2");
       });
+
+      it("remote function capture, Erlang module", () => {
+        const anonFun = Interpreter.buildFunctionCapture(
+          Type.atom("lists"),
+          Type.atom("map"),
+          2,
+        );
+
+        assert.equal(Interpreter.inspect(anonFun), "&:lists.map/2");
+      });
+
+      it("remote function capture, Erlang module whose name needs quoting", () => {
+        const anonFun = Interpreter.buildFunctionCapture(
+          Type.atom("a-b"),
+          Type.atom("c"),
+          1,
+        );
+
+        assert.equal(Interpreter.inspect(anonFun), '&:"a-b".c/1');
+      });
+
+      it("remote function capture, Elixir module that isn't an alias", () => {
+        const anonFun = Interpreter.buildFunctionCapture(
+          Type.atom("Elixir.a-b"),
+          Type.atom("c"),
+          1,
+        );
+
+        assert.equal(Interpreter.inspect(anonFun), '&:"Elixir.a-b".c/1');
+      });
+
+      it("remote function capture, function whose name needs quoting", () => {
+        const anonFun = Interpreter.buildFunctionCapture(
+          Type.alias("MyModule"),
+          Type.atom("foo bar"),
+          1,
+        );
+
+        assert.equal(Interpreter.inspect(anonFun), '&MyModule."foo bar"/1');
+      });
+
+      // The stand-in for Macro.inspect_atom/3 quotes an operator's name, which the transpiled function
+      // doesn't - the Elixir consistency test pins it.
+      // it("remote function capture, operator")
     });
 
     describe("atom", () => {

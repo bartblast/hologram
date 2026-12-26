@@ -844,6 +844,14 @@ export default class Interpreter {
     return comparer.compare(term1, term2, true);
   }
 
+  // The atom text of the module a capture holds as Type.capturedModuleName() gives it: an Erlang
+  // module with a leading colon, an Elixir one without its "Elixir." prefix.
+  static capturedModuleAtomText(capturedModule) {
+    return capturedModule.startsWith(":")
+      ? capturedModule.slice(1)
+      : `Elixir.${capturedModule}`;
+  }
+
   // Where a compiled fun was defined, as Elixir's Inspect.Function writes it: the module
   // inspected as an atom (":u" for an Erlang module, "Enum" for an Elixir one), then
   // ".name/arity" of the function definition when the lambda's name follows the
@@ -3652,15 +3660,6 @@ export default class Interpreter {
     };
   }
 
-  // The atom text of a capture's module as the encoder and the runtime store
-  // it: an Erlang module with a leading colon, an Elixir one without its
-  // "Elixir." prefix.
-  static #capturedModuleAtomText(capturedModule) {
-    return capturedModule.startsWith(":")
-      ? capturedModule.slice(1)
-      : `Elixir.${capturedModule}`;
-  }
-
   // Compares two arrays of terms of the same length item by item.
   static #compareArrays(items1, items2, depth, exact) {
     for (let i = 0; i < items1.length; ++i) {
@@ -3798,8 +3797,8 @@ export default class Interpreter {
 
     return (
       StringOrder.compare(
-        Interpreter.#capturedModuleAtomText(function1.capturedModule),
-        Interpreter.#capturedModuleAtomText(function2.capturedModule),
+        Interpreter.capturedModuleAtomText(function1.capturedModule),
+        Interpreter.capturedModuleAtomText(function2.capturedModule),
       ) ||
       StringOrder.compare(
         function1.capturedFunction,
@@ -4207,7 +4206,7 @@ export default class Interpreter {
   // Names a callback, as the subject of a sentence.
   static #describeCallback(fun) {
     if (fun.capturedModule !== null) {
-      return `the function &${fun.capturedModule}.${fun.capturedFunction}/${fun.arity}`;
+      return `the function ${Interpreter.inspect(fun)}`;
     }
 
     if (fun.lambda !== null) {

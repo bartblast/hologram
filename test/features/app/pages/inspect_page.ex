@@ -39,7 +39,7 @@ defmodule HologramFeatureTests.InspectPage do
   end
 
   def action(:pretty, _params, component) do
-    term = %{name: "abc", tags: [:first, :second, :third], size: {1.5, 20}}
+    term = [name: "abc", tags: [:first, :second, :third], size: {1.5, 20}]
 
     put_state(component, :result, inspect(term, pretty: true, width: 30))
   end

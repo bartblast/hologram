@@ -28,7 +28,7 @@ defmodule HologramFeatureTests.InspectTest do
   end
 
   feature "the pretty and width options", %{session: session} do
-    term = %{name: "abc", tags: [:first, :second, :third], size: {1.5, 20}}
+    term = [name: "abc", tags: [:first, :second, :third], size: {1.5, 20}]
     expected_text = inspect(term, pretty: true, width: 30)
 
     assert expected_text =~ "\n"

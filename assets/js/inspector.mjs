@@ -243,7 +243,16 @@ export default class Inspector {
 
   static #inspectAnonymousFunction(term) {
     if (term.capturedModule) {
-      return `&${term.capturedModule}.${term.capturedFunction}/${term.arity}`;
+      const module = Type.atom(
+        Interpreter.capturedModuleAtomText(term.capturedModule),
+      );
+
+      const functionName = Interpreter.inspectAtomAs(
+        "remote_call",
+        term.capturedFunction,
+      );
+
+      return `&${Inspector.inspectAtom(module)}.${functionName}/${term.arity}`;
     }
 
     if (term.lambda !== null) {
