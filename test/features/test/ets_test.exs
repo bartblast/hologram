@@ -60,6 +60,26 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "matching objects gives the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Match objects"))
+    |> assert_text(css("#result"), inspect(Page1.match_objects(), limit: :infinity))
+  end
+
+  feature "matching objects raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_match_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test match errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "deleting and replacing objects gives the same results as on the server", %{
     session: session
   } do
