@@ -14,10 +14,17 @@ export default class JsInterop {
   // with more characters than an atom can have. Anything that isn't a string goes through unchecked.
   static atomFromName(name) {
     if (typeof name === "string" && Type.isAtomTextTooLong(name)) {
-      Interpreter.raiseBifError("system_limit", "erlang", "binary_to_atom", [
-        Type.bitstring(name),
-        Type.atom("utf8"),
-      ]);
+      // This function has no frame of its own, so the top one is of the code that runs it, like
+      // JS.call/4. The empty caller keeps that frame in the stacktrace.
+      Interpreter.raiseBifError(
+        "system_limit",
+        "erlang",
+        "binary_to_atom",
+        [Type.bitstring(name), Type.atom("utf8")],
+        undefined,
+        null,
+        {},
+      );
     }
 
     return Type.atom(name);

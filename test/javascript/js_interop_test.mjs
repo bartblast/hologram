@@ -42,6 +42,32 @@ describe("JsInterop", () => {
       assert.deepStrictEqual(error.struct, expected.struct);
       assert.deepStrictEqual(error.stacktrace[0], expected.stacktrace[0]);
     });
+
+    it("keeps the frame of the code that runs it in the stacktrace", () => {
+      const frame = {
+        module: "Hologram.JS",
+        function: "call",
+        arityOrArgs: 4,
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
+      let error;
+
+      ERTS.callStack.push(frame);
+
+      try {
+        JsInterop.atomFromName("a".repeat(256));
+      } catch (e) {
+        error = e;
+      } finally {
+        ERTS.callStack.pop();
+      }
+
+      assert.equal(error.stacktrace[0].function, "binary_to_atom");
+      assert.deepStrictEqual(error.stacktrace[1], frame);
+    });
   });
 
   describe("box()", () => {
