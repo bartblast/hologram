@@ -1794,6 +1794,45 @@ describe("Model", () => {
     });
   });
 
+  describe("isForeignInverse()", () => {
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.model[TAG] = {
+        attributes: {id: "id"},
+        inverses: {
+          tasks: {
+            forward: "tags",
+            reference: false,
+            sort: [],
+            toMany: true,
+            type: TASK,
+          },
+        },
+        relationships: {},
+        serverOnly: [],
+      };
+
+      Model.reset();
+    });
+
+    it("tells whether the name reverses another relationship or another type here", () => {
+      assert.isTrue(Model.isForeignInverse(TAG, "tasks", [TASK, "labels"]));
+      assert.isTrue(
+        Model.isForeignInverse(TAG, "tasks", ["MyApp.Post", "tags"]),
+      );
+      assert.isFalse(Model.isForeignInverse(TAG, "tasks", [TASK, "tags"]));
+    });
+
+    it("is false for a name and a type the model doesn't have", () => {
+      assert.isFalse(Model.isForeignInverse(TAG, "posts", [TASK, "labels"]));
+
+      assert.isFalse(
+        Model.isForeignInverse("MyApp.Stray", "tasks", [TASK, "labels"]),
+      );
+    });
+  });
+
   describe("inverses()", () => {
     it("returns no inverses for an entry baked without any", () => {
       assert.deepEqual(Model.inverses(TASK), {});

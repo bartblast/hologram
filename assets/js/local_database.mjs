@@ -1569,6 +1569,11 @@ export default class LocalDatabase {
   // A set waiting for the marker of its source type is left out: it can be wrong until then, and the tab
   // can close before. Whoever takes the record works the set out, and the marker has the row stored again
   // (see #workOutWaiting).
+  //
+  // What each inverse set among the facts reverses here rides beside them as `inverses`, name ->
+  // [source type, forward relationship], left out when there is none. A tab of another build can take the
+  // record, or a later page load, and an inverse of the same name can reverse something else there (see
+  // ownRecords).
   static records(rowKeys) {
     return Array.from(rowKeys, (rowKey) => {
       const separator = rowKey.indexOf(" ");
@@ -1580,14 +1585,15 @@ export default class LocalDatabase {
         return {id, row: null, type};
       }
 
-      const record = {
-        facts: LocalDatabase.#toManyFacts(type, id),
-        id,
-        row,
-        type,
-      };
+      const facts = LocalDatabase.#toManyFacts(type, id);
+      const record = {facts, id, row, type};
+      const inverses = LocalDatabase.#factMeanings(type, facts);
       const logSeq = LocalDatabase.logSeq(type, id);
       const waiting = LocalDatabase.waitingNumbers(type, id);
+
+      if (Object.keys(inverses).length > 0) {
+        record.inverses = inverses;
+      }
 
       if (logSeq !== null) {
         record.logSeq = logSeq;
@@ -1598,6 +1604,51 @@ export default class LocalDatabase {
       }
 
       return record;
+    });
+  }
+
+  // The given records without the inverse sets that can't be read as this build's: one the record says
+  // reverses something else than this build's inverse of the name (see Model.isForeignInverse), and one it
+  // says nothing of, as in a record of a build from before records said it, when the rows in the set are
+  // of a type synced whole. What is left out is then unstated, and worked out from the pairs of the
+  // to-many the inverse reverses, once the records are filed (see restore, workOutRecordInverses and
+  // workOutHeldRecordInverses). A set of rows of a lazy type, or of one the server doesn't send, would lose
+  // members that way, so it's trusted when the record says nothing of it.
+  //
+  // For every record read, from the store or from another tab, before anything is made of its sets. The
+  // given records stay as they are.
+  static ownRecords(records) {
+    const wholeByType = new Map();
+
+    return records.map((record) => {
+      if (record.row === null) {
+        return record;
+      }
+
+      const {facts, inverses = {}, type} = record;
+
+      if (!wholeByType.has(type)) {
+        wholeByType.set(
+          type,
+          new Set(
+            LocalDatabase.#workableInverses(type)
+              .filter(({isLazy}) => !isLazy)
+              .map(({name}) => name),
+          ),
+        );
+      }
+
+      const dropped = Object.keys(facts).filter((name) => {
+        const meaning = Model.own(inverses, name);
+
+        return meaning === undefined
+          ? wholeByType.get(type).has(name)
+          : Model.isForeignInverse(type, name, meaning);
+      });
+
+      return dropped.length === 0
+        ? record
+        : LocalDatabase.withoutSets(record, new Set(dropped));
     });
   }
 
@@ -1893,7 +1944,8 @@ export default class LocalDatabase {
   //
   // A set of an inverse that neither the record nor a page's row states is worked out from the other
   // side (see #workOutInverses): another build's bundle of the same model can have written the store,
-  // naming the inverse another way, or the set can have waited for a marker (see records). So is one a
+  // naming the inverse another way or reversing something else by it (see ownRecords, which the given
+  // records have been through), or the set can have waited for a marker (see records). So is one a
   // page's row states when the stored row goes over it, but for a set of rows of a lazy type, which a
   // record of this build can lack too. The store can hold a part of the rows such a set is worked out
   // from, as after a deploy that started to sync their type, so the page's set stays until the marker
@@ -2090,17 +2142,29 @@ export default class LocalDatabase {
         continue;
       }
 
-      const copy = Object.assign({}, record, {
-        facts: Object.fromEntries(
-          Object.entries(facts).filter(([name]) => !names.has(name)),
-        ),
-      });
+      const copy = LocalDatabase.withoutSets(record, names);
 
       kept.push(copy);
       rewritten.push(copy);
     }
 
     return {kept, removed, rewritten};
+  }
+
+  // A copy of the given record without the sets of the given names, nor what they reverse.
+  static withoutSets(record, names) {
+    const without = (object) =>
+      Object.fromEntries(
+        Object.entries(object).filter(([name]) => !names.has(name)),
+      );
+
+    const copy = Object.assign({}, record, {facts: without(record.facts)});
+
+    if (record.inverses !== undefined) {
+      copy.inverses = without(record.inverses);
+    }
+
+    return copy;
   }
 
   // Files a row the store holds as the store holds it, over anything held under its id, with the
@@ -3441,6 +3505,19 @@ export default class LocalDatabase {
     entries[id] ??= {numbers: {}, own: false};
 
     return entries[id];
+  }
+
+  // What the inverse sets among the given facts of a row of the given type reverse here, as name ->
+  // [source type, forward relationship].
+  static #factMeanings(type, facts) {
+    return Object.fromEntries(
+      Object.entries(Model.inverses(type))
+        .filter(([name]) => Object.hasOwn(facts, name))
+        .map(([name, {forward, type: sourceType}]) => [
+          name,
+          [sourceType, forward],
+        ]),
+    );
   }
 
   // The facts a row is filed with: its to-many relationships', and its inverses' of a to-many.

@@ -298,21 +298,10 @@ export default class Model {
     const foreign = new Map();
 
     for (const [type, meanings] of Object.entries(inverses ?? {})) {
-      if (!Model.isEntityType(type)) {
-        continue;
-      }
-
-      const own = Model.inverses(type);
-
       const names = Object.entries(meanings)
-        .filter(([name, [sourceType, forward]]) => {
-          const inverse = Model.own(own, name);
-
-          return (
-            inverse !== undefined &&
-            (inverse.type !== sourceType || inverse.forward !== forward)
-          );
-        })
+        .filter(([name, meaning]) =>
+          Model.isForeignInverse(type, name, meaning),
+        )
         .map(([name]) => name);
 
       if (names.length > 0) {
@@ -359,6 +348,21 @@ export default class Model {
     }
 
     return reversing;
+  }
+
+  // Whether the given meaning, [source type, forward relationship], isn't what this build's inverse of
+  // the given name reverses (see foreignInverses). False for a name this build has no inverse by.
+  static isForeignInverse(type, name, [sourceType, forward]) {
+    if (!Model.isEntityType(type)) {
+      return false;
+    }
+
+    const inverse = Model.own(Model.inverses(type), name);
+
+    return (
+      inverse !== undefined &&
+      (inverse.type !== sourceType || inverse.forward !== forward)
+    );
   }
 
   // Whether this build carries the given entity type - the client's answer to the server's

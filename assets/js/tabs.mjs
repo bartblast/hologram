@@ -1437,7 +1437,9 @@ export default class Tabs {
           // How far their numbers are final is the store's too, written down with them.
           LocalDatabase.takeStoredFinal(base.finalSeq);
 
-          for (const {facts, id, logSeq, row, type, waiting} of base.records) {
+          const records = LocalDatabase.ownRecords(base.records);
+
+          for (const {facts, id, logSeq, row, type, waiting} of records) {
             if (row === null) {
               continue;
             }
@@ -1466,7 +1468,7 @@ export default class Tabs {
             LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
           }
 
-          LocalDatabase.workOutRecordInverses(base.records);
+          LocalDatabase.workOutRecordInverses(records);
 
           // Ahead of the place taken up, which it's told from.
           Tabs.#noteRebuildOf(base.cursor);

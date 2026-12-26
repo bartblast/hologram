@@ -302,7 +302,7 @@ export default class LazyQueries {
     const filed = [];
     const taken = new Set();
 
-    for (const record of records) {
+    for (const record of LocalDatabase.ownRecords(records)) {
       const {id, type} = record;
 
       if (
@@ -1024,7 +1024,7 @@ export default class LazyQueries {
       SyncStream.syncCursor === null ||
       rebuildSeq < LocalDatabase.rebuildSeqOf(SyncStream.syncCursor);
 
-    for (const record of records) {
+    for (const record of LocalDatabase.ownRecords(records)) {
       const {id, type} = record;
 
       if (!LocalDatabase.isLazyType(type)) {

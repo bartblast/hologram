@@ -3008,6 +3008,73 @@ describe("Tabs", () => {
         }
       });
 
+      it("works out an inverse set that reverses something else in the store's row", async () => {
+        const model = globalThis.Hologram.sync.model;
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {
+              old_tags: {toMany: true, type: "MyApp.Tag"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {tasks: ["t2"]},
+                id: "g1",
+                inverses: {tasks: ["MyApp.Task", "old_tags"]},
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              {
+                ...record("t1", "stored"),
+                facts: {old_tags: [], tags: ["g1"]},
+              },
+              {
+                ...record("t2", "stored"),
+                facts: {old_tags: ["g1"], tags: []},
+              },
+            ],
+          });
+
+          await follow();
+
+          Tabs.receive(state("place-3"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"),
+            new Set(["t1"]),
+          );
+        } finally {
+          globalThis.Hologram.sync.model = model;
+          Model.reset();
+        }
+      });
+
       it("works out an inverse set the store's row names another way", async () => {
         const model = globalThis.Hologram.sync.model;
 
