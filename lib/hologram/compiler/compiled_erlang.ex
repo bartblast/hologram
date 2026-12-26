@@ -117,10 +117,11 @@ defmodule Hologram.Compiler.CompiledErlang do
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, records? says whether the module defines native records,
-  # otp_callbacks lists the exported functions its OTP behaviours call (see
-  # Hologram.Compiler.OtpBehaviours), and named_types lists the struct types its BEAM file names,
-  # which its digest is worked out from (see digest/4). A manually ported function of an Elixir module
-  # is in both compiled and skipped, and not in pause_targets (see info/3).
+  # otp_callbacks lists the exported functions its OTP behaviours call, also when an Erlang module
+  # doesn't declare that it's a gen_statem (see otp_callbacks/1), and named_types lists the struct
+  # types its BEAM file names, which its digest is worked out from (see digest/4). A manually ported
+  # function of an Elixir module is in both compiled and skipped, and not in pause_targets (see
+  # info/3).
   @type info :: %{
           beam_md5: binary | nil,
           beam_path: charlist | nil,
@@ -617,12 +618,26 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # The functions of the module that its OTP behaviours call. Erlang takes both spellings of the
   # attribute.
-  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports}) do
-    behaviours =
+  #
+  # The attribute is optional, and modules that a running gen_statem switches to often leave it out,
+  # so an Erlang module that exports callback_mode/0, which every gen_statem module has to, counts as
+  # one without it. The callbacks of a gen_server module or a gen_event handler with no attribute are
+  # still missed, since no export gives such a module away. An Elixir module has to declare the
+  # behaviour, since its edges come from Hologram.Reflection.beam_info/1, which goes by the declared
+  # ones.
+  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports, module: module}) do
+    declared_behaviours =
       for {name, modules} <- attributes,
           name in [:behavior, :behaviour],
-          module <- modules,
-          do: module
+          behaviour <- modules,
+          do: behaviour
+
+    undeclared_statem? =
+      not Reflection.alias?(module) and {:callback_mode, 0} in exports and
+        :gen_statem not in declared_behaviours
+
+    behaviours =
+      if undeclared_statem?, do: [:gen_statem | declared_behaviours], else: declared_behaviours
 
     OtpBehaviours.callbacks(behaviours, MapSet.to_list(exports))
   end

@@ -1344,6 +1344,72 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       end
     end
 
+    @tag :tmp_dir
+    test "OTP callbacks of a gen_statem module, declared or not", %{tmp_dir: tmp_dir} do
+      for {module, attribute} <- [
+            compiled_erlang_test_declared_statem: "-behaviour(gen_statem).",
+            compiled_erlang_test_undeclared_statem: "",
+            compiled_erlang_test_other_behaviour_statem: "-behaviour(my_behaviour)."
+          ] do
+        write_beam(
+          """
+          -module(#{module}).
+          #{attribute}
+          -export([callback_mode/0, helper/1, ready/3]).
+          callback_mode() -> state_functions.
+          helper(X) -> X.
+          ready(_, _, _) -> keep_state_and_data.
+          """,
+          module,
+          tmp_dir
+        )
+
+        assert {module, info(module, @erlang_js_dir).otp_callbacks} ==
+                 {module, [callback_mode: 0, ready: 3]}
+      end
+    end
+
+    @tag :tmp_dir
+    test "no OTP callbacks of a module with no exported callback_mode/0", %{tmp_dir: tmp_dir} do
+      for {module, code} <- [
+            compiled_erlang_test_callback_mode_1:
+              "-export([callback_mode/1, ready/3]).\ncallback_mode(_) -> state_functions.",
+            compiled_erlang_test_private_callback_mode:
+              "-export([f/0, ready/3]).\nf() -> callback_mode().\ncallback_mode() -> state_functions."
+          ] do
+        write_beam(
+          """
+          -module(#{module}).
+          #{code}
+          ready(_, _, _) -> keep_state_and_data.
+          """,
+          module,
+          tmp_dir
+        )
+
+        assert {module, info(module, @erlang_js_dir).otp_callbacks} == {module, []}
+      end
+    end
+
+    @tag :tmp_dir
+    test "no OTP callbacks of an Elixir module that exports callback_mode/0 with no OTP behaviour",
+         %{tmp_dir: tmp_dir} do
+      module = CompiledErlangTestCallbackMode
+
+      write_beam(
+        """
+        -module('#{module}').
+        -export([callback_mode/0, ready/3]).
+        callback_mode() -> state_functions.
+        ready(_, _, _) -> keep_state_and_data.
+        """,
+        module,
+        tmp_dir
+      )
+
+      assert info(module, @erlang_js_dir).otp_callbacks == []
+    end
+
     test "no OTP callbacks of a module with no OTP behaviour" do
       assert info(:lists, @erlang_js_dir).otp_callbacks == []
     end

@@ -278,9 +278,9 @@ defmodule Hologram.Compiler.Bytecode do
   code only some option values need has a sign of it among its calls (see
   `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
-  `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server or holds child specs
-  also calls what OTP then runs, when the instructions show it (see
-  `Hologram.Compiler.Bytecode.OtpTargets`).
+  `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server, makes a running one
+  switch to another module or holds child specs also calls what OTP then runs, when the instructions
+  show it (see `Hologram.Compiler.Bytecode.OtpTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.

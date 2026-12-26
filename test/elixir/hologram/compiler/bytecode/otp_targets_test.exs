@@ -315,4 +315,145 @@ defmodule Hologram.Compiler.Bytecode.OtpTargetsTest do
       assert targets("case A of \#{#{spec} := V} -> V; _ -> B end") == []
     end
   end
+
+  describe "list/1, tuples that switch a running server to another module" do
+    # A tuple of the table, with the given code as the element that holds the module and as each of the
+    # other ones.
+    defp switch_tuple({tag, size}, index, module, other) do
+      elements =
+        other
+        |> List.duplicate(size - 2)
+        |> List.insert_at(index - 1, module)
+        |> Enum.join(", ")
+
+      "{#{tag}, #{elements}}"
+    end
+
+    test "each tuple" do
+      for {tuple, {index, _kind}} <- OtpBehaviours.switch_tuples(), other <- ["1", "A"] do
+        code = switch_tuple(tuple, index, "my_server", other)
+
+        for template <- ["TUPLE", "[TUPLE]", "[TUPLE | B]", "{next_state, s, B, [B, TUPLE]}"] do
+          template_code = String.replace(template, "TUPLE", code)
+
+          assert {template_code, targets(template_code)} ==
+                   {template_code, [{:otp, :my_server}]}
+        end
+      end
+    end
+
+    test "literal result" do
+      assert targets("{ok, s, d, [{push_callback_module, my_server}]}") == [{:otp, :my_server}]
+      assert targets("{ok, s, d, {push_callback_module, my_server}}") == [{:otp, :my_server}]
+    end
+
+    test "tuple in a map" do
+      assert targets("\#{actions => {push_callback_module, my_server}}") == [{:otp, :my_server}]
+      assert targets("\#{{push_callback_module, my_server} => 1}") == [{:otp, :my_server}]
+    end
+
+    test "handler with an id" do
+      for handler <- ["{my_handler, 1}", "{my_handler, B}"], other <- ["1", "A"] do
+        assert targets("{swap_handler, #{other}, s, #{handler}, []}") == [{:otp, :my_handler}]
+
+        assert targets("{swap_handler, reply, #{other}, s, #{handler}, []}") ==
+                 [{:otp, :my_handler}]
+      end
+    end
+
+    test "tuple where only a module can be" do
+      for tag <- ["change_callback_module", "push_callback_module"] do
+        assert targets("{#{tag}, {my_server, 1}}") == []
+        assert targets("{#{tag}, {my_server, A}}") == []
+      end
+    end
+
+    test "action given to gen_statem:enter_loop" do
+      for action <- ["{push_callback_module, server_2}", "[{push_callback_module, server_2}, A]"] do
+        assert "gen_statem:enter_loop(server_1, [], s, B, #{action})"
+               |> targets()
+               |> Enum.sort() == [{:otp, :server_1}, {:otp, :server_2}]
+      end
+    end
+
+    test "module or tag in a register whose value is known" do
+      assert targets("case A of my_server -> {change_callback_module, A}; _ -> B end") ==
+               [{:otp, :my_server}]
+
+      assert targets("case A of push_callback_module -> {A, my_server}; _ -> B end") ==
+               [{:otp, :my_server}]
+    end
+
+    test "several in one result" do
+      actions = "[{change_callback_module, server_1}, {push_callback_module, server_2}]"
+      expected = [{:otp, :server_1}, {:otp, :server_2}]
+
+      assert targets("{next_state, s, d, #{actions}}") == expected
+      assert targets("{next_state, s, A, #{actions}}") == expected
+    end
+
+    test "tuple that is also shaped like a child spec" do
+      assert targets("{swap_handler, reply, permanent, s, my_handler, []}") ==
+               [{:otp, :my_handler}]
+
+      assert targets("{swap_handler, A, permanent, s, my_handler, []}") == [{:otp, :my_handler}]
+
+      start = "{my_child, start_link, [1]}"
+      expected = [{:my_child, :start_link, 1}, {:otp, :my_handler}]
+
+      assert targets("{swap_handler, #{start}, permanent, s, my_handler, []}") == expected
+
+      # The start function is a literal in a tuple built at runtime.
+      assert targets("{swap_handler, #{start}, permanent, A, my_handler, []}") == expected
+    end
+
+    test "Elixir module" do
+      assert targets("{change_callback_module, 'Elixir.MyServer'}") == [{:otp, MyServer}]
+      assert targets("{swap_handler, A, B, 'Elixir.MyHandler', []}") == [{:otp, MyHandler}]
+    end
+
+    test "module from a variable" do
+      for {tuple, {index, _kind}} <- OtpBehaviours.switch_tuples() do
+        code = switch_tuple(tuple, index, "A", "my_server")
+        assert {code, targets(code)} == {code, []}
+      end
+
+      assert targets("{swap_handler, [], s, {A, my_id}, []}") == []
+    end
+
+    test "tag from a variable" do
+      assert targets("{A, my_server}") == []
+    end
+
+    test "tag in a tuple of another size" do
+      for other <- ["1", "A"] do
+        assert targets("{change_callback_module, my_server, #{other}}") == []
+        assert targets("{push_callback_module, my_server, #{other}}") == []
+        assert targets("{swap_handler, #{other}, s, my_handler}") == []
+        assert targets("{swap_handler, #{other}, 1, 2, my_handler, my_handler, []}") == []
+      end
+
+      assert targets("{change_callback_module}") == []
+    end
+
+    test "tag as a map key" do
+      assert targets("\#{change_callback_module => my_server}") == []
+      assert targets("\#{change_callback_module => my_server, a => A}") == []
+      assert targets("A\#{push_callback_module => my_server}") == []
+    end
+
+    test "data that isn't such a tuple" do
+      assert targets("{next_state, s, my_server, pop_callback_module}") == []
+      assert targets("{pop_callback_module, my_server}") == []
+      assert targets("[change_callback_module, my_server]") == []
+      assert targets("{A, change_callback_module, my_server}") == []
+      assert targets("{}") == []
+    end
+
+    test "tuple the code only matches or compares with" do
+      assert targets("case A of {change_callback_module, my_server} -> B; _ -> A end") == []
+      assert targets("case A of {swap_handler, _, _, my_handler, _} -> B; _ -> A end") == []
+      assert targets("A =:= {change_callback_module, my_server}") == []
+    end
+  end
 end
