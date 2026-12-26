@@ -117,8 +117,16 @@ defmodule Hologram.Realtime.SSETest do
 
   # Attaches a stream of the given user, in a process of its own unless one is given.
   defp attach_stream(instance_id, user_id, pid \\ nil) do
-    stream_pid = pid || spawn(fn -> Process.sleep(:infinity) end)
+    stream_pid = pid || idle_process()
     SubscriptionRegistry.attach_connection(instance_id, nil, user_id, stream_pid, [])
+  end
+
+  # A process that stays alive until the test ends.
+  defp idle_process do
+    pid = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(pid, :kill) end)
+
+    pid
   end
 
   # Stands in for the tab's previous stream on another node: tells the test what it was asked, and
@@ -841,8 +849,7 @@ defmodule Hologram.Realtime.SSETest do
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
 
       # The entry is the new stream's.
-      new_pid = spawn(fn -> Process.sleep(:infinity) end)
-      on_exit(fn -> Process.exit(new_pid, :kill) end)
+      new_pid = idle_process()
 
       SubscriptionRegistry.attach_connection(
         instance_id,
@@ -2152,8 +2159,7 @@ defmodule Hologram.Realtime.SSETest do
     test "joins the announce topics of the stream that superseded this one" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       user_id = "test-user-#{:erlang.unique_integer([:positive])}"
-      new_pid = spawn(fn -> Process.sleep(:infinity) end)
-      on_exit(fn -> Process.exit(new_pid, :kill) end)
+      new_pid = idle_process()
 
       SubscriptionRegistry.attach_connection(instance_id, "new-session", user_id, new_pid, [])
 
@@ -3350,7 +3356,7 @@ defmodule Hologram.Realtime.SSETest do
         heard_grant_id = System.unique_integer([:positive, :monotonic])
         grant_id = System.unique_integer([:positive, :monotonic])
 
-        newer_pid = spawn(fn -> Process.sleep(:infinity) end)
+        newer_pid = idle_process()
         SubscriptionRegistry.attach_connection(instance_id, nil, "test-user-id", newer_pid, [])
 
         :ok =
@@ -3655,7 +3661,7 @@ defmodule Hologram.Realtime.SSETest do
         instance_id,
         nil,
         nil,
-        spawn(fn -> Process.sleep(:infinity) end),
+        idle_process(),
         [{{:room_a, "page"}, "new-user"}, {{:room_b, "page"}, "new-user"}]
       )
 
