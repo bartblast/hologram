@@ -33,6 +33,8 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.StaleDataModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Frame
+  alias Hologram.Sync.Inverses
   alias Hologram.Sync.Rebuild
   alias Hologram.Template.DataTransfer
   alias Hologram.Template.DOM
@@ -537,6 +539,7 @@ defmodule Hologram.Template.Renderer do
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{},
           sync_counts: %{},
+          sync_inverses: %{},
           sync_lazy_keys: %{},
           sync_log_seq: nil,
           sync_point: "1234",
@@ -565,6 +568,7 @@ defmodule Hologram.Template.Renderer do
               sync_applied: %{replica_id: String.t(), seq: non_neg_integer} | nil,
               sync_count_types: %{String.t() => [String.t()]},
               sync_counts: %{String.t() => integer},
+              sync_inverses: Inverses.meanings(),
               sync_lazy_keys: %{String.t() => [any] | nil},
               sync_log_seq: non_neg_integer | String.t() | nil,
               sync_point: String.t(),
@@ -695,11 +699,13 @@ defmodule Hologram.Template.Renderer do
     end
   end
 
-  # The session user's row (see session_user_rows/1) for telling a tab that its session changed
-  # user, with the digest of the sync tokens its numbers were taken under. Both are read under one
-  # pin, so the digest belongs to the limit the row was read under. With no row there's no digest
-  # either. Both are nil when the row can't be read: a raise would keep the tab from hearing of the
-  # change. The tab then holds the row once its stream fills it or its next page carries it.
+  # The session user's row (see session_user_rows/1) for telling a tab that its session changed user,
+  # with the digest of the sync tokens its numbers were taken under and what the inverse sets it
+  # states reverse (see Frame.carried_inverses/1). The row and the digest are read under one pin, so
+  # the digest belongs to the limit the row was read under. With no row there's no digest and no
+  # inverse either, and it's the same when the row can't be read: a raise would keep the tab from
+  # hearing of the change. The tab then holds the row once its stream fills it or its next page
+  # carries it.
   #
   # Nor is it read for a tab of another model, which the given function answers: the row is spelled
   # the way the current model names it, and that tab reads the old names, which only its sync
@@ -707,34 +713,34 @@ defmodule Hologram.Template.Renderer do
   # holds the data model.
   @doc false
   @spec try_session_user_rows(Server.identity_id() | nil, (-> boolean)) ::
-          {map | nil, String.t() | nil}
+          {map | nil, String.t() | nil, Inverses.meanings()}
   def try_session_user_rows(user_id, of_current_model?) do
     if of_current_model?.() do
       FinalSeq.with_pinned(fn ->
         user_rows = session_user_rows(user_id)
 
-        {user_rows, user_rows && FinalSeq.sync_tokens_digest()}
+        {user_rows, user_rows && FinalSeq.sync_tokens_digest(), Frame.carried_inverses(user_rows)}
       end)
     else
-      {nil, nil}
+      {nil, nil, %{}}
     end
   rescue
     # A live reload holds the data model, which is no failure.
     StaleDataModelError ->
-      {nil, nil}
+      {nil, nil, %{}}
 
     exception ->
       Logger.warning(
         "Hologram: reading the session user's row failed: " <> Exception.message(exception)
       )
 
-      {nil, nil}
+      {nil, nil, %{}}
   catch
     # A database pool that's down exits rather than raises.
     :exit, reason ->
       Logger.warning("Hologram: reading the session user's row failed: " <> inspect(reason))
 
-      {nil, nil}
+      {nil, nil, %{}}
   end
 
   @doc """
@@ -2770,12 +2776,14 @@ defmodule Hologram.Template.Renderer do
     # the last rebuild it did (see Hologram.Sync.Rebuild). The policy digest is the one a cursor names
     # the rules by, so the browser can tell a page whose verdicts and sets were judged by other rules
     # than its stored rows were. The log seq says how far the log went when the rows were read, as a
-    # sync frame's does (see Hologram.Sync.Frame.encode_deltas_envelope/7), so every logged change in
+    # sync frame's does (see Hologram.Sync.Frame.encode_deltas_envelope/8), so every logged change in
     # them is at or below it. A page carrying no rows has nothing to say it of, and names none. It's
     # read apart from the digest of the sync tokens, so after a failover it can be of another log than
     # the digest says. The browser drops it then, with every other seq, once it's told the new digest.
     # The applied batches are named by the replica the request named and the highest number it has had
-    # confirmed, so the browser can tell which of its queued batches the rows include.
+    # confirmed, so the browser can tell which of its queued batches the rows include. The inverses
+    # say what each inverse set in the rows reverses, so a browser whose own inverse of that name
+    # reverses something else doesn't take the set as its own (see Hologram.Sync.Inverses).
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
@@ -2785,6 +2793,7 @@ defmodule Hologram.Template.Renderer do
       sync_applied: applied,
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
+      sync_inverses: Frame.carried_inverses(sync_rows),
       sync_lazy_keys: Carry.take_lazy_keys(),
       sync_log_seq: read_log_seq(sync_rows),
       sync_point: Integer.to_string(FinalSeq.current()),

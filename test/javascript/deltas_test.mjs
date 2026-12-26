@@ -1979,6 +1979,74 @@ describe("Deltas", () => {
       assert.deepStrictEqual(owners("t1"), ["p1"]);
     });
 
+    describe("with both types lazy", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.lazyTypes = [PROJECT, TASK];
+        LocalDatabase.markAllSynced();
+
+        put({
+          [PROJECT]: [
+            {id: "p1", tasks: ["t1"]},
+            {id: "p2", tasks: ["t1"]},
+          ],
+          [TASK]: [{id: "t1", owners: ["p1", "p2"]}],
+        });
+      });
+
+      it("loses a member put with the row that no longer names it", () => {
+        const before = LocalDatabase.changes();
+
+        put(
+          {[PROJECT]: [{id: "p1", tasks: []}], [TASK]: [{id: "t1"}]},
+          {logSeq: 5},
+        );
+
+        assert.deepStrictEqual(owners("t1"), ["p2"]);
+        assert.notEqual(LocalDatabase.changes(), before);
+        assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+        assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+          `${TASK} t1`,
+        ]);
+      });
+
+      it("keeps a member put with the row that still names it", () => {
+        put({[TASK]: [{id: "t1"}], [PROJECT]: [{id: "p1", tasks: ["t1"]}]});
+
+        assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+      });
+
+      it("keeps a member put with the row without its own set", () => {
+        LocalDatabase.deleteRow(PROJECT, "p1");
+        assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+
+        put({[TASK]: [{id: "t1"}], [PROJECT]: [{id: "p1"}]});
+
+        assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+      });
+
+      it("keeps a member whose row came in another frame", () => {
+        put({[PROJECT]: [{id: "p1", tasks: []}]});
+        put({[TASK]: [{id: "t1"}]});
+
+        assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+      });
+
+      it("keeps a member put with the row that no longer names it when the row states the set", () => {
+        put({
+          [TASK]: [{id: "t1", owners: ["p1"]}],
+          [PROJECT]: [{id: "p1", tasks: []}],
+        });
+
+        assert.deepStrictEqual(owners("t1"), ["p1"]);
+      });
+
+      it("isn't started by a member put with the row that doesn't name it", () => {
+        put({[TASK]: [{id: "t2"}], [PROJECT]: [{id: "p1", tasks: ["t1"]}]});
+
+        assert.isFalse(hasOwners("t2"));
+      });
+    });
+
     it("isn't worked out when the source type isn't served", () => {
       globalThis.Hologram.sync.syncedTypes = [TASK];
       LocalDatabase.markAllSynced();
@@ -2022,6 +2090,266 @@ describe("Deltas", () => {
       put({[TASK]: [{id: "t1"}]}, {logSeq: 5});
 
       assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+  });
+
+  // An inverse isn't in the model digest, so a deploy can make it reverse another to-many while tabs
+  // of the build before stay open.
+  describe("apply() - an inverse set that reverses something else on the server", () => {
+    const FOREIGN = {[TASK]: {owners: [PROJECT, "draft_tasks"]}};
+    const SAME = {[TASK]: {owners: [PROJECT, "tasks"]}};
+
+    const edge = (type, id, relationship, targetId) => ({
+      [type]: [{id, relationship, target_id: targetId}],
+    });
+
+    const hasOwners = (id) => LocalDatabase.hasFacts(TASK, "owners", id);
+
+    const owners = (id) =>
+      Array.from(LocalDatabase.baseTargetIds(TASK, "owners", id));
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.model[PROJECT].relationships.draft_tasks = {
+        toMany: true,
+        type: TASK,
+      };
+
+      Model.reset();
+      LocalDatabase.markAllSynced();
+
+      Deltas.apply({
+        put_entity: {
+          [PROJECT]: [
+            {draft_tasks: [], id: "p1", tasks: ["t1"]},
+            {draft_tasks: [], id: "p2", tasks: []},
+          ],
+          [TASK]: [{id: "t1", owners: ["p1"]}],
+        },
+      });
+    });
+
+    it("doesn't gain the source of an edge put", () => {
+      const written = Deltas.apply(
+        {
+          put_relationship: {
+            ...edge(PROJECT, "p2", "draft_tasks", "t1"),
+            ...edge(TASK, "t1", "owners", "p2"),
+          },
+        },
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+      assert.deepStrictEqual(written, new Set([`${PROJECT} p2`]));
+    });
+
+    it("doesn't lose the source of an edge dropped", () => {
+      Deltas.apply(
+        {
+          unsync_relationship: {
+            ...edge(PROJECT, "p1", "draft_tasks", "t1"),
+            ...edge(TASK, "t1", "owners", "p1"),
+          },
+        },
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    it("is worked out from the pairs held for a row put", () => {
+      Deltas.apply(
+        {put_entity: {[TASK]: [{id: "t1", owners: ["p2"], title: "a"}]}},
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+
+      const row = LocalDatabase.baseRow(TASK, "t1");
+
+      assert.equal(row.title, "a");
+      assert.notProperty(row, "owners");
+    });
+
+    it("stays as it was for a row patched", () => {
+      const written = Deltas.apply(
+        {patch_entity: {[TASK]: [{id: "t1", owners: ["p2"], title: "a"}]}},
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "a");
+      assert.deepStrictEqual(written, new Set([`${TASK} t1`]));
+    });
+
+    it("follows the pairs of the to-many it reverses here", () => {
+      Deltas.apply(
+        {
+          put_relationship: {
+            ...edge(PROJECT, "p2", "tasks", "t1"),
+            ...edge(TASK, "t1", "owners", "p3"),
+          },
+          unsync_relationship: edge(PROJECT, "p1", "tasks", "t1"),
+        },
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p2"]);
+    });
+
+    it("waits for the marker of its source type for a row put before it", () => {
+      LocalDatabase.beginRefill();
+
+      Deltas.apply(
+        {put_entity: {[TASK]: [{id: "t2", owners: ["p2"]}]}},
+        {inverses: FOREIGN},
+      );
+
+      assert.isFalse(hasOwners("t2"));
+
+      Deltas.apply({
+        put_entity: {[PROJECT]: [{id: "p1", tasks: ["t2"]}, {id: "p2"}]},
+      });
+
+      LocalDatabase.markAllSynced();
+
+      assert.deepStrictEqual(owners("t2"), ["p1"]);
+    });
+
+    it("is started by its own pairs when its source type is lazy", () => {
+      globalThis.Hologram.sync.lazyTypes = [PROJECT];
+
+      Deltas.apply(
+        {put_entity: {[TASK]: [{id: "t2", owners: ["p2"]}]}},
+        {inverses: FOREIGN},
+      );
+
+      assert.isFalse(hasOwners("t2"));
+
+      Deltas.apply({put_relationship: edge(PROJECT, "p1", "tasks", "t2")});
+
+      assert.deepStrictEqual(owners("t2"), ["p1"]);
+    });
+
+    it("loses only a member put with the row that no longer names it, with both types lazy", () => {
+      globalThis.Hologram.sync.lazyTypes = [PROJECT, TASK];
+      Deltas.apply({put_relationship: edge(PROJECT, "p2", "tasks", "t1")});
+      assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+
+      Deltas.apply(
+        {
+          put_entity: {
+            [PROJECT]: [{draft_tasks: [], id: "p1", tasks: []}],
+            [TASK]: [{id: "t1", owners: []}],
+          },
+        },
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p2"]);
+    });
+
+    it("keeps a member put with the row that still names it, with both types lazy", () => {
+      globalThis.Hologram.sync.lazyTypes = [PROJECT, TASK];
+
+      Deltas.apply(
+        {
+          put_entity: {
+            [PROJECT]: [{draft_tasks: [], id: "p1", tasks: ["t1"]}],
+            [TASK]: [{id: "t1", owners: []}],
+          },
+        },
+        {inverses: FOREIGN},
+      );
+
+      assert.deepStrictEqual(owners("t1"), ["p1"]);
+    });
+
+    describe("for a page's row", () => {
+      const putPage = (rowsByType) =>
+        Deltas.apply(
+          {put_entity: rowsByType},
+          {insertOnly: true, inverses: FOREIGN},
+        );
+
+      it("is worked out from the pairs held", () => {
+        Deltas.apply({put_relationship: edge(PROJECT, "p1", "tasks", "t2")});
+        putPage({[TASK]: [{id: "t2", owners: ["p2"]}]});
+
+        assert.deepStrictEqual(owners("t2"), ["p1"]);
+      });
+
+      it("is worked out from the pairs the page carries after it", () => {
+        putPage({
+          [TASK]: [{id: "t2", owners: []}],
+          [PROJECT]: [{draft_tasks: [], id: "p3", tasks: ["t2"]}],
+        });
+
+        assert.deepStrictEqual(owners("t2"), ["p3"]);
+      });
+
+      it("isn't filed when its source type is lazy", () => {
+        globalThis.Hologram.sync.lazyTypes = [PROJECT];
+        Deltas.apply({put_relationship: edge(PROJECT, "p1", "tasks", "t2")});
+        putPage({[TASK]: [{id: "t2", owners: ["p2"]}]});
+
+        assert.isNotNull(LocalDatabase.baseRow(TASK, "t2"));
+        assert.isFalse(hasOwners("t2"));
+      });
+
+      it("is left alone when the row is held", () => {
+        LocalDatabase.replaceFacts(TASK, "owners", "t1", ["p2"]);
+        putPage({[TASK]: [{id: "t1", owners: []}]});
+
+        assert.deepStrictEqual(owners("t1"), ["p2"]);
+      });
+
+      it("isn't filed before its source type is synced", () => {
+        LocalDatabase.reset();
+        putPage({
+          [TASK]: [{id: "t2", owners: ["p2"]}],
+          [PROJECT]: [{draft_tasks: [], id: "p3", tasks: ["t2"]}],
+        });
+
+        assert.isNotNull(LocalDatabase.baseRow(TASK, "t2"));
+        assert.isFalse(hasOwners("t2"));
+      });
+    });
+
+    for (const [title, inverses] of [
+      ["it reverses the same on the server", SAME],
+      ["the server doesn't say what it reverses", undefined],
+    ]) {
+      it(`is taken as stated when ${title}`, () => {
+        Deltas.apply(
+          {put_relationship: edge(TASK, "t1", "owners", "p2")},
+          {inverses},
+        );
+
+        assert.deepStrictEqual(owners("t1"), ["p1", "p2"]);
+
+        Deltas.apply(
+          {put_entity: {[TASK]: [{id: "t1", owners: ["p2"]}]}},
+          {inverses},
+        );
+
+        assert.deepStrictEqual(owners("t1"), ["p2"]);
+      });
+    }
+
+    it("leaves the given deltas as they were", () => {
+      const deltas = {
+        patch_entity: {[TASK]: [{id: "t1", owners: ["p2"]}]},
+        put_entity: {[TASK]: [{id: "t2", owners: ["p2"]}]},
+        put_relationship: edge(TASK, "t1", "owners", "p2"),
+        unsync_relationship: edge(TASK, "t1", "owners", "p1"),
+      };
+
+      const before = structuredClone(deltas);
+
+      Deltas.apply(deltas, {inverses: FOREIGN});
+
+      assert.deepStrictEqual(deltas, before);
     });
   });
 

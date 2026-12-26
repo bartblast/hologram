@@ -306,6 +306,54 @@ describe("QueryAnswers", () => {
       assert.deepStrictEqual(ids(node.includes.comments), ["c1"]);
     });
 
+    describe("a page whose server reverses something else under an inverse's name", () => {
+      const withBlocked = term({
+        include: {
+          blocked: term({filter: [], sort: [["id", "asc"]]}),
+        },
+      });
+
+      const blockedOf = () =>
+        ids(QueryAnswers.eager(withBlocked)[0].includes.blocked);
+
+      beforeEach(() => {
+        const {model} = globalThis.Hologram.sync;
+
+        model[TASK].inverses = {
+          blocked: {
+            forward: "blockers",
+            reference: false,
+            sort: [],
+            toMany: true,
+            type: TASK,
+          },
+        };
+
+        Model.reset();
+
+        restore([
+          record(row("t1"), {blocked: ["t2"]}),
+          record(row("t2", {done: true}), {blockers: ["t1"]}),
+        ]);
+      });
+
+      it("keeps the related rows held under this build's meaning", () => {
+        mount(20, [row("t1", {blocked: []})], [[withBlocked, ["t1"]]], {
+          syncInverses: {[TASK]: {blocked: [TASK, "duplicates"]}},
+        });
+
+        assert.deepStrictEqual(blockedOf(), ["t2"]);
+      });
+
+      it("leaves out the ones the page left out when it means the same", () => {
+        mount(20, [row("t1", {blocked: []})], [[withBlocked, ["t1"]]], {
+          syncInverses: {[TASK]: {blocked: [TASK, "blockers"]}},
+        });
+
+        assert.deepStrictEqual(blockedOf(), []);
+      });
+    });
+
     it("keeps the related rows of a row on the page for another query", () => {
       // No query of the page asked for its comments, so the page says nothing of them.
       const one = term({cardinality: "one", filter: [["id", "==", "task"]]});

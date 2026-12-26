@@ -1864,6 +1864,16 @@ describe("LazyQueries", () => {
         waiting: null,
       });
 
+      // As a tab of a build whose inverse of the name reverses another relationship hands it over.
+      const foreignTag = (id) => ({
+        facts: {tasks: ["t7"]},
+        id,
+        inverses: {tasks: [TASK, "old_tags"]},
+        row: {id},
+        type: "MyApp.Tag",
+        waiting: null,
+      });
+
       it("adds a row it files to the set", () => {
         LazyQueries.takeHeldRecords([record("g1")]);
 
@@ -1906,6 +1916,28 @@ describe("LazyQueries", () => {
             waiting: null,
           },
         ]);
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g3"),
+          new Set(["t1"]),
+        );
+      });
+
+      it("works out the set of a row it files that reverses something else there", () => {
+        globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
+
+        LazyQueries.takeHeldRecords([record("g3"), foreignTag("g3")]);
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g3"),
+          new Set(["t1"]),
+        );
+      });
+
+      it("works out the set of another tab's row that reverses something else there", () => {
+        globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
+
+        LazyQueries.takeTab("tab_2", [], [foreignTag("g3"), record("g3")]);
 
         assert.deepStrictEqual(
           LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g3"),

@@ -2511,7 +2511,7 @@ defmodule Hologram.Controller do
     }
 
     # The row is filed under the tab's model, by its bundle's sync code.
-    {user_rows, sync_tokens_digest} =
+    {user_rows, sync_tokens_digest, inverses} =
       Renderer.try_session_user_rows(user_id, fn ->
         client_identity.data_model_digest == History.client_digest() and
           client_identity.protocol_version == Frame.protocol_version()
@@ -2519,7 +2519,11 @@ defmodule Hologram.Controller do
 
     identity_with_row =
       if user_rows do
-        Map.merge(identity, %{syncTokensDigest: sync_tokens_digest, userRow: user_rows})
+        Map.merge(identity, %{
+          inverses: inverses,
+          syncTokensDigest: sync_tokens_digest,
+          userRow: user_rows
+        })
       else
         identity
       end
@@ -2572,11 +2576,12 @@ defmodule Hologram.Controller do
   end
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
-  # The acting user, the browser's batches the rows include, the rows the render read, the ids of the
-  # ones each query was answered with, the point it read them at, the digest of the sync tokens the
-  # point was worked out under, how far the log went when they were read, the digest of the rules they
-  # were judged by and the node's rebuild seq are plain JSON, which the data layer reads as it is, so
-  # they are nested as they are rather than serialized as terms.
+  # The acting user, the browser's batches the rows include, the rows the render read, what the
+  # inverse sets in them reverse, the ids of the ones each query was answered with, the point it read
+  # them at, the digest of the sync tokens the point was worked out under, how far the log went when
+  # they were read, the digest of the rules they were judged by and the node's rebuild seq are plain
+  # JSON, which the data layer reads as it is, so they are nested as they are rather than serialized
+  # as terms.
   #
   # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -2611,6 +2616,7 @@ defmodule Hologram.Controller do
       syncApplied: applied_fields(mount_data.sync_applied),
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
+      syncInverses: mount_data.sync_inverses,
       syncLazyKeys: mount_data.sync_lazy_keys,
       syncLogSeq: mount_data.sync_log_seq,
       syncPoint: mount_data.sync_point,

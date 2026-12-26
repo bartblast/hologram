@@ -134,6 +134,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Policy.Edges
   alias Hologram.Policy.Validator, as: PolicyValidator
   alias Hologram.Reflection
+  alias Hologram.Sync.Inverses
   alias Hologram.Sync.Lens
   alias Hologram.Sync.Rules
 
@@ -2400,6 +2401,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     Policy.reset_model_facts_cache()
     Edges.reset_index_cache()
     Rules.reset_cache()
+    Inverses.reset_cache()
   end
 
   # The given diff with the modules that depend on a changed entity type's struct among the edited

@@ -108,6 +108,8 @@ export default class QueryKernel {
   //
   // - `isAnswered(type, id)`: whether the row is as the page brought it, so the page brought its related
   //   rows too. It must not hold for a left out row, nor for one a pending write of this client names.
+  // - `isForeignInverse(type, name)`: whether the page's server reverses something else under the
+  //   inverse's name than this build does, so the page says nothing of the rows related by it here.
   // - `isLeftOut(type, id)`: whether the row isn't on the page though it would be, had the render read
   //   it. It must not hold for a row a pending write of this client names.
   //
@@ -165,10 +167,12 @@ export default class QueryKernel {
   }
 
   // The held rows of the set a chain of relationships reaches from the given row, each once, read
-  // the way a quantifier's source reads them - for a reader answering a quantifier over
-  // relationships outside a run, like a permission check.
+  // the way a quantifier's source reads them - for a permission check, which answers a quantifier
+  // over relationships outside a run, by the inverses its rules read (see Model.checkedInverse).
+  // None of the relationships may be a derived field to those rules: a set computed over the held
+  // rows can hold ones the server's doesn't, which no check may answer by.
   static chainRows(row, entityType, chain) {
-    const context = QueryKernel.#newContext();
+    const context = {...QueryKernel.#newContext(), isCheck: true};
 
     return QueryKernel.#chainRows(row, entityType, chain, context);
   }
@@ -346,7 +350,7 @@ export default class QueryKernel {
     let rowsType = entityType;
 
     for (const name of chain) {
-      const linkedType = QueryKernel.#relatedType(rowsType, name);
+      const linkedType = QueryKernel.#relatedType(rowsType, name, context);
       const linkedById = new Map();
 
       for (const current of reached) {
@@ -603,9 +607,17 @@ export default class QueryKernel {
     return [];
   }
 
+  // The derived field a chain's link goes by, or null: the tab's own, or, for a permission check,
+  // the one its rules read (see Model.checkedDerivedField).
+  static #derivedField(entityType, name, {isCheck}) {
+    return isCheck
+      ? Model.checkedDerivedField(entityType, name)
+      : Model.derivedField(entityType, name);
+  }
+
   static #derivedRows(row, entityType, name, context) {
     return QueryKernel.#definitionRows(
-      Model.derivedField(entityType, name).definition,
+      QueryKernel.#derivedField(entityType, name, context).definition,
       row,
       entityType,
       context,
@@ -1003,12 +1015,12 @@ export default class QueryKernel {
     return context.mode === "possibly";
   }
 
-  static #leadsThroughDerived({entityType, hops}) {
+  static #leadsThroughDerived({entityType, hops}, context) {
     let type = entityType;
 
     return hops.some((name) => {
-      const isDerived = !!Model.derivedField(type, name);
-      type = QueryKernel.#relatedType(type, name);
+      const isDerived = !!QueryKernel.#derivedField(type, name, context);
+      type = QueryKernel.#relatedType(type, name, context);
 
       return isDerived;
     });
@@ -1224,12 +1236,12 @@ export default class QueryKernel {
 
     // Of the rows a derived field holds, only some can be told then.
     const related =
-      isOpen && QueryKernel.#leadsThroughDerived(start)
+      isOpen && QueryKernel.#leadsThroughDerived(start, context)
         ? chainRows({...reading, onlySure: true})
         : read;
 
     const relatedType = start.hops.reduce(
-      (type, hop) => QueryKernel.#relatedType(type, hop),
+      (type, hop) => QueryKernel.#relatedType(type, hop, context),
       start.entityType,
     );
 
@@ -1396,6 +1408,7 @@ export default class QueryKernel {
       detached: null,
       everyRow: null,
       everyRowMemo: new Map(),
+      isCheck: false,
       isUnsure: false,
       mode: null,
       onlySure: false,
@@ -1661,34 +1674,51 @@ export default class QueryKernel {
     return reads;
   }
 
-  // The rows of a set, without the ones a page left out when the context is a page's (see runIds).
+  // The rows of a set, without the ones a page left out when the context is a page's (see runIds). A page
+  // of a server that reverses something else under the name brought the rows of another set, so it left
+  // none out of this one.
   static #relatedRows(row, entityType, name, context) {
-    const rows = QueryKernel.#heldRelatedRows(row, entityType, name);
+    const rows = QueryKernel.#heldRelatedRows(row, entityType, name, context);
 
-    if (context.pageRows === null) {
+    if (
+      context.pageRows === null ||
+      context.pageRows.isForeignInverse(entityType, name)
+    ) {
       return rows;
     }
 
-    const type = QueryKernel.#relatedType(entityType, name);
+    const type = QueryKernel.#relatedType(entityType, name, context);
 
     return rows.filter(({id}) => !context.pageRows.isLeftOut(type, id));
   }
 
   // The held rows of a set - an inverse of a to-one read off the related table by the reference field,
   // so a pending move is already folded in, an inverse of a to-many and a stored to-many read off
-  // the ids filed for the row.
-  // A row not created yet has no id, so nothing is in any set of its - rather than every row whose
+  // the ids filed for the row. An inverse of a to-many that only the rules in force read under its
+  // name has no ids filed, so it is read off the sets of the rows whose relationship it reverses. A
+  // row not created yet has no id, so nothing is in any set of its - rather than every row whose
   // reference is empty too.
-  static #heldRelatedRows(row, entityType, name) {
+  static #heldRelatedRows(row, entityType, name, context) {
     if (row.id === null || row.id === undefined) {
       return [];
     }
 
-    const inverses = Model.inverses(entityType);
+    const inverse = context.isCheck
+      ? Model.checkedInverse(entityType, name)
+      : Model.own(Model.inverses(entityType), name);
 
-    if (Object.hasOwn(inverses, name)) {
-      const inverse = inverses[name];
+    if (inverse !== undefined) {
       const table = LocalDatabase.getTable(inverse.type);
+
+      if (!inverse.reference && inverse.isRedefined) {
+        return Object.values(table).filter((candidate) =>
+          LocalDatabase.getTargetIds(
+            inverse.type,
+            inverse.forward,
+            candidate.id,
+          ).has(row.id),
+        );
+      }
 
       if (!inverse.reference) {
         return QueryKernel.#heldTargets(entityType, name, row, table);
@@ -1712,15 +1742,17 @@ export default class QueryKernel {
   }
 
   // The type of the rows a relationship or a derived field holding rows leads to.
-  static #relatedType(entityType, name) {
-    const derived = Model.derivedField(entityType, name);
+  static #relatedType(entityType, name, context) {
+    const derived = QueryKernel.#derivedField(entityType, name, context);
 
-    return derived ? derived.entity : Model.pathTarget(entityType, [name]);
+    return derived
+      ? derived.entity
+      : Model.pathTarget(entityType, [name], {isCheck: context.isCheck});
   }
 
   // The rows of a set - a relationship's, or the ones a derived field holding them holds.
   static #setRows(row, entityType, name, context) {
-    return Model.derivedField(entityType, name)
+    return QueryKernel.#derivedField(entityType, name, context)
       ? QueryKernel.#derivedRows(row, entityType, name, context)
       : QueryKernel.#relatedRows(row, entityType, name, context);
   }

@@ -27,6 +27,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Policy.Edges
   alias Hologram.Query
   alias Hologram.Reflection
+  alias Hologram.Sync.Inverses
   alias Hologram.Sync.Lens
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity12, as: ImplEntity12
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity3, as: ImplEntity3
@@ -3665,6 +3666,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert run(opts) == :ok
 
       assert :persistent_term.get(key, nil) == nil
+    end
+
+    # An inverse can reverse another relationship with the model digest unchanged.
+    test "a compile drops what the inverses were kept as reversing", %{opts: opts} do
+      on_exit(&Inverses.reset_cache/0)
+
+      :persistent_term.put({Inverses, nil}, :cached)
+
+      assert run(opts) == :ok
+
+      assert :persistent_term.get({Inverses, nil}, nil) == nil
     end
 
     # Read from the store, since a read through the model would fill an empty cache itself.

@@ -19,6 +19,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
   alias Hologram.Runtime.Session
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
+  alias Hologram.Sync.Inverses
   alias Hologram.Test.Fixtures.Controller.Module109
   alias Hologram.Test.Fixtures.Controller.Module114
   alias Hologram.Test.Fixtures.Entity.Module14
@@ -128,6 +129,16 @@ defmodule Hologram.ControllerCommandIdentityTest do
     |> Session.identity_tag()
   end
 
+  # The user entity of the fixtures declares no inverse of a to-many, so one of its attributes is
+  # taken for one.
+  defp stub_user_inverse do
+    on_exit(&Inverses.reset_cache/0)
+
+    :persistent_term.put({Inverses, nil}, %{
+      "Hologram.Test.Fixtures.Entity.Module14" => %{email: ["MyApp.Team", "members"]}
+    })
+  end
+
   test "names the user a login leaves, with the user's row" do
     user = create_user("command_identity_1@example.com")
 
@@ -152,6 +163,7 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert row["id"] == user.id
     assert row["email"] == "command_identity_1@example.com"
+    assert reply(conn)["identity"]["inverses"] == %{}
   end
 
   test "names the user a login as another user leaves, with that user's row alone" do
@@ -190,6 +202,23 @@ defmodule Hologram.ControllerCommandIdentityTest do
 
     assert %{"syncTokensDigest" => @sync_tokens_digest, "userRow" => _user_row} =
              reply(conn)["identity"]
+  end
+
+  test "says what the inverse sets the user's row states reverse" do
+    stub_user_inverse()
+
+    user = create_user("command_identity_19@example.com")
+
+    conn =
+      execute_command(:my_command_logging_in, %{user_id: user.id}, @anonymous_session, %{
+        data_model_digest: Model.digest(),
+        protocol_version: Frame.protocol_version(),
+        identity_tag: tag_of(@anonymous_session)
+      })
+
+    assert reply(conn)["identity"]["inverses"] == %{
+             "Hologram.Test.Fixtures.Entity.Module14" => %{"email" => ["MyApp.Team", "members"]}
+           }
   end
 
   test "keeps the server-only fields out of the user's row" do

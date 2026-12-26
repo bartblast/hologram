@@ -2607,6 +2607,7 @@ describe("DataLayer", () => {
     });
 
     it("files the rows the page carried, and the counts beside them with their types", () => {
+      const inverses = {"MyApp.Tag": {tasks: ["MyApp.Task", "tags"]}};
       const rows = {put_entity: {"MyApp.Task": [{id: "t1"}]}};
 
       DataLayer.ingestMountData({
@@ -2614,11 +2615,13 @@ describe("DataLayer", () => {
         actorKey: "u1",
         syncCountTypes: {"MyApp.Counting/count/": ["MyApp.Task"]},
         syncCounts: {"MyApp.Counting/count/": 3},
+        syncInverses: inverses,
         syncRows: rows,
       });
 
       sinon.assert.calledOnceWithExactly(applying, rows, {
         insertOnly: true,
+        inverses,
         logSeq: null,
         syncTokensDigest: null,
       });
@@ -2764,6 +2767,7 @@ describe("DataLayer", () => {
 
           sinon.assert.calledOnceWithExactly(applying, rows, {
             insertOnly: true,
+            inverses: undefined,
             logSeq: null,
             syncTokensDigest: "digest-1",
           });
@@ -3738,12 +3742,14 @@ describe("DataLayer", () => {
 
       it("takes in the new user's own row", () => {
         const applying = sinon.stub(Deltas, "apply").returns(new Set());
+        const inverses = {"MyApp.User": {teams: ["MyApp.Team", "members"]}};
         const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
 
-        followToSecondUser({userRow});
+        followToSecondUser({inverses, userRow});
 
         sinon.assert.calledOnceWithExactly(applying, userRow, {
           insertOnly: true,
+          inverses,
           syncTokensDigest: null,
         });
       });
@@ -4817,12 +4823,15 @@ describe("DataLayer", () => {
     });
 
     it("takes in the new user's own row, under the digest of the sync tokens the reply names", () => {
-      DataLayer.followReplyIdentity(identity);
+      const inverses = {"MyApp.User": {teams: ["MyApp.Team", "members"]}};
+
+      DataLayer.followReplyIdentity({...identity, inverses});
 
       assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
       sinon.assert.calledOnceWithExactly(applying, identity.userRow, {
         insertOnly: true,
+        inverses,
         syncTokensDigest: "digest-1",
       });
     });

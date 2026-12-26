@@ -3035,6 +3035,169 @@ describe("Tabs", () => {
         }
       });
 
+      it("works out an inverse set that reverses something else in the store's row", async () => {
+        const model = globalThis.Hologram.sync.model;
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {
+              old_tags: {toMany: true, type: "MyApp.Tag"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {tasks: ["t2"]},
+                id: "g1",
+                inverses: {tasks: ["MyApp.Task", "old_tags"]},
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              {
+                ...record("t1", "stored"),
+                facts: {old_tags: [], tags: ["g1"]},
+              },
+              {
+                ...record("t2", "stored"),
+                facts: {old_tags: ["g1"], tags: []},
+              },
+            ],
+          });
+
+          await follow();
+
+          Tabs.receive(state("place-3"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"),
+            new Set(["t1"]),
+          );
+        } finally {
+          globalThis.Hologram.sync.model = model;
+          Model.reset();
+        }
+      });
+
+      // The tab that leads can be of the build before, whose inverse of the name reverses what the
+      // store's set does, and hands on its rules.
+      it("keeps an inverse set it worked out from the store when the group's rules redefine it", async () => {
+        const {model, policyDigest} = globalThis.Hologram.sync;
+
+        const inverse = (forward) => ({
+          forward,
+          reference: false,
+          sort: [],
+          toMany: true,
+          type: "MyApp.Task",
+        });
+
+        globalThis.Hologram.sync.policyDigest = "0123456789abcdef";
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {tasks: inverse("tags")},
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {
+              old_tags: {toMany: true, type: "MyApp.Tag"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {tasks: ["t2"]},
+                id: "g1",
+                inverses: {tasks: ["MyApp.Task", "old_tags"]},
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              {
+                ...record("t1", "stored"),
+                facts: {old_tags: [], tags: ["g1"]},
+              },
+              {
+                ...record("t2", "stored"),
+                facts: {old_tags: ["g1"], tags: []},
+              },
+            ],
+          });
+
+          await follow();
+          SyncStream.receiveFrame.restore();
+
+          Tabs.receive(
+            state("place-3", {
+              rules: {
+                policy_digest: "fedcba9876543210",
+                protocol_version: 1,
+                rules: {
+                  "MyApp.Tag": {
+                    derived: {},
+                    inverses: {tasks: inverse("old_tags")},
+                    operations: [],
+                    policy: {},
+                  },
+                },
+              },
+            }),
+          );
+
+          await waitForEventLoop();
+
+          assert.equal(
+            globalThis.Hologram.sync.policyDigest,
+            "fedcba9876543210",
+          );
+
+          const [stored] = LocalDatabase.records(["MyApp.Tag g1"]);
+
+          assert.deepStrictEqual(stored.facts, {tasks: ["t1"]});
+
+          assert.deepStrictEqual(stored.inverses, {
+            tasks: ["MyApp.Task", "tags"],
+          });
+        } finally {
+          Object.assign(globalThis.Hologram.sync, {model, policyDigest});
+          Model.reset();
+        }
+      });
+
       it("works out an inverse set the store's row names another way", async () => {
         const model = globalThis.Hologram.sync.model;
 
@@ -7067,6 +7230,88 @@ describe("Tabs", () => {
         assert.isFalse(LocalDatabase.isCarried(TASK, "t1"));
         assert.equal(LocalDatabase.baseRow(TASK, "t2").title, "current");
         assert.equal(LocalDatabase.baseRow(TASK, "t3").title, "held");
+      });
+
+      // The tab that leads can be of another build, whose inverse of the name reverses what the
+      // server's does.
+      describe("with an inverse set that reverses something else on the server", () => {
+        const TAG = "MyApp.Tag";
+
+        const inverses = {[TAG]: {tasks: [TASK, "draft_tags"]}};
+
+        const holders = () => LocalDatabase.baseTargetIds(TAG, "tasks", "g1");
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.lazyTypes = [];
+
+          globalThis.Hologram.sync.model = {
+            [TAG]: {
+              attributes: {id: "id"},
+              inverses: {
+                tasks: {
+                  forward: "tags",
+                  reference: false,
+                  sort: [],
+                  toMany: true,
+                  type: TASK,
+                },
+              },
+              relationships: {},
+              serverOnly: [],
+            },
+            [TASK]: {
+              attributes: {id: "id"},
+              relationships: {
+                draft_tags: {toMany: true, type: TAG},
+                tags: {toMany: true, type: TAG},
+              },
+              serverOnly: [],
+            },
+          };
+
+          Model.reset();
+
+          LocalDatabase.putRow(TAG, {id: "g1"});
+          LocalDatabase.putRow(TASK, {id: "t1"});
+          LocalDatabase.putRow(TASK, {id: "t2"});
+          LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+          LocalDatabase.replaceFacts(TAG, "tasks", "g1", ["t1"]);
+        });
+
+        it("passes over it in a relayed frame", async () => {
+          const {channel} = await follow();
+
+          await say(channel, {
+            event: "sync_deltas",
+            frame: {
+              cursor: null,
+              deltas: {
+                put_relationship: {
+                  [TAG]: [{id: "g1", relationship: "tasks", target_id: "t2"}],
+                },
+              },
+              inverses,
+            },
+            kind: "frame",
+            lazyTypes: [],
+          });
+
+          assert.deepStrictEqual(holders(), new Set(["t1"]));
+        });
+
+        it("passes over its links at the rows the session found readable", async () => {
+          const {channel} = await follow();
+
+          await say(channel, {
+            ids: {[TAG]: ["g1"]},
+            inverses,
+            kind: "held",
+            links: {[TAG]: {tasks: {g1: ["t2"]}}, [TASK]: {tags: {t1: ["g1"]}}},
+            records: [],
+          });
+
+          assert.deepStrictEqual(holders(), new Set(["t1"]));
+        });
       });
 
       it("takes the marks told with the rows the session found readable", async () => {

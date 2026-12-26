@@ -1812,6 +1812,43 @@ describe("LocalDatabase", () => {
     });
 
     describe("withoutStoredTypes()", () => {
+      it("takes away what a set it takes away reverses", () => {
+        globalThis.Hologram.sync.model[SHOP].inverses = {
+          suppliers: {
+            forward: "shops",
+            reference: false,
+            sort: [],
+            toMany: true,
+            type: PRODUCT,
+          },
+        };
+
+        Model.reset();
+
+        const {kept} = LocalDatabase.withoutStoredTypes(
+          [
+            {
+              facts: {notes: ["n1"], suppliers: ["p1"]},
+              id: "s1",
+              inverses: {suppliers: [PRODUCT, "shops"]},
+              row: {id: "s1"},
+              type: SHOP,
+            },
+          ],
+          new Set([PRODUCT]),
+        );
+
+        assert.deepStrictEqual(kept, [
+          {
+            facts: {notes: ["n1"]},
+            id: "s1",
+            inverses: {},
+            row: {id: "s1"},
+            type: SHOP,
+          },
+        ]);
+      });
+
       const records = () => [
         {facts: {}, id: "p1", row: {id: "p1"}, type: PRODUCT},
         {facts: {}, id: "n1", row: {id: "n1"}, type: NOTE},
@@ -3314,14 +3351,20 @@ describe("LocalDatabase", () => {
       ]);
     });
 
-    it("snapshots the facts of an inverse of a to-many beside the row", () => {
+    it("snapshots the facts of an inverse of a to-many beside the row, with what it reverses", () => {
       const row = {id: "g1", name: "urgent"};
 
       LocalDatabase.putRow(TAG, row);
       LocalDatabase.replaceFacts(TAG, "tasks", "g1", ["t1"]);
 
       assert.deepStrictEqual(LocalDatabase.records([`${TAG} g1`]), [
-        {facts: {tasks: ["t1"]}, id: "g1", row, type: TAG},
+        {
+          facts: {tasks: ["t1"]},
+          id: "g1",
+          inverses: {tasks: [TASK, "tags"]},
+          row,
+          type: TAG,
+        },
       ]);
     });
 
@@ -3391,6 +3434,128 @@ describe("LocalDatabase", () => {
       assert.deepStrictEqual(LocalDatabase.records([`${TASK} t1`]), [
         {facts: {}, id: "t1", row, type: TASK},
       ]);
+    });
+  });
+
+  describe("ownRecords()", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [POST]: {
+            attributes: {id: "id"},
+            relationships: {
+              draft_tags: {toMany: true, type: TAG},
+              tags: {toMany: true, type: TAG},
+            },
+            serverOnly: [],
+          },
+          [TAG]: {
+            attributes: {id: "id"},
+            inverses: {
+              posts: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: POST,
+              },
+            },
+            relationships: {related: {toMany: true, type: TAG}},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+      Model.reset();
+    });
+
+    const tag = (extra = {}) => ({
+      facts: {posts: ["p1"], related: ["g2"]},
+      id: "g1",
+      row: {id: "g1"},
+      type: TAG,
+      ...extra,
+    });
+
+    const withoutPosts = {facts: {related: ["g2"]}};
+
+    it("leaves out a set that reverses something else here, and keeps the given record", () => {
+      const record = tag({inverses: {posts: [POST, "draft_tags"]}, logSeq: 7});
+      const given = structuredClone(record);
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords([record]), [
+        tag({...withoutPosts, inverses: {}, logSeq: 7}),
+      ]);
+
+      assert.deepStrictEqual(record, given);
+    });
+
+    it("leaves out such a set of rows of a lazy type too", () => {
+      globalThis.Hologram.sync.lazyTypes = [POST];
+
+      assert.deepStrictEqual(
+        LocalDatabase.ownRecords([
+          tag({inverses: {posts: [POST, "draft_tags"]}}),
+        ]),
+        [tag({...withoutPosts, inverses: {}})],
+      );
+    });
+
+    it("keeps a set that reverses the same here", () => {
+      const record = tag({inverses: {posts: [POST, "tags"]}});
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords([record]), [record]);
+    });
+
+    it("leaves out a set the record says nothing of when its rows are of a type synced whole", () => {
+      globalThis.Hologram.sync.syncedTypes = [POST, TAG];
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords([tag()]), [
+        tag(withoutPosts),
+      ]);
+    });
+
+    it("keeps a set the record says nothing of when its rows are of a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [POST];
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords([tag()]), [tag()]);
+    });
+
+    it("keeps a set the record says nothing of when the server doesn't send its rows", () => {
+      globalThis.Hologram.sync.syncedTypes = [TAG];
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords([tag()]), [tag()]);
+    });
+
+    it("keeps a set by a name the model doesn't have", () => {
+      const record = tag({
+        facts: {articles: ["p1"]},
+        inverses: {articles: [POST, "tags"]},
+      });
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords([record]), [record]);
+    });
+
+    it("keeps a record of a gone row and one of a type the model doesn't have", () => {
+      const records = [
+        {id: "g1", row: null, type: TAG},
+        {
+          facts: {posts: ["p1"]},
+          id: "s1",
+          row: {id: "s1"},
+          type: "MyApp.Stray",
+        },
+      ];
+
+      assert.deepStrictEqual(LocalDatabase.ownRecords(records), records);
     });
   });
 
