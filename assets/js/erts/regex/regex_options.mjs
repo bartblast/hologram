@@ -33,7 +33,8 @@ export function applyOptionSetting(flags, node) {
 // Returns what a parsed pattern's start-of-pattern option verbs set, each
 // field left out when no verb sets it: newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
-// UTF verb is present, ucp is true when a UCP verb is, and matchLimit and
+// UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
+// true when the parser put it there (see putCrlfStarts()), and matchLimit and
 // matchLimitRecursion hold the lowest value among their verbs. The limits
 // matter only to the interpreter, which takes the lower of a limit verb and the
 // run limit, and uses a limit verb in place of the default when no run limit is
@@ -59,6 +60,8 @@ export function startOptionSettings(ast) {
         settings.matchLimit ?? Infinity,
         item.value,
       );
+    } else if (item.name === "skipsStartInsideCrlf") {
+      settings.skipsStartInsideCrlf = true;
     } else if (item.name === "UCP") {
       settings.ucp = true;
     } else if (item.name === "UTF" || item.name === "UTF8") {

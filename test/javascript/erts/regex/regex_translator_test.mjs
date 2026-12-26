@@ -46,7 +46,7 @@ describe("RegexTranslator", () => {
 
       it("translates multiline ^ and $ via rewrites", () => {
         assert.deepEqual(translate("^a$", {multiline: true}), {
-          source: "(?:^|(?<=\\n))a(?=\\n|$)",
+          source: "(?:^|(?<=\\n)(?!$))a(?=\\n|$)",
           flags: "",
         });
       });
@@ -369,7 +369,7 @@ describe("RegexTranslator", () => {
 
       it("translates multiline option group via anchor rewrites", () => {
         assert.deepEqual(translate("(?m:^a)$"), {
-          source: "(?:(?:^|(?<=\\n))a)(?=\\n?$)",
+          source: "(?:(?:^|(?<=\\n)(?!$))a)(?=\\n?$)",
           flags: "",
         });
       });
@@ -457,7 +457,7 @@ describe("RegexTranslator", () => {
         assert.deepEqual(
           translate("^a$", {multiline: true, newline: "anycrlf"}),
           {
-            source: "(?:^|(?<=\\n)|(?<=\\r)(?!\\n))a(?=\\r|\\n|$)",
+            source: "(?:^|(?<=[\\r\\n])(?!$))a(?=\\r|\\n|$)",
             flags: "",
           },
         );

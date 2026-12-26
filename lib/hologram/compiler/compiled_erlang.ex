@@ -71,6 +71,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex,
     HologramRegex.AstFormat,
     HologramRegex.AutoPossessifier,
+    HologramRegex.CrlfStarts,
     HologramRegex.LookbehindLengths,
     HologramRegex.Parser,
     StringUnicode,

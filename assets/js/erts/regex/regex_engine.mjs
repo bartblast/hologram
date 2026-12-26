@@ -8,6 +8,7 @@ import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
 import {
+  isInsideCrlf,
   newlineLengthAt,
   NEWLINE_PAIR_CONVENTIONS,
   NEWLINE_SINGLES,
@@ -30,6 +31,7 @@ const ENGINE_OPT_ATOMS = new Set([
   "multiline",
   "never_utf",
   "no_auto_capture",
+  "no_start_optimize",
   "ucp",
   "ungreedy",
 ]);
@@ -279,13 +281,22 @@ export default class RegexEngine {
 
       regexp.lastIndex = startPosition;
 
-      const jsMatch = regexp.exec(subject);
-
-      if (jsMatch === null) return null;
+      let jsMatch = regexp.exec(subject);
 
       // Without \K on the native route the reported match start is also the
-      // attempt start
-      if (jsMatch.indices[0][0] > maxStartPosition) return null;
+      // attempt start. A match found at a start that PCRE2 skips doesn't count,
+      // so the search goes on after it.
+      while (
+        compiled.startOptionSettings.skipsStartInsideCrlf &&
+        jsMatch !== null &&
+        jsMatch.index > startPosition &&
+        isInsideCrlf(subject, jsMatch.index)
+      ) {
+        regexp.lastIndex = jsMatch.index + 1;
+        jsMatch = regexp.exec(subject);
+      }
+
+      if (jsMatch === null || jsMatch.index > maxStartPosition) return null;
 
       const captures = [null];
 
@@ -462,9 +473,6 @@ export default class RegexEngine {
 
         case "firstline":
           acc.firstline = true;
-          return "compile";
-
-        case "no_start_optimize":
           return "compile";
 
         case "unicode":

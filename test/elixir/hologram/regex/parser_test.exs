@@ -49,6 +49,18 @@ defmodule Hologram.Regex.ParserTest do
     test "before one item" do
       assert parse("(*UCP)a", []) == {:ok, concat([{:start_option, "UCP", nil}, lit(?a)])}
     end
+
+    test "in front when a match can't start inside a CRLF pair" do
+      option = {:start_option, "skipsStartInsideCrlf", nil}
+
+      assert parse("(*CRLF)ab", []) ==
+               {:ok, concat([option, {:start_option, "CRLF", nil}, lit(?a), lit(?b)])}
+
+      assert parse("a", newline: :any) == {:ok, concat([option, lit(?a)])}
+
+      assert parse("(*LF)a", newline: :crlf) ==
+               {:ok, concat([{:start_option, "LF", nil}, lit(?a)])}
+    end
   end
 
   describe "quantifiers" do

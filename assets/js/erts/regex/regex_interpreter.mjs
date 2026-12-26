@@ -19,8 +19,8 @@ import {
 import {ERTS} from "./regex_deps.mjs";
 
 import {
+  isInsideCrlf,
   newlineLengthAt,
-  NEWLINE_PAIR_CONVENTIONS,
   NEWLINE_SEQUENCE_SINGLES,
   NEWLINE_SINGLES,
 } from "./regex_newlines.mjs";
@@ -267,6 +267,10 @@ export default class RegexInterpreter {
             ? characterEnd(subject, start)
             : start + 1;
       }
+
+      if (settings.skipsStartInsideCrlf && isInsideCrlf(subject, start)) {
+        start++;
+      }
     }
 
     return null;
@@ -289,35 +293,21 @@ export default class RegexInterpreter {
     return major === condition.major && minor === condition.minor;
   }
 
-  // Returns true when a newline sequence ends right before the position,
-  // never matching between the CR and LF of a CRLF pair.
+  // Returns true when multiline ^ matches at the position because of a newline
+  // before it. A newline that ends the subject starts no line. Between the CR
+  // and LF of a CRLF pair the CR counts as a newline of its own, unless the
+  // convention is crlf.
   static #afterNewline(state, position) {
-    if (position === 0) return false;
+    if (position === state.subject.length) return false;
 
     // Inside a character, it's the whole character that counts
     const previous = state.subject.charCodeAt(Math.ceil(position) - 1);
 
     if (state.newline === "crlf") {
-      return (
-        position >= 2 &&
-        previous === 0x0a &&
-        state.subject.charCodeAt(position - 2) === 0x0d
-      );
+      return isInsideCrlf(state.subject, Math.ceil(position) - 1);
     }
 
-    if (!NEWLINE_SINGLES[state.newline].includes(previous)) return false;
-
-    // A CR directly followed by LF is the start of a pair, so the position
-    // after it is inside the newline
-    if (
-      previous === 0x0d &&
-      NEWLINE_PAIR_CONVENTIONS.has(state.newline) &&
-      state.subject.charCodeAt(position) === 0x0a
-    ) {
-      return false;
-    }
-
-    return true;
+    return NEWLINE_SINGLES[state.newline].includes(previous);
   }
 
   static #classItemsMatch(items, codePoint, caseless) {

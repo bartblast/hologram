@@ -214,6 +214,20 @@ describe("RegexEngine", () => {
     it("last newline verb wins", () => {
       assert.equal(compileAst("(*CRLF)(*LF)ab").newlineType, "lf");
     });
+
+    it("tells whether a match can start between CR and LF", () => {
+      const skips = (source, opts) =>
+        compileAst(source, opts).startOptionSettings.skipsStartInsideCrlf;
+
+      assert.isUndefined(skips("[^a]b"));
+      assert.isTrue(skips("[^a]b", {newline: "crlf"}));
+      assert.isUndefined(skips("(*LF)[^a]b", {newline: "crlf"}));
+      assert.isTrue(skips("^\\n", {newline: "crlf"}));
+
+      assert.isUndefined(
+        skips("^\\n", {newline: "crlf", no_start_optimize: true}),
+      );
+    });
   });
 
   describe("entryFromParsed()", () => {
@@ -242,7 +256,7 @@ describe("RegexEngine", () => {
         Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
       ]);
 
-      const parsed = parsedOf("(?<x>a)+b");
+      const parsed = parsedOf("(?<x>a)+b", {newline: "crlf"});
 
       assert.deepStrictEqual(
         RegexEngine.entryFromParsed(options, parsed),
@@ -808,6 +822,68 @@ describe("RegexEngine", () => {
     });
   });
 
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    describe(`newlines at line and match starts on the ${route} route`, () => {
+      const starts = (source, subject, opts, extraRunOpts = {}) =>
+        RegexEngine.matchGlobal(RegexCompiler.compile(source, opts), subject, {
+          ...runOpts,
+          ...extraRunOpts,
+        }).map((result) => result.start);
+
+      it("doesn't match multiline ^ after a newline at the subject end", () => {
+        const opts = {multiline: true};
+
+        assert.deepEqual(starts("^", "a\nb\n", opts), [0, 2]);
+        assert.deepEqual(starts("^", "\n", opts), [0]);
+        assert.deepEqual(starts("^", "", opts), [0]);
+      });
+
+      for (const newline of ["any", "anycrlf", "crlf"]) {
+        it(`doesn't start a match between CR and LF under ${newline}`, () => {
+          assert.deepEqual(starts("[^a]b", "a\r\nb", {newline}), []);
+          assert.deepEqual(
+            starts("\\s", "a\r\n\r\nb", {newline}),
+            [1, 2, 3, 4],
+          );
+          assert.deepEqual(starts("\\sb", "a\r\nb b", {newline}), [4]);
+        });
+      }
+
+      it("starts a match between CR and LF when the newline is a single character", () => {
+        assert.deepEqual(starts("[^a]b", "a\r\nb", {}), [2]);
+      });
+
+      it("starts a match between CR and LF at the start position", () => {
+        assert.deepEqual(
+          starts("[^a]b", "a\r\nb", {newline: "crlf"}, {startPosition: 2}),
+          [2],
+        );
+      });
+
+      it("starts a match between CR and LF for an explicit newline", () => {
+        assert.deepEqual(starts("\\nb", "a\r\nb", {newline: "crlf"}), [2]);
+      });
+
+      it("doesn't start a match between CR and LF for an explicit newline after ^ or .*", () => {
+        const opts = {multiline: true, newline: "any"};
+
+        assert.deepEqual(starts("^\\n", "a\r\nb", opts), []);
+        assert.deepEqual(starts(".*\\nb", "a\r\nb", opts), []);
+      });
+
+      it("firstline rejects a start past the first newline after a skipped one", () => {
+        assert.deepEqual(
+          starts("[^a]b", "a\r\nb b", {newline: "crlf"}, {firstline: true}),
+          [],
+        );
+      });
+    });
+  }
+
   describe("matchGlobal()", () => {
     const matchGlobal = (source, subject, opts = {}, runOpts = {}) =>
       RegexEngine.matchGlobal(
@@ -1117,7 +1193,7 @@ describe("RegexEngine", () => {
       assert.deepEqual(acc.engineOpts, {});
     });
 
-    it("classifies no_start_optimize as compile without engine opts", () => {
+    it("classifies no_start_optimize as compile", () => {
       const acc = buildAcc();
 
       const kind = RegexEngine.parseCompileOption(
@@ -1126,7 +1202,7 @@ describe("RegexEngine", () => {
       );
 
       assert.equal(kind, "compile");
-      assert.deepEqual(acc.engineOpts, {});
+      assert.deepEqual(acc.engineOpts, {no_start_optimize: true});
     });
 
     it("classifies unicode as compile and sets the unicode option flag", () => {

@@ -13,6 +13,7 @@ defmodule Hologram.Regex.Parser do
   """
 
   alias Hologram.Regex.AutoPossessifier
+  alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.LookbehindLengths
 
   defmodule State do
@@ -158,9 +159,9 @@ defmodule Hologram.Regex.Parser do
   Parses the given pattern with the given `:re.compile/2` options.
 
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture` and
-  `{:newline, type}` options, and in a pattern with a `\\C` also `:caseless`, `:dotall`, `:multiline`
-  and `:ungreedy`. Ignores the others. Returns `:error` when the pattern uses a
-  construct the parser doesn't handle.
+  `{:newline, type}` options, in a pattern with a `\\C` also `:caseless`, `:dotall`, `:multiline`
+  and `:ungreedy`, and when the newline can be CR LF also `:dotall` and `:no_start_optimize`. Ignores
+  the others. Returns `:error` when the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -183,11 +184,12 @@ defmodule Hologram.Regex.Parser do
           do: LookbehindLengths.put(parsed_ast),
           else: parsed_ast
 
-      if unicode? and "NO_AUTO_POSSESS" not in start_option_names and source =~ "\\C" do
-        {:ok, AutoPossessifier.run(ast, opts, state.ucp)}
-      else
-        {:ok, ast}
-      end
+      possessified_ast =
+        if unicode? and "NO_AUTO_POSSESS" not in start_option_names and source =~ "\\C",
+          do: AutoPossessifier.run(ast, opts, state.ucp),
+          else: ast
+
+      {:ok, CrlfStarts.put(possessified_ast, opts, end_state.newline)}
     end
   catch
     :unsupported -> :error

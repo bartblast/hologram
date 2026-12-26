@@ -1307,6 +1307,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                :nomatch
     end
 
+    test "multiline ^ does not match after a newline at the subject end" do
+      assert :re.run("a\nb\n", "^", [:global, :multiline]) == {:match, [[{0, 0}], [{2, 0}]]}
+    end
+
+    test "multiline ^ does not match after a newline at the subject end when interpreted" do
+      assert :re.run("a\nb\n", "(*LIMIT_MATCH=1000)^", [:global, :multiline]) ==
+               {:match, [[{0, 0}], [{2, 0}]]}
+    end
+
+    test "multiline ^ matches between CR and LF under the anycrlf convention" do
+      assert :re.run("a\r\nb", "\\r^\\nb", [:multiline, {:newline, :anycrlf}]) ==
+               {:match, [{1, 3}]}
+    end
+
+    test "multiline ^ matches between CR and LF under the anycrlf convention when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)\\r^\\nb", [:multiline, {:newline, :anycrlf}]) ==
+               {:match, [{1, 3}]}
+    end
+
+    test "does not start a match between CR and LF under the crlf convention" do
+      assert :re.run("a\r\nb", "[^a]b", [{:newline, :crlf}]) == :nomatch
+    end
+
+    test "does not start a match between CR and LF under the crlf convention when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)[^a]b", [{:newline, :crlf}]) == :nomatch
+    end
+
+    test "starts a match between CR and LF at the offset" do
+      assert :re.run("a\r\nb", "[^a]b", [{:newline, :crlf}, {:offset, 2}]) == {:match, [{2, 2}]}
+    end
+
+    test "starts a match between CR and LF at the offset when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)[^a]b", [{:newline, :crlf}, {:offset, 2}]) ==
+               {:match, [{2, 2}]}
+    end
+
+    test "starts a match between CR and LF for an explicit newline" do
+      assert :re.run("a\r\nb", "\\nb", [{:newline, :crlf}]) == {:match, [{2, 2}]}
+    end
+
+    test "starts a match between CR and LF for an explicit newline when interpreted" do
+      assert :re.run("a\r\nb", "(*LIMIT_MATCH=1000)\\nb", [{:newline, :crlf}]) ==
+               {:match, [{2, 2}]}
+    end
+
     test "notempty backtracks to a non-empty match" do
       assert :re.run("a", "|a", [:notempty]) == {:match, [{0, 1}]}
     end

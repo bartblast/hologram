@@ -3,6 +3,7 @@
 "use strict";
 
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
+import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 
@@ -309,7 +310,7 @@ export default class RegexParser {
       parser.#autoPossessify(ast, opts);
     }
 
-    return ast;
+    return putCrlfStarts(ast, opts, parser.#newlineType);
   }
 
   constructor(source, opts = {}) {

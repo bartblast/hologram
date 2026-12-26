@@ -92,6 +92,62 @@ defmodule Hologram.Regex.AutoPossessifier do
   }
 
   @doc """
+  Returns true when PCRE2 finds that the node can't match the empty string. False doesn't mean that
+  it can, since PCRE2 doesn't look into calls and references.
+  """
+  @spec must_consume?(tuple) :: boolean
+  def must_consume?({:alternation, branches}), do: Enum.all?(branches, &must_consume?/1)
+
+  def must_consume?({:concatenation, items}) do
+    items
+    |> Enum.take_while(&(not match?({:verb, "accept", _name}, &1)))
+    |> Enum.any?(&must_consume?/1)
+  end
+
+  def must_consume?({:conditional, _condition, _yes, nil}), do: false
+
+  def must_consume?({:conditional, _condition, yes, no}) do
+    must_consume?(yes) and must_consume?(no)
+  end
+
+  def must_consume?({:lookaround, _dir, _negated?, _atomic?, _content, _lengths}), do: false
+
+  def must_consume?({:quantifier, min, _max, _mode, item}), do: min > 0 and must_consume?(item)
+
+  def must_consume?(node) do
+    if group?(node) do
+      node
+      |> Tuple.to_list()
+      |> List.last()
+      |> must_consume?()
+    else
+      elem(node, 0) in @consuming_item_types
+    end
+  end
+
+  @doc """
+  Returns true for a group whose repeat PCRE2 ignores, since its condition is always false and it
+  has no other branch.
+  """
+  @spec never_entered?(tuple) :: boolean
+  def never_entered?({:conditional, {:define_condition}, _yes, nil}), do: true
+
+  def never_entered?({:conditional, {:version_condition, gte?, major, minor}, _yes, nil}) do
+    [server_major, server_minor] =
+      ~r/^(\d+)\.(\d+)/
+      |> Regex.run(to_string(:re.version()), capture: :all_but_first)
+      |> Enum.map(&String.to_integer/1)
+
+    if gte? do
+      {server_major, server_minor} < {major, minor}
+    else
+      {server_major, server_minor} != {major, minor}
+    end
+  end
+
+  def never_entered?(_item), do: false
+
+  @doc """
   Returns the given tree with the repeats PCRE2 makes possessive marked as possessive.
 
   Reads the `:caseless`, `:dotall`, `:multiline` and `:ungreedy` options and ignores the others.
@@ -499,56 +555,6 @@ defmodule Hologram.Regex.AutoPossessifier do
     |> push({:open, group_id})
     |> write_content.()
     |> close_group(group_id, Map.put(group, :starts, [group_id + 1]))
-  end
-
-  # Returns true for a group whose repeat PCRE2 ignores, since its condition is always false and it
-  # has no other branch.
-  defp never_entered?({:conditional, {:define_condition}, _yes, nil}), do: true
-
-  defp never_entered?({:conditional, {:version_condition, gte?, major, minor}, _yes, nil}) do
-    [server_major, server_minor] =
-      ~r/^(\d+)\.(\d+)/
-      |> Regex.run(to_string(:re.version()), capture: :all_but_first)
-      |> Enum.map(&String.to_integer/1)
-
-    if gte? do
-      {server_major, server_minor} < {major, minor}
-    else
-      {server_major, server_minor} != {major, minor}
-    end
-  end
-
-  defp never_entered?(_item), do: false
-
-  # Returns true when PCRE2 finds that the node can't match the empty string. False doesn't mean that
-  # it can, since PCRE2 doesn't look into calls and references.
-  defp must_consume?({:alternation, branches}), do: Enum.all?(branches, &must_consume?/1)
-
-  defp must_consume?({:concatenation, items}) do
-    items
-    |> Enum.take_while(&(not match?({:verb, "accept", _name}, &1)))
-    |> Enum.any?(&must_consume?/1)
-  end
-
-  defp must_consume?({:conditional, _condition, _yes, nil}), do: false
-
-  defp must_consume?({:conditional, _condition, yes, no}) do
-    must_consume?(yes) and must_consume?(no)
-  end
-
-  defp must_consume?({:lookaround, _dir, _negated?, _atomic?, _content, _lengths}), do: false
-
-  defp must_consume?({:quantifier, min, _max, _mode, item}), do: min > 0 and must_consume?(item)
-
-  defp must_consume?(node) do
-    if group?(node) do
-      node
-      |> Tuple.to_list()
-      |> List.last()
-      |> must_consume?()
-    else
-      elem(node, 0) in @consuming_item_types
-    end
   end
 
   # The x, J and n option letters are handled by the parser.

@@ -1020,9 +1020,60 @@ describe("RegexInterpreter", () => {
         );
       });
 
-      it("does not match multiline ^ between CR and LF under anycrlf", () => {
+      it("matches multiline ^ between CR and LF under anycrlf", () => {
+        assert.deepEqual(
+          match("\\r^\\nb", "a\r\nb", {multiline: true, newline: "anycrlf"}),
+          {start: 1, end: 4},
+        );
+      });
+
+      it("does not match multiline ^ between CR and LF under crlf", () => {
         assert.isNull(
-          match("^\\n", "a\r\n", {multiline: true, newline: "anycrlf"}),
+          match("\\r^\\nb", "a\r\nb", {multiline: true, newline: "crlf"}),
+        );
+      });
+
+      it("matches multiline ^ after a CRLF pair under crlf", () => {
+        assert.deepEqual(
+          match("^b", "a\r\nb", {multiline: true, newline: "crlf"}),
+          {start: 3, end: 4},
+        );
+      });
+
+      it("does not match multiline ^ after a newline at the subject end", () => {
+        assert.isNull(match("\\n^", "a\n", {multiline: true}));
+
+        assert.isNull(
+          match("\\n^", "a\r\n", {multiline: true, newline: "crlf"}),
+        );
+      });
+
+      it("matches multiline ^ in an empty subject", () => {
+        assert.deepEqual(match("^", "", {multiline: true}), {start: 0, end: 0});
+      });
+
+      it("does not start a match between CR and LF", () => {
+        assert.isNull(match("[^a]b", "a\r\nb", {newline: "crlf"}));
+        assert.isNull(match("(*CRLF)[^a]b", "a\r\nb"));
+      });
+
+      it("starts a match between CR and LF at the start position", () => {
+        assert.deepEqual(
+          match("[^a]b", "a\r\nb", {newline: "crlf", startPosition: 2}),
+          {start: 2, end: 4},
+        );
+      });
+
+      it("starts a match between CR and LF for an explicit newline", () => {
+        assert.deepEqual(match("[^a]b|\\n", "a\r\nb", {newline: "crlf"}), {
+          start: 2,
+          end: 4,
+        });
+      });
+
+      it("does not start a match between CR and LF after a skip", () => {
+        assert.isNull(
+          match("[\\x0b-\\x20](*SKIP)x|[^a]b", "a\r\nb", {newline: "crlf"}),
         );
       });
 

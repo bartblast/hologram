@@ -14,45 +14,45 @@ const METACHARS = new Set([..."$()*+.?[\\]^{|}"]);
 
 // Newline-convention-dependent translations. The dot exclusion sets contain
 // only chars that alone form a complete newline, so the crlf set is empty.
-// Multiline ^ never matches between the CR and LF of a CRLF pair, while $
-// does match there under the anycrlf and any conventions.
+// The lineStart sources are what multiline ^ matches after. Under the anycrlf
+// and any conventions both ^ and $ match between the CR and LF of a CRLF pair,
+// but a match can't always start there, see putCrlfStarts().
 const NEWLINE_VARIANTS = {
   any: {
     dot: "[^\\x0a-\\x0d\\u0085\\u2028-\\u2029]",
     endBeforeFinal: "(?=(?:\\r\\n|[\\x0a-\\x0d\\u0085\\u2028-\\u2029])?$)",
     lineEndMultiline: "(?=[\\x0a-\\x0d\\u0085\\u2028-\\u2029]|$)",
-    lineStartMultiline:
-      "(?:^|(?<=[\\x0a-\\x0c\\u0085\\u2028-\\u2029])|(?<=\\x0d)(?!\\x0a))",
+    lineStart: "[\\x0a-\\x0d\\u0085\\u2028-\\u2029]",
   },
   anycrlf: {
     dot: "[^\\r\\n]",
     endBeforeFinal: "(?=(?:\\r\\n|\\r|\\n)?$)",
     lineEndMultiline: "(?=\\r|\\n|$)",
-    lineStartMultiline: "(?:^|(?<=\\n)|(?<=\\r)(?!\\n))",
+    lineStart: "[\\r\\n]",
   },
   cr: {
     dot: "[^\\r]",
     endBeforeFinal: "(?=\\r?$)",
     lineEndMultiline: "(?=\\r|$)",
-    lineStartMultiline: "(?:^|(?<=\\r))",
+    lineStart: "\\r",
   },
   crlf: {
     dot: "[\\s\\S]",
     endBeforeFinal: "(?=(?:\\r\\n)?$)",
     lineEndMultiline: "(?=\\r\\n|$)",
-    lineStartMultiline: "(?:^|(?<=\\r\\n))",
+    lineStart: "\\r\\n",
   },
   lf: {
     dot: "[^\\n]",
     endBeforeFinal: "(?=\\n?$)",
     lineEndMultiline: "(?=\\n|$)",
-    lineStartMultiline: "(?:^|(?<=\\n))",
+    lineStart: "\\n",
   },
   nul: {
     dot: "[^\\x00]",
     endBeforeFinal: "(?=\\x00?$)",
     lineEndMultiline: "(?=\\x00|$)",
-    lineStartMultiline: "(?:^|(?<=\\x00))",
+    lineStart: "\\x00",
   },
 };
 
@@ -171,9 +171,10 @@ export default class RegexTranslator {
     switch (node.kind) {
       // PCRE2 multiline ^ recognizes only the configured newline convention,
       // while the JS m-flag ^ has its own line terminator set, so multiline
-      // is always handled by rewriting instead of the m flag
+      // is always handled by rewriting instead of the m flag. A newline at the
+      // end of the subject starts no line, so ^ doesn't match after it.
       case "lineStart":
-        return context.multiline ? variant.lineStartMultiline : "^";
+        return context.multiline ? `(?:^|(?<=${variant.lineStart})(?!$))` : "^";
 
       // Without dollar_endonly, $ also matches before a final newline
       case "lineEnd":

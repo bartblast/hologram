@@ -893,7 +893,7 @@ function lowCodePoints() {
 
 // Returns true when PCRE2 finds that the node can't match the empty string. False
 // doesn't mean that it can, since PCRE2 doesn't look into calls and references.
-function mustConsume(node) {
+export function mustConsume(node) {
   switch (node.type) {
     case "alternation":
       return node.branches.every(mustConsume);
@@ -926,7 +926,7 @@ function mustConsume(node) {
 
 // Returns true for a group whose repeat PCRE2 ignores, since its condition is always
 // false and it has no other branch.
-function isNeverEntered({condition, no, type}) {
+export function isNeverEntered({condition, no, type}) {
   return (
     type === "conditional" &&
     no === null &&

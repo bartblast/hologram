@@ -4249,6 +4249,31 @@ describe("RegexParser", () => {
         );
       });
 
+      it("puts an option in front when a match can't start inside a CRLF pair", () => {
+        const option = {
+          type: "startOption",
+          name: "skipsStartInsideCrlf",
+          value: null,
+        };
+
+        const crlf = {type: "startOption", name: "CRLF", value: null};
+
+        assert.deepEqual(
+          RegexParser.parse("(*CRLF)ab"),
+          concat(option, crlf, lit("a"), lit("b")),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("a", {newline: "any"}),
+          concat(option, lit("a")),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("(*LF)a", {newline: "crlf"}),
+          concat({type: "startOption", name: "LF", value: null}, lit("a")),
+        );
+      });
+
       it("parses UTF8 alias", () => {
         assert.deepEqual(
           RegexParser.parse("(*UTF8)a"),

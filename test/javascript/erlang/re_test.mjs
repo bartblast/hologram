@@ -3020,6 +3020,105 @@ describe("Erlang_Re", () => {
       assert.deepEqual(result, Type.atom("nomatch"));
     });
 
+    it("multiline ^ does not match after a newline at the subject end", () => {
+      const result = run(Type.bitstring("a\nb\n"), Type.bitstring("^"), [
+        Type.atom("global"),
+        Type.atom("multiline"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[2, 0]]]);
+    });
+
+    it("multiline ^ does not match after a newline at the subject end when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\nb\n"),
+        Type.bitstring("(*LIMIT_MATCH=1000)^"),
+        [Type.atom("global"), Type.atom("multiline")],
+      );
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[2, 0]]]);
+    });
+
+    it("multiline ^ matches between CR and LF under the anycrlf convention", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("\\r^\\nb"), [
+        Type.atom("multiline"),
+        Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
+      ]);
+
+      assertMatchResult(result, [[1, 3]]);
+    });
+
+    it("multiline ^ matches between CR and LF under the anycrlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)\\r^\\nb"),
+        [
+          Type.atom("multiline"),
+          Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
+        ],
+      );
+
+      assertMatchResult(result, [[1, 3]]);
+    });
+
+    it("does not start a match between CR and LF under the crlf convention", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("[^a]b"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("does not start a match between CR and LF under the crlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)[^a]b"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("starts a match between CR and LF at the offset", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("[^a]b"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+        Type.tuple([Type.atom("offset"), Type.integer(2)]),
+      ]);
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it("starts a match between CR and LF at the offset when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)[^a]b"),
+        [
+          Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+          Type.tuple([Type.atom("offset"), Type.integer(2)]),
+        ],
+      );
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it("starts a match between CR and LF for an explicit newline", () => {
+      const result = run(Type.bitstring("a\r\nb"), Type.bitstring("\\nb"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
+    it("starts a match between CR and LF for an explicit newline when interpreted", () => {
+      const result = run(
+        Type.bitstring("a\r\nb"),
+        Type.bitstring("(*LIMIT_MATCH=1000)\\nb"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[2, 2]]);
+    });
+
     it("notempty backtracks to a non-empty match", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("|a"), [
         Type.atom("notempty"),

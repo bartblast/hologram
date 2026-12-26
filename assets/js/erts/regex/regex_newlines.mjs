@@ -32,6 +32,13 @@ export const NEWLINE_VERBS = {
   NUL: "nul",
 };
 
+// Returns true when the position is between the CR and LF of a CRLF pair.
+export function isInsideCrlf(text, position) {
+  return (
+    text.charCodeAt(position - 1) === 0x0d && text.charCodeAt(position) === 0x0a
+  );
+}
+
 // Returns the length of the newline sequence starting at the position,
 // or 0 when there is none.
 export function newlineLengthAt(newlineType, text, position) {
