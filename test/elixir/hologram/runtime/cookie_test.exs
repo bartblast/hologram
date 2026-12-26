@@ -71,6 +71,32 @@ defmodule Hologram.Runtime.CookieTest do
         Cookie.decode(invalid_encoded)
       end
     end
+
+    test "raises ArgumentError for a compressed term" do
+      compressed =
+        "a"
+        |> String.duplicate(1_000)
+        |> :erlang.term_to_binary(compressed: 9, minor_version: 2)
+
+      assert <<131, 80, _rest::binary>> = compressed
+
+      encoded = "%H" <> Base.encode64(compressed, padding: false)
+
+      assert_error ArgumentError, "a cookie can't hold a compressed term", fn ->
+        Cookie.decode(encoded)
+      end
+    end
+
+    test "decodes a string that holds a compressed term" do
+      compressed =
+        "a"
+        |> String.duplicate(1_000)
+        |> :erlang.term_to_binary(compressed: 9, minor_version: 2)
+
+      encoded = Cookie.encode(compressed)
+
+      assert Cookie.decode(encoded) == compressed
+    end
   end
 
   describe "decode/1 of a value a browser forged" do

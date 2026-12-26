@@ -87,6 +87,16 @@ defmodule Hologram.Runtime.PlugConnUtilsTest do
       assert_cookie_left_out("%H" <> value)
     end
 
+    test "leaves out a cookie holding a compressed term and logs a warning" do
+      value =
+        "s3cr3t"
+        |> String.duplicate(100)
+        |> :erlang.term_to_binary(compressed: 9)
+        |> Base.encode64(padding: false)
+
+      assert_cookie_left_out("%H" <> value)
+    end
+
     test "leaves out a cookie with bad base64 and logs a warning" do
       assert_cookie_left_out("%H!s3cr3t")
     end

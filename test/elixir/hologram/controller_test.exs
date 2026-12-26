@@ -617,6 +617,16 @@ defmodule Hologram.ControllerTest do
     |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
   end
 
+  defp compressed_cookie_value do
+    encoded =
+      "a"
+      |> String.duplicate(1_000)
+      |> :erlang.term_to_binary(compressed: 9)
+      |> Base.encode64(padding: false)
+
+    "%H" <> encoded
+  end
+
   defp stalled_command_conn do
     ""
     |> command_conn()
@@ -3200,6 +3210,32 @@ defmodule Hologram.ControllerTest do
                  params: %{},
                  target: "my_target_1"
                })
+    end
+
+    test "leaves out a cookie holding a compressed term" do
+      parsed_json =
+        %{
+          module: Module6,
+          name: :my_command_without_session,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/command", parsed_json)
+          |> Map.put(:req_headers, [
+            {"cookie", "my_cookie_name=#{compressed_cookie_value()}"},
+            {"x-csrf-token", @masked_csrf_token}
+          ])
+          |> handle_command_request()
+        end)
+
+      assert conn.status == 200
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
     end
 
     test "command handler can write to session" do
@@ -6173,6 +6209,23 @@ defmodule Hologram.ControllerTest do
       assert conn.resp_body == "cookie = my_cookie_value"
     end
 
+    test "leaves out a cookie holding a compressed term" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module2, :dummy_module_2_digest)
+
+      {conn, log} =
+        with_log(fn ->
+          :get
+          |> Plug.Test.conn("/hologram-test-fixtures-controller-module2")
+          |> Plug.Test.init_test_session(%{})
+          |> Map.put(:req_headers, [{"cookie", "my_cookie_name=#{compressed_cookie_value()}"}])
+          |> handle_initial_page_request(Module2)
+        end)
+
+      assert conn.status == 200
+      assert conn.resp_body == "cookie = "
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
+    end
+
     test "passes to renderer the initial_page? opt set to true" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
 
@@ -9059,6 +9112,22 @@ defmodule Hologram.ControllerTest do
       # That the tree arrives as data rather than as source is what matters here; the tests that
       # follow cover what a non-empty one carries.
       assert response["tree"] == []
+    end
+
+    test "leaves out a cookie holding a compressed term" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module2, :dummy_module_2_digest)
+
+      {conn, log} =
+        with_log(fn ->
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module2"
+          |> subsequent_page_request_conn()
+          |> Plug.Conn.put_req_header("cookie", "my_cookie_name=#{compressed_cookie_value()}")
+          |> handle_subsequent_page_request(Module2)
+        end)
+
+      assert conn.status == 200
+      refute conn.resp_body =~ "aaaaaaaaaa"
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
     end
 
     test "carries the chunks the page needs before it mounts" do
