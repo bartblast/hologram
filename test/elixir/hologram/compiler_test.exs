@@ -399,18 +399,25 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
-  # The graph build_reach!/3 grows from the page, whose template calls the given function.
+  # The graph build_reach!/2 grows from the page, whose template calls the given function.
   defp grow_page_graph(page, callee, module_info_plt) do
-    call_graph = CallGraph.start(module_info_plt: module_info_plt)
+    call_graph = CallGraph.start(module_info_plt: page_module_info_plt(module_info_plt, page))
     ir_plt = build_missing_ir!(PLT.start(), [page])
 
     CallGraph.build_for_module(call_graph, ir_plt, page)
     CallGraph.add_edge(call_graph, {page, :template, 0}, callee)
 
-    diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-    build_reach!(call_graph, ir_plt, diff)
+    build_reach!(call_graph, ir_plt)
 
     call_graph
+  end
+
+  # A copy of the module info PLT in which the page is the only one a walk of the graph starts from,
+  # and no module is a broadcast caller.
+  defp page_module_info_plt(module_info_plt, page) do
+    module_info_plt
+    |> PLT.clone()
+    |> keep_walk_entries([page])
   end
 
   # What every page of the test build reaches on the given graph, as the compile task lists it for
@@ -2197,7 +2204,7 @@ defmodule Hologram.CompilerTest do
 
     # The walk that grows the graph stops at the function, so the module of what it calls isn't
     # built, but the page still reaches the function itself.
-    test "raises for a page on a graph build_reach!/3 grew", %{module_info_plt: module_info_plt} do
+    test "raises for a page on a graph build_reach!/2 grew", %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       call_graph = grow_page_graph(page, {Hologram.DB, :sql, 3}, module_info_plt)
 
@@ -5700,14 +5707,13 @@ defmodule Hologram.CompilerTest do
         CallGraph.start(
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: page_module_info_plt(module_info_plt, page)
         )
 
       CallGraph.build_for_module(call_graph, ir_plt, page)
       CallGraph.add_edge(call_graph, {page, :template, 0}, {module, :run, 1})
 
-      diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-      build_reach!(call_graph, ir_plt, diff)
+      build_reach!(call_graph, ir_plt)
 
       assert CallGraph.has_edge?(call_graph, {module, :run, 1}, {:queue, :peek, 1})
 
@@ -7318,17 +7324,15 @@ defmodule Hologram.CompilerTest do
     assert PLT.get_all(plt) == %{MyPage1 => "my-digest-1", MyPage2 => "my-digest-3"}
   end
 
-  describe "build_reach!/3" do
+  describe "build_reach!/2" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
-      call_graph = CallGraph.start(module_info_plt: module_info_plt)
+      call_graph = CallGraph.start(module_info_plt: page_module_info_plt(module_info_plt, page))
       ir_plt = build_missing_ir!(PLT.start(), [page])
       CallGraph.build_for_module(call_graph, ir_plt, page)
 
-      diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-
       [
-        built_modules: build_reach!(call_graph, ir_plt, diff),
+        built_modules: build_reach!(call_graph, ir_plt),
         call_graph: call_graph,
         ir_plt: ir_plt
       ]
@@ -7389,14 +7393,15 @@ defmodule Hologram.CompilerTest do
       refute Hologram.Migrator in modules
     end
 
-    test "builds nothing on a walk with an empty diff", %{call_graph: call_graph, ir_plt: ir_plt} do
-      diff = %{added_modules: [], edited_modules: [], removed_modules: []}
-
-      assert build_reach!(call_graph, ir_plt, diff) == []
+    test "builds nothing on a second walk over the same graph", %{
+      call_graph: call_graph,
+      ir_plt: ir_plt
+    } do
+      assert build_reach!(call_graph, ir_plt) == []
     end
   end
 
-  describe "build_reach!/3, BEAM-built Elixir modules" do
+  describe "build_reach!/2, BEAM-built Elixir modules" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
@@ -7408,15 +7413,14 @@ defmodule Hologram.CompilerTest do
             beam_elixir_modules: MapSet.new(beam_elixir_modules),
             erlang_info_plt: PLT.start(),
             erlang_js_dir: @erlang_js_dir,
-            module_info_plt: module_info_plt
+            module_info_plt: page_module_info_plt(module_info_plt, page)
           )
 
         ir_plt = build_missing_ir!(PLT.start(), [page])
         CallGraph.build_for_module(call_graph, ir_plt, page)
 
         Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
-        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
-        build_reach!(call_graph, ir_plt, diff)
+        build_reach!(call_graph, ir_plt)
 
         {call_graph, ir_plt}
       end
@@ -7500,7 +7504,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "build_reach!/3, Erlang modules" do
+  describe "build_reach!/2, Erlang modules" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
@@ -7508,7 +7512,7 @@ defmodule Hologram.CompilerTest do
         CallGraph.start(
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: page_module_info_plt(module_info_plt, page)
         )
 
       ir_plt = build_missing_ir!(PLT.start(), [page])
@@ -7517,9 +7521,8 @@ defmodule Hologram.CompilerTest do
       # Grows the graph with the page's template calling the given functions.
       build_reach = fn callees ->
         Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
-        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
 
-        build_reach!(call_graph, ir_plt, diff)
+        build_reach!(call_graph, ir_plt)
       end
 
       [
@@ -7684,8 +7687,7 @@ defmodule Hologram.CompilerTest do
       assert module in build_reach.([{module, :run, 0}])
       assert PLT.get!(erlang_info_plt, module).digest == :missing
 
-      diff = %{added_modules: [], edited_modules: [], removed_modules: []}
-      assert build_reach!(call_graph, ir_plt, diff) == []
+      assert build_reach!(call_graph, ir_plt) == []
     end
   end
 

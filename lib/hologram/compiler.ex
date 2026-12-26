@@ -375,10 +375,18 @@ defmodule Hologram.Compiler do
   Erlang modules the runtime, the broadcast callers and the given pages reach, each built from its
   BEAM file, as the compile task grows its graph. The IR of the Elixir ones is built into the given
   IR PLT when it doesn't hold it.
+
+  The given pages are the only ones the graph knows as pages: any other page counts as a plain module,
+  so a link to it doesn't bring its route and params functions.
   """
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
     module_info_plt = build_module_info_plt!(PLT.start(), nil)
+
+    # The walk starts from every page the PLT flags, so only the given ones keep the flag.
+    for page <- PLT.keys(module_info_plt, %{page?: true}) -- page_modules do
+      PLT.put(module_info_plt, page, %{PLT.get!(module_info_plt, page) | page?: false})
+    end
 
     call_graph =
       [
@@ -396,11 +404,7 @@ defmodule Hologram.Compiler do
     # Built before the walk, which reads the edges of a broadcast caller to know where to start.
     build_graph_modules!(call_graph, ir_plt, entry_modules)
 
-    build_reach!(call_graph, ir_plt, %{
-      added_modules: entry_modules,
-      edited_modules: [],
-      removed_modules: []
-    })
+    build_reach!(call_graph, ir_plt)
 
     call_graph
   end
@@ -506,7 +510,7 @@ defmodule Hologram.Compiler do
   @doc """
   Returns every place the build spells an entity operation at, sorted by the calling function:
   each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
-  its callers, which are only the ones in modules the graph holds (see `CallGraph.build_reach/3`),
+  its callers, which are only the ones in modules the graph holds (see `CallGraph.build_reach/2`),
   with the line of the call and the operation it names - a literal atom, a literal `{name, role}`
   tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or `{:dynamic}` when
   the operation is computed and the build cannot read it - a tuple rather than an atom, so a name an
@@ -726,7 +730,7 @@ defmodule Hologram.Compiler do
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
   that walk returns: the chunks' entry vertices by type, the client protocols and the modules built.
   Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
-  Erlang modules are built as in `build_reach!/3`.
+  Erlang modules are built as in `build_reach!/2`.
   """
   @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) :: %{
           built_modules: [module],
@@ -1358,7 +1362,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Grows the call graph until it holds every module the pages, the runtime and the broadcast callers
-  reach (see `CallGraph.build_reach/3`), building the IR of each Elixir module the walk asks for into
+  reach (see `CallGraph.build_reach/2`), building the IR of each Elixir module the walk asks for into
   the IR PLT first, and returns the modules built. Those modules are ones the graph's module info PLT
   holds, so each has a beam to build IR from.
 
@@ -1366,9 +1370,9 @@ defmodule Hologram.Compiler do
   (see `CompiledErlang.info/3`) is put into that PLT, and the edges of its compiled functions into the
   call graph.
   """
-  @spec build_reach!(CallGraph.t(), PLT.t(), map) :: [module]
-  def build_reach!(call_graph, ir_plt, graph_diff) do
-    CallGraph.build_reach(call_graph, graph_diff, &build_graph_modules!(call_graph, ir_plt, &1))
+  @spec build_reach!(CallGraph.t(), PLT.t()) :: [module]
+  def build_reach!(call_graph, ir_plt) do
+    CallGraph.build_reach(call_graph, &build_graph_modules!(call_graph, ir_plt, &1))
   end
 
   @doc """

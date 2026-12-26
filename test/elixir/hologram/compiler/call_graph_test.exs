@@ -109,7 +109,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The graph Compiler.build_bundle_call_graph!/1 builds for an app with no pages, grown from a copy
   # of the shared graph, so that the project's module info PLT and graph aren't built again.
   defp bundle_call_graph_fixture(full_call_graph, ir_plt) do
-    module_info_plt = full_call_graph.module_info_plt
+    module_info_plt = PLT.clone(full_call_graph.module_info_plt)
+
+    for page <- PLT.keys(module_info_plt, %{page?: true}) do
+      PLT.put(module_info_plt, page, %{PLT.get!(module_info_plt, page) | page?: false})
+    end
 
     call_graph =
       start(
@@ -120,8 +124,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         modules: modules(full_call_graph)
       )
 
-    broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
-    Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture(broadcast_callers, [], []))
+    Compiler.build_reach!(call_graph, ir_plt)
 
     call_graph
   end
@@ -379,11 +382,16 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The functions of a page whose action/3 calls the given functions, with pausable execution on and
   # everything they reach built.
   defp otp_page_mfas(mfas, ir_plt) do
+    module_info_plt =
+      module_info_plt_fixture()
+      |> PLT.clone()
+      |> keep_walk_entries([Module14])
+
     call_graph = %{
       start(
         erlang_info_plt: PLT.start(),
         erlang_js_dir: @erlang_js_dir,
-        module_info_plt: module_info_plt_fixture()
+        module_info_plt: module_info_plt
       )
       | pausable_execution?: true
     }
@@ -393,7 +401,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     build(call_graph, IR.for_module(Module15))
     Enum.each(mfas, &add_edge(call_graph, {Module14, :action, 3}, &1))
 
-    Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture([Module14], [], []))
+    Compiler.build_reach!(call_graph, ir_plt)
 
     list_page_mfas_with_analysis(call_graph, Module14)
   end
@@ -457,12 +465,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     call_graph = %{reach_start(modules) | pausable_execution?: pausable_execution?}
     reach_build(call_graph, modules, roots)
 
-    built_modules =
-      build_reach(
-        call_graph,
-        narrow_diff_fixture(roots, [], []),
-        &reach_build(call_graph, modules, &1)
-      )
+    built_modules = build_reach(call_graph, &reach_build(call_graph, modules, &1))
 
     {call_graph, built_modules}
   end
@@ -526,11 +529,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     diff = narrow_diff(call_graph, narrow_diff_fixture([], edited_modules, []))
     patch(call_graph, ir_plt, diff)
 
-    build_reach(call_graph, diff, &reach_build(call_graph, modules, &1))
+    build_reach(call_graph, &reach_build(call_graph, modules, &1))
   end
 
-  # Asserts that the grown call graph holds and reached what a cold walk of the given modules does, and
-  # lists the same MFAs for the page.
+  # Asserts that the grown call graph holds what a cold walk of the given modules builds, reached the
+  # same and lists the same MFAs for the page.
   defp assert_reach_covers_cold(call_graph, modules, pausable_execution? \\ false) do
     {cold_call_graph, _built_modules} =
       reach_cold(modules, [ReachTest.Page, ReachTest.Caller], pausable_execution?)
@@ -540,12 +543,15 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     cold_modules = modules(cold_call_graph)
     assert MapSet.subset?(cold_modules, modules(call_graph))
-    assert MapSet.subset?(cold_reach.reached_vertices, reach.reached_vertices)
 
     # The walk of server code stops at OTP vertices, so whether it finds one of a module that client
     # code gets built depends on the round, and nothing reads it.
-    cold_server_vertices = MapSet.reject(cold_reach.server_vertices, &otp_vertex?/1)
-    assert MapSet.subset?(cold_server_vertices, reach.server_vertices)
+    comparable_reach = fn reach ->
+      server_vertices = MapSet.reject(reach.server_vertices, &otp_vertex?/1)
+      %{reach | server_vertices: server_vertices}
+    end
+
+    assert comparable_reach.(reach) == comparable_reach.(cold_reach)
 
     assert list_page_mfas_with_analysis(call_graph, ReachTest.Page) ==
              list_page_mfas_with_analysis(cold_call_graph, ReachTest.Page)
@@ -984,7 +990,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> Enum.sort()
   end
 
-  defp reach_state(%{pid: pid}), do: Agent.get(pid, & &1.reach)
+  # What the walk reached, with the implementation candidates sorted, since the walk collects them in
+  # the order it meets them.
+  defp reach_state(%{pid: pid}) do
+    pid
+    |> Agent.get(& &1.reach)
+    |> Map.update!(:pending_impl_candidates, &Enum.sort/1)
+  end
 
   setup_all do
     module_info_plt = module_info_plt_fixture()
@@ -4122,7 +4134,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # The walk reaches the server-only function, so the module that defines it is built. The type is
-    # one no code names, so the walk of build_reach/3 doesn't enter its implementation.
+    # one no code names, so the walk of build_reach/2 doesn't enter its implementation.
     test "builds nothing only a server-only function calls" do
       modules = reach_modules_with_sql_impl(ReachTest.Proto.TypeB, ReachTest.TypeB)
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -4322,7 +4334,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert second_result == %{first_result | built_modules: []}
     end
 
-    test "leaves the reach of build_reach/3 as it is" do
+    test "leaves the reach of build_reach/2 as it is" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
       reach = reach_state(call_graph)
@@ -4978,7 +4990,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "build_reach/3" do
+  describe "build_reach/2" do
     test "asks for each reached Erlang module with no entry once" do
       modules = %{
         ReachTest.Page =>
@@ -5024,8 +5036,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         end
       end
 
-      built_modules =
-        build_reach(call_graph, narrow_diff_fixture([ReachTest.Page], [], []), build)
+      built_modules = build_reach(call_graph, build)
 
       assert Enum.uniq(built_modules) == built_modules
 
@@ -5074,8 +5085,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         end
       end
 
-      built_modules =
-        build_reach(call_graph, narrow_diff_fixture([ReachTest.Page], [], []), build)
+      built_modules = build_reach(call_graph, build)
 
       assert Enum.count(built_modules, &(&1 == :my_server)) == 1
       refute :named_server in built_modules
@@ -5131,7 +5141,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         end
       end
 
-      build_reach(call_graph, narrow_diff_fixture([ReachTest.Page], [], []), build)
+      build_reach(call_graph, build)
 
       asked_gone_modules =
         asked_modules
@@ -5157,10 +5167,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "asks for the Erlang module of a runtime entry that is no vertex" do
-      modules = reach_modules()
-
-      call_graph =
-        start(erlang_info_plt: PLT.start(), module_info_plt: reach_module_info_plt(modules))
+      call_graph = start(erlang_info_plt: PLT.start(), module_info_plt: PLT.start())
 
       entry = {:code, :ensure_loaded, 1}
       assert entry in list_runtime_entry_mfas()
@@ -5176,7 +5183,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       refute has_vertex?(call_graph, entry)
-      build_reach(call_graph, narrow_diff_fixture([], [], []), build)
+      build_reach(call_graph, build)
 
       asked_code_modules =
         asked_modules
@@ -5200,7 +5207,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       Enum.each(roots, &build_for_module(call_graph, ir_plt, &1))
       add_non_discoverable_edges(call_graph)
 
-      build_reach(call_graph, narrow_diff_fixture(roots, [], []), fn modules ->
+      build_reach(call_graph, fn modules ->
         Enum.each(modules, &build_for_module(call_graph, ir_plt, &1))
       end)
 
@@ -5353,10 +5360,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.GenServer], []))
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, edited_modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, edited_modules, &1)) ==
                [ReachTest.Late]
 
       assert {ReachTest.GenServer, :handle_cast, 2} in reach_state(call_graph).reached_vertices
+
+      {cold_call_graph, _built_modules} = reach_cold(edited_modules, [ReachTest.Page], true)
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
     end
 
     test "a module named only as a value is built once an edit gives it OTP callbacks" do
@@ -5375,8 +5385,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.GenServer], []))
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.ServerHelper]
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
     end
 
     test "builds an implementation of a protocol only when client code calls the protocol" do
@@ -5699,8 +5712,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # A runtime entry that is a manually ported function, like Kernel.inspect/2, is no vertex of the
-    # walked graph, so every walk starts with it again.
-    test "leaves the reach as it is on an empty diff when a runtime entry is a manually ported function" do
+    # walked graph.
+    test "a second walk gives the same reach when a runtime entry is a manually ported function" do
       modules =
         Map.put(
           reach_modules(),
@@ -5715,24 +5728,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Kernel, :inspect, 2} in reach.reached_vertices
       refute ReachTest.Unreached in modules(call_graph)
 
-      diff = narrow_diff_fixture([], [], [])
-
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       assert reach_state(call_graph) == reach
     end
 
-    test "builds nothing on a walk with an empty diff" do
+    test "a second walk over the same graph builds nothing and gives the same reach" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
       reach = reach_state(call_graph)
 
-      diff = narrow_diff_fixture([], [], [])
-
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       assert reach_state(call_graph) == reach
     end
 
-    test "an edited module is walked again from its reached functions" do
+    test "the changed calls of an edited module are followed" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
 
@@ -5747,21 +5756,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff_fixture([], [ReachTest.Server], [])
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, edited_modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, edited_modules, &1)) ==
                [ReachTest.Late]
 
-      {cold_call_graph, _built_modules} =
-        reach_cold(edited_modules, [ReachTest.Page, ReachTest.Caller])
-
-      cold_modules = modules(cold_call_graph)
-      warm_modules = modules(call_graph)
-
-      assert MapSet.subset?(cold_modules, warm_modules)
-
-      assert MapSet.subset?(
-               reach_state(cold_call_graph).reached_vertices,
-               reach_state(call_graph).reached_vertices
-             )
+      assert_reach_covers_cold(call_graph, edited_modules)
     end
 
     test "an added page is walked from its entries" do
@@ -5773,18 +5771,24 @@ defmodule Hologram.Compiler.CallGraphTest do
            [{:template, 0, [{ReachTest.Late, :fun, 0}]}]}
         )
 
-      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      {call_graph, _built_modules} =
+        reach_cold(Map.delete(modules, ReachTest.Page2), [ReachTest.Page, ReachTest.Caller])
 
       PLT.put(call_graph.module_info_plt, ReachTest.Page2, elem(modules[ReachTest.Page2], 0))
       ir_plt = PLT.put(PLT.start(), ReachTest.Page2, reach_ir(modules, ReachTest.Page2))
       diff = narrow_diff_fixture([ReachTest.Page2], [], [])
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.Late]
+
+      {cold_call_graph, _built_modules} =
+        reach_cold(modules, [ReachTest.Page, ReachTest.Page2, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
     end
 
-    test "an added implementation of a reached type is walked from its protocol's reached functions" do
+    test "an added implementation of a reached type is walked" do
       modules = reach_modules()
       {impl_info, _functions} = modules[ReachTest.Proto.TypeA]
       modules_before = Map.delete(modules, ReachTest.Proto.TypeA)
@@ -5802,8 +5806,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff_fixture([ReachTest.Proto.TypeA], [], [])
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.ImplHelper]
+
+      {cold_call_graph, _built_modules} =
+        reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
     end
 
     test "a removed module's reached functions that code still calls stay reached" do
@@ -5814,7 +5823,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff_fixture([], [], [ReachTest.NamedHelper])
       patch(call_graph, PLT.start(), diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       assert {ReachTest.NamedHelper, :fun, 0} in reach_state(call_graph).reached_vertices
 
       {cold_call_graph, _built_modules} =
@@ -5839,8 +5848,88 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff_fixture([], [ReachTest.Named], [ReachTest.NamedHelper])
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       refute {ReachTest.NamedHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
+    end
+
+    test "client code nothing calls any more is gone from the reach" do
+      modules =
+        reach_modules_with_server_calls(
+          [],
+          [ReachTest.Named, {ReachTest.Plain, :fun, 0}, {ReachTest.TypeA, :__struct__, 0}]
+        )
+
+      edited_modules = reach_modules_with_server_calls([])
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach = reach_state(call_graph)
+
+      assert {ReachTest.NamedHelper, :fun, 0} in reach.reached_vertices
+      assert {ReachTest.Unreached, :fun, 0} in reach.reached_vertices
+      assert ReachTest.Named in reach.templatables
+      assert ReachTest.TypeA in reach.types
+
+      assert reach_edit(call_graph, edited_modules, [ReachTest.Page]) == []
+      edited_reach = reach_state(call_graph)
+
+      refute {ReachTest.NamedHelper, :fun, 0} in edited_reach.reached_vertices
+      refute {ReachTest.Unreached, :fun, 0} in edited_reach.reached_vertices
+      refute ReachTest.Named in edited_reach.templatables
+      refute ReachTest.TypeA in edited_reach.types
+
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "server code nothing calls any more is gone from the reach" do
+      modules =
+        reach_modules_with_server_calls([
+          ReachTest.Named,
+          {ReachTest.Plain, :fun, 0},
+          {ReachTest.TypeA, :__struct__, 0}
+        ])
+
+      edited_modules = reach_modules_with_server_calls([])
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach = reach_state(call_graph)
+
+      assert {ReachTest.Unreached, :fun, 0} in reach.server_vertices
+      assert ReachTest.Named in reach.templatables
+      assert ReachTest.TypeA in reach.types
+
+      assert reach_edit(call_graph, edited_modules, [ReachTest.Server]) == []
+      edited_reach = reach_state(call_graph)
+
+      refute {ReachTest.Unreached, :fun, 0} in edited_reach.server_vertices
+      refute ReachTest.Named in edited_reach.templatables
+      refute ReachTest.TypeA in edited_reach.types
+
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "a removed page is gone from the reach" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Page2,
+          {%{page?: true, layout_module: ReachTest.Layout},
+           [{:template, 0, [{ReachTest.Late, :fun, 0}]}]}
+        )
+
+      {call_graph, _built_modules} =
+        reach_cold(modules, [ReachTest.Page, ReachTest.Page2, ReachTest.Caller])
+
+      assert {ReachTest.Late, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      PLT.delete(call_graph.module_info_plt, ReachTest.Page2)
+      patch(call_graph, PLT.start(), narrow_diff_fixture([], [], [ReachTest.Page2]))
+
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
+
+      assert_reach_covers_cold(call_graph, Map.delete(modules, ReachTest.Page2))
     end
 
     test "a module removed and then restored is built and reached again" do
@@ -5851,7 +5940,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       PLT.delete(call_graph.module_info_plt, ReachTest.NamedHelper)
       removal_diff = narrow_diff_fixture([], [], [ReachTest.NamedHelper])
       patch(call_graph, PLT.start(), removal_diff)
-      build_reach(call_graph, removal_diff, &reach_build(call_graph, modules, &1))
+      build_reach(call_graph, &reach_build(call_graph, modules, &1))
 
       PLT.put(call_graph.module_info_plt, ReachTest.NamedHelper, helper_info)
 
@@ -5863,7 +5952,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       assert ReachTest.NamedHelper in modules(call_graph)
 
       assert {ReachTest.NamedHelper, :fun, 0} in list_page_mfas(
@@ -5908,7 +5997,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.Late]
 
       {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -5938,7 +6027,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.Late]
 
       {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -5966,7 +6055,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       assert ReachTest.Plain in modules(call_graph)
 
       {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -5988,15 +6077,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       ir_plt = PLT.put(PLT.start(), ReachTest.Plain, reach_ir(modules, ReachTest.Plain))
       patch(call_graph, ir_plt, diff)
 
-      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, modules, &1)) == []
       refute ReachTest.Plain in modules(call_graph)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
     end
 
     test "a gated function is built and reached once some code can need it" do
       light =
         reach_modules_with_format([@light_format], [{ReachTest.Late, :fun, 0}])
 
-      # The page still makes its light call, since a grown reach keeps what an edit stops calling.
+      # The page still makes its light call, since a grown graph keeps the modules an edit stops calling.
       heavy =
         reach_modules_with_format(
           [@light_format, @heavy_format],
@@ -6014,7 +6106,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff_fixture([], [ReachTest.Page], [])
       patch(call_graph, ir_plt, diff)
 
-      grown_modules = build_reach(call_graph, diff, &reach_build(call_graph, heavy, &1))
+      grown_modules = build_reach(call_graph, &reach_build(call_graph, heavy, &1))
       assert Enum.sort(grown_modules) == [ReachTest.Late, :io_lib_pretty]
 
       {cold_call_graph, _built_modules} = reach_cold(heavy, roots)
@@ -6062,14 +6154,12 @@ defmodule Hologram.Compiler.CallGraphTest do
           start(erlang_info_plt: PLT.start(), module_info_plt: reach_module_info_plt(modules))
 
         reach_build(call_graph, modules, [ReachTest.Page])
-        diff = narrow_diff_fixture([ReachTest.Page], [], [])
-        {call_graph, build_reach(call_graph, diff, &build_modules.(call_graph, infos, &1))}
+        {call_graph, build_reach(call_graph, &build_modules.(call_graph, infos, &1))}
       end
 
       edit = fn call_graph, module, infos ->
         patch_erlang_modules(call_graph, PLT.start(), %{module => infos[module]})
-        diff = narrow_diff_fixture([], [module], [])
-        build_reach(call_graph, diff, &build_modules.(call_graph, infos, &1))
+        build_reach(call_graph, &build_modules.(call_graph, infos, &1))
       end
 
       {call_graph, built_modules} = build_cold.(light_infos)
@@ -6101,12 +6191,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       ir_plt = PLT.put(PLT.start(), ReachTest.Page, reach_ir(light, ReachTest.Page))
       diff = narrow_diff_fixture([], [ReachTest.Page], [])
       patch(call_graph, ir_plt, diff)
-      assert build_reach(call_graph, diff, &reach_build(call_graph, light, &1)) == []
+      assert build_reach(call_graph, &reach_build(call_graph, light, &1)) == []
 
       {cold_call_graph, _built_modules} = reach_cold(light, roots)
 
       assert list_page_mfas_with_analysis(call_graph, ReachTest.Page) ==
                list_page_mfas_with_analysis(cold_call_graph, ReachTest.Page)
+
+      assert reach_state(call_graph) == reach_state(cold_call_graph)
     end
 
     test "a pending gated call of an edited module that no longer makes it is forgotten" do
@@ -6124,8 +6216,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       edited_info = reach_erlang_info(edited_modules, :io_lib_format)
       patch_erlang_modules(call_graph, PLT.start(), %{io_lib_format: edited_info})
-      diff = narrow_diff_fixture([], [:io_lib_format], [])
-      build_reach(call_graph, diff, &reach_build(call_graph, edited_modules, &1))
+      build_reach(call_graph, &reach_build(call_graph, edited_modules, &1))
 
       {cold_call_graph, _built_modules} = reach_cold(edited_modules, roots)
 
@@ -6138,7 +6229,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
       assert MapSet.size(reach_state(call_graph).pending_gated_calls) == 1
 
-      dump_dir = Path.join([@tmp_dir, "tests", "compiler", "call_graph", "build_reach_3"])
+      dump_dir = Path.join([@tmp_dir, "tests", "compiler", "call_graph", "build_reach_2"])
       clean_dir(dump_dir)
       dump_path = Path.join(dump_dir, Reflection.call_graph_dump_file_name())
       dump(call_graph, dump_path)
@@ -6147,10 +6238,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert load(loaded_call_graph, dump_path) == :ok
       assert reach_state(loaded_call_graph) == reach_state(call_graph)
 
-      diff = narrow_diff_fixture([], [], [])
-
-      assert build_reach(loaded_call_graph, diff, &reach_build(loaded_call_graph, modules, &1)) ==
-               []
+      assert build_reach(loaded_call_graph, &reach_build(loaded_call_graph, modules, &1)) == []
+      assert reach_state(loaded_call_graph) == reach_state(call_graph)
     end
   end
 
@@ -9797,12 +9886,17 @@ defmodule Hologram.Compiler.CallGraphTest do
          } do
       beam_elixir_modules = MapSet.new([Regex, String])
 
+      runtime_module_info_plt =
+        module_info_plt
+        |> PLT.clone()
+        |> keep_walk_entries([])
+
       call_graph =
         start(
           beam_elixir_modules: beam_elixir_modules,
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: runtime_module_info_plt
         )
 
       ir_plt
@@ -9812,12 +9906,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       add_non_discoverable_edges(call_graph)
 
-      built_modules =
-        Compiler.build_reach!(call_graph, ir_plt, %{
-          added_modules: [],
-          edited_modules: [],
-          removed_modules: []
-        })
+      built_modules = Compiler.build_reach!(call_graph, ir_plt)
 
       assert Regex in built_modules
       assert String in built_modules
@@ -10074,12 +10163,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       std_lib_modules = Reflection.list_std_lib_elixir_modules()
       protocols = Enum.filter(std_lib_modules, &Reflection.protocol?(&1, module_info_plt))
 
+      page_module_info_plt =
+        module_info_plt
+        |> PLT.clone()
+        |> keep_walk_entries([Module14])
+
       call_graph =
         start(
           beam_elixir_modules: MapSet.new(std_lib_modules),
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
-          module_info_plt: module_info_plt
+          module_info_plt: page_module_info_plt
         )
 
       page_edges =
@@ -10093,11 +10187,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> add_edges(page_edges)
       |> add_non_discoverable_edges()
 
-      Compiler.build_reach!(call_graph, ir_plt, %{
-        added_modules: [Module14],
-        edited_modules: [],
-        removed_modules: []
-      })
+      Compiler.build_reach!(call_graph, ir_plt)
 
       remove_manually_ported_mfas(call_graph)
       runtime_mfas = list_runtime_mfas(call_graph)

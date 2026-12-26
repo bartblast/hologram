@@ -47,7 +47,10 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
   ]
 
   setup_all do
-    module_info_plt = Compiler.build_module_info_plt!(PLT.start(), nil)
+    module_info_plt =
+      PLT.start()
+      |> Compiler.build_module_info_plt!(nil)
+      |> keep_walk_entries([Page])
 
     {bytecode_reach, bytecode_graph} = build_reach(@beam_modules, module_info_plt)
     {ir_reach, _ir_graph} = build_reach([], module_info_plt)
@@ -78,8 +81,7 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     CallGraph.build_for_module(call_graph, ir_plt, Page)
     Enum.each(@callees, &CallGraph.add_edge(call_graph, {Page, :template, 0}, &1))
 
-    diff = %{added_modules: [Page], edited_modules: [], removed_modules: []}
-    Compiler.build_reach!(call_graph, ir_plt, diff)
+    Compiler.build_reach!(call_graph, ir_plt)
 
     reach = Agent.get(call_graph.pid, & &1.reach)
 

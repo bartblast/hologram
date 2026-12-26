@@ -490,12 +490,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       changed_erlang_modules = Compiler.check_erlang_modules(call_graph)
 
       # The graph holds the modules the pages, the runtime and the broadcast callers reach and the
-      # struct types, no more (see Hologram.Compiler.build_reach!/3 and
+      # struct types, no more (see Hologram.Compiler.build_reach!/2 and
       # CallGraph.build_chunk_reach/4), so only the modules of the diff it holds or must come to
       # hold are patched. On a build into an empty build dir those are the pages and the broadcast
-      # callers, from which the walk grows the graph, and the struct types. Narrowed before the walk
-      # below, which takes its added modules, and before the patch, since it reads the vertices that
-      # code calling an added module already has.
+      # callers, from which the walk grows the graph, and the struct types. Narrowed before the patch,
+      # since it reads the vertices that code calling an added module already has, and before the walk
+      # below, since it reads what the last compile's walk reached.
       graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
@@ -569,10 +569,11 @@ defmodule Mix.Tasks.Compile.Hologram do
       graph_unchanged? =
         walk_diff == %{added_modules: [], edited_modules: [], removed_modules: []}
 
-      # Grows the graph by the modules the patched functions start reaching, their IR included. A
-      # compile whose patch touched nothing the graph holds reaches nothing new and does not walk.
+      # Walks the graph from its entries, whatever the last compile reached, and grows it by the
+      # modules the patched functions start reaching, their IR included. A compile that left the graph
+      # as it was would reach the same again and does not walk.
       built_modules =
-        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, walk_diff)
+        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt)
 
       # What the chunks hold is derived from the graph alone, since the graph holds every struct
       # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
@@ -3210,7 +3211,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Elixir modules or of the other pausable execution setting, which the graph does not load (see
       # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages and
       # the broadcast callers are patched in, and the graph is grown from them (see
-      # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing
+      # Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that stopped writing
       # them left the before picture marker (see compile/1): the graph can be from an edit the infos
       # are from before.
       {module_info_plt, dump_stamp} =

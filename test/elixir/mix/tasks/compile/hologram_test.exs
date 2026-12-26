@@ -869,7 +869,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # Has the given function call @erlang_module, which has no BEAM file yet, as a compile that met the
   # call would have left the kept call graph.
-  defp call_missing_erlang_module({caller_module, _function, _arity} = caller) do
+  defp call_missing_erlang_module(caller) do
     call_graph = kept_call_graph()
 
     info = CompiledErlang.info(@erlang_module, call_graph.erlang_js_dir)
@@ -878,9 +878,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     CallGraph.add_edge(call_graph, caller, {@erlang_module, :run, 1})
     PLT.put(call_graph.erlang_info_plt, @erlang_module, info)
 
-    # Walks the caller again, so that the function it calls now counts as reached.
-    diff = %{added_modules: [], edited_modules: [caller_module], removed_modules: []}
-    Compiler.build_reach!(call_graph, cache_state().ir_plt, diff)
+    # Walks the graph again, so that the function the caller calls now counts as reached.
+    Compiler.build_reach!(call_graph, cache_state().ir_plt)
   end
 
   defp erlang_beam_path(module \\ @erlang_module) do
@@ -1743,7 +1742,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     CallGraph.patch(call_graph, ir_plt, diff)
     CallGraph.remove_vertices(call_graph, CallGraph.module_vertices(call_graph, module))
-    assert CallGraph.build_reach(call_graph, diff, fn _modules -> :ok end) == []
+    assert CallGraph.build_reach(call_graph, fn _modules -> :ok end) == []
     PLT.delete(ir_plt, module)
     PLT.delete(kept_call_graph.erlang_info_plt, module)
 
@@ -5462,7 +5461,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       Code.ensure_loaded!(CallGraph)
 
-      assert count_calls({CallGraph, :build_reach, 3}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :build_reach, 2}, fn -> run(opts) end) == 0
     end
 
     test "a run with no changes does not walk the graph for the chunks", %{opts: opts} do
@@ -9127,7 +9126,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_erlang_beam("run(X) -> lists:reverse(X).")
       run(opts)
 
-      mfa = {CallGraph, :build_reach, 3}
+      mfa = {CallGraph, :build_reach, 2}
 
       assert count_calls(mfa, fn ->
                assert count_built_bundles(fn ->
