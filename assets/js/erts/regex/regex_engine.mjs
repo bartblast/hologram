@@ -299,11 +299,16 @@ export default class RegexEngine {
       // Without \K on the native route the reported match start is also the
       // attempt start. A match found at a start that PCRE2 skips doesn't count,
       // so the search goes on after it.
+      //
+      // PCRE2 never starts inside a surrogate pair, but JS engines do when the
+      // match can be empty there: /(?<!b)/gu on "b😀" also matches at 2, between
+      // the two halves of the emoji.
       while (
-        settings.skipsStartInsideCrlf &&
         jsMatch !== null &&
         jsMatch.index > startPosition &&
-        isInsideCrlf(subject, jsMatch.index)
+        (subject.codePointAt(jsMatch.index - 1) > 0xffff ||
+          (settings.skipsStartInsideCrlf &&
+            isInsideCrlf(subject, jsMatch.index)))
       ) {
         regexp.lastIndex = jsMatch.index + 1;
         jsMatch = regexp.exec(subject);

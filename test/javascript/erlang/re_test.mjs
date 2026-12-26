@@ -3458,6 +3458,15 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 0]], [[4, 0]]]);
     });
 
+    it("global doesn't match inside a character in unicode mode", () => {
+      const result = run(Type.bitstring("b😀"), Type.bitstring("(?<!b)"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 0]], [[5, 0]]]);
+    });
+
     it("global reports byte offsets of captures before the match start in unicode mode", () => {
       const result = run(
         Type.bitstring("aé😀b"),

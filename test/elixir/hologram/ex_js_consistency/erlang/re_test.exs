@@ -1506,6 +1506,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("😀", "x*", [:global, :unicode]) == {:match, [[{0, 0}], [{4, 0}]]}
     end
 
+    test "global doesn't match inside a character in unicode mode" do
+      assert :re.run("b😀", "(?<!b)", [:global, :unicode]) == {:match, [[{0, 0}], [{5, 0}]]}
+    end
+
     test "global reports byte offsets of captures before the match start in unicode mode" do
       assert :re.run("aé😀b", "(?<=(é😀))b|é", [:global, :unicode]) ==
                {:match, [[{1, 2}], [{7, 1}, {1, 6}]]}

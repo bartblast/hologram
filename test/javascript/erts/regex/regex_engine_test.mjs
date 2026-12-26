@@ -901,6 +901,40 @@ describe("RegexEngine", () => {
         {start: 1, end: 2, captures: [null]},
       );
     });
+
+    it("doesn't match inside a surrogate pair on the native engine", () => {
+      const compiled = RegexCompiler.compile("(?<!b)(?!b)", {unicode: true});
+
+      assert.equal(compiled.strategy, "native");
+
+      const expected = {start: 3, end: 3, captures: [null]};
+
+      assert.deepEqual(RegexEngine.match(compiled, "b😀"), expected);
+
+      assert.deepEqual(
+        RegexEngine.match(compiled, "b😀", {startPosition: 1}),
+        expected,
+      );
+
+      assert.isNull(
+        RegexEngine.match(compiled, "b😀", {anchored: true, startPosition: 1}),
+      );
+    });
+
+    it("returns null when the only match is inside a surrogate pair", () => {
+      assert.isNull(match("(?<!^|b)(?!$|b)", "b😀", {unicode: true}));
+    });
+
+    it("firstline rejects a start past the first newline after one inside a surrogate pair", () => {
+      const compiled = RegexCompiler.compile("(?<![b😀])(?![b😀])", {
+        unicode: true,
+      });
+
+      assert.equal(compiled.strategy, "native");
+      assert.equal(RegexEngine.match(compiled, "b😀\nc").start, 4);
+
+      assert.isNull(RegexEngine.match(compiled, "b😀\nc", {firstline: true}));
+    });
   });
 
   // A match limit forces the interpreter
@@ -1057,6 +1091,14 @@ describe("RegexEngine", () => {
       assert.deepEqual(matchGlobal("x*", "😀", {unicode: true}), [
         {start: 0, end: 0, captures: [null]},
         {start: 2, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("doesn't match inside surrogate pairs in unicode mode", () => {
+      assert.deepEqual(matchGlobal("(?<!b)", "b😀😀b", {unicode: true}), [
+        {start: 0, end: 0, captures: [null]},
+        {start: 3, end: 3, captures: [null]},
+        {start: 5, end: 5, captures: [null]},
       ]);
     });
 
