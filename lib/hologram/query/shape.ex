@@ -269,6 +269,11 @@ defmodule Hologram.Query.Shape do
 
   defp value({:..//, _meta, [_first, _last, _step] = bounds}, env), do: range(bounds, env)
 
+  # A pinned value, which the lowering passes through the stage's check.
+  defp value({{:., _dot_meta, [stage, :pinned_value]}, _meta, [ast]}, env) do
+    if Macro.expand(stage, env) == Stage, do: value(ast, env), else: :error
+  end
+
   # A membership in a range with a pinned bound: the two comparisons the range stands for (see
   # Hologram.Query.Stage), since placeholders make no range. A step of 1 written out is the same
   # range. The comparisons ask for an orderable attribute where a range asks for an integer one, so

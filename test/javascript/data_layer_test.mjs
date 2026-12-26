@@ -2386,6 +2386,7 @@ describe("DataLayer", () => {
           "increment/3",
           "normalize/1",
           "one/1",
+          "pinned_value/1",
           "put_attribute/2",
           "put_attribute/3",
           "skip/2",
