@@ -843,6 +843,36 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.list_js_import_modules(ir_plt, new_module_info_plt)
         |> MapSet.new()
 
+      # The optional runtime subsystems this build ships (see runtime_subsystems/1), rendered into
+      # the runtime entry file and kept with its bundle as one of its inputs.
+      subsystems = runtime_subsystems(entity_types)
+
+      # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
+      # was built from, when a module it carries was edited or had its waiting functions or copies
+      # changed, or when its file is gone. The client config it sets is one of its inputs (see
+      # Hologram.Compiler.client_config/0): the pages carry none of it. Asked before the pages are
+      # partitioned, since the pages with an atom list name the runtime's atoms.
+      client_config = Compiler.client_config()
+
+      runtime_bundle_kept? =
+        keep_runtime_bundle?(cache.runtime, bundle_reaching_modules,
+          app_versions: app_versions,
+          client_config: client_config,
+          js_binding_modules: runtime_js_binding_modules,
+          js_fingerprints: js_fingerprints,
+          mfas: runtime_mfas,
+          static_dir: opts[:static_dir],
+          subsystems: subsystems
+        )
+
+      # Whether every page's bundle lists its atoms: every page loads the runtime, and can load any
+      # chunk later.
+      list_atoms? =
+        Compiler.looks_up_atoms?(runtime_mfas) or
+          Enum.any?(chunk_mfas_by_signature, fn {_signature, mfas} ->
+            Compiler.looks_up_atoms?(mfas)
+          end)
+
       # A page's waiting copies can change through a protocol, where the edit's reach stops, so the
       # kept pages' copies are checked when the graph they were listed on can have changed.
       checked_waiting_graph =
@@ -858,6 +888,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           gate: gate,
           impl_reaching_modules: impl_reaching_modules,
           js_fingerprints: js_fingerprints,
+          list_atoms?: list_atoms?,
           mfa_sets: mfa_sets,
           page_mfas_plt: cache.page_mfas_plt,
           pages_plt: cache.pages_plt,
@@ -871,6 +902,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               runtime_dynamic_calls: runtime_dynamic_calls,
               runtime_mfas: runtime_mfas
             }),
+          runtime_bundle_kept?: runtime_bundle_kept?,
           waiting_graph: checked_waiting_graph
         )
 
@@ -964,10 +996,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       module_metadata =
         build_module_metadata(cache.module_metadata, module_digests_diff, new_module_info_plt)
 
-      # The optional runtime subsystems this build ships (see runtime_subsystems/1), rendered into
-      # the runtime entry file and kept with its bundle as one of its inputs.
-      subsystems = runtime_subsystems(entity_types)
-
       # The data model bundle this build serves, none without the data layer: written or kept with
       # the first batch (see write_data_model_bundle/2). Asked for here, before any bundling, so
       # that a bundle over the size limit fails the compile before any bundle is written.
@@ -984,23 +1012,11 @@ defmodule Mix.Tasks.Compile.Hologram do
           subsystems: subsystems
         )
 
-      # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
-      # was built from, when a module it carries was edited or had its waiting functions or copies
-      # changed, or when its file is gone. The client config it sets is one of its inputs (see
-      # Hologram.Compiler.client_config/0): the pages carry none of it.
-      client_config = Compiler.client_config()
-
-      runtime_entry_files_info =
-        if keep_runtime_bundle?(cache.runtime, bundle_reaching_modules,
-             app_versions: app_versions,
-             client_config: client_config,
-             js_binding_modules: runtime_js_binding_modules,
-             js_fingerprints: js_fingerprints,
-             mfas: runtime_mfas,
-             static_dir: opts[:static_dir],
-             subsystems: subsystems
-           ) do
-          []
+      # The runtime's entry file, none for a kept bundle, and the names it brings to the atom lists of
+      # the pages (see Hologram.Compiler.list_runtime_body_atoms/2).
+      {runtime_entry_files_info, runtime_body_atoms} =
+        if runtime_bundle_kept? do
+          {[], cache.runtime.body_atoms}
         else
           # The runtime entry file is rendered before the batches, so the IR it reads is built here,
           # and only here: a kept runtime reads none. Each batch builds its pages' before rendering
@@ -1019,7 +1035,8 @@ defmodule Mix.Tasks.Compile.Hologram do
               entry_file_opts
             )
 
-          [{nil, runtime_entry_file_path, "runtime"}]
+          {[{nil, runtime_entry_file_path, "runtime"}],
+           Compiler.list_runtime_body_atoms(runtime_entry_file_path, opts[:js_dir])}
         end
 
       chunk_entry_file_opts =
@@ -1193,6 +1210,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         kept_chunk_bundles_info: kept_chunk_bundles_info,
         left_mfas_plt: left_mfas_plt,
         links: links,
+        list_atoms?: list_atoms?,
         listed_reach_by_page: Map.new(unrecorded_reach_by_page),
         mfa_sets: mfa_sets,
         module_info_plt: new_module_info_plt,
@@ -1201,6 +1219,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
         read_graph: nil,
+        runtime_body_atoms: runtime_body_atoms,
         runtime_js_binding_modules: runtime_js_binding_modules,
         runtime_mfas: runtime_mfas,
         runtime_types: runtime_analysis.types,
@@ -1607,7 +1626,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.encode_plt,
         context.mfa_sets,
         context.runtime_js_binding_modules,
-        Keyword.put(context.entry_file_opts, :waiting_graph, context.waiting_graph)
+        Keyword.merge(context.entry_file_opts,
+          list_atoms?: context.list_atoms?,
+          shared_body_atoms: context.runtime_body_atoms,
+          waiting_graph: context.waiting_graph
+        )
       )
       |> Enum.map(fn {page_module, entry_file_path} -> {page_module, entry_file_path, "page"} end)
 
@@ -2186,6 +2209,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       %{bundle_name: "page", entry_name: page_module} = bundle_info ->
         mfas = batch.mfas_by_page[page_module]
         modules = page_state_modules(mfas)
+        looks_up_atoms? = Compiler.looks_up_atoms?(mfas)
         waiting_mfas = Enum.filter(mfas, &MapSet.member?(context.mfa_sets.async_mfas, &1))
 
         page_state = %{
@@ -2193,6 +2217,8 @@ defmodule Mix.Tasks.Compile.Hologram do
           chunk_types: batch.chunk_types_by_page[page_module],
           impl_inputs_digest: context.impl_inputs_digest,
           impl_modules: batch.impl_modules_by_page[page_module],
+          lists_atoms?: context.list_atoms? or looks_up_atoms?,
+          looks_up_atoms?: looks_up_atoms?,
           modules: modules,
           reached_copies:
             Compiler.list_reached_copy_mfas(
@@ -2211,6 +2237,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       %{bundle_name: "runtime"} = bundle_info ->
         Cache.put_runtime(%{
           app_versions: context.app_versions,
+          body_atoms: context.runtime_body_atoms,
           bundle_info: bundle_info,
           client_config: context.client_config,
           js_binding_modules: context.runtime_js_binding_modules,

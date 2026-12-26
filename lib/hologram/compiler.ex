@@ -10,6 +10,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
+  alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Bytecode.SharedNames
@@ -704,7 +705,11 @@ defmodule Hologram.Compiler do
   It carries no timing code, unlike the page and runtime scripts: a document can load many chunks,
   and the bundler would put a copy of the timer in each.
 
-  Takes the options `build_page_js/5` takes.
+  It registers the atoms that its function bodies name (see `Hologram.Compiler.BodyAtoms.list/1`),
+  whether or not a page looks up atoms: a chunk can load long after the page, whose list can't know
+  of it.
+
+  Takes the options `build_page_js/5` takes, but for `:list_atoms?` and `:shared_body_atoms`.
 
   The regex chunks are built by `build_regex_engine_js/1` and `build_regex_compiler_js/1` instead.
   """
@@ -716,7 +721,7 @@ defmodule Hologram.Compiler do
     """
     "use strict";#{import_statements}
 
-    #{render_script_announcement(defs)}\
+    #{render_script_announcement(defs <> render_atom_list(BodyAtoms.list(defs)))}\
     """
   end
 
@@ -1310,6 +1315,9 @@ defmodule Hologram.Compiler do
   function definitions, with its own digest, for the runtime to define. Its digest is in its file
   name too (see `Hologram.Router.Helpers.page_bundle_path/2`).
 
+  A page that can look up atoms (see `looks_up_atoms?/1`) registers the atoms that its function bodies
+  name, with the ones the runtime names, so that the lookup finds them before that code runs.
+
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
@@ -1320,6 +1328,8 @@ defmodule Hologram.Compiler do
       module with an entry in it is compiled from its BEAM file too, instead of from its IR.
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
       from (required).
+    * `:list_atoms?` - whether the script registers its atoms even when the given MFAs look up none,
+      because the runtime or a chunk does (default: false).
     * `:module_info_plt` - the module info PLT the bundled modules are classified from; without it
       each module is asked, which reads the BEAM of a module that is not loaded (default: none).
     * `:module_metadata` - the stack trace metadata of modules, as `build_module_metadata/1` returns
@@ -1332,6 +1342,8 @@ defmodule Hologram.Compiler do
     * `:runtime_js_binding_modules` - modules whose JS imports are skipped when the imports are
       aggregated, because the runtime script, which every page loads, already registers their
       bindings (default: none).
+    * `:shared_body_atoms` - the names the runtime brings to the page's atoms, as
+      `list_runtime_body_atoms/2` returns them (default: none).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_page_js_5/README.md
   """
@@ -1342,6 +1354,16 @@ defmodule Hologram.Compiler do
     %{defs: defs, import_statements: import_statements} =
       render_script_parts(mfas, ir_plt, encode_plt, mfa_sets, opts)
 
+    atom_list =
+      if opts[:list_atoms?] || looks_up_atoms?(mfas) do
+        defs
+        |> BodyAtoms.list()
+        |> Enum.concat(opts[:shared_body_atoms] || [])
+        |> render_atom_list()
+      else
+        ""
+      end
+
     """
     "use strict";
 
@@ -1349,7 +1371,7 @@ defmodule Hologram.Compiler do
 
     const startTime = performance.now();
 
-    #{render_script_announcement(defs <> render_page_ref_names(opts[:ref_names]))}
+    #{render_script_announcement(defs <> atom_list <> render_page_ref_names(opts[:ref_names]))}
 
     console.debug("Hologram: page script executed in", PerformanceTimer.diff(startTime));\
     """
@@ -1862,7 +1884,8 @@ defmodule Hologram.Compiler do
   literal refs from the `ref_names_by_page:` opt, as `check_template_refs/2` returns them. Each page
   holds the waiting copies its own waiting code reaches in the `waiting_graph:` opt (see
   `list_page_copy_mfas/3`), or every copy of its functions without one. The `erlang_info_plt:` and
-  `compiled_erlang_plt:` opts are the ones `build_page_js/5` takes.
+  `compiled_erlang_plt:` opts are the ones `build_page_js/5` takes, and so are the `list_atoms?:` and
+  `shared_body_atoms:` opts.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_page_entry_files_6/README.md
   """
@@ -1905,10 +1928,12 @@ defmodule Hologram.Compiler do
           copy_mfas: page_copy_mfas(mfas, mfa_sets, opts[:waiting_graph]),
           erlang_info_plt: opts[:erlang_info_plt],
           js_dir: opts[:js_dir],
+          list_atoms?: opts[:list_atoms?],
           module_info_plt: module_info_plt,
           module_metadata: opts[:module_metadata],
           ref_names: {page_module, Map.get(ref_names_by_page, page_module, [])},
-          runtime_js_binding_modules: runtime_js_binding_modules
+          runtime_js_binding_modules: runtime_js_binding_modules,
+          shared_body_atoms: opts[:shared_body_atoms]
         )
         |> create_entry_file(entry_name, opts[:tmp_dir])
 
@@ -2898,6 +2923,40 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Returns the sorted names of the atoms that the runtime bundle brings to the atom list of a page (see
+  `build_page_js/5`): the ones the function bodies in its entry file name (see
+  `Hologram.Compiler.BodyAtoms.list/1`), and the ones Hologram's own JavaScript in the given dir
+  makes when it runs. The dir's `erlang` folder is left out: its functions are rendered into the
+  bundles that need them.
+  """
+  @spec list_runtime_body_atoms(T.file_path(), T.file_path()) :: [String.t()]
+  def list_runtime_body_atoms(entry_file_path, js_dir) do
+    # The dir is passed apart from the pattern, so that glob characters in its own path, a project dir
+    # named like "[work]" say, aren't read as a pattern. The wildcard also matches hidden files, like
+    # the dangling link an editor leaves as a lock, so only the regular files are read.
+    own_atoms =
+      ~c"**/*.mjs"
+      |> :filelib.wildcard(String.to_charlist(js_dir))
+      |> Enum.map(&List.to_string/1)
+      |> Enum.reject(&String.starts_with?(&1, "erlang/"))
+      |> Enum.map(&Path.join(js_dir, &1))
+      |> Enum.filter(&File.regular?/1)
+      |> TaskUtils.map_concurrently(fn path ->
+        path
+        |> File.read!()
+        |> BodyAtoms.list_literals()
+      end)
+      |> Enum.concat()
+
+    entry_file_path
+    |> File.read!()
+    |> BodyAtoms.list()
+    |> Enum.concat(own_atoms)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
   Returns the sorted list of the regex scripts every page needs: the ones the runtime's code needs
   (see `list_regex_scripts/2`), and the regex engine when the client's data model holds a `format:`,
   which every write of the attribute is checked by. A `format:` comes parsed, so it doesn't need the
@@ -2974,6 +3033,14 @@ defmodule Hologram.Compiler do
         not MapSet.disjoint?(template_modules[module], changed_modules)
     end)
   end
+
+  @doc """
+  Tells whether the given MFAs look up atoms by name, as `String.to_existing_atom/1` does. All such
+  lookups go through one port, which finds an atom only once something on the client made it, so the
+  bundles list the atoms that code names but hasn't made yet (see `build_page_js/5`).
+  """
+  @spec looks_up_atoms?([mfa]) :: boolean
+  def looks_up_atoms?(mfas), do: {:erlang, :_existing_atom, 1} in mfas
 
   @doc """
   Loads the module info PLT from its dump file in the build dir if the file exists, or creates an empty PLT.
@@ -3364,6 +3431,12 @@ defmodule Hologram.Compiler do
     * `:js_fingerprints` - the fingerprints now of the files the kept bundles read (see
       `fingerprint_js_inputs/2`); a kept page whose recorded inputs no longer match them is
       rebuilt. Defaults to none, which only a page that recorded no input matches.
+    * `:list_atoms?` - whether every page's bundle must have the atom list, because the runtime or a
+      chunk looks up atoms (see `looks_up_atoms?/1`). An otherwise kept page is rebuilt when its
+      bundle has the list and shouldn't, or the other way round. Defaults to false.
+    * `:runtime_bundle_kept?` - whether this compile keeps the runtime bundle. When it doesn't, the
+      names the runtime brings to the atom lists can differ, so every page whose bundle has the list
+      is rebuilt. Defaults to true.
     * `:static_dir` - the dir this compile writes its bundles to; a kept bundle must live there.
     * `:relist_all?` - when the runtime bundle's MFA set, what its dynamic calls open or its
       indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed, or the option
@@ -3423,11 +3496,26 @@ defmodule Hologram.Compiler do
         reach_by_page
       )
 
-    {copy_changed_pages, unchanged_pages} =
+    {copy_changed_pages, copy_unchanged_pages} =
       partition_copy_changed_pages(still_kept_pages, opts[:mfa_sets], opts[:waiting_graph])
 
-    {pages_to_rebuild ++ moved_pages ++ reflection_changed_pages ++ copy_changed_pages,
-     unchanged_pages}
+    {atom_list_changed_pages, unchanged_pages} =
+      partition_atom_list_changed_pages(
+        copy_unchanged_pages,
+        Keyword.get(opts, :list_atoms?, false),
+        Keyword.get(opts, :runtime_bundle_kept?, true)
+      )
+
+    rebuilt_pages =
+      Enum.concat([
+        pages_to_rebuild,
+        moved_pages,
+        reflection_changed_pages,
+        copy_changed_pages,
+        atom_list_changed_pages
+      ])
+
+    {rebuilt_pages, unchanged_pages}
   end
 
   @doc """
@@ -6123,6 +6211,21 @@ defmodule Hologram.Compiler do
 
   defp parts_text(part_count), do: "#{part_count} parts"
 
+  # The kept pages whose bundle has an atom list it shouldn't have, lacks one, or has one with the
+  # names of a runtime bundle that is being replaced, and the rest with their states.
+  defp partition_atom_list_changed_pages(kept_pages, list_atoms?, runtime_bundle_kept?) do
+    {changed_pages, unchanged_pages} =
+      Enum.split_with(kept_pages, fn {_page_module, page_state} ->
+        page_state.lists_atoms? != (list_atoms? or page_state.looks_up_atoms?) or
+          (page_state.lists_atoms? and not runtime_bundle_kept?)
+      end)
+
+    changed_page_modules =
+      Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
+
+    {changed_page_modules, unchanged_pages}
+  end
+
   # The kept pages whose waiting code reaches other copies in the given waiting graph than their
   # state recorded, and the rest with their states. A page with no waiting code holds no copy, so it
   # isn't walked. Without a waiting graph every page stays kept.
@@ -6764,6 +6867,18 @@ defmodule Hologram.Compiler do
     else
       "{}"
     end
+  end
+
+  # The names are sorted and each is listed once, so the same names always render the same bundle.
+  defp render_atom_list([]), do: ""
+
+  defp render_atom_list(names) do
+    sorted_names =
+      names
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    render_block("Type.registerAtoms(#{Jason.encode!(sorted_names)});")
   end
 
   defp render_block(str) do

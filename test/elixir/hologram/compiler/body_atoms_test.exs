@@ -402,4 +402,18 @@ defmodule Hologram.Compiler.BodyAtomsTest do
   test "list/1 gives each name once, in order" do
     assert list(~s/Type.atom("b"); Type.atom("a"); Type.atom("b")/) == ["a", "b"]
   end
+
+  describe "list_literals/1" do
+    test "gives the literal atoms and aliases, each once, in order" do
+      js = ~s/f(Type.atom("b"), Type.alias("Aaa.Bbb")); g(Type.atom("a"), Type.atom("b"));/
+
+      assert list_literals(js) == ["Elixir.Aaa.Bbb", "a", "b"]
+    end
+
+    test "leaves out the other strings, and the names made when the code runs" do
+      js = ~s/Type.bitstring("a"); Type.atom(name); throw new Error("b");/
+
+      assert list_literals(js) == []
+    end
+  end
 end

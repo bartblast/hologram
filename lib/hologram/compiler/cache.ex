@@ -110,22 +110,29 @@ defmodule Hologram.Compiler.Cache do
   # read for the page beyond its own reach (see
   # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
   # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are the
-  # reflection functions among the page's MFAs, which an edit of those modules can change. All these
-  # are kept here because the page's MFA list isn't dumped: the first edit in a new VM checks them
-  # too.
+  # reflection functions among the page's MFAs, which an edit of those modules can change. The page
+  # looks up atoms when its own MFAs hold the port that does it (see
+  # Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has the list that the port
+  # needs, which every page's has when the runtime or a chunk holds the port. All these are kept here
+  # because the page's MFA list isn't dumped: the first edit in a new VM checks them too.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],
           impl_inputs_digest: String.t(),
           impl_modules: MapSet.t(module),
+          lists_atoms?: boolean,
+          looks_up_atoms?: boolean,
           modules: MapSet.t(module),
           reached_copies: MapSet.t(mfa),
           reflection_mfas: [mfa],
           waiting_mfas: [mfa]
         }
 
+  # The body atoms are the names the runtime brings to the atom list of a page (see
+  # Hologram.Compiler.list_runtime_body_atoms/2), for a page rebuilt while the runtime is kept.
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
+          body_atoms: [String.t()],
           bundle_info: map,
           client_config: String.t(),
           js_binding_modules: MapSet.t(module),

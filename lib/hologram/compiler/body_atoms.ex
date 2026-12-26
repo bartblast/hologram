@@ -62,6 +62,19 @@ defmodule Hologram.Compiler.BodyAtoms do
     |> Enum.sort()
   end
 
+  @doc """
+  Returns the sorted texts of the atoms that the given JS makes with literal `Type.atom("...")` and
+  `Type.alias("...")` calls, wherever they are. For the runtime's own JS files, whose other strings
+  are mostly not atoms.
+  """
+  @spec list_literals(String.t()) :: [String.t()]
+  def list_literals(js) do
+    js
+    |> atoms_and_aliases()
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
   defp atoms_and_aliases(js) do
     atoms = strings("#{@type_class}atom\\(\\s*(#{@string})", js)
     aliases = strings("#{@type_class}alias\\(\\s*(#{@string})", js)
