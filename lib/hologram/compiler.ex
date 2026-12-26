@@ -358,11 +358,14 @@ defmodule Hologram.Compiler do
   """
   @spec build_app_versions(CallGraph.t()) :: keyword(String.t())
   def build_app_versions(call_graph) do
+    # Application.get_application/1 walks the module lists of every loaded application on each call.
+    module_apps = Reflection.list_module_applications()
+
     call_graph
     |> CallGraph.vertices()
     |> Enum.map(&CallGraph.vertex_module/1)
     |> Enum.uniq()
-    |> Enum.map(&Application.get_application/1)
+    |> Enum.map(&module_apps[&1])
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
     |> Enum.map(fn app -> {app, Application.spec(app, :vsn)} end)

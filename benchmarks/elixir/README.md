@@ -24,7 +24,7 @@ IR PLT          1.48      675.67 ms    ±10.27%      645.65 ms      844.92 ms
 
 ```
 Name                           ips        average  deviation         median         99th %
-build_app_versions/1         14.40       69.47 ms     ±1.86%       69.16 ms       79.84 ms
+build_app_versions/1        127.37        7.85 ms    ±71.20%        6.32 ms       32.54 ms
 ```
 
 

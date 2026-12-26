@@ -1107,6 +1107,17 @@ defmodule Hologram.CompilerTest do
                elixir: to_string(Application.spec(:elixir, :vsn))
              ]
     end
+
+    test "leaves out a module of no loaded application" do
+      call_graph =
+        CallGraph.start()
+        |> CallGraph.add_vertex(Aaa.Bbb)
+        |> CallGraph.add_vertex(Enum)
+
+      assert build_app_versions(call_graph) == [
+               elixir: to_string(Application.spec(:elixir, :vsn))
+             ]
+    end
   end
 
   describe "build_page_js/5" do
