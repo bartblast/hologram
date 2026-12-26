@@ -17,8 +17,8 @@ defmodule Hologram.Compiler.QueryExtractor do
   # internals, and they never count among the modules whose edits can change a definition.
   @elixir_apps [:eex, :elixir, :ex_unit, :iex, :logger, :mix]
 
-  # The modules a derived field's walk followed calls into or ran functions of, gathered across the
-  # closures it runs, which start from states of their own.
+  # The modules a derived field's walk followed calls into, or ran or captured functions of, gathered
+  # across the closures it runs, which start from states of their own.
   @derived_reads_key {__MODULE__, :derived_reads}
 
   # The expressions a derived field's walk built from the row: strings joined, a value a condition
@@ -31,6 +31,121 @@ defmodule Hologram.Compiler.QueryExtractor do
   # The first refusal raised while a closure ran inside a call the build runs. That call is project
   # code, which can rescue the refusal and carry on with a value the walk never decided.
   @derived_refusal_key {__MODULE__, :derived_refusal}
+
+  # The calls that never compare the values they're given, only keys, each with what its arguments are:
+  # a map, the pairs of a keyword list or a plain map, one or more keys, or values. The maps functions
+  # are the ones the Map functions compile to. Access calls the module of a struct, so its containers
+  # are pairs (see key_functions/2).
+  @key_comparing_calls %{
+    {Access, :fetch, 2} => [:pairs, :keys],
+    {Access, :fetch!, 2} => [:pairs, :keys],
+    {Access, :get, 2} => [:pairs, :keys],
+    {Access, :get, 3} => [:pairs, :keys, :values],
+    {Keyword, :delete, 2} => [:pairs, :keys],
+    {Keyword, :delete_first, 2} => [:pairs, :keys],
+    {Keyword, :drop, 2} => [:pairs, :keys],
+    {Keyword, :fetch, 2} => [:pairs, :keys],
+    {Keyword, :fetch!, 2} => [:pairs, :keys],
+    {Keyword, :from_keys, 2} => [:keys, :values],
+    {Keyword, :get, 2} => [:pairs, :keys],
+    {Keyword, :get, 3} => [:pairs, :keys, :values],
+    {Keyword, :get_values, 2} => [:pairs, :keys],
+    {Keyword, :has_key?, 2} => [:pairs, :keys],
+    {Keyword, :intersect, 2} => [:pairs, :pairs],
+    {Keyword, :keys, 1} => [:pairs],
+    {Keyword, :keyword?, 1} => [:pairs],
+    {Keyword, :merge, 2} => [:pairs, :pairs],
+    {Keyword, :new, 1} => [:pairs],
+    {Keyword, :pop, 2} => [:pairs, :keys],
+    {Keyword, :pop, 3} => [:pairs, :keys, :values],
+    {Keyword, :pop!, 2} => [:pairs, :keys],
+    {Keyword, :pop_first, 2} => [:pairs, :keys],
+    {Keyword, :pop_first, 3} => [:pairs, :keys, :values],
+    {Keyword, :pop_values, 2} => [:pairs, :keys],
+    {Keyword, :put, 3} => [:pairs, :keys, :values],
+    {Keyword, :put_new, 3} => [:pairs, :keys, :values],
+    {Keyword, :replace, 3} => [:pairs, :keys, :values],
+    {Keyword, :replace!, 3} => [:pairs, :keys, :values],
+    {Keyword, :split, 2} => [:pairs, :keys],
+    {Keyword, :take, 2} => [:pairs, :keys],
+    {Keyword, :to_list, 1} => [:pairs],
+    {Keyword, :validate, 2} => [:pairs, :pairs],
+    {Keyword, :validate!, 2} => [:pairs, :pairs],
+    {Keyword, :values, 1} => [:pairs],
+    {Map, :delete, 2} => [:map, :keys],
+    {Map, :drop, 2} => [:map, :keys],
+    {Map, :fetch, 2} => [:map, :keys],
+    {Map, :fetch!, 2} => [:map, :keys],
+    {Map, :from_keys, 2} => [:keys, :values],
+    {Map, :from_struct, 1} => [:map],
+    {Map, :get, 2} => [:map, :keys],
+    {Map, :get, 3} => [:map, :keys, :values],
+    {Map, :has_key?, 2} => [:map, :keys],
+    {Map, :intersect, 2} => [:map, :map],
+    {Map, :keys, 1} => [:map],
+    {Map, :merge, 2} => [:map, :map],
+    {Map, :new, 1} => [:pairs],
+    {Map, :pop, 2} => [:map, :keys],
+    {Map, :pop, 3} => [:map, :keys, :values],
+    {Map, :pop!, 2} => [:map, :keys],
+    {Map, :put, 3} => [:map, :keys, :values],
+    {Map, :put_new, 3} => [:map, :keys, :values],
+    {Map, :replace, 3} => [:map, :keys, :values],
+    {Map, :replace!, 3} => [:map, :keys, :values],
+    {Map, :split, 2} => [:map, :keys],
+    {Map, :take, 2} => [:map, :keys],
+    {Map, :to_list, 1} => [:map],
+    {Map, :values, 1} => [:map],
+    {:erlang, :++, 2} => [:values, :values],
+    {:maps, :find, 2} => [:keys, :map],
+    {:maps, :from_keys, 2} => [:keys, :values],
+    {:maps, :get, 2} => [:keys, :map],
+    {:maps, :get, 3} => [:keys, :map, :values],
+    {:maps, :intersect, 2} => [:map, :map],
+    {:maps, :is_key, 2} => [:keys, :map],
+    {:maps, :keys, 1} => [:map],
+    {:maps, :merge, 2} => [:map, :map],
+    {:maps, :put, 3} => [:keys, :values, :map],
+    {:maps, :remove, 2} => [:keys, :map],
+    {:maps, :to_list, 1} => [:map],
+    {:maps, :update, 3} => [:keys, :values, :map],
+    {:maps, :values, 1} => [:map]
+  }
+
+  # The helpers that were running where each anonymous function was made, by the function's id and the
+  # values it captured, with the flag of the walk they belong to. Kept here, since a function holding
+  # them would differ from an equal one made elsewhere (see outer_helpers/3).
+  @outer_helpers_key {__MODULE__, :outer_helpers}
+
+  # The stack of the native call running right now, with the anonymous functions running on it, the
+  # innermost first, each as its id and the values it captured. A closure a call runs takes both
+  # from here, since a stack it held would tell it from an equal one made elsewhere.
+  @running_call_key {__MODULE__, :running_call}
+
+  # The calls that never read the order of a map they're given, besides those of guards and the
+  # comparisons that tell only whether two values are equal (see order_free_call?/3).
+  @order_free_calls [
+    {Enum, :count, 1},
+    {Enum, :empty?, 1},
+    {List, :first, 1},
+    {List, :first, 2},
+    {List, :last, 1},
+    {List, :last, 2},
+    {List, :wrap, 1},
+    {Map, :fetch, 2},
+    {Map, :fetch!, 2},
+    {Map, :get, 2},
+    {Map, :get, 3},
+    {Map, :has_key?, 2},
+    {MapSet, :member?, 2},
+    {MapSet, :size, 1},
+    {:maps, :find, 2},
+    {:maps, :get, 2},
+    {:maps, :get, 3},
+    {:maps, :is_key, 2}
+  ]
+
+  @ordering_operators [:<, :>, :"=<", :>=, :max, :min]
 
   @doc """
   Resolves the definition of the given derived field of the given entity type by walking the
@@ -51,8 +166,11 @@ defmodule Hologram.Compiler.QueryExtractor do
   anything but a query stage, `Hologram.Entity.Derived` or a query builder, when a builder the body
   calls returns no query term or is no module of the project, when a known value matches no clause,
   when an update names a key the map doesn't have or updates what is no map, when a call is
-  recursive or undefined, when a query stage or `Hologram.Entity.Derived` refuses what it is given,
-  and when the body uses a construct the walk doesn't cover yet.
+  recursive or undefined, when a captured function is undefined, when the order of two functions
+  decides what a call returns, when a call the walk follows and one the build runs made two functions
+  that can be equal and both are passed on together to a call that may compare them, when a query
+  stage or `Hologram.Entity.Derived` refuses what it is given, and when the body uses a construct the
+  walk doesn't cover yet.
   """
   @spec derived_definition(module, atom, PLT.t()) :: {Derived.definition(), list(module)}
   def derived_definition(entity_type, name, ir_plt) do
@@ -68,19 +186,30 @@ defmodule Hologram.Compiler.QueryExtractor do
       },
       ir_plt: ir_plt,
       line: line,
+      # How many frames at the bottom of the stack are outside the anonymous function the walk is in,
+      # and the helpers that were running where that function was made: the ones that count for it (see
+      # active_helpers/1), and the ones running at any place it was made (see outer_helpers/3).
+      outer_frame_count: 0,
+      outer_helpers: MapSet.new(),
+      outer_helpers_at_any_place: MapSet.new(),
+      # The anonymous functions the walk is inside, the innermost first, each as its id and the
+      # values it captured.
+      running_functions: [],
       stack: [{entity_type, :__derived_definition__, 1, [file: file, line: line]}],
       subject: "derived field #{inspect(name)} in #{inspect(entity_type)}"
     }
 
     clause = derived_clause!(entity_type, name, ir_plt)
+    body = identify_functions(clause.body, {entity_type, :__derived_definition__, 1, name})
 
     Process.put(@derived_reads_key, MapSet.new())
+    Process.put(@outer_helpers_key, {context.derived.other_process_run, %{}})
     Process.put(@row_expressions_key, MapSet.new())
 
     try do
       # Every branch of a derived field's walk is decided or refused, so the walk builds one
       # definition.
-      {definition, _state} = evaluate!(clause.body, %{env: %{}, funs_cache: %{}}, context)
+      {definition, _state} = evaluate!(body, %{env: %{}, funs_cache: %{}}, context)
 
       read_modules =
         @derived_reads_key
@@ -92,24 +221,35 @@ defmodule Hologram.Compiler.QueryExtractor do
       Process.delete(@derived_reads_key)
       Process.delete(@row_expressions_key)
       Process.delete(@derived_refusal_key)
+      Process.delete(@running_call_key)
+      Process.delete(@outer_helpers_key)
     end
   end
 
-  defp anonymous_closure!(1, clause, closure_env, context) do
-    fn arg_1 -> interpret_anonymous!(clause, [arg_1], closure_env, context) end
+  # The helpers a call can't enter again, as the walk could then follow it forever. Inside an anonymous
+  # function they're the ones entered since it started, for a fn also the function it's written in,
+  # and the ones that were running where it was made. Any other running helper can be called again, as
+  # in map_each(rows, fn row -> map_each(row, fun) end).
+  defp active_helpers(context) do
+    context
+    |> entered_helpers()
+    |> MapSet.union(context.outer_helpers)
   end
 
-  defp anonymous_closure!(2, clause, closure_env, context) do
-    fn arg_1, arg_2 -> interpret_anonymous!(clause, [arg_1, arg_2], closure_env, context) end
+  # The closure captures one term, so that native code compares two of them by it alone.
+  defp anonymous_closure!(1, held, _context) do
+    fn arg_1 -> interpret_anonymous!(held, [arg_1]) end
   end
 
-  defp anonymous_closure!(3, clause, closure_env, context) do
-    fn arg_1, arg_2, arg_3 ->
-      interpret_anonymous!(clause, [arg_1, arg_2, arg_3], closure_env, context)
-    end
+  defp anonymous_closure!(2, held, _context) do
+    fn arg_1, arg_2 -> interpret_anonymous!(held, [arg_1, arg_2]) end
   end
 
-  defp anonymous_closure!(arity, _clause, _closure_env, context) do
+  defp anonymous_closure!(3, held, _context) do
+    fn arg_1, arg_2, arg_3 -> interpret_anonymous!(held, [arg_1, arg_2, arg_3]) end
+  end
+
+  defp anonymous_closure!(arity, _held, context) do
     compile_error!(
       "#{context.subject} uses an anonymous function of arity #{arity} - only arities 1-3 can be resolved at build time yet",
       context
@@ -156,21 +296,28 @@ defmodule Hologram.Compiler.QueryExtractor do
               __STACKTRACE__
   end
 
-  defp bound_again(bound, value, outcome, bindings) do
+  defp bound_again(bound, value, outcome, bindings, context) do
     cond do
-      stand_in?(bound) or stand_in?(value) -> {:cont, {:unknown, bindings}}
-      bound === value -> {:cont, {outcome, bindings}}
-      true -> {:halt, :no_match}
+      stand_in?(bound) or stand_in?(value) ->
+        {:cont, {:unknown, bindings}}
+
+      bound === value ->
+        {:cont, {outcome, bindings}}
+
+      true ->
+        refuse_same_function!([bound, value], "a function head comparing them", context)
+
+        {:halt, :no_match}
     end
   end
 
   # A variable a head names twice binds one value, so the second binding has to equal the first, as
   # Elixir matches it - unknown when either value is.
-  defp bound_together(bindings, new_bindings) do
+  defp bound_together(bindings, new_bindings, context) do
     Enum.reduce_while(new_bindings, {:match, bindings}, fn {key, value}, {outcome, acc} ->
       case Map.fetch(acc, key) do
         :error -> {:cont, {outcome, Map.put(acc, key, value)}}
-        {:ok, bound} -> bound_again(bound, value, outcome, acc)
+        {:ok, bound} -> bound_again(bound, value, outcome, acc, context)
       end
     end)
   end
@@ -231,6 +378,77 @@ defmodule Hologram.Compiler.QueryExtractor do
     end)
   end
 
+  # A remote capture is the function itself, as in Elixir, so it compares and sorts right against any
+  # other. Only native code calls it, with values the build knows. A capture of a query stage or of
+  # Hologram.Entity.Derived stays a closure, since the walk handles those calls itself.
+  defp capture!(module, call, clause, context) do
+    function = call.function
+    arity = length(call.args)
+
+    if not is_atom(module) do
+      compile_error!(
+        "#{context.subject} captures #{function}/#{arity} of #{inspect(module)}, which is not a module",
+        context
+      )
+    end
+
+    # Refused where it's captured, since native code calling it would raise without the location.
+    if not (Code.ensure_loaded?(module) and function_exported?(module, function, arity)) do
+      compile_error!(
+        undefined_function_message(context.subject, module, function, arity),
+        context
+      )
+    end
+
+    if module in [Derived, Query, Stage] do
+      call = %{call | line: nil, module: %IR.AtomType{value: module}}
+
+      capture_closure!({:remote_capture, module, function, arity}, call, clause, context)
+    else
+      record_derived_read(module)
+
+      Function.capture(module, function, arity)
+    end
+  end
+
+  # The call a capture stands for, local or remote, or nil for a fn.
+  defp capture_call(%IR.AnonymousFunctionType{
+         captured_function: function,
+         clauses: [
+           %IR.FunctionClause{body: %IR.Block{expressions: [%IR.LocalFunctionCall{} = call]}}
+         ]
+       })
+       when function != nil,
+       do: call
+
+  defp capture_call(ir), do: remote_capture_call(ir)
+
+  # Every capture of one function is equal, wherever it's made, so the closure holds nothing of the
+  # place: no line, and no word on whether it's the derived field's own clause.
+  defp capture_closure!({_kind, module, _function, arity} = id, call, clause, context) do
+    capture_clause = %{
+      clause
+      | body: %IR.Block{expressions: [call]},
+        line: nil
+    }
+
+    capture_context = %{
+      context
+      | current_module: module,
+        derived: %{context.derived | at_field?: false},
+        line: nil,
+        outer_frame_count: 0,
+        outer_helpers: MapSet.new(),
+        outer_helpers_at_any_place: MapSet.new(),
+        running_functions: [],
+        stack: [List.last(context.stack)]
+    }
+
+    remember_outer_helpers({id, %{}}, context)
+
+    anonymous_closure!(arity, {id, %{}, capture_clause, capture_context}, context)
+  end
+
   defp case_clause_env!(
          %IR.Variable{name: name, version: version},
          condition_value,
@@ -289,7 +507,7 @@ defmodule Hologram.Compiler.QueryExtractor do
       |> Enum.zip(values)
       |> Enum.reduce_while({:match, %{}}, fn {pattern, value}, {outcome, bindings} ->
         with {pattern_outcome, new_bindings} <- pattern_outcome(pattern, value, binder),
-             {bound_outcome, merged_bindings} <- bound_together(bindings, new_bindings) do
+             {bound_outcome, merged_bindings} <- bound_together(bindings, new_bindings, context) do
           combined_outcome =
             outcome
             |> weaker(pattern_outcome)
@@ -306,6 +524,75 @@ defmodule Hologram.Compiler.QueryExtractor do
       {outcome, bindings} -> guards_outcome(guards, Map.merge(env, bindings), outcome, context)
     end
   end
+
+  # A closure keeps only the variables its clause names, as an Elixir function captures them - so
+  # what it holds tells whether it depends on the row (see stand_in?/1). Two closures are equal when
+  # they come from the same fn and hold equal values, as in Elixir: the rest of what they hold is the
+  # same for every closure one walk makes of the fn. That's why the stack is cut to the derived
+  # field's own frame.
+  #
+  # Known limits, where the compiled code differs in a way the IR doesn't show:
+  #
+  #   * a variable the fn names but never uses isn't captured in compiled code, so two functions that
+  #     differ only in its value are equal there and different here
+  #   * a fn in a function inlined with @compile {:inline, ...} becomes a fn of its own at each call,
+  #     so two equal functions here are different there
+  #   * a captured macro expanding to var.fun(args), and the pipe form &(&1 |> var.fun()), read as a
+  #     remote capture (see remote_capture_call/1), so two of them are equal here and different there
+  defp closure!(id, arity, clause, state, context) do
+    closure_env = Map.take(state.env, ir_variables(clause))
+
+    closure_context = %{
+      with_line(context, clause.line)
+      | outer_frame_count: 0,
+        outer_helpers: MapSet.new(),
+        outer_helpers_at_any_place: MapSet.new(),
+        running_functions: [],
+        stack: [List.last(context.stack)]
+    }
+
+    remember_outer_helpers({id, closure_env}, context)
+
+    anonymous_closure!(arity, {id, closure_env, clause, closure_context}, context)
+  end
+
+  # The id of the function a closure of the walk stands for, or nil for a function real code made.
+  defp closure_id(function) do
+    with {:type, :local} <- Function.info(function, :type),
+         {:module, __MODULE__} <- Function.info(function, :module),
+         {:env, [{id, _closure_env, _clause, _context}]} <- Function.info(function, :env) do
+      id
+    else
+      _made_by_real_code -> nil
+    end
+  end
+
+  # Whether a value holds a map whose order depends on a closure of the walk: one with several keys
+  # and a closure in one of them.
+  defp closure_keyed_map?([head | tail]),
+    do: closure_keyed_map?(head) or closure_keyed_map?(tail)
+
+  defp closure_keyed_map?(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> closure_keyed_map?()
+  end
+
+  defp closure_keyed_map?(map) when is_map(map) do
+    (map_size(map) > 1 and holds_closure?(Map.keys(map))) or
+      map
+      |> Map.to_list()
+      |> closure_keyed_map?()
+  end
+
+  defp closure_keyed_map?(_value), do: false
+
+  # What a refusal calls the closures of the given id: captures of a function, or functions made in one.
+  defp closures_name({_kind, module, function, arity}),
+    do: "captures of #{inspect(module)}.#{function}/#{arity}"
+
+  defp closures_name({module, function, arity, _clause, _number}),
+    do: "functions made in #{inspect(module)}.#{function}/#{arity}"
 
   # Every refusal here is raised while sweeping modules that are ALREADY COMPILED, so the BEAM
   # stacktrace names this module rather than the code the developer wrote. The location travels in
@@ -361,19 +648,12 @@ defmodule Hologram.Compiler.QueryExtractor do
   # Whether the walk stands in the derived field's own clause, where a builder is called from.
   defp derived_level?(context), do: context.derived.at_field?
 
-  # A closure keeps only the variables its clause names, as an Elixir function captures them - so
-  # what it holds tells whether it depends on the row (see stand_in?/1).
-  defp evaluate!(%IR.AnonymousFunctionType{arity: arity, clauses: [clause]}, state, context) do
-    closure_env = Map.take(state.env, ir_variables(clause))
-
-    {anonymous_closure!(arity, clause, closure_env, context), state}
-  end
-
-  defp evaluate!(%IR.AnonymousFunctionType{}, _state, context) do
-    compile_error!(
-      "#{context.subject} uses a multi-clause anonymous function - not resolvable at build time yet",
-      context
-    )
+  # The helpers entered since the anonymous function the walk is in started. Outside any function,
+  # that's every running helper.
+  defp entered_helpers(context) do
+    context.stack
+    |> Enum.drop(-context.outer_frame_count)
+    |> stack_helpers()
   end
 
   defp evaluate!(%IR.AtomType{value: value}, state, _context), do: {value, state}
@@ -600,6 +880,49 @@ defmodule Hologram.Compiler.QueryExtractor do
     {Map.fetch!(state.env, {name, version}), state}
   end
 
+  defp evaluate!(
+         {:captured_local_call, module, %IR.LocalFunctionCall{function: function, args: args}},
+         state,
+         context
+       ) do
+    {arg_values, state_after_args} = evaluate_enum!(args, state, context)
+
+    interpret_call!(module, function, arg_values, state_after_args, context)
+  end
+
+  defp evaluate!(
+         {:identified_function, id, %IR.AnonymousFunctionType{clauses: [clause]} = ir},
+         state,
+         context
+       ) do
+    case capture_call(ir) do
+      %IR.RemoteFunctionCall{module: module_ir, line: line} = call ->
+        context = with_line(context, line)
+
+        {module, state_after_module} = evaluate!(module_ir, state, context)
+
+        {capture!(module, call, clause, context), state_after_module}
+
+      %IR.LocalFunctionCall{function: function} = call ->
+        capture_id = {:local_capture, context.current_module, function, ir.arity}
+
+        # Names its module, since the closure runs in the context of whatever calls it.
+        module_call = {:captured_local_call, context.current_module, %{call | line: nil}}
+
+        {capture_closure!(capture_id, module_call, clause, context), state}
+
+      nil ->
+        {closure!(id, ir.arity, clause, state, context), state}
+    end
+  end
+
+  defp evaluate!({:identified_function, _id, _ir}, _state, context) do
+    compile_error!(
+      "#{context.subject} uses a multi-clause anonymous function - not resolvable at build time yet",
+      context
+    )
+  end
+
   defp evaluate!(ir, _state, context) do
     compile_error!(
       "#{context.subject} uses #{inspect(ir.__struct__)} - the construct is not resolvable at build time yet",
@@ -679,6 +1002,41 @@ defmodule Hologram.Compiler.QueryExtractor do
     {module, function, arity, [file: source_file(module), line: line]}
   end
 
+  # Whether the order of two values is decided by two functions whose order the build doesn't know: the
+  # first place where they differ, as Erlang compares them, holds such functions.
+  defp function_order?([head_1 | tail_1], [head_2 | tail_2]) do
+    if head_1 == head_2 do
+      function_order?(tail_1, tail_2)
+    else
+      function_order?(head_1, head_2)
+    end
+  end
+
+  defp function_order?(tuple_1, tuple_2)
+       when is_tuple(tuple_1) and is_tuple(tuple_2) and tuple_size(tuple_1) == tuple_size(tuple_2) do
+    function_order?(Tuple.to_list(tuple_1), Tuple.to_list(tuple_2))
+  end
+
+  # Maps of one size are compared by their keys first, then by the values, in the order of the keys.
+  defp function_order?(map_1, map_2)
+       when is_map(map_1) and is_map(map_2) and map_size(map_1) == map_size(map_2) do
+    {keys_1, values_1} = sorted_keys_and_values(map_1)
+    {keys_2, values_2} = sorted_keys_and_values(map_2)
+
+    if keys_1 === keys_2 do
+      function_order?(values_1, values_2)
+    else
+      function_order?(keys_1, keys_2)
+    end
+  end
+
+  defp function_order?(function_1, function_2)
+       when is_function(function_1) and is_function(function_2) do
+    function_1 != function_2 and not known_function_order?(function_1, function_2)
+  end
+
+  defp function_order?(_value_1, _value_2), do: false
+
   defp guard_call(module, function, args) do
     {:known, apply(module, function, args)}
   rescue
@@ -710,8 +1068,14 @@ defmodule Hologram.Compiler.QueryExtractor do
          context
        ) do
     case guard_values(args, env, & &1, context) do
-      {:known, arg_values} -> guard_call(module, function, arg_values)
-      unknown_or_failed -> unknown_or_failed
+      {:known, arg_values} ->
+        # Checked outside guard_call/3, which takes anything raised for a guard that fails.
+        refuse_unknown_functions!(module, function, arg_values, context)
+
+        guard_call(module, function, arg_values)
+
+      unknown_or_failed ->
+        unknown_or_failed
     end
   end
 
@@ -760,6 +1124,12 @@ defmodule Hologram.Compiler.QueryExtractor do
     )
   end
 
+  defp guard_value_or_refusal(guard, env, context) do
+    guard_value(guard, env, context)
+  rescue
+    error in Hologram.CompileError -> {:refused, error, __STACKTRACE__}
+  end
+
   defp guard_values(irs, env, build, context) do
     values = Enum.map(irs, &guard_value(&1, env, context))
 
@@ -781,21 +1151,110 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   # Whether any of a clause's guards holds - none means the clause is not guarded. A guard that
-  # raises does not hold, as in Elixir.
+  # raises does not hold, as in Elixir. A guard the build refuses to answer stops the build only when
+  # no other guard holds, since the clause is taken whatever its answer.
   defp guards_outcome([], _env, outcome, _context), do: outcome
 
   defp guards_outcome(guards, env, outcome, context) do
-    values = Enum.map(guards, &guard_value(&1, env, context))
+    values = Enum.map(guards, &guard_value_or_refusal(&1, env, context))
+    refusal = Enum.find(values, &match?({:refused, _error, _stacktrace}, &1))
 
     cond do
-      {:known, true} in values -> outcome
-      :unknown in values -> :unknown
-      true -> :no_match
+      {:known, true} in values ->
+        outcome
+
+      refusal ->
+        {:refused, error, stacktrace} = refusal
+        reraise error, stacktrace
+
+      :unknown in values ->
+        :unknown
+
+      true ->
+        :no_match
     end
   end
 
-  defp interpret_anonymous!(clause, arg_values, closure_env, context) do
+  # The functions a value holds at any depth, map keys included. The ones another function captured
+  # aren't among them.
+  defp held_functions([head | tail]), do: held_functions(head) ++ held_functions(tail)
+
+  defp held_functions(function) when is_function(function), do: [function]
+
+  defp held_functions(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> held_functions()
+  end
+
+  defp held_functions(map) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> held_functions()
+  end
+
+  defp held_functions(_value), do: []
+
+  # Whether a value holds a closure of the walk.
+  defp holds_closure?(value) do
+    value
+    |> held_functions()
+    |> Enum.any?(&closure_id/1)
+  end
+
+  # Tells every anonymous function of a function clause from the others, as the compiler does: by the
+  # clause and by its number there, nested functions included. Each is wrapped with its id rather than
+  # given one in the IR, which the PLT stores and the encoder reads. The clause is the given one: a
+  # function's clause by its index, a derived field's own by the field's name.
+  defp identify_functions(ir, clause_id) do
+    {identified_ir, _count} = identify_functions(ir, clause_id, 0)
+
+    identified_ir
+  end
+
+  defp identify_functions(%IR.AnonymousFunctionType{} = ir, clause_id, count) do
+    {module, function, arity, clause} = clause_id
+    {clauses, new_count} = identify_functions(ir.clauses, clause_id, count + 1)
+
+    {{:identified_function, {module, function, arity, clause, count}, %{ir | clauses: clauses}},
+     new_count}
+  end
+
+  defp identify_functions([head | tail], clause_id, count) do
+    {identified_head, count_after_head} = identify_functions(head, clause_id, count)
+    {identified_tail, new_count} = identify_functions(tail, clause_id, count_after_head)
+
+    {[identified_head | identified_tail], new_count}
+  end
+
+  defp identify_functions(tuple, clause_id, count) when is_tuple(tuple) do
+    {identified_list, new_count} =
+      tuple
+      |> Tuple.to_list()
+      |> identify_functions(clause_id, count)
+
+    {List.to_tuple(identified_list), new_count}
+  end
+
+  defp identify_functions(map, clause_id, count) when is_map(map) do
+    {identified_pairs, new_count} =
+      map
+      |> Map.to_list()
+      |> identify_functions(clause_id, count)
+
+    {Map.new(identified_pairs), new_count}
+  end
+
+  defp identify_functions(term, _clause_id, count), do: {term, count}
+
+  defp interpret_anonymous!({id, closure_env, clause, closure_context}, arg_values) do
+    context = running_context(id, closure_env, closure_context)
+
     flag_other_process(context)
+
+    # Project code that rescues a refusal can go on to call more functions. The build is refused
+    # already, and walking them could take forever when each one leads to the same refusal.
+    reraise_recorded_refusal!()
 
     # The head decides as a named function's does, with a guard free to read what the closure holds.
     candidates =
@@ -846,13 +1305,17 @@ defmodule Hologram.Compiler.QueryExtractor do
 
     # The MFA alone, never the whole frame: a frame carries the line the walk last reached inside
     # that function, so one helper called from two lines would otherwise read as two functions.
-    if mfa in Enum.map(context.stack, fn {frame_module, frame_function, frame_arity, _location} ->
-         {frame_module, frame_function, frame_arity}
-       end) do
-      compile_error!(
-        "#{context.subject} recursively calls #{inspect(module)}.#{function}/#{arity} - recursive helpers can't be resolved at build time",
-        context
-      )
+    if mfa in active_helpers(context) do
+      # Once a function ran in another process, every running helper can count (see outer_helpers/3), so
+      # there may be no recursion at all.
+      message =
+        if ran_in_other_process?(context) do
+          other_process_message(context)
+        else
+          "#{context.subject} recursively calls #{inspect(module)}.#{function}/#{arity} - recursive helpers can't be resolved at build time"
+        end
+
+      compile_error!(message, context)
     end
 
     record_derived_read(module)
@@ -875,7 +1338,9 @@ defmodule Hologram.Compiler.QueryExtractor do
 
     no_match = no_clause_message(context.subject, module, function, arg_values)
 
-    clause = Enum.at(clauses, choose_clause!(candidates, no_match, context))
+    clause_index = choose_clause!(candidates, no_match, context)
+    clause = Enum.at(clauses, clause_index)
+    body = identify_functions(clause.body, {module, function, arity, clause_index})
     call_env = call_env!(clause.params, arg_values, %{}, context)
     # The line starts unknown in the function being entered - the caller's line belongs to the
     # caller's frame, and pairing it with the callee's file would name a line in the wrong module.
@@ -889,7 +1354,7 @@ defmodule Hologram.Compiler.QueryExtractor do
     }
 
     {value, state_after_body} =
-      evaluate!(clause.body, %{state_after_funs | env: call_env}, new_context)
+      evaluate!(body, %{state_after_funs | env: call_env}, new_context)
 
     {value, %{state_after_body | env: state_after_funs.env}}
   end
@@ -924,10 +1389,32 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
   end
 
+  # The functions a call that compares keys only can compare, by what the argument is (see
+  # @key_comparing_calls). Anything of another shape than expected counts whole.
+  defp key_functions(:values, _values), do: []
+
+  defp key_functions(:map, map) when is_map(map) do
+    map
+    |> Map.keys()
+    |> held_functions()
+  end
+
+  defp key_functions(:pairs, map) when is_non_struct_map(map), do: key_functions(:map, map)
+
+  defp key_functions(:pairs, [{key, _value} | rest]),
+    do: held_functions(key) ++ key_functions(:pairs, rest)
+
+  defp key_functions(:pairs, [head | tail]),
+    do: held_functions(head) ++ key_functions(:pairs, tail)
+
+  defp key_functions(_kind, term), do: held_functions(term)
+
   # A call the build runs for real. Only the function it was asked to call is reported as missing:
   # one that exists and fails on a call of its own raises what it raises.
   defp known_call!(module, function, args, context) do
-    value = apply(module, function, args)
+    refuse_unknown_functions!(module, function, args, context)
+
+    value = with_running_call(context, fn -> apply(module, function, args) end)
 
     raise_recorded_refusal!(context)
 
@@ -950,12 +1437,33 @@ defmodule Hologram.Compiler.QueryExtractor do
       end
   end
 
+  # Whether two different functions are ordered in the build as in the code. Two made by real code are,
+  # unless they captured closures of the walk (see refuse_function_order!/4).
+  # Elixir puts every remote capture after the other functions, so a closure is ordered right against
+  # one too, unless it stands for a remote capture itself (see capture!/4). The rest is ordered by
+  # module, by the function's place in the compiled module and by the values it captured, in an order
+  # the Erlang compiler picks. The IR shows neither the place nor that order.
+  defp known_function_order?(function_1, function_2) do
+    case {closure_id(function_1), closure_id(function_2)} do
+      {nil, nil} -> true
+      {nil, id} -> known_order_against_real?(id, function_1)
+      {id, nil} -> known_order_against_real?(id, function_2)
+      _two_closures -> false
+    end
+  end
+
   defp known_keys(map) do
     map
     |> Map.keys()
     |> Enum.sort()
     |> Enum.map_join(", ", &inspect/1)
   end
+
+  defp known_order_against_real?({:remote_capture, _module, _function, _arity}, _real_function),
+    do: false
+
+  defp known_order_against_real?(_closure_id, real_function),
+    do: Function.info(real_function, :type) == {:type, :external}
 
   # Whether a call builds a struct of values the build knows, as a struct literal does - also the one a
   # module attribute holds, which the IR may spell as such a call (see
@@ -970,6 +1478,29 @@ defmodule Hologram.Compiler.QueryExtractor do
     flat_pairs
     |> Enum.chunk_every(2)
     |> Map.new(fn [key, value] -> {key, value} end)
+  end
+
+  # Whether a function real code made can be the one a closure of the walk stands for. A compiled fn is
+  # named after the function it's in, like -wrap/1-fun-0-, and the IR doesn't tell its number, so any fn
+  # of that function counts. A captured local function has its own name.
+  defp maybe_same_function?({:remote_capture, module, function, arity}, _closure, real_function),
+    do: real_function == Function.capture(module, function, arity)
+
+  defp maybe_same_function?({:local_capture, module, function, arity}, _closure, real_function) do
+    info = Function.info(real_function)
+
+    info[:type] == :local and info[:module] == module and info[:name] == function and
+      info[:arity] == arity
+  end
+
+  defp maybe_same_function?({module, function, arity, _clause, _number}, closure, real_function) do
+    info = Function.info(real_function)
+    {:arity, closure_arity} = Function.info(closure, :arity)
+
+    info[:type] == :local and info[:module] == module and info[:arity] == closure_arity and
+      info[:name]
+      |> Atom.to_string()
+      |> String.starts_with?("-#{function}/#{arity}-")
   end
 
   # A module the PLT holds is read from it, one it lacks is built into it, so that the next read of
@@ -994,8 +1525,85 @@ defmodule Hologram.Compiler.QueryExtractor do
     "#{subject} calls #{inspect(module)}.#{function}/#{length(arg_values)} with #{Enum.map_join(arg_values, ", ", &inspect/1)}, which no clause matches - the code raises FunctionClauseError there"
   end
 
+  # The functions allowed in guards read a map's size, type or one key. The ones that order two values
+  # are the exception.
+  defp order_free_call?(:erlang, function, arity) do
+    function not in @ordering_operators and
+      (:erl_internal.guard_bif(function, arity) or :erl_internal.comp_op(function, arity))
+  end
+
+  defp order_free_call?(module, function, arity),
+    do: {module, function, arity} in @order_free_calls
+
+  # Whether what a call returns depends on the order of two functions the build doesn't know. A sorted
+  # list is checked by its neighbours: values that differ first in the same place end up next to each
+  # other. For the greatest or the least value only the order against that one matters.
+  defp orders_functions?(:erlang, function, [left, right]) when function in @ordering_operators,
+    do: function_order?(left, right)
+
+  defp orders_functions?(Enum, :sort, [[_head | _tail] = list]), do: sorts_functions?(list)
+
+  defp orders_functions?(Enum, :sort, [[_head | _tail] = list, direction])
+       when direction in [:asc, :desc],
+       do: sorts_functions?(list)
+
+  defp orders_functions?(:lists, function, [[_head | _tail] = list])
+       when function in [:sort, :usort],
+       do: sorts_functions?(list)
+
+  defp orders_functions?(module, function, [[_head | _tail] = list])
+       when module in [Enum, :lists] and function in [:max, :min] do
+    picked = apply(module, function, [list])
+
+    Enum.any?(list, &function_order?(&1, picked))
+  end
+
+  defp orders_functions?(Enum, :min_max, [list]) do
+    orders_functions?(Enum, :min, [list]) or orders_functions?(Enum, :max, [list])
+  end
+
+  defp orders_functions?(_module, _function, _args), do: false
+
   defp other_process_message(context) do
     "#{context.subject} runs a function in another process - the build follows a query builder in one process"
+  end
+
+  # The helpers that were running where the function starting now was made: the ones that count for it,
+  # and the ones running at any place it was made. Equal functions made at several places can't be told
+  # apart, so only the helpers running at all of them count, or a call no loop makes would be refused.
+  # Once a function of the same fn runs further down, whatever values it captured, the ones running at
+  # any of them count, since a loop can make its function at another place, or with other values, each
+  # round.
+  #
+  # Nothing is remembered for a function an earlier walk made, or once a function ran in another
+  # process (see remembered_outer_helpers/1). Every running helper counts for it once a function of the
+  # same fn runs further down, or a loop through it would never end.
+  #
+  # Known limits: a function can be refused without a loop, when it runs inside another one of its fn
+  # and calls a helper that ran where an equal one was made, or where a function that made an equal one
+  # was. When nothing is remembered for the function, calling any running helper is enough. A loop
+  # through a remembered function made only outside the loop isn't seen, as in run(call, call) with
+  # call = fn function -> run(function, function) end.
+  #
+  # In another process, such a refusal is raised there. When that process is linked to the walk's, as a
+  # task is, and doesn't rescue it, the build crashes with it instead of refusing the field.
+  defp outer_helpers({id, _closure_env} = function, {stack, running_functions}, context) do
+    inside_same_fn? = Enum.any?(running_functions, fn {running_id, _env} -> running_id == id end)
+
+    case remembered_outer_helpers(context) do
+      %{^function => {_at_all_places, at_any_place}} when inside_same_fn? ->
+        {at_any_place, at_any_place}
+
+      %{^function => at_all_and_any_place} ->
+        at_all_and_any_place
+
+      _not_remembered when inside_same_fn? ->
+        running_helpers = stack_helpers(stack)
+        {running_helpers, running_helpers}
+
+      _not_remembered ->
+        {MapSet.new(), MapSet.new()}
+    end
   end
 
   # Whether a clause head's pattern matches a value: always for a name or _, by the literal's equality
@@ -1029,21 +1637,20 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   defp raise_recorded_refusal!(context) do
-    case Process.get(@derived_refusal_key) do
-      {error, stacktrace} ->
-        reraise error, stacktrace
+    reraise_recorded_refusal!()
 
-      nil ->
-        if walk_process?(context) and :atomics.get(context.derived.other_process_run, 1) == 1 do
-          compile_error!(other_process_message(context), context)
-        end
-
-        :ok
+    if walk_process?(context) and ran_in_other_process?(context) do
+      compile_error!(other_process_message(context), context)
     end
+
+    :ok
   end
 
-  # A project module whose function a derived field's walk follows or runs is one whose edit can
-  # change the definition - Elixir's own modules never change between compiles of an app.
+  defp ran_in_other_process?(context),
+    do: :atomics.get(context.derived.other_process_run, 1) == 1
+
+  # A project module whose function a derived field's walk follows, runs or captures is one whose edit
+  # can change the definition - Elixir's own modules never change between compiles of an app.
   defp record_derived_read(module) do
     reads = Process.get(@derived_reads_key)
 
@@ -1068,6 +1675,76 @@ defmodule Hologram.Compiler.QueryExtractor do
     :ok
   end
 
+  # The order of functions is refused only where a call the build runs shows it, and only when it
+  # decides the result, so sorting [{1, fun_1}, {2, fun_2}] is fine. A map keyed by functions is refused
+  # in any call that can read its order.
+  #
+  # Known limits, where the order isn't seen:
+  #
+  #   * a project function the build runs sorts the functions itself
+  #   * the call is given the function that orders them, as in Enum.sort_by(list, mapper),
+  #     Enum.max(list, sorter) or Enum.reduce(list, &max/2), or is made through apply/3
+  #   * what it sorts is a stream
+  #   * the functions were made by real code and captured closures of the walk
+  defp refuse_function_order!(module, function, args, context) do
+    if holds_closure?(args) do
+      arity = length(args)
+      spelled = "#{inspect(module)}.#{function}/#{arity}"
+
+      if closure_keyed_map?(args) and not order_free_call?(module, function, arity) do
+        compile_error!(
+          "#{context.subject} passes a map with functions in its keys to #{spelled} - the order of the keys depends on the compiled code, which the build can't see",
+          context
+        )
+      end
+
+      if orders_functions?(module, function, args) do
+        compile_error!(
+          "#{context.subject} orders functions with #{spelled} - which one comes first depends on the compiled code, which the build can't see",
+          context
+        )
+      end
+    end
+
+    :ok
+  end
+
+  # One function can be made both by a call the walk follows and by one the build runs, as in
+  # [__MODULE__.wrap(1), wrap(1)]. The two are equal in the code and different in the build, so anything
+  # given both is refused, whether it compares them or not. Only the calls known to compare nothing but
+  # keys go through, like the ones merging options (see refuse_unknown_functions!/4).
+  #
+  # Known limits, where such a pair isn't seen:
+  #
+  #   * the functions given captured it
+  #   * the code the build runs makes one of the two itself, or gets one from a function it calls, as in
+  #     Enum.uniq_by(list, mapper)
+  #   * the fn is in a function inlined with @compile {:inline, ...}, so it's named after another one
+  defp refuse_same_function!(values, receiver, context) do
+    {closures, real_functions} =
+      values
+      |> held_functions()
+      |> Enum.split_with(&closure_id/1)
+
+    same_closure =
+      Enum.find(closures, fn closure ->
+        id = closure_id(closure)
+
+        Enum.any?(real_functions, &maybe_same_function?(id, closure, &1))
+      end)
+
+    if same_closure do
+      id = closure_id(same_closure)
+
+      compile_error!(
+        "#{context.subject} passes two #{closures_name(id)} to #{receiver} - the build followed the code making one and ran the code making the other, so it can't tell whether they are equal",
+        context
+      )
+    end
+
+    :ok
+  end
+
   # A derived field's definition is built once, before any row is read, so a branch the build cannot
   # decide is one on a field of the row - the one value a derived field's walk does not know.
   @spec refuse_undecided_branch!(map) :: no_return
@@ -1078,6 +1755,96 @@ defmodule Hologram.Compiler.QueryExtractor do
     )
   end
 
+  # Refuses a call whose result can depend on what the build doesn't know about the functions it's
+  # given: their order, or whether two of them are equal. A call that compares keys only, none of them
+  # a function, passes its values on without reading them, so it can depend on neither.
+  defp refuse_unknown_functions!(module, function, args, context) do
+    if not value_blind_call?(module, function, args) do
+      refuse_function_order!(module, function, args, context)
+      refuse_same_function!(args, "#{inspect(module)}.#{function}/#{length(args)}", context)
+    end
+
+    :ok
+  end
+
+  # What ran at any place the running function was made is passed on to the functions it makes, as the
+  # ones that don't count for it can still be a part of a loop that goes through them.
+  defp remember_outer_helpers(function, context) do
+    remembered = remembered_outer_helpers(context)
+
+    if remembered != nil do
+      at_this_place = active_helpers(context)
+
+      at_any_place =
+        context
+        |> entered_helpers()
+        |> MapSet.union(context.outer_helpers_at_any_place)
+
+      add_place = fn {earlier_all, earlier_any} ->
+        {MapSet.intersection(earlier_all, at_this_place), MapSet.union(earlier_any, at_any_place)}
+      end
+
+      new_remembered =
+        Map.update(remembered, function, {at_this_place, at_any_place}, add_place)
+
+      Process.put(@outer_helpers_key, {context.derived.other_process_run, new_remembered})
+    end
+
+    :ok
+  end
+
+  # The helpers remembered by the walk the context belongs to, or nil when they can't be relied on: in
+  # another process, in a function an earlier walk made, or once a function ran in another process. An
+  # equal function made here would stand for the one that runs, though it was made at another place. The
+  # build is refused anyway once a function ran in another process.
+  defp remembered_outer_helpers(context) do
+    walk_flag = context.derived.other_process_run
+
+    case Process.get(@outer_helpers_key) do
+      {^walk_flag, remembered} ->
+        if :atomics.get(walk_flag, 1) == 0, do: remembered
+
+      _none_or_other_walk ->
+        nil
+    end
+  end
+
+  # The call a remote capture stands for, or nil for any other function. One naming its module is
+  # marked as a capture. One of a computed module (&module.fun/1) isn't, and is told by its shape:
+  # the call is on a variable and takes the capture's own params, which carry no version, in order.
+  # Elixir makes a fn of any other shape. It also makes one when a macro expands to this shape, as in
+  # &(&1 |> module.fun()), and the IR doesn't tell that one from a capture.
+  #
+  # With no params nothing tells &module.fun/0 from fn -> module.fun() end, so both are taken for a
+  # fn, which is refused for its arity.
+  defp remote_capture_call(%IR.AnonymousFunctionType{
+         captured_function: function,
+         clauses: [
+           %IR.FunctionClause{body: %IR.Block{expressions: [%IR.RemoteFunctionCall{} = call]}}
+         ]
+       })
+       when function != nil,
+       do: call
+
+  defp remote_capture_call(%IR.AnonymousFunctionType{
+         clauses: [
+           %IR.FunctionClause{
+             params: [%IR.Variable{version: nil} | _rest] = params,
+             guards: [],
+             body: %IR.Block{
+               expressions: [
+                 %IR.RemoteFunctionCall{module: %IR.Variable{version: version}, args: params} =
+                   call
+               ]
+             }
+           }
+         ]
+       })
+       when version != nil,
+       do: call
+
+  defp remote_capture_call(_ir), do: nil
+
   # A module compiled in memory - a fixture defined inside a test file, or anything built at run
   # time - records "nofile" as its source, which locates nothing. The name arrives absolutized
   # against the working directory, so it is the basename that identifies it.
@@ -1085,6 +1852,13 @@ defmodule Hologram.Compiler.QueryExtractor do
     path = Reflection.source_path(module)
 
     if Path.basename(path) == "nofile", do: nil, else: path
+  end
+
+  defp reraise_recorded_refusal! do
+    case Process.get(@derived_refusal_key) do
+      {error, stacktrace} -> reraise error, stacktrace
+      nil -> :ok
+    end
   end
 
   # Empty outside the walk: a function a helper kept can be called after the walk ended.
@@ -1106,6 +1880,78 @@ defmodule Hologram.Compiler.QueryExtractor do
 
   defp row_value?(value), do: MapSet.member?(row_expressions(), value)
 
+  # The stack of the native call running a closure and the anonymous functions running on it.
+  # Outside any native call of the walk, in another process or after the walk, the closure's own stack
+  # stands.
+  defp running_call(context), do: Process.get(@running_call_key, {context.stack, []})
+
+  # The context a closure runs in: the one it holds, on the stack of the native call running it. A
+  # capture has no place of its own, so it's located where that call is.
+  defp running_context({_kind, _module, _function, _arity} = id, closure_env, context) do
+    function_key = {id, closure_env}
+    {stack, running_functions} = running_call = running_call(context)
+
+    {outer_helpers, outer_helpers_at_any_place} =
+      outer_helpers(function_key, running_call, context)
+
+    [{module, _function_name, _caller_arity, location} | _rest] = stack
+
+    %{
+      context
+      | current_module: module,
+        line: location[:line],
+        outer_frame_count: length(stack),
+        outer_helpers: outer_helpers,
+        outer_helpers_at_any_place: outer_helpers_at_any_place,
+        running_functions: [function_key | running_functions],
+        stack: stack
+    }
+  end
+
+  # The function the fn is in goes on top, as the code of the fn is what runs.
+  defp running_context({module, function, arity, _clause, _number} = id, closure_env, context) do
+    own_frame =
+      if derived_level?(context) do
+        hd(context.stack)
+      else
+        frame(module, function, arity, context.line)
+      end
+
+    function_key = {id, closure_env}
+    {stack, running_functions} = running_call = running_call(context)
+
+    {outer_helpers, outer_helpers_at_any_place} =
+      outer_helpers(function_key, running_call, context)
+
+    outer_frames =
+      case stack do
+        [{^module, ^function, ^arity, _location} | rest_frames] -> rest_frames
+        frames -> frames
+      end
+
+    %{
+      context
+      | outer_frame_count: length(outer_frames),
+        outer_helpers: outer_helpers,
+        outer_helpers_at_any_place: outer_helpers_at_any_place,
+        running_functions: [function_key | running_functions],
+        stack: [own_frame | outer_frames]
+    }
+  end
+
+  defp sorted_keys_and_values(map) do
+    map
+    |> Enum.sort_by(fn {key, _value} -> key end)
+    |> Enum.unzip()
+  end
+
+  defp sorts_functions?(list) do
+    list
+    |> Enum.sort()
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.any?(fn [left, right] -> function_order?(left, right) end)
+  end
+
   # A dot on a set reads further through its rows, as a derived field's body reads a chain through a
   # set - only before a stage narrowed it, since the longer path is a set of its own.
   defp sourced_field!(term, owner, chain, field, context) do
@@ -1117,6 +1963,10 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
 
     apply_derived!(:field, [owner, List.insert_at(chain, -1, field)], context)
+  end
+
+  defp stack_helpers(stack) do
+    MapSet.new(stack, fn {module, function, arity, _location} -> {module, function, arity} end)
   end
 
   # Whether a value holds a stand-in for a field of the row a derived field is computed for - the
@@ -1184,6 +2034,21 @@ defmodule Hologram.Compiler.QueryExtractor do
     [frame(module, function, arity, line) | rest_frames]
   end
 
+  defp with_running_call(context, fun) do
+    previous_call =
+      Process.put(@running_call_key, {context.stack, context.running_functions})
+
+    try do
+      fun.()
+    after
+      if previous_call do
+        Process.put(@running_call_key, previous_call)
+      else
+        Process.delete(@running_call_key)
+      end
+    end
+  end
+
   # Only a raw :undef is normalized: normalizing any other raw error runs the formatter it names,
   # which is project code that can raise something else in its place.
   defp undefined_call?(:error, :undef, stacktrace, mfa) do
@@ -1227,6 +2092,20 @@ defmodule Hologram.Compiler.QueryExtractor do
       "#{context.subject} updates #{inspect(value)}, which is not a map - the code raises BadMapError there",
       context
     )
+  end
+
+  # Whether what a call does can't depend on the functions it's given, neither on their order nor on
+  # whether two of them are equal: it compares keys only, and no key holds a function.
+  defp value_blind_call?(module, function, args) do
+    case Map.fetch(@key_comparing_calls, {module, function, length(args)}) do
+      {:ok, kinds} ->
+        kinds
+        |> Enum.zip(args)
+        |> Enum.all?(fn {kind, arg} -> key_functions(kind, arg) == [] end)
+
+      :error ->
+        false
+    end
   end
 
   defp walk_process?(context), do: self() == context.derived.process
