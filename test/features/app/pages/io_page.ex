@@ -16,6 +16,8 @@ defmodule HologramFeatureTests.IOPage do
   def template do
     ~HOLO"""
     <p>
+      <button $click="build_decreasing_range"> Build decreasing range </button>
+      <button $click="collect_warning"> Collect warning </button>
       <button $click="dbg"> Dbg </button>
       <button $click="display"> Display </button>
       <button $click="format"> Format text </button>
@@ -31,13 +33,36 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="puts_to_dead_process"> Puts to dead process </button>
       <button $click="puts_to_stderr"> Puts to stderr </button>
       <button $click="puts_to_unknown_device"> Puts to unknown device </button>
-      <button $click="warn"> Warn </button>
+      <button $click="warn"> Warn plainly </button>
+      <button $click="warn_once"> Warn once </button>
+      <button $click="warn_with_env"> Warn with env </button>
+      <button $click="warn_with_keyword_list"> Warn with keyword list </button>
+      <button $click="warn_with_stacktrace"> Warn with stacktrace </button>
       <button $click="write"> Write </button>
     </p>
     <p>
       Result: <strong id="result">{inspect(@result)}</strong>
     </p>
     """
+  end
+
+  def action(:build_decreasing_range, _params, component) do
+    Range.new(3, 1)
+
+    count_click(component)
+  end
+
+  def action(:collect_warning, _params, component) do
+    {result, [diagnostic]} =
+      Code.with_diagnostics(fn ->
+        IO.warn("abc", file: "lib/example.ex", line: 7)
+      end)
+
+    put_state(
+      component,
+      :result,
+      {result, diagnostic.severity, diagnostic.message, diagnostic.file, diagnostic.position}
+    )
   end
 
   def action(:dbg, _params, component) do
@@ -143,10 +168,47 @@ defmodule HologramFeatureTests.IOPage do
     component
   end
 
+  def action(:warn_once, _params, component) do
+    IO.warn_once(:my_key, fn -> "abc" end, 2)
+
+    count_click(component)
+  end
+
+  def action(:warn_with_env, _params, component) do
+    IO.warn("abc", __ENV__)
+
+    component
+  end
+
+  def action(:warn_with_keyword_list, _params, component) do
+    IO.warn("abc",
+      file: ~c"lib/example.ex",
+      line: 7,
+      module: MyApp.Example,
+      function: {:main, 1}
+    )
+
+    component
+  end
+
+  def action(:warn_with_stacktrace, _params, component) do
+    IO.warn("abc", [
+      {__MODULE__, :my_fun, 2, [file: ~c"lib/my_file.ex", line: 12]},
+      {MyApp.Example, :main, 1, [file: ~c"lib/example.ex", line: 7]}
+    ])
+
+    component
+  end
+
   def action(:write, _params, component) do
     IO.write("ab")
     IO.write("c\n")
 
     component
+  end
+
+  # Shows how many clicks were handled, since a click that prints nothing leaves no other trace.
+  defp count_click(component) do
+    put_state(component, :result, (component.state.result || 0) + 1)
   end
 end

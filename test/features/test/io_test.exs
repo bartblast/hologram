@@ -87,6 +87,17 @@ defmodule HologramFeatureTests.IOTest do
     end
   end
 
+  describe "Code.with_diagnostics/2" do
+    feature "collects the warning instead of printing it", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> record_console("warn")
+      |> click(button("Collect warning"))
+      |> assert_text(css("#result"), ~s({:ok, :warning, "abc", "lib/example.ex", 7}))
+      |> await_printed([])
+    end
+  end
+
   describe "dbg" do
     feature "prints each step of a pipe to the console", %{session: session} do
       dbg_line = line_of("|> dbg()")
@@ -200,7 +211,66 @@ defmodule HologramFeatureTests.IOTest do
       session
       |> visit(IOPage)
       |> record_console("warn")
-      |> click(button("Warn"))
+      |> click(button("Warn plainly"))
+      |> await_printed([
+        [
+          "abc\n  (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3"
+        ]
+      ])
+    end
+  end
+
+  describe "IO.warn/2" do
+    feature "prints the given stacktrace", %{session: session} do
+      expected_text =
+        String.trim_trailing("""
+        abc
+          (hologram_feature_tests 0.1.0) lib/my_file.ex:12: HologramFeatureTests.IOPage.my_fun/2
+          lib/example.ex:7: MyApp.Example.main/1
+        """)
+
+      session
+      |> visit(IOPage)
+      |> record_console("warn")
+      |> click(button("Warn with stacktrace"))
+      |> await_printed([[expected_text]])
+    end
+
+    feature "prints the location in the given keyword list", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> record_console("warn")
+      |> click(button("Warn with keyword list"))
+      |> await_printed([["abc\n└─ lib/example.ex:7: MyApp.Example.main/1"]])
+    end
+
+    feature "prints the location in the given env", %{session: session} do
+      line = line_of(~s'IO.warn("abc", __ENV__)')
+
+      # The file in __ENV__ is an absolute path.
+      session
+      |> visit(IOPage)
+      |> record_console("warn")
+      |> click(button("Warn with env"))
+      |> await_printed([
+        [
+          "abc\n└─ (hologram_feature_tests 0.1.0) #{Path.absname(@page_path)}:#{line}: HologramFeatureTests.IOPage.action/3"
+        ]
+      ])
+    end
+  end
+
+  describe "IO.warn_once/3" do
+    feature "prints the warning only the first time", %{session: session} do
+      line = line_of(~s'IO.warn_once(:my_key, fn -> "abc" end, 2)')
+
+      session
+      |> visit(IOPage)
+      |> record_console("warn")
+      |> click(button("Warn once"))
+      |> assert_text(css("#result"), "1")
+      |> click(button("Warn once"))
+      |> assert_text(css("#result"), "2")
       |> await_printed([
         [
           "abc\n  (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3"
@@ -216,6 +286,29 @@ defmodule HologramFeatureTests.IOTest do
       |> record_console("log")
       |> click(button("Write"))
       |> await_printed([["abc"]])
+    end
+  end
+
+  describe "Range.new/2" do
+    feature "prints its deprecation once, with the line that calls it", %{session: session} do
+      line = line_of("Range.new(3, 1)")
+
+      expected_msg =
+        "Range.new/2 and first..last default to a step of -1 when last < first. " <>
+          "Use Range.new(first, last, -1) or first..last//-1, or pass 1 if that was your intention"
+
+      session
+      |> visit(IOPage)
+      |> record_console("warn")
+      |> click(button("Build decreasing range"))
+      |> assert_text(css("#result"), "1")
+      |> click(button("Build decreasing range"))
+      |> assert_text(css("#result"), "2")
+      |> await_printed([
+        [
+          "#{expected_msg}\n  (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3"
+        ]
+      ])
     end
   end
 
