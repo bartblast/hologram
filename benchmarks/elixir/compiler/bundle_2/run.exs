@@ -76,7 +76,10 @@ Benchee.run(
       |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
       |> MapSet.new()
 
-    mfas_by_page = Compiler.list_mfas_by_page(page_modules, call_graph_for_pages)
+    mfas_by_page =
+      page_modules
+      |> Compiler.list_bundle_reach_by_page(call_graph_for_pages)
+      |> Enum.map(fn {page_module, reach} -> {page_module, reach.mfas} end)
 
     page_entry_files_info =
       mfas_by_page

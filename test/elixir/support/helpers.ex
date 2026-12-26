@@ -199,18 +199,23 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
-  Returns how many times the given function is called, in any process, while the given function runs.
+  Returns how many times the given function is called, in any process, while the last argument, a
+  function too, runs. Given a list of functions, returns how many times they are called in total.
   """
-  @spec count_calls(mfa, (-> any)) :: non_neg_integer
-  def count_calls(mfa, fun) do
-    :erlang.trace_pattern(mfa, true, [:call_count])
+  @spec count_calls(mfa | [mfa], (-> any)) :: non_neg_integer
+  def count_calls(mfa_or_mfas, fun) do
+    mfas = List.wrap(mfa_or_mfas)
+    Enum.each(mfas, &:erlang.trace_pattern(&1, true, [:call_count]))
 
     try do
       fun.()
-      {:call_count, count} = :erlang.trace_info(mfa, :call_count)
-      count
+
+      Enum.sum_by(mfas, fn mfa ->
+        {:call_count, count} = :erlang.trace_info(mfa, :call_count)
+        count
+      end)
     after
-      :erlang.trace_pattern(mfa, false, [:call_count])
+      Enum.each(mfas, &:erlang.trace_pattern(&1, false, [:call_count]))
     end
   end
 

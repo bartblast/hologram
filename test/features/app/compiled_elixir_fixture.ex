@@ -1,4 +1,3 @@
-# The config lists this module in :bytecode_elixir_modules, so the browser runs what erlc made of it.
 defmodule HologramFeatureTests.CompiledElixirFixture do
   def join_bits(sizes) do
     for size <- sizes, into: <<>>, do: <<size::size(size)>>

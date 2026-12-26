@@ -1688,7 +1688,7 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   # A Number, or a BigInt literal when a Number can't hold it exactly (a port id over 2^53), the
-  # same form the client's binary_to_term/1 decoder and deserializer give it.
+  # same form the client's binary_to_term/2 decoder and deserializer give it.
   defp encode_identifier_field(integer, _context) when integer > @max_safe_integer do
     "#{integer}n"
   end

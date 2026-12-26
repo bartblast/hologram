@@ -66,4 +66,15 @@ defmodule HologramFeatureTests.GuardsTest do
       |> assert_text(css("#result"), ":c")
     end
   end
+
+  feature "a guard that raises doesn't hold", %{session: session} do
+    expected = "{:second, :first, :second, :second, :second}"
+
+    assert inspect(GuardsPage.raising_guards_result()) == expected
+
+    session
+    |> visit(GuardsPage)
+    |> click(button("Raising guards"))
+    |> assert_text(css("#result"), expected)
+  end
 end

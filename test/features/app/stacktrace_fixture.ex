@@ -4,6 +4,20 @@ defmodule HologramFeatureTests.StacktraceFixture do
   # The function raises on every path, so it never returns.
   @dialyzer {:no_return, raise_error: 1}
 
+  # Raises inside a function given to an Enum function and returns the name and arity of each frame
+  # of this module and of Enum. Raises on the last item, so the recursive functions of Enum have
+  # called themselves by then.
+  def enum_frames(scenario) do
+    {:not_raised, run_enum(scenario, wrap_term([1, 2, 3, :raise]))}
+  rescue
+    _error ->
+      __STACKTRACE__
+      |> Enum.take_while(fn {module, _name, _arity, _location} ->
+        module in [__MODULE__, Enum]
+      end)
+      |> Enum.map(fn {module, name, arity, _location} -> {module, name, arity} end)
+  end
+
   def raise_error(x) do
     {x, raise("raised in a remote function")}
   end
@@ -49,6 +63,23 @@ defmodule HologramFeatureTests.StacktraceFixture do
   defp run(:then_with_variable), do: then_with_variable(wrap_term(:raise), 1)
 
   defp run(:with_else), do: with_else(wrap_term({:error, :raise}), 1)
+
+  # The results land in tuples, or the BEAM's last-call optimization would drop this function's frame.
+
+  defp run_enum(:filter, values) do
+    {:ok, Enum.filter(values, fn value -> value != :raise or raise("raised in Enum.filter") end)}
+  end
+
+  defp run_enum(:map, values) do
+    {:ok, Enum.map(values, fn value -> value != :raise or raise("raised in Enum.map") end)}
+  end
+
+  defp run_enum(:reduce, values) do
+    {:ok,
+     Enum.reduce(values, 0, fn value, acc ->
+       if value == :raise, do: raise("raised in Enum.reduce"), else: acc + value
+     end)}
+  end
 
   defp then_with_call(arg, outer) do
     then(wrap_term(arg), fn value ->

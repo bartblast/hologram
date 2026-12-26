@@ -70,6 +70,8 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       next =
         with_jump
         |> local("h")
+        |> put_site(:return)
+        |> put_site(:return)
         |> set_catch("throw error;")
         |> in_group([@function, @other_function], 8)
         |> for_function(@other_function)
@@ -82,6 +84,8 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert next.catch == nil
       assert next.jumps? == false
       assert next.location == nil
+      assert next.location_counts == %{}
+      assert next.site == 0
       assert next.constants == %{ok: {"c0", ~s/Type.atom("ok")/}}
     end
 
@@ -444,11 +448,18 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
   describe "location_js/1" do
     test "with no location", %{context: context} do
-      assert location_js(%{context | location: nil}) == []
+      assert location_js(%{context | location: nil}) ==
+               "Interpreter.setFrameLocation(null, null);\n"
+
+      assert location_js(%{context | location: nil, site: 2}) ==
+               "Interpreter.setFrameLocation(null, null, 2);\n"
     end
 
     test "with a location", %{context: context} do
       assert location_js(context) == ~s/Interpreter.setFrameLocation("m.erl", 3);\n/
+
+      assert location_js(%{context | site: 2}) ==
+               ~s/Interpreter.setFrameLocation("m.erl", 3, 2);\n/
     end
 
     test "with a module without a source file", %{context: context} do
@@ -464,11 +475,18 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
   describe "tail_call_js/1" do
     test "with no location", %{context: context} do
-      assert tail_call_js(%{context | location: nil}) == "Interpreter.markTailCall();\n"
+      assert tail_call_js(%{context | location: nil}) ==
+               "Interpreter.markTailCall(null, null);\n"
+
+      assert tail_call_js(%{context | location: nil, site: 2}) ==
+               "Interpreter.markTailCall(null, null, 2);\n"
     end
 
     test "with a location", %{context: context} do
       assert tail_call_js(context) == ~s/Interpreter.markTailCall("m.erl", 3);\n/
+
+      assert tail_call_js(%{context | site: 2}) ==
+               ~s/Interpreter.markTailCall("m.erl", 3, 2);\n/
     end
 
     test "with a module without a source file", %{context: context} do
@@ -479,6 +497,85 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     test "with client stacktraces off", %{context: context} do
       assert tail_call_js(%{context | stacktraces?: false}) == []
       assert tail_call_js(%{context | location: nil, stacktraces?: false}) == []
+    end
+  end
+
+  describe "put_site/2" do
+    @call {:call, 1, {:m, :g, 1}}
+    @bif_call {:call_ext, 1, {:extfunc, :erlang, :list_to_atom, 1}}
+
+    # Returns the sites of the given instructions, where a {:line, line} moves to that line.
+    defp sites(context, instructions) do
+      {sites, _context} =
+        Enum.flat_map_reduce(instructions, context, fn
+          {:line, line}, acc ->
+            {[], %{acc | location: line && {~c"m.erl", line}}}
+
+          instruction, acc ->
+            next = put_site(acc, instruction)
+            {[next.site], next}
+        end)
+
+      sites
+    end
+
+    test "numbers the instructions with the same location", %{context: context} do
+      instructions = [
+        {:line, 3},
+        :return,
+        :return,
+        {:line, 4},
+        :return,
+        {:line, nil},
+        :return,
+        {:line, 3},
+        :return,
+        {:line, nil},
+        :return
+      ]
+
+      assert sites(context, instructions) == [0, 1, 0, 0, 2, 1]
+    end
+
+    test "gives a BIF call the site of the call right before it", %{context: context} do
+      for call <- [
+            @call,
+            {:call_ext, 1, {:extfunc, :m2, :g, 1}},
+            {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},
+            {:call_fun, 1},
+            {:call_fun2, {:f, 1}, 1, {:x, 0}},
+            {:apply, 1}
+          ],
+          bif_call <- [
+            @bif_call,
+            {:call_ext_last, 1, {:extfunc, :erlang, :error, 1}, 0},
+            {:call_ext_only, 1, {:extfunc, :erlang, :error, 1}}
+          ] do
+        assert sites(context, [:return, call, bif_call, :return]) == [0, 1, 1, 3]
+      end
+    end
+
+    test "gives a BIF call a site of its own after anything else", %{context: context} do
+      assert sites(context, [@call, :return, @bif_call]) == [0, 1, 2]
+      assert sites(context, [@call, @bif_call, @bif_call]) == [0, 0, 2]
+      assert sites(context, [{:call_only, 1, {:m, :g, 1}}, @bif_call]) == [0, 1]
+      assert sites(context, [:return, @call, {:line, 9}, @bif_call]) == [0, 1, 0]
+    end
+
+    test "gives other instructions right after a call a site of their own", %{context: context} do
+      assert sites(context, [@call, @call]) == [0, 1]
+      assert sites(context, [@call, {:bif, :hd, {:f, 0}, [x: 0], {:x, 0}}]) == [0, 1]
+      assert sites(context, [@call, {:call_ext, 2, {:extfunc, :erlang, :apply, 2}}]) == [0, 1]
+    end
+
+    test "starts over in the next function", %{context: context} do
+      next =
+        context
+        |> put_site(@call)
+        |> for_function(@other_function)
+
+      assert put_site(%{next | location: context.location}, @bif_call).site == 0
+      assert next.previous_call == nil
     end
   end
 

@@ -1037,6 +1037,48 @@ describe("ErlangTermPrinter", () => {
         assert.equal(printValue(fun), "fun erlang:'+'/2");
       });
 
+      it("capture with a reserved word in a name", () => {
+        const fun = Type.functionCapture(
+          ":a",
+          "after",
+          1,
+          [],
+          contextFixture(),
+        );
+
+        assert.equal(printValue(fun), "fun a:after/1");
+      });
+
+      it("capture with an at sign in a name", () => {
+        const fun = Type.functionCapture(":a@b", "x", 1, [], contextFixture());
+
+        assert.equal(printValue(fun), "fun 'a@b':x/1");
+      });
+
+      it("capture with an escape in a name", () => {
+        const fun = Type.functionCapture(
+          ":a",
+          "\x1b\n",
+          1,
+          [],
+          contextFixture(),
+        );
+
+        assert.equal(printValue(fun), "fun a:'\\033\\n'/1");
+      });
+
+      it("capture with latin1 letters in a name", () => {
+        const fun = Type.functionCapture(":é", "x", 1, [], contextFixture());
+
+        assert.equal(printValue(fun), "fun é:x/1");
+      });
+
+      it("capture with a letter past latin1 in a name", () => {
+        const fun = Type.functionCapture(":a", "ā", 1, [], contextFixture());
+
+        assert.equal(printValue(fun), "fun a:'ā'/1");
+      });
+
       it("anonymous function", () => {
         const fun = Type.anonymousFunction(1, [], contextFixture());
 

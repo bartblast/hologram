@@ -6,6 +6,7 @@ defmodule Mix.Tasks.Holo.Compiler.ExRuntimeMfas do
 
   use Mix.Task
 
+  alias Hologram.Commons.PLT
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Reflection
@@ -16,7 +17,7 @@ defmodule Mix.Tasks.Holo.Compiler.ExRuntimeMfas do
   @impl Mix.Task
   def run(_args) do
     call_graph =
-      Compiler.build_ir_plt()
+      PLT.start()
       |> Compiler.build_bundle_call_graph!()
       |> CallGraph.remove_manually_ported_mfas()
 

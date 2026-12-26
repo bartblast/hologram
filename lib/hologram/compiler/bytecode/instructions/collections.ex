@@ -108,16 +108,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
   end
 
   # The validator guarantees a map source. The BEAM reports the first missing key in the map's
-  # internal key order, which puts atoms in atom-number order. Client atom numbers differ from
-  # the server's, so the keys are checked in instruction order, which matches the BEAM for
-  # integer keys.
+  # internal key order, so the keys are checked in that order, not in the instruction's. It matches
+  # the BEAM for all keys but atoms and terms with atoms: the BEAM orders atoms by their numbers,
+  # which the client can't know, so they're ordered by name.
   def encode({:put_map_exact, fail, src, dst, _live, {:list, pairs}}, context) do
     {src, src_context} = Context.operand(context, src)
 
     {checks, checks_context} =
       pairs
-      |> Enum.chunk_every(2)
-      |> Enum.map_reduce(src_context, fn [key, _value], acc ->
+      |> Enum.take_every(2)
+      |> sort_keys()
+      |> Enum.map_reduce(src_context, fn key, acc ->
         {key, key_acc} = Context.operand(acc, key)
         {miss, new_acc} = missing_key(key_acc, fail, key)
         {["if (!Type.mapHas(#{src}, #{key})) ", miss, "\n"], new_acc}
@@ -179,6 +180,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
     {"if (#{condition}) #{jump}", new_context}
   end
 
+  defp literal?(nil), do: true
+
+  defp literal?({kind, _value}), do: kind in [:atom, :integer, :float, :literal]
+
+  defp literal?(_operand), do: false
+
+  defp literal_value(nil), do: []
+
+  defp literal_value({_kind, value}), do: value
+
   # One pair is put directly. More are merged in one copy instead of one per key. Keys come
   # sorted and distinct from the compiler.
   defp map_update(context, src, [key, value]) do
@@ -214,4 +225,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Collections do
 
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
+
+  # Sorts literal keys the way the BEAM's loader does, by exact term order, which puts integers
+  # before floats. Compiled code has a register key only alone in its instruction, so keys with a
+  # register among them, which only a hand-built instruction has, keep their order.
+  defp sort_keys(keys) do
+    if Enum.all?(keys, &literal?/1) do
+      Enum.sort(keys, &(:erts_internal.cmp_term(literal_value(&1), literal_value(&2)) <= 0))
+    else
+      keys
+    end
+  end
 end

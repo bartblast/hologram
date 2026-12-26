@@ -100,7 +100,8 @@ defmodule Hologram.Runtime.Serializer do
 
   # A capture of a module's function, &Mod.fun/arity, is external. A capture of a function of the
   # module it is written in, &fun/arity, is local, and named after that function. An anonymous
-  # function is local too, and named "-" followed by the function it is defined in.
+  # function is local too, with a name like "-my_fun/2-fun-0-", so a "-" alone isn't enough to tell
+  # it apart from a function like --/2.
   defp named_function?(function_info) do
     case function_info[:type] do
       :external ->
@@ -108,7 +109,7 @@ defmodule Hologram.Runtime.Serializer do
 
       :local ->
         function_name = Atom.to_string(function_info[:name])
-        not String.starts_with?(function_name, "-")
+        not (String.starts_with?(function_name, "-") and String.contains?(function_name, "/"))
     end
   end
 

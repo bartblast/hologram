@@ -43,10 +43,19 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
   isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
-  `Hologram.Compiler.CompiledErlang.beam_file/2` puts the server's back. A fun the server makes in
-  code the rewrite drops, like a branch taken only for a default, has no code on the client, and
-  neither has one that captures another number of values once the rewrite changes which branches
-  run. A fun only the rewritten module makes works on the client, and the server can't call it.
+  `Hologram.Compiler.CompiledErlang.beam_file/2` puts the server's back, for each lambda the
+  server makes a fun of whose code is still the server's apart from the hidden values it holds. A
+  fun the server makes of any other lambda has no code on the client, so calling it there fails:
+  the rewrite dropped the lambda, like one in a branch taken only for a default, or changed its
+  code, what it captures or a private function it reaches, by changing which branches run. The
+  client's own funs of such a lambda work there, and the server can't call them.
+
+  A fun the server makes never runs code made for other values on the client, but it can give
+  another result than on the server, the same one as when the client makes the fun: its code reads
+  `%ServerOnly{}` in place of a hidden value, whatever it does with it, and it calls the client's
+  version of a public function, in which a hidden value can pick another branch. A sent local
+  capture of such a function itself, like `&limit/1`, fails instead when a hidden value picks
+  another branch in it, because the Erlang compiler makes the fun of the function's own code.
 
   The grant type (`Hologram.Auth.RoleGrant`) is left out: it declares no server-only attribute, and
   listing its attributes reads the compiled data model.
@@ -74,6 +83,29 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     :optional,
     :unique
   ]
+
+  @doc """
+  Returns whether the given term of a module's code and the term in its place in the code of the
+  module `hide/1` rewrote differ only in hidden values, given the entity types the module names, as
+  `list_hidden/1` returns them.
+
+  The terms are compared with `===`, also inside lists, tuples and map values. They can differ in:
+
+    * a value that is the default of a server-only attribute in one of the types, with that
+      attribute's placeholder in its place
+    * options with `server_only: true`, with the default and the validation options hidden as rule 5
+      of the moduledoc says. All such options in a term have to be hidden, or none
+
+  A term that `hide/1` made in another way gives `false`, so `true` always means that the values are
+  the same apart from the hidden ones.
+  """
+  @spec hidden_match?(term, term, [{module, %{atom => term}}]) :: boolean
+  def hidden_match?(original_term, rewritten_term, hidden) do
+    same_apart_from_defaults?(original_term, rewritten_term, hidden) or
+      original_term
+      |> hide_term_opts()
+      |> same_apart_from_defaults?(rewritten_term, hidden)
+  end
 
   @doc """
   Returns the given BEAM binary with the defaults and the validation options of server-only
@@ -139,6 +171,43 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   @doc """
+  Returns the types among the given ones that are entity types with server-only attributes, each
+  with those attributes and their defaults (`nil` when an attribute declares none), sorted by type.
+  Whether a type is an entity type is asked of the VM's module, also for a type that `list_hidden/1`
+  takes for one by the binary's own code.
+  """
+  @spec list_hidden_of_types([module]) :: [{module, %{atom => term}}]
+  def list_hidden_of_types(types) do
+    types
+    |> Enum.filter(&entity_type?/1)
+    |> with_hidden_defaults()
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns the types that the given BEAM binary's module names in the ways `list_hidden/1` counts,
+  unique and sorted. They come from the binary alone, so any struct type is listed, not only the
+  entity types: a type can become one with no change in the modules that name it.
+
+  Returns `[]` for a module that isn't compiled by Elixir and for the grant type. Raises
+  `Hologram.CompileError` when the module is compiled by Elixir without debug info.
+  """
+  @spec list_named_types(binary) :: [module]
+  def list_named_types(binary) do
+    case read_elixir_data(binary) do
+      {module, backend, data} ->
+        forms = elixir_forms!(module, backend, data)
+
+        module
+        |> named_types(forms)
+        |> Enum.sort()
+
+      nil ->
+        []
+    end
+  end
+
+  @doc """
   Returns the names of the attribute options that a written value is judged against, sorted.
 
   They are left out of a server-only attribute's options in the code the client gets (see
@@ -186,28 +255,13 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   # The server-only attributes and their defaults of each entity type the forms name, by type, see
-  # list_hidden/1. Types without server-only attributes are left out.
+  # list_hidden/1. The module itself counts by its forms alone: when the VM's module isn't the entity
+  # type the forms are, listing its attributes raises, instead of leaving its defaults in.
   defp hidden_by_type(module, forms) do
-    own_types = if own_entity_type?(forms), do: [module], else: []
-
-    inspect_types =
-      forms
-      |> inspect_target()
-      |> List.wrap()
-
-    other_types =
-      forms
-      |> list_struct_types()
-      |> Enum.concat(inspect_types)
-      |> Enum.uniq()
-      |> Enum.filter(&entity_type?/1)
-
-    own_types
-    |> Enum.concat(other_types)
-    |> Enum.uniq()
-    |> Enum.reject(&(&1 == RoleGrant))
-    |> Enum.map(&{&1, hidden_defaults(&1)})
-    |> Enum.reject(fn {_type, defaults} -> defaults == %{} end)
+    module
+    |> named_types(forms)
+    |> Enum.filter(&((&1 == module and own_entity_type?(forms)) or entity_type?(&1)))
+    |> with_hidden_defaults()
     |> Map.new()
   end
 
@@ -573,6 +627,21 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     _kind, _reason -> :error
   end
 
+  # The types the module's forms name, unique, see list_named_types/1.
+  defp named_types(module, forms) do
+    own_types = if own_entity_type?(forms), do: [module], else: []
+
+    inspect_types =
+      forms
+      |> inspect_target()
+      |> List.wrap()
+
+    own_types
+    |> Enum.concat(list_struct_types(forms))
+    |> Enum.concat(inspect_types)
+    |> Enum.uniq()
+  end
+
   defp own_entity_type?(forms) do
     Enum.any?(forms, &match?({:function, _anno, :__is_hologram_entity__, 0, _clauses}, &1))
   end
@@ -659,6 +728,52 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp rewrite_own_function(form, _module, _names), do: form
 
+  # Whether the terms are the same, except that the rewritten one can hold the sentinel of a
+  # server-only attribute where the original holds that attribute's default in one of the types in
+  # hidden. A list is walked cell by cell, so it can be an improper one.
+  defp same_apart_from_defaults?(term, term, _hidden), do: true
+
+  defp same_apart_from_defaults?(
+         original,
+         %ServerOnly{__meta__: %{field: name} = meta},
+         hidden
+       )
+       when map_size(meta) == 1 do
+    Enum.any?(hidden, fn {_type, defaults} ->
+      case defaults do
+        %{^name => default} -> default === original
+        _defaults -> false
+      end
+    end)
+  end
+
+  defp same_apart_from_defaults?([original | originals], [rewritten | rewrittens], hidden) do
+    same_apart_from_defaults?(original, rewritten, hidden) and
+      same_apart_from_defaults?(originals, rewrittens, hidden)
+  end
+
+  defp same_apart_from_defaults?(original, rewritten, hidden)
+       when is_tuple(original) and is_tuple(rewritten) do
+    originals = Tuple.to_list(original)
+    rewrittens = Tuple.to_list(rewritten)
+
+    same_apart_from_defaults?(originals, rewrittens, hidden)
+  end
+
+  defp same_apart_from_defaults?(original, rewritten, hidden)
+       when is_map(original) and is_map(rewritten) and map_size(original) == map_size(rewritten) do
+    original
+    |> Map.to_list()
+    |> Enum.all?(fn {key, value} ->
+      case rewritten do
+        %{^key => rewritten_value} -> same_apart_from_defaults?(value, rewritten_value, hidden)
+        _rewritten -> false
+      end
+    end)
+  end
+
+  defp same_apart_from_defaults?(_original, _rewritten, _hidden), do: false
+
   # The sentinel of the given attribute as a map literal whose fields, nested ones too, are of the
   # given kind: exact in a pattern, assoc in an expression.
   defp sentinel(name, anno, kind) do
@@ -719,5 +834,14 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
       |> Enum.sort()
 
     Enum.sort(keys) == struct_keys
+  end
+
+  # The given entity types, each with its server-only attributes and their defaults. Types without
+  # server-only attributes are left out.
+  defp with_hidden_defaults(entity_types) do
+    for type <- entity_types,
+        defaults = hidden_defaults(type),
+        defaults != %{},
+        do: {type, defaults}
   end
 end

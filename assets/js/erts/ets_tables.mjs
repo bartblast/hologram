@@ -12,12 +12,21 @@ import Type from "../type.mjs";
 //
 // The scheduler is reached only as ERTS.scheduler, which is null in a build without pausable
 // execution. There, all code runs as the root process, which then owns every table.
+//
+// The table elixir_config, with Elixir's global settings, is there without anything making it. On
+// the BEAM elixir:start/2 makes it when Elixir starts. Here it's made the first time something
+// looks for a table by its name (see findNamed()), so most pages never have it, and all() doesn't
+// list it before that.
 
 // All tables by the map key of their reference.
 const byReference = new Map();
 
 // The named tables by their name's text.
 const named = new Map();
+
+// Whether elixir_config was made since the load or the last reset(). It stays true once the table
+// is deleted or renamed, since on the BEAM nothing makes it again either.
+let hasElixirConfig = false;
 
 // The tables of each process that has any, by the process's own PID object.
 const owned = new Map();
@@ -34,6 +43,27 @@ const deletedIds = new Map();
 const deletedIdsCleanup = new FinalizationRegistry((key) => {
   deletedIds.delete(key);
 });
+
+// Makes a table with the given owner and options, whose name must be free if it's a named one, and
+// returns it. The options are the ones of create().
+function addTable(owner, options) {
+  const table = new EtsTable({
+    ...options,
+    heir: storedHeir(options.heir),
+    owner,
+    reference: ERTS.uniqueReference(),
+  });
+
+  byReference.set(Type.encodeMapKey(table.reference), table);
+
+  if (table.isNamed) {
+    named.set(Type.atomToString(table.name), table);
+  }
+
+  addToIndex(owned, owner, table);
+
+  return table;
+}
 
 // Puts the table among the tables that the index (owned or fixed) has for the process.
 function addToIndex(index, pid, table) {
@@ -52,6 +82,66 @@ function currentPid() {
   return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
 }
 
+// Returns the objects elixir:start/2 puts in elixir_config. The one it leaves out is
+// initial_dbg_callback, which some versions of Elixir 1.19 have and only Mix's compiler reads.
+// It's a function, since Type can't be used while the modules load (see ERTS.INIT_PID).
+function elixirConfigObjects() {
+  const emptyList = Type.list();
+  const falseAtom = Type.boolean(false);
+  const trueAtom = Type.boolean(true);
+
+  const settings = [
+    ["at_exit", emptyList],
+    ["argv", emptyList],
+    ["no_halt", falseAtom],
+    ["debug_info", trueAtom],
+    ["docs", trueAtom],
+    ["ignore_already_consolidated", falseAtom],
+    ["ignore_module_conflict", falseAtom],
+    ["infer_signatures", Type.list([Type.atom("elixir")])],
+    ["module_definition", Type.atom("compiled")],
+    ["no_warn_undefined", emptyList],
+    ["on_undefined_variable", Type.atom("raise")],
+    [
+      "parser_options",
+      Type.list([Type.tuple([Type.atom("columns"), trueAtom])]),
+    ],
+    ["relative_paths", trueAtom],
+    ["tracers", emptyList],
+  ];
+
+  const ports = [
+    ["ftp", 21],
+    ["sftp", 22],
+    ["tftp", 69],
+    ["http", 80],
+    ["https", 443],
+    ["ldap", 389],
+    ["ws", 80],
+    ["wss", 443],
+  ];
+
+  return [
+    ...settings.map(([key, value]) => Type.tuple([Type.atom(key), value])),
+    ...ports.map(([scheme, port]) =>
+      Type.tuple([
+        Type.tuple([Type.atom("uri"), Type.bitstring(scheme)]),
+        Type.integer(port),
+      ]),
+    ),
+  ];
+}
+
+// Returns the table with the given name, or undefined when there's none. Every lookup of a name
+// goes through here, so that elixir_config is made before anything can miss it or take its name.
+function findNamed(nameText) {
+  if (nameText === "elixir_config" && !hasElixirConfig) {
+    makeElixirConfig();
+  }
+
+  return named.get(nameText);
+}
+
 function isAccessible(table, operation) {
   return (
     operation === "info" ||
@@ -59,6 +149,29 @@ function isAccessible(table, operation) {
     (table.protection === "protected" && operation === "read") ||
     $.isOwned(table)
   );
+}
+
+// Makes elixir_config with the settings elixir_config:new/1 gives it. The root process owns it,
+// whichever process asked for it, since a table goes away with its owner.
+function makeElixirConfig() {
+  hasElixirConfig = true;
+
+  const table = addTable($.livePid(ERTS.INIT_PID), {
+    hasDecentralizedCounters: false,
+    hasReadConcurrency: true,
+    heir: null,
+    isCompressed: false,
+    isNamed: true,
+    keypos: 1,
+    name: Type.atom("elixir_config"),
+    protection: "public",
+    type: "set",
+    writeConcurrency: false,
+  });
+
+  for (const object of elixirConfigObjects()) {
+    table.insert(object);
+  }
 }
 
 // Takes the table out of the tables that the index (owned or fixed) has for the process.
@@ -114,28 +227,13 @@ export default class EtsTables {
   // is taken. The options must be valid: type, keypos, protection, heir and the tuning settings as in
   // EtsTable, isNamed and the name atom. An heir that isn't alive is stored as none.
   static create(options) {
-    const {heir, isNamed, name} = options;
+    const {isNamed, name} = options;
 
-    if (isNamed && named.has(Type.atomToString(name))) {
+    if (isNamed && findNamed(Type.atomToString(name)) !== undefined) {
       return null;
     }
 
-    const table = new EtsTable({
-      ...options,
-      heir: storedHeir(heir),
-      owner: currentPid(),
-      reference: ERTS.uniqueReference(),
-    });
-
-    byReference.set(Type.encodeMapKey(table.reference), table);
-
-    if (isNamed) {
-      named.set(Type.atomToString(name), table);
-    }
-
-    addToIndex(owned, table.owner, table);
-
-    return table;
+    return addTable(currentPid(), options);
   }
 
   // Drops a table that create() or find() returned and that wasn't dropped yet.
@@ -168,7 +266,7 @@ export default class EtsTables {
     let table;
 
     if (Type.isAtom(id)) {
-      table = named.get(Type.atomToString(id));
+      table = findNamed(Type.atomToString(id));
 
       if (table === undefined) {
         return "id";
@@ -272,7 +370,7 @@ export default class EtsTables {
     if (table.isNamed) {
       const newKey = Type.atomToString(name);
 
-      if (named.has(newKey)) {
+      if (findNamed(newKey) !== undefined) {
         return false;
       }
 
@@ -285,13 +383,14 @@ export default class EtsTables {
     return true;
   }
 
-  // Drops all tables and forgets the deleted ones.
+  // Drops all tables and forgets the deleted ones. The next lookup of elixir_config makes it anew.
   static reset() {
     byReference.clear();
     named.clear();
     owned.clear();
     fixed.clear();
     deletedIds.clear();
+    hasElixirConfig = false;
   }
 
   // Replaces the heir setting, given as in EtsTable. An heir that isn't alive is stored as none.
@@ -311,7 +410,7 @@ export default class EtsTables {
 
   // Returns the table with the given name atom, whoever may use it, or null when there's none.
   static whereis(name) {
-    return named.get(Type.atomToString(name)) ?? null;
+    return findNamed(Type.atomToString(name)) ?? null;
   }
 }
 

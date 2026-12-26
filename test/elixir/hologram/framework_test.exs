@@ -355,8 +355,8 @@ defmodule Hologram.FrameworkTest do
       # Kernel.+/2 is auto-transpiled
       assert result[{Kernel, :+, 2}].method == :auto
 
-      # String.downcase/1 is manually ported
-      assert result[{String, :downcase, 1}].method == :manual
+      # String.trim/1 is manually ported
+      assert result[{String, :trim, 1}].method == :manual
     end
 
     test "applies overrides opt to override calculated status and progress", %{

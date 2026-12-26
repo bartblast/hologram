@@ -62,8 +62,9 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     ]
   end
 
-  # The vertices the walk reaches from the runtime and a page whose template calls the callees, with
-  # the given Elixir modules built from their BEAM files, and the call graph's graph.
+  # The vertices the walk reaches, as client or server code, from the runtime and a page whose template
+  # calls the callees, with the given Elixir modules built from their BEAM files, and the call graph's
+  # graph.
   defp build_reach(beam_elixir_modules, module_info_plt) do
     call_graph =
       CallGraph.start(
@@ -80,7 +81,9 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     diff = %{added_modules: [Page], edited_modules: [], removed_modules: []}
     Compiler.build_reach!(call_graph, ir_plt, diff)
 
-    {Agent.get(call_graph.pid, & &1.reach.reached_vertices), CallGraph.get_graph(call_graph)}
+    reach = Agent.get(call_graph.pid, & &1.reach)
+
+    {MapSet.union(reach.reached_vertices, reach.server_vertices), CallGraph.get_graph(call_graph)}
   end
 
   # The functions in the reach that a module defines under its own name: no lambda (-f/a-fun-N-),

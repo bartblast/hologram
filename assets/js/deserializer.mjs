@@ -151,7 +151,7 @@ export default class Deserializer {
   }
 
   // A Number, or a BigInt when a Number can't hold it exactly (a port id over 2^53), the same form
-  // the binary_to_term/1 decoder and the encoder give it.
+  // the binary_to_term/2 decoder and the encoder give it.
   static #parseIdentifierField(segment) {
     const number = Number(segment);
 

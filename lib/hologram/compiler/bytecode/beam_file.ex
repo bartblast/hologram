@@ -5,12 +5,24 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  defstruct module: nil, md5: nil, exports: nil, imports: [], functions: [], records: []
+  defstruct module: nil,
+            md5: nil,
+            lambda_md5s: %{},
+            attributes: [],
+            exports: nil,
+            imports: [],
+            functions: [],
+            records: []
 
-  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand.
+  # md5 is the module's MD5 (see read/1), nil for a BeamFile built by hand. lambda_md5s holds the
+  # new uniq of each lambda, by name and total arity, whose new uniq isn't that MD5: the ones of a
+  # rewritten module that don't run the server's code (see
+  # Hologram.Compiler.CompiledErlang.beam_file/2).
   @type t :: %BeamFile{
           module: module,
           md5: binary | nil,
+          lambda_md5s: %{{atom, arity} => binary},
+          attributes: keyword,
           exports: MapSet.t({atom, arity}),
           imports: [mfa],
           functions: [function_info],
@@ -55,8 +67,8 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @record_def_marker 5
 
   @doc """
-  Reads a module's BEAM binary: its name, MD5, exports, imports, functions and native record
-  definitions.
+  Reads a module's BEAM binary: its name, MD5, attributes, exports, imports, functions and native
+  record definitions.
 
   Atoms and literals come resolved inside the instructions. Every line instruction comes in
   OTP 29's form, `{:line, [{:location, file, line}]}` or `{:line, []}`, on every OTP version.
@@ -71,7 +83,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   @spec read(binary) :: t
   def read(binary) do
     case :beam_disasm.file(binary) do
-      {:beam_file, module, labeled_exports, _attributes, compile_info, code} ->
+      {:beam_file, module, labeled_exports, attributes, compile_info, code} ->
         {:ok, {^module, [{:imports, imports}, {~c"Line", line_chunk}, {~c"Recs", recs_chunk}]}} =
           :beam_lib.chunks(binary, [:imports, ~c"Line", ~c"Recs"], [:allow_missing_chunks])
 
@@ -85,6 +97,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
         %BeamFile{
           module: module,
           md5: md5,
+          attributes: attributes,
           exports: MapSet.new(labeled_exports, fn {name, arity, _label} -> {name, arity} end),
           imports: imports,
           functions: Enum.map(code, &build_function(&1, line_table)),

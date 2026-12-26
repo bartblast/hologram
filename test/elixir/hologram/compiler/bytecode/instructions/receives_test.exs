@@ -34,16 +34,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     }
   end
 
+  # Without a location the function is compiled with client stacktraces off, which leaves only the
+  # instructions' own JS.
   defp compile(body, location \\ nil) do
     body
     |> beam_file(location)
-    |> Bytecode.compile(@families)
+    |> Bytecode.compile(@families, stacktraces?: location != nil)
   end
 
   defp compile_pausable(body, location \\ nil) do
     body
     |> beam_file(location)
-    |> Bytecode.compile(@families, pausable_mfas: MapSet.new([{:m, :f, 1}]))
+    |> Bytecode.compile(@families,
+      pausable_mfas: MapSet.new([{:m, :f, 1}]),
+      stacktraces?: location != nil
+    )
   end
 
   defp assert_keys(binary, keys) do
@@ -92,7 +97,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert js =~ "\nlet x1;\n"
       assert js =~ ~s/\nx0 = Erlang["send\/2"](x0, x1);\n/
-      refute js =~ "setFrameLocation"
     end
 
     test "send writes the location first when it is set" do
@@ -122,7 +126,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       js = compile([{:wait_timeout, {:f, 3}, {:x, 0}}])
 
       assert js =~ "\nInterpreter.receiveWaitTimeout(x0);\n"
-      refute js =~ "setFrameLocation"
     end
 
     test "wait_timeout with a constant" do
@@ -187,6 +190,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert js =~
                "case 2:\nS.push(p); return $.waitForMessage(4);\ncase 4:\n{label = 3; continue body;}\n"
+    end
+
+    test "wait writes the location first when it is set" do
+      js = compile_pausable([{:allocate, 0, 0}, {:wait, {:f, 3}}], {~c"m.erl", 4})
+
+      assert js =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 4, 1);\n/ <>
+                 "S.push(p); return $.waitForMessage(4);\n"
     end
 
     test "wait in a function with a try saves the handler too" do
@@ -291,8 +302,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                case 6:
                Interpreter.receiveReset();
                """)
-
-      refute js =~ "setFrameLocation"
     end
 
     test "wait_timeout saves an x register that holds the timeout" do
@@ -351,7 +360,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         )
 
       assert js =~
-               ~s/\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
+               ~s/\nInterpreter.setFrameLocation("m.erl", 4, 1);\n/ <>
                  "{const timeout = Interpreter.receiveTimeout(c0);\n"
     end
 
@@ -695,7 +704,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       js =
         Bytecode.compile(beam_file, @families,
-          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}])
+          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}]),
+          stacktraces?: false
         )
 
       assert js ==

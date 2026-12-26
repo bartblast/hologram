@@ -223,6 +223,31 @@ describe("Serializer", () => {
             );
           }
 
+          function compiledFun(
+            module,
+            name,
+            env = [],
+            lambda = (...args) => Type.tuple(args),
+          ) {
+            return Type.compiledFunction(
+              module,
+              name,
+              2,
+              0,
+              12345,
+              env,
+              lambda,
+            );
+          }
+
+          function assertRefused(fun) {
+            assert.throw(
+              () => serialize(fun, "server"),
+              HologramRuntimeError,
+              "cannot serialize function: not a named function capture",
+            );
+          }
+
           it("client destination", () => {
             const expected = [
               '[4,{"t":"cf","m":"amy_module","n":"j-my_fun/0-fun-0-","a":4,"i":0,"x":null,"o":12345,"q":null,"u":2,',
@@ -292,11 +317,67 @@ describe("Serializer", () => {
             assert.equal(serialize(fun, "client"), expected);
           });
 
-          it("server destination", () => {
-            assert.throw(
-              () => serialize(compiledFunFixture(), "server"),
-              HologramRuntimeError,
-              "cannot serialize function: not a named function capture",
+          it("client destination, capture of a local function", () => {
+            const fun = compiledFun(Type.alias("MyModule"), "my_fun");
+
+            const expected =
+              '[4,{"t":"cf","m":"aElixir.MyModule","n":"jmy_fun","a":2,"i":0,"x":null,"o":12345,"q":null,"u":1,"e":[]}]';
+
+            assert.equal(serialize(fun, "client"), expected);
+          });
+
+          it("server destination, capture of a local function of an Elixir module", () => {
+            const fun = compiledFun(Type.alias("My.Module"), "my_fun");
+            const expected = `[4,"cMy.Module${DELIMITER}my_fun${DELIMITER}2"]`;
+
+            assert.equal(serialize(fun, "server"), expected);
+          });
+
+          it("server destination, capture of a local function of an Erlang module", () => {
+            const fun = compiledFun(Type.atom("my_module"), "my_fun");
+            const expected = `[4,"c:my_module${DELIMITER}my_fun${DELIMITER}2"]`;
+
+            assert.equal(serialize(fun, "server"), expected);
+          });
+
+          it("server destination, capture of a local function whose name starts with -", () => {
+            const fun = compiledFun(Type.alias("MyModule"), "--");
+            const expected = `[4,"cMyModule${DELIMITER}--${DELIMITER}2"]`;
+
+            assert.equal(serialize(fun, "server"), expected);
+          });
+
+          it("server destination, nested capture of a local function", () => {
+            const fun = compiledFun(Type.alias("MyModule"), "my_fun");
+            const expected = `[4,{"t":"l","d":["cMyModule${DELIMITER}my_fun${DELIMITER}2"]}]`;
+
+            assert.equal(serialize(Type.list([fun]), "server"), expected);
+          });
+
+          it("server destination, anonymous function", () => {
+            assertRefused(
+              compiledFun(Type.atom("my_module"), "-my_fun/1-fun-0-"),
+            );
+          });
+
+          it("server destination, anonymous function of a function whose name starts with -", () => {
+            assertRefused(compiledFun(Type.atom("my_module"), "---/2-fun-0-"));
+          });
+
+          it("server destination, with captured values", () => {
+            assertRefused(
+              compiledFun(Type.atom("my_module"), "my_fun", [Type.integer(1)]),
+            );
+          });
+
+          it("server destination, whose code the page doesn't hold", () => {
+            assertRefused(
+              compiledFun(
+                Type.atom("my_module"),
+                null,
+                [],
+                Interpreter.PENDING_LAMBDA,
+              ),
             );
           });
         });

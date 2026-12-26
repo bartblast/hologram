@@ -5,6 +5,8 @@ defmodule Hologram.Compiler.Bytecode.PauseTargetsTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol2
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol3
 
   # The targets of f/arity in a module of the given functions, with f/arity exported.
   defp f_targets(functions, arity) do
@@ -128,6 +130,28 @@ defmodule Hologram.Compiler.Bytecode.PauseTargetsTest do
 
     test "a spawn is listed, not the spawned function" do
       assert f_targets("f() -> spawn(n, g, []).", 0) == MapSet.new([{:erlang, :spawn, 3}])
+    end
+
+    test "functions of a consolidated protocol that dispatch, with the callee hard-coded" do
+      # Protocol2 has an implementation for Any only, and Protocol3 a single one.
+      for protocol <- [Protocol2, Protocol3] do
+        targets = file_targets(protocol)
+
+        assert targets[{:run, 1}] == :pauses
+
+        for function <- [__info__: 1, __protocol__: 1, impl_for: 1, impl_for!: 1] do
+          assert %MapSet{} = targets[function]
+        end
+      end
+    end
+
+    test "function that calls an impl_for!/1 of a module that isn't a protocol" do
+      functions = """
+      f(X) -> {'impl_for!'(X)}.
+      'impl_for!'(X) -> [X].
+      """
+
+      assert f_targets(functions, 1) == MapSet.new([{:pause_targets_test, :impl_for!, 1}])
     end
 
     test "functions the BEAM implements in C are left out" do

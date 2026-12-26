@@ -3,6 +3,7 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
+import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -939,6 +940,69 @@ const Erlang_Erts_Internal = {
   },
   // End spawn_request/4
   // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
+
+  // Start term_type/1
+  "term_type/1": (term) => {
+    const isLocal = (creation) => ERTS.nodeTable.isLocal(term.node, creation);
+
+    const name = () => {
+      switch (Type.typeOf(term)) {
+        // The BEAM gives fun for &my_fun/1, but compiled Elixir code builds the same capture for it
+        // as for &MyModule.my_fun/1 inside MyModule, so the client gives export for both.
+        case "anonymous_function":
+          return term.capturedModule === null ? "fun" : "export";
+
+        case "atom":
+          return "atom";
+
+        // The BEAM keeps the bytes of a longer bitstring outside the process heap. It also does so,
+        // unlike here, for a shorter one whose construction starts with a whole binary that isn't a
+        // literal, like a <> "c", or that comes from a binary comprehension.
+        case "bitstring":
+          return Bitstring.calculateBitCount(term) <= 512
+            ? "heap_binary"
+            : "sub_binary";
+
+        case "float":
+          return "hfloat";
+
+        // The BEAM keeps an integer of up to 60 bits, sign included, in the word that holds it. One
+        // that is a JS number has up to 54 bits.
+        case "integer":
+          return typeof term === "number" || BigInt.asIntN(60, term) === term
+            ? "fixnum"
+            : "bignum";
+
+        case "list":
+          return Type.isEmptyList(term) ? "nil" : "list";
+
+        case "map":
+          return Type.mapSize(term) <= 32 ? "flatmap" : "hashmap";
+
+        case "pid":
+          return isLocal(term.segments[2]) ? "pid" : "external_pid";
+
+        case "port":
+          return isLocal(term.segments[1]) ? "port" : "external_port";
+
+        case "reference":
+          return isLocal(term.creation) ? "reference" : "external_reference";
+
+        case "tuple":
+          return "tuple";
+
+        // The BEAM itself crashes for a native record, so there's no answer to match.
+        default:
+          throw new HologramInterpreterError(
+            ":erts_internal.term_type/1 doesn't support native records",
+          );
+      }
+    };
+
+    return Type.atom(name());
+  },
+  // End term_type/1
+  // Deps: []
 
   // Start time_unit/0
   "time_unit/0": () => {

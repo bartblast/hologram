@@ -168,6 +168,116 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test "deletes objects from ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_deletes).
+    -export([delete/3, delete_missing/2]).
+
+    delete(Type, Objects, {Function, Args}) ->
+        Table = ets:new(ets_deletes, [Type]),
+        ets:insert(Table, Objects),
+        Result = apply(ets, Function, [Table | Args]),
+        Left = lists:sort(ets:select(Table, [{'_', [], ['$_']}])),
+        {Result, ets:info(Table, size), Left}.
+
+    delete_missing(Function, Args) -> apply(ets, Function, [ets_deletes_missing | Args]).
+    """
+
+    deletes = [
+      delete_all_objects: [],
+      match_delete: [:_],
+      match_delete: [{2, :b}],
+      match_delete: [{:_, :x}],
+      select_delete: [[{:_, [], [true]}]],
+      select_delete: [[{{:"$1", :"$2"}, [{:>, :"$1", 1}], [{:"/=", :"$2", :c}]}]],
+      select_delete: [[]],
+      select_delete: [:bad_spec]
+    ]
+
+    delete_calls =
+      for type <- [:set, :ordered_set, :bag, :duplicate_bag],
+          objects <- [[], [{2, :b}, {1, :a}, {2, :c}, {2, :b}]],
+          delete <- deletes,
+          do: {:delete, [type, objects, delete]}
+
+    missing_calls = for {function, args} <- deletes, do: {:delete_missing, [function, args]}
+
+    calls = delete_calls ++ missing_calls
+
+    {:ets, ets_binary, _path} = :code.get_object_code(:ets)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [ets_binary],
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  # ets:tab2list/1 has no port, OTP writes it in Erlang over ets:match_object/2.
+  test "lists the objects of ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_lists).
+    -export([list/2, list_missing/0]).
+
+    list(Type, Objects) ->
+        Table = ets:new(ets_lists, [Type]),
+        ets:insert(Table, Objects),
+        in_table_order(Type, ets:tab2list(Table)).
+
+    list_missing() -> ets:tab2list(ets_lists_missing).
+
+    in_table_order(ordered_set, Objects) -> Objects;
+    in_table_order(_Type, Objects) -> lists:sort(Objects).
+    """
+
+    list_calls =
+      for type <- [:set, :ordered_set, :bag, :duplicate_bag],
+          objects <- [[], [{2, :b}, {1, :a}, {2, :c}, {2, :b}]],
+          do: {:list, [type, objects]}
+
+    calls = [{:list_missing, []} | list_calls]
+
+    {:ets, ets_binary, _path} = :code.get_object_code(:ets)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [ets_binary],
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  # ets:match_spec_run/2 has no port, OTP writes it in Erlang over ets:match_spec_run_r/3.
+  test "runs compiled ETS match specs", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_match_spec_runs).
+    -export([run/2, run_copy/2, run_not_compiled/2]).
+
+    run(List, Spec) -> ets:match_spec_run(List, ets:match_spec_compile(Spec)).
+
+    run_copy(List, Spec) ->
+        Compiled = ets:match_spec_compile(Spec),
+        ets:match_spec_run(List, binary_to_term(term_to_binary(Compiled))).
+
+    run_not_compiled(List, Term) -> ets:match_spec_run(List, Term).
+    """
+
+    spec = [{{:"$1", :"$2"}, [{:>, :"$1", 1}], [:"$2"]}, {:"$1", [{:is_atom, :"$1"}], [:"$_"]}]
+    lists = [[], [{2, :a}, {1, :b}, :c, {3, :d}, "e"], [{2, :a} | :b], :a]
+
+    calls =
+      for(function <- [:run, :run_copy], list <- lists, do: {function, [list, spec]}) ++
+        for(list <- lists, term <- [spec, [], :a], do: {:run_not_compiled, [list, term]})
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
   # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
   # true for any value, so that it fails only when the call does. With three operands, the forms take
@@ -253,8 +363,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     known =
       Map.merge(known_time_units, %{
-        # the client makes the atoms that don't exist yet
-        {:binary_to_existing_atom, 1} => "#2571",
         # the BEAM looks only at the low byte of an element, the client at the whole integer
         {:list_to_integer, 1} => "by design",
         # the BEAM looks only at the low byte of an element, the client at the whole integer
@@ -267,7 +375,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         only: [
           atom_to_binary: 1,
           binary_to_atom: 1,
-          binary_to_existing_atom: 1,
           binary_to_integer: 1,
           binary_to_integer: 2,
           convert_time_unit: 3,
@@ -280,12 +387,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         known: known
       )
 
-    # Only missing atoms, clock units and elements above a byte are known to differ.
+    # Only clock units and elements above a byte are known to differ.
     assert Enum.all?(run.known, fn
-             {{:binary_to_existing_atom, [binary]}, beam_result, js_result} ->
-               beam_result == {:error, :error, :badarg} and match?({:ok, _atom}, js_result) and
-                 Atom.to_string(elem(js_result, 1)) == binary
-
              {{:convert_time_unit, [_time, from, to]}, beam_result, js_result} ->
                (from in @clock_units or to in @clock_units) and
                  match?({:ok, _integer}, beam_result) and match?({:ok, _integer}, js_result)
@@ -296,14 +399,25 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
            end)
   end
 
+  # Only the args listed here run, since whether an atom with a generated name exists depends on what
+  # ran in this VM.
+  test ":erlang.binary_to_existing_atom/1", %{tmp_dir: tmp_dir} do
+    # No atom has the name of a new reference.
+    missing_name = inspect(make_ref())
+
+    binaries = ["ok", missing_name, String.duplicate("a", 256), <<1::3>>, :abc | invalid_utf8()]
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{{:binary_to_existing_atom, 1} => Enum.map(binaries, &[&1])},
+      calls: 0,
+      only: [binary_to_existing_atom: 1]
+    )
+  end
+
   test ":binary", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:binary, tmp_dir,
       args: binary_args(),
-      other_modules: [:lists],
-      skipped: [
-        # every call that doesn't raise reaches erlang:binary_to_list/3, which the client lacks
-        bin_to_list: 3
-      ]
+      other_modules: [:lists]
     )
   end
 
@@ -967,11 +1081,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test "string case modes", %{tmp_dir: tmp_dir} do
     source = """
     -module(string_case_modes).
-    -export([capitalize/2, characters/3, contexts/2, downcase/2, upcase/2]).
+    -export([capitalize/2, characters/3, contexts/2, downcase/1, downcase/2, upcase/1, upcase/2]).
 
     capitalize(String, Mode) -> 'Elixir.String':capitalize(String, Mode).
 
+    downcase(String) -> 'Elixir.String':downcase(String).
+
     downcase(String, Mode) -> 'Elixir.String':downcase(String, Mode).
+
+    upcase(String) -> 'Elixir.String':upcase(String).
 
     upcase(String, Mode) -> 'Elixir.String':upcase(String, Mode).
 
@@ -1021,9 +1139,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {function, [string, mode]}
       end
 
+    default_mode_calls =
+      for function <- [:downcase, :upcase], string <- strings, do: {function, [string]}
+
     calls =
       [{:contexts, [last, :default]}, {:contexts, [last, :greek]}] ++
-        character_calls ++ string_calls
+        character_calls ++ string_calls ++ default_mode_calls
 
     other_modules =
       Enum.map(
@@ -1144,6 +1265,37 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
+  # The client writes the settings out by hand, so this fails when a version of Elixir adds one or
+  # changes its default. Mix changes some of them in this VM, so they come from an Erlang node that
+  # starts only Elixir.
+  test "the client has the settings of :elixir_config", %{tmp_dir: tmp_dir} do
+    elixir_ebin = Application.app_dir(:elixir, "ebin")
+
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        args: [~c"-pa", String.to_charlist(elixir_ebin)],
+        connection: :standard_io
+      })
+
+    {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir])
+    all_settings = :peer.call(peer, :ets, :tab2list, [:elixir_config])
+    :peer.stop(peer)
+
+    # Some versions of Elixir 1.19 have initial_dbg_callback, which only Mix's compiler reads.
+    settings = List.keydelete(all_settings, :initial_dbg_callback, 0)
+
+    assert {{:uri, "https"}, 443} in settings
+
+    calls = for {key, _value} <- settings, do: {:get, [key]}
+    {:elixir_config, binary, _path} = :code.get_object_code(:elixir_config)
+    results = BytecodeRunner.run_js(binary, calls, tmp_dir)
+
+    client_settings =
+      Enum.zip_with(settings, results, fn {key, _value}, result -> {key, result} end)
+
+    assert client_settings == for({key, value} <- settings, do: {key, {:ok, value}})
+  end
+
   # Elixir 1.20 dropped jaro_similarity/2.
   if Version.match?(System.version(), "< 1.20.0") do
     test ":elixir_utils", %{tmp_dir: tmp_dir} do
@@ -1236,13 +1388,26 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Generated args are never a list of atoms and binaries, so no generated call returns a value.
-  # The client's binary_to_existing_atom/2 makes a missing atom instead of raising, so no part list
-  # here makes a new one.
   defp elixir_aliases_args do
     parts = [[Foo, "Bar"], [nil, Foo], ["Elixir.Foo", :bar], [], [String, "Tokenizer"]]
 
-    args_of([concat: 1, safe_concat: 1], Enum.map(parts, &[&1]))
+    # Elixir. takes 7 of the 255 characters a name can have.
+    longest_name_parts = [String.duplicate("A", 248)]
+    too_long_name_parts = [String.duplicate("A", 249)]
+
+    # The modules that the part lists give. The client makes the args of all calls first, so it has
+    # these atoms whichever call runs first, and no atom has the name they make together.
+    modules = [Elixir, Foo, Foo.Bar, :"Elixir.Foo.bar", String.Tokenizer]
+
+    common_args = Enum.map([too_long_name_parts | parts], &[&1])
+
+    %{
+      {:concat, 1} => [[longest_name_parts] | common_args],
+      {:safe_concat, 1} => [[modules] | common_args]
+    }
   end
+
+  defp invalid_utf8, do: [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
 
   # Drawn patterns rarely match the drawn subject, and drawn options are rarely valid for it.
   defp binary_args do
@@ -1369,19 +1534,20 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       for {binary, base} <- integers,
           do: {if(is_binary(binary), do: :binary.bin_to_list(binary), else: binary), base}
 
-    invalid_utf8 = [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>]
+    long_binaries = [
+      String.duplicate("a", 255),
+      String.duplicate("a", 256),
+      String.duplicate("a", 255) <> <<0xFF>>,
+      :binary.copy(<<0xFF>>, 1_021)
+    ]
 
     atom_binaries =
-      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++ invalid_utf8
-
-    # No atom has the name of a new reference, so the first one always differs, for the :known entry.
-    existing_atom_binaries =
-      [inspect(make_ref()), "Elixir.Kernel", <<1::3>>, :abc] ++ invalid_utf8
+      ["", "Elixir.Kernel", "全息图", <<0xEF, 0xBB, 0xBF, "a">>, <<1::3>>, :abc] ++
+        long_binaries ++ invalid_utf8()
 
     %{
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
       {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
-      {:binary_to_existing_atom, 1} => Enum.map(existing_atom_binaries, &[&1]),
       {:binary_to_integer, 1} =>
         for({binary, _base} <- [{<<5::3>>, 10} | integers], do: [binary]),
       {:binary_to_integer, 2} =>

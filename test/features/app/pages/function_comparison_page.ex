@@ -10,10 +10,6 @@ defmodule HologramFeatureTests.FunctionComparisonPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
-  # Enough functions that, without new numbers for the ones restored from a snapshot, the numbers the
-  # restored ones got in the earlier page load overlap the numbers of the ones made after it.
-  @fun_count 100
-
   state :funs, :any
   state :result, :string
 
@@ -78,21 +74,18 @@ defmodule HologramFeatureTests.FunctionComparisonPage do
   end
 
   def action(:compare_with_new_functions, _params, component) do
-    old_funs = component.state.funs
-    new_funs = make_funs()
-
-    distinct_keys? = map_size(Map.new(old_funs ++ new_funs, &{&1, true})) == 2 * @fun_count
-
-    ordered? =
-      Enum.all?(new_funs, fn new_fun ->
-        Enum.all?(old_funs, fn old_fun -> old_fun < new_fun or old_fun > new_fun end)
-      end)
-
-    put_result(component, distinct_keys? and ordered?)
+    put_result(component, compare_funs(component.state.funs, make_funs()))
   end
 
-  defp make_funs do
-    for i <- 1..@fun_count, do: wrap_term(fn x -> x + i end)
+  # The number of distinct functions in both lists together, and whether both sort the same way.
+  def compare_funs(old_funs, new_funs) do
+    distinct_count = map_size(Map.new(old_funs ++ new_funs, &{&1, true}))
+
+    {distinct_count, Enum.sort(old_funs) == Enum.sort(new_funs)}
+  end
+
+  def make_funs do
+    for i <- 1..100, do: wrap_term(fn x -> x + i end)
   end
 
   defp put_result(component, result) do

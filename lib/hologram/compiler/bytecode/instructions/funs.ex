@@ -22,8 +22,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
   # The lambda takes the fun's args followed by the env values, so the fun's arity is the
   # lambda's arity minus the env size, which Type.compiledFunctionOf() takes from the lambda's
-  # definition. The definition holds the module's MD5 as the new uniq, so the MD5 is interned here
-  # for the constants block. Making a fun can't fail, so no location is written.
+  # definition. The definition holds the new uniq, the module's MD5 for most lambdas (see
+  # Context.new_uniq/2), so it's interned here for the constants block. Making a fun can't fail, so
+  # no location is written.
   def encode(
         {:make_fun3, {module, name, total_arity} = mfa, index, old_uniq, dst, {:list, env}},
         context
@@ -31,7 +32,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     new_uniq_context =
       context
       |> Context.put_alias(module)
-      |> intern_new_uniq()
+      |> intern_new_uniq({name, total_arity})
 
     {env_js, env_context} = Enum.map_reduce(env, new_uniq_context, &Context.operand(&2, &1))
     {dst, dst_context} = Context.operand(env_context, dst)
@@ -147,11 +148,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   end
 
   # A context without an MD5 (a BeamFile built by hand) has no new uniq.
-  defp intern_new_uniq(%Context{md5: nil} = context), do: context
+  defp intern_new_uniq(context, lambda) do
+    case Context.new_uniq(context, lambda) do
+      nil ->
+        context
 
-  defp intern_new_uniq(%Context{md5: md5} = context) do
-    {_md5_js, new_context} = Context.constant(context, md5)
-    new_context
+      new_uniq ->
+        {_new_uniq_js, new_context} = Context.constant(context, new_uniq)
+        new_context
+    end
   end
 
   # A function left out of the output (implemented in C, skipped or in another bundle) has no JS

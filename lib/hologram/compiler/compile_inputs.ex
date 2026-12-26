@@ -4,17 +4,22 @@ defmodule Hologram.Compiler.CompileInputs do
   finishes with every page built, so that the first compile in the next VM can tell that it has
   nothing to do (see `Mix.Tasks.Compile.Hologram`). It loads no module for that, except the entity
   types named by an Elixir-compiled module whose JS is built from its BEAM file: their server-only
-  attributes are part of that module's digest.
+  attributes are part of that module's digest. The struct types such a module names are recorded next
+  to its digest, so that the digest is worked out again without searching the module's debug info for
+  them. So are the MD5 and the stamp of its BEAM file, so that the file is read only when it may have
+  changed.
 
   For the modules: the Elixir compile manifest of every loaded application that has one, digested.
   The Elixir compiler rewrites an application's manifest whenever it compiles a module of it and
   leaves it alone otherwise. For the Erlang modules the call graph reaches, which no manifest
-  tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/3`), as the compile
+  tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/4`), as the compile
   built the graph from it. For the JavaScript a bundle inlines: every file and fingerprint pair
   the served bundles recorded for the files esbuild read (see `Hologram.Compiler.bundle/4`), so that
   a file two bundles read at different contents is recorded with both. For the rest of
   what a bundle is built from: the bundle inputs that need no module (see
-  `Hologram.Compiler.build_bundle_inputs/1`), the client config and the files in the static dir.
+  `Hologram.Compiler.build_bundle_inputs/1`), the client config, the files in the static dir and the
+  project's own applications, which tell whose exceptions and structs decide the reflection functions
+  the Ecto schemas' chunks ship (see `Hologram.Reflection.list_own_apps/0`).
   """
 
   alias Hologram.Commons.FileUtils
@@ -23,17 +28,19 @@ defmodule Hologram.Compiler.CompileInputs do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
-  # Bumped when the record's shape changes: a dump of another version is not loaded. An upgrade of
-  # Hologram needs no bump, since it rewrites the :hologram application's manifest, which the record
-  # holds.
-  @dump_version 2
+  # Bumped when the record's shape changes, the shape of its Erlang entries included: a dump of another
+  # version is not loaded. The :hologram application's manifest, which the record holds, doesn't cover
+  # an upgrade of Hologram: a VM still running the old code can compile after the new code was built,
+  # and then records the new manifest with entries of the old shape.
+  @dump_version 4
 
   @type t :: %{
           bundle_inputs: map,
           client_config: String.t(),
-          erlang_digests: %{module => binary | :missing},
+          erlang_digests: %{module => CompiledErlang.entry()},
           js_inputs: [{String.t(), Compiler.js_input_fingerprint()}],
           manifests: [{atom, non_neg_integer}],
+          own_apps: [atom],
           static_files: [String.t()]
         }
 
@@ -41,12 +48,14 @@ defmodule Hologram.Compiler.CompileInputs do
   Builds the record of the world now, without the JavaScript inputs, which the caller takes from the
   bundles it served, and the Erlang digests, which it takes from the call graph's Erlang info PLT
   (see `Hologram.Compiler.list_erlang_digests/1`). Takes the compile task's options: `:js_dir` for
-  the bundle inputs, `:build_lib_dir` for the manifests and `:static_dir` for the files.
+  the bundle inputs, `:build_lib_dir` for the manifests, `:own_apps` for the project's own applications,
+  when given, and `:static_dir` for the files.
   """
   @spec build(keyword) :: %{
           bundle_inputs: map,
           client_config: String.t(),
           manifests: [{atom, non_neg_integer}],
+          own_apps: [atom],
           static_files: [String.t()]
         }
   def build(opts) do
@@ -54,6 +63,7 @@ defmodule Hologram.Compiler.CompileInputs do
       bundle_inputs: Compiler.build_bundle_inputs(opts),
       client_config: Compiler.client_config(),
       manifests: list_manifest_digests(opts[:build_lib_dir]),
+      own_apps: Enum.sort(opts[:own_apps] || Reflection.list_own_apps()),
       static_files: list_static_files(opts[:static_dir])
     }
   end
@@ -95,11 +105,15 @@ defmodule Hologram.Compiler.CompileInputs do
   end
 
   @doc """
-  Whether the world is as the given record says: the manifests, the bundle inputs, the client config
-  and the static files built again equal the recorded ones, every recorded JavaScript file and
-  fingerprint pair still holds (see `Hologram.Compiler.js_inputs_changed?/2`), and every recorded
-  Erlang module has the same digest. A file recorded with two fingerprints, or as `:fresh`, always
-  counts as changed.
+  Whether the world is as the given record says: the manifests, the bundle inputs, the client config,
+  the project's own applications and the static files built again equal the recorded ones, every
+  recorded JavaScript file and fingerprint pair still holds (see
+  `Hologram.Compiler.js_inputs_changed?/2`), and every recorded Erlang module has the same digest. A
+  file recorded with two fingerprints, or as `:fresh`, always counts as changed.
+
+  The new stamps of the Erlang modules' BEAM files (see `Hologram.Compiler.CompiledErlang.list_changed/2`)
+  aren't saved in the record: this runs outside the compiler lock, so it could put back a record that
+  another process's compile just removed. The files are read again until a compile finishes.
   """
   @spec unchanged?(t, keyword) :: boolean
   def unchanged?(record, opts) do
@@ -113,16 +127,10 @@ defmodule Hologram.Compiler.CompileInputs do
       |> Compiler.fingerprint_js_inputs(nil)
 
     rest == build(opts) and not Compiler.js_inputs_changed?(js_inputs, js_fingerprints) and
-      erlang_digests_unchanged?(erlang_digests, opts)
-  end
-
-  defp erlang_digests_unchanged?(erlang_digests, opts) do
-    erlang_js_dir = Path.join(opts[:js_dir], "erlang")
-
-    erlang_digests
-    |> Map.keys()
-    |> CompiledErlang.digests(erlang_js_dir)
-    |> Kernel.==(erlang_digests)
+      match?(
+        {[], _new_stamps},
+        CompiledErlang.list_changed(erlang_digests, Path.join(opts[:js_dir], "erlang"))
+      )
   end
 
   defp list_static_files(static_dir) do

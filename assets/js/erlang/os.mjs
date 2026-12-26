@@ -191,9 +191,7 @@ const Erlang_Os = {
   // Deps: []
 
   // Start set_signal/2
-  // Answers like a BEAM without signals (as on Windows): every signal is refused.
-  // TODO: return :ok for the signals the BEAM accepts on Unix, once :erl_signal_server runs on the
-  // client (#2523).
+  // Answers like a BEAM on Unix, but has nothing to set, as no signal ever reaches the client.
   "set_signal/2": (signal, option) => {
     const isValidOption =
       Type.isAtom(option) &&
@@ -210,7 +208,29 @@ const Erlang_Os = {
       );
     }
 
-    Interpreter.raiseBifError("badarg", "os", "set_signal", [signal, option]);
+    // The signals the BEAM accepts on both Linux and macOS.
+    const isSettableSignal =
+      Type.isAtom(signal) &&
+      [
+        "sigabrt",
+        "sigalrm",
+        "sigchld",
+        "sigcont",
+        "sighup",
+        "sigquit",
+        "sigstop",
+        "sigterm",
+        "sigtstp",
+        "sigusr1",
+        "sigusr2",
+        "sigwinch",
+      ].includes(Type.atomToString(signal));
+
+    if (!isSettableSignal) {
+      Interpreter.raiseBifError("badarg", "os", "set_signal", [signal, option]);
+    }
+
+    return Type.atom("ok");
   },
   // End set_signal/2
   // Deps: []

@@ -11,8 +11,6 @@ describe("PortedFunctions", () => {
   // Global module proxies, so each is put back the way it was found: a proxy left behind here
   // would answer for its module in every file that runs after this one.
   const MODULES = [
-    "Elixir_Cldr_Locale",
-    "Elixir_Cldr_Validity_U",
     "Elixir_Code",
     "Elixir_Exception",
     "Elixir_FunctionClauseError",
@@ -51,11 +49,11 @@ describe("PortedFunctions", () => {
     it("makes a ported function callable through its Elixir module", () => {
       PortedFunctions.define();
 
-      assert.isTrue(globalThis.Elixir_String.__exports__.has("upcase/1"));
+      assert.isTrue(globalThis.Elixir_String.__exports__.has("trim/1"));
 
       assert.deepStrictEqual(
-        globalThis.Elixir_String["upcase/1"](Type.bitstring("abc")),
-        Type.bitstring("ABC"),
+        globalThis.Elixir_String["trim/1"](Type.bitstring(" abc ")),
+        Type.bitstring("abc"),
       );
     });
   });

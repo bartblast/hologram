@@ -3,6 +3,8 @@ defmodule Hologram.Test.StdlibCaseTest do
 
   import Hologram.Test.StdlibCase, only: [before_otp: 2, from_otp: 2, problems: 3, summary: 2]
 
+  alias Hologram.Test.StdlibSources
+
   @cases [
     %{module: :my_module, name: :a, groups: []},
     %{module: :my_module, name: :b, groups: []},
@@ -25,12 +27,29 @@ defmodule Hologram.Test.StdlibCaseTest do
     assert before_otp(release, case_list) == []
   end
 
-  test "from_otp/2" do
-    release = String.to_integer(System.otp_release())
-    case_list = [{"my reason", [:a]}]
+  describe "from_otp/2" do
+    test "takes a major release" do
+      release = String.to_integer(System.otp_release())
+      case_list = [{"my reason", [:a]}]
 
-    assert from_otp(release, case_list) == case_list
-    assert from_otp(release + 1, case_list) == []
+      assert from_otp(release, case_list) == case_list
+      assert from_otp(release + 1, case_list) == []
+    end
+
+    test "takes a full version" do
+      version = StdlibSources.version(:otp)
+      case_list = [{"my reason", [:a]}]
+
+      assert from_otp(version, case_list) == case_list
+      assert from_otp(version <> ".1", case_list) == []
+    end
+
+    test "compares the parts of a full version as numbers" do
+      case_list = [{"my reason", [:a]}]
+
+      assert from_otp("9.0", case_list) == case_list
+      assert from_otp("#{System.otp_release()}.1000", case_list) == []
+    end
   end
 
   describe "problems/3" do

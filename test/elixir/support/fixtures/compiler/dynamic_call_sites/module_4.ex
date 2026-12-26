@@ -48,6 +48,56 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def capture_on_variable(module), do: &module.build/1
 
+  def child_start_in_anonymous_function(module, schema) do
+    fn -> %{id: 1, start: {module, :build, [schema]}} end
+  end
+
+  def child_start_on_literal_module(schema), do: %{id: 1, start: {Module2, :build, [schema]}}
+
+  def child_start_on_literal_module_with_variable_args(args),
+    do: %{id: 1, start: {Module2, :build, args}}
+
+  def child_start_on_variable(module, schema), do: %{id: 1, start: {module, :build, [schema]}}
+
+  def child_start_on_variable_with_variable_args(module, args),
+    do: %{id: 1, start: {module, :build, args}}
+
+  def child_start_on_variable_with_most_args(module, schema) do
+    %{id: 1, start: {module, :build, [schema, 2, 3, 4, 5, 6, 7, 8]}}
+  end
+
+  def child_start_with_literal(module), do: %{id: 1, start: {module, :build, [Module2]}}
+
+  def child_start_with_no_args(module), do: %{id: 1, start: {module, :build, []}}
+
+  def child_start_with_state_value(module, component),
+    do: %{id: 1, start: {module, :build, [component.state.schema]}}
+
+  def child_start_with_variable_function_name(module, function, schema),
+    do: %{id: 1, start: {module, function, [schema]}}
+
+  # Each function name differs, so that each call is listed on its own.
+  def child_starts_naming_function(module, schema, args) do
+    [
+      %{id: 1, start: {:proc_lib, :start_link, [module, :init, [schema]]}},
+      %{id: 2, start: {:proc_lib, :start_link, [Module2, :init_args, args]}},
+      %{id: 3, start: {:proc_lib, :start_link, [Module2, :init_literal_module, [schema]]}},
+      %{id: 4, start: {Agent, :update, [:agent, module, :update, [schema]]}}
+    ]
+  end
+
+  def child_starts_repeated(module, schema) do
+    [
+      %{id: 1, start: {module, :run, [schema]}},
+      %{id: 2, start: {module, :build, [schema]}},
+      %{id: 3, start: {module, :run, [schema]}}
+    ]
+  end
+
+  def data_naming_function(args), do: {Module2, :build, args}
+
+  def data_parts_naming_function(args), do: start_parts(Module2, :build, args)
+
   def front_arg_on_literal_module(schema), do: Agent.get(:agent, Module2, :build, [schema])
 
   def front_arg_on_literal_module_with_variable_args(args),
@@ -95,6 +145,48 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def no_calls(schema), do: schema
 
+  def runner_applied(module, schema), do: apply(:timer, :tc, [module, :build, [schema]])
+
+  # Each function name differs, so that each call is listed on its own.
+  def runners_run_by_runners(module, schema, args) do
+    {
+      spawn(:timer, :tc, [module, :on_variable, [schema]]),
+      spawn(:timer, :tc, [Module2, :with_variable_args, args]),
+      spawn(:timer, :tc, [:timer, :tc, [module, :nested_twice, [schema]]]),
+      spawn(:erlang, :apply, [module, :applied, [schema]]),
+      spawn(Agent, :get, [:agent, module, :with_front_arg, [schema]])
+    }
+  end
+
+  def runners_run_by_runners_not_listed(module, function, schema) do
+    {
+      spawn(:timer, :tc, [Module2, :written_out, [schema]]),
+      spawn(:timer, :tc, [module, :with_literal, [Module2]]),
+      spawn(:timer, :tc, [module, function, [schema]])
+    }
+  end
+
+  # The server_handler_* functions start init, which runs only on the server when it takes three args.
+  def server_handler_start_on_literal_module_with_variable_args(args),
+    do: %{id: 1, start: {Module2, :init, args}}
+
+  def server_handler_start_on_variable(module), do: %{id: 1, start: {module, :init, [Module2]}}
+
+  def server_handler_start_on_variable_with_all_args(module, schema),
+    do: %{id: 1, start: {module, :init, [schema, :a, :b]}}
+
+  def server_handler_start_on_variable_with_variable_args(module, args),
+    do: %{id: 1, start: {module, :init, args}}
+
+  # Each function name differs, so that each call is listed on its own.
+  def spawn_functions_adding_arg(module, schema, args) do
+    {
+      Agent.update(:my_agent, module, :agent_update, [schema]),
+      Agent.update(:my_agent, module, :agent_update_args, args),
+      Task.async_stream([], module, :task_async_stream, [schema])
+    }
+  end
+
   # Each function name differs, so that each call is listed on its own.
   def spawn_functions_on_literal_module(schema) do
     {
@@ -139,6 +231,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def spawn_opt_with_call_in_options(module, schema),
     do: :erlang.spawn_opt(module, :build, [schema], module.options(schema))
+
+  def sql_start_on_variable_with_variable_args(module, args),
+    do: %{id: 1, start: {module, :sql, args}}
+
+  def start_outside_child_spec(args), do: {Module2, :start_link, args}
+
+  def start_parts(module, function, args), do: {module, function, args}
+
+  def start_parts_outside_child_spec(args), do: start_parts(Module2, :start_link, args)
 
   # Each function name differs, so that each call is listed on its own.
   def timer_functions_on_variable(module, schema) do

@@ -47,9 +47,18 @@ defmodule HologramFeatureTests.FunctionComparisonTest do
   end
 
   # A reload keeps the earlier entries in the tab's history, and going back restores the page from
-  # its snapshot in storage, in a new page load, whose functions are numbered from the start again.
-  feature "functions restored from a snapshot after a reload differ from functions made after it",
+  # its snapshot in storage, in a new page load. The same code makes both lists of functions from the
+  # same values, so each restored function equals a new one, as on the server.
+  feature "functions restored from a snapshot after a reload equal the ones the same code makes after it",
           %{session: session} do
+    server_result =
+      FunctionComparisonPage.compare_funs(
+        FunctionComparisonPage.make_funs(),
+        FunctionComparisonPage.make_funs()
+      )
+
+    assert server_result == {100, true}
+
     session
     |> visit(FunctionComparisonPage)
     |> click(button("Put functions"))
@@ -65,6 +74,6 @@ defmodule HologramFeatureTests.FunctionComparisonTest do
     |> assert_page(FunctionComparisonPage)
     |> assert_text(css("#fun-count"), "100")
     |> click(button("Compare with new functions"))
-    |> assert_text(css("#result"), "true")
+    |> assert_text(css("#result"), inspect(server_result))
   end
 end

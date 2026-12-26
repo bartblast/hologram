@@ -88,8 +88,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
 
   def encode(:timeout, context), do: {"Interpreter.receiveReset();", context}
 
-  def encode({:wait, {:f, label}}, %Context{mode: :pausable} = context),
-    do: Blocks.wait(context, label)
+  # Process.info/2 can read the stacktrace of a waiting process, so the location is written first.
+  def encode({:wait, {:f, label}}, %Context{mode: :pausable} = context) do
+    {js, new_context} = Blocks.wait(context, label)
+    {[Context.location_js(context), js], new_context}
+  end
 
   # It always throws, so the jump back to the loop isn't written.
   def encode({:wait, {:f, _label}}, context),

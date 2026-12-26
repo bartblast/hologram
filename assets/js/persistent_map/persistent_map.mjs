@@ -82,4 +82,9 @@ export default class PersistentMap {
   static values(map) {
     return map instanceof FlatMap ? FlatMap.values(map) : HashMap.values(map);
   }
+
+  // Walks the trie nodes of a map of more than 32 keys (see HashMap.visitNodes).
+  static visitNodes(map, visitNode, visitLeaf) {
+    HashMap.visitNodes(map, visitNode, visitLeaf);
+  }
 }

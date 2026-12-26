@@ -12,9 +12,8 @@ import Type from "../type.mjs";
 // own stacktrace pulls Process.info/2 and the whole Enumerable.slice family
 // into every bundle for a call the client can't make.
 //
-// What each frame reads as is worked out in Stacktrace, which keeps the parts
-// apart so the error overlay can tone them separately. Joining them in order is
-// all this adds.
+// What each frame reads as is worked out in Stacktrace. Putting each on a line
+// of its own is all this adds.
 //
 // IMPORTANT!
 // Every shape rendered here is Elixir's. Each is held against what Elixir
@@ -23,7 +22,7 @@ import Type from "../type.mjs";
 // are twinned by test/javascript/elixir/exception_test.mjs.
 // Always update all three together.
 const Elixir_Exception = {
-  // Deps: [Macro.inspect_atom/3]
+  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1]
   "format_stacktrace/1": (stacktrace) => {
     // Elixir reads the calling process's own stacktrace when given none. The
     // client has no such stacktrace to read: what it keeps is a shadow call
@@ -41,11 +40,9 @@ const Elixir_Exception = {
       return Bitstring.fromText("\n");
     }
 
-    const entries = Array.from(Type.listItems(stacktrace), (frame) => {
-      const {app, location, running} = Stacktrace.frameParts(frame);
-
-      return `${app}${location}${running}`;
-    });
+    const entries = Array.from(Type.listItems(stacktrace), (frame) =>
+      Stacktrace.formatEntry(frame),
+    );
 
     return Bitstring.fromText(`    ${entries.join("\n    ")}\n`);
   },

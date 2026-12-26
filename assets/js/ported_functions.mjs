@@ -2,8 +2,6 @@
 
 import Interpreter from "./interpreter.mjs";
 
-import ManuallyPortedElixirCldrLocale from "./elixir/cldr/locale.mjs";
-import ManuallyPortedElixirCldrValidityU from "./elixir/cldr/validity/u.mjs";
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
 import ManuallyPortedElixirException from "./elixir/exception.mjs";
 import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_error.mjs";
@@ -21,20 +19,6 @@ import ManuallyPortedElixirTask from "./elixir/task.mjs";
 // data_layer.mjs.
 export default class PortedFunctions {
   static define() {
-    Interpreter.defineManuallyPortedFunction(
-      "Cldr.Locale",
-      "language_data/0",
-      "public",
-      ManuallyPortedElixirCldrLocale["language_data/0"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Cldr.Validity.U",
-      "encode_key/2",
-      "public",
-      ManuallyPortedElixirCldrValidityU["encode_key/2"],
-    );
-
     Interpreter.defineManuallyPortedFunction(
       "Code",
       "ensure_compiled/1",
@@ -219,13 +203,6 @@ export default class PortedFunctions {
 
     Interpreter.defineManuallyPortedFunction(
       "String",
-      "downcase/1",
-      "public",
-      ManuallyPortedElixirString["downcase/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
       "replace/3",
       "public",
       ManuallyPortedElixirString["replace/3"],
@@ -236,13 +213,6 @@ export default class PortedFunctions {
       "trim/1",
       "public",
       ManuallyPortedElixirString["trim/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "upcase/1",
-      "public",
-      ManuallyPortedElixirString["upcase/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(

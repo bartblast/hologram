@@ -61,6 +61,21 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
       assert %BeamFile{module: :beam_file_fixture} = beam_file
     end
 
+    test "attributes, both spellings of behaviour included" do
+      source = """
+      -module(beam_file_attributes).
+      -behaviour(gen_server).
+      -behavior(supervisor).
+      """
+
+      attributes = read(compile_erlang(source)).attributes
+
+      assert Keyword.take(attributes, [:behavior, :behaviour]) == [
+               behavior: [:supervisor],
+               behaviour: [:gen_server]
+             ]
+    end
+
     test "exports, module_info included", %{beam_file: beam_file} do
       assert beam_file.exports ==
                MapSet.new([
