@@ -14,6 +14,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -2466,6 +2467,101 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets match, match_object, select and select_reverse with 1 arg: a bad continuation, whatever the cause", () => {
+      const expected = Type.map([
+        [Type.integer(1), Type.bitstring("invalid continuation")],
+      ]);
+
+      for (const fun of ["match", "match_object", "select", "select_reverse"]) {
+        for (const cause of [null, "access", "id", "type", "abc"]) {
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace(fun, Type.list([Type.atom("a")]), cause),
+            ),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("ets match, match_object, select and select_reverse with 1 or 3 args: an arity or improper arguments without a cause give no fragments", () => {
+      const a = Type.atom("a");
+
+      for (const fun of ["match", "match_object", "select", "select_reverse"]) {
+        for (const args of [
+          Type.integer(1),
+          Type.integer(3),
+          Type.improperList([a, a, a]),
+        ]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args)),
+            Type.map(),
+          );
+        }
+      }
+    });
+
+    it("ets match, match_object, select and select_reverse with 3 args: the table's cause and a bad limit", () => {
+      const myTable = Type.atom("my_table");
+
+      const accessMessage =
+        "the table identifier refers to an ETS table with insufficient access rights";
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      const typeMessage = "not an atom or a table identifier";
+
+      const spec = Type.list([
+        Type.tuple([Type.atom("_"), Type.list(), Type.list([Type.atom("$_")])]),
+      ]);
+
+      for (const [table, limit, cause, expected] of [
+        [myTable, Type.integer(1), null, []],
+        [myTable, Type.integer(0), null, [[3, "out of range"]]],
+        [myTable, Type.integer(-1), null, [[3, "out of range"]]],
+        [myTable, Type.float(1.5), null, [[3, "not an integer"]]],
+        [myTable, Type.atom("a"), null, [[3, "not an integer"]]],
+        [myTable, Type.integer(2n ** 64n), null, []],
+        [myTable, Type.integer(1), "access", [[1, accessMessage]]],
+        [myTable, Type.integer(1), "id", [[1, idMessage]]],
+        [Type.integer(1), Type.integer(1), "type", [[1, typeMessage]]],
+        [
+          myTable,
+          Type.integer(0),
+          "id",
+          [
+            [1, idMessage],
+            [3, "out of range"],
+          ],
+        ],
+      ]) {
+        const expectedMap = Type.map(
+          expected.map(([position, message]) => [
+            Type.integer(position),
+            Type.bitstring(message),
+          ]),
+        );
+
+        // For match and match_object the second argument is a pattern, which can be any term.
+        for (const [fun, secondArg] of [
+          ["match", Type.atom("a")],
+          ["match_object", Type.atom("a")],
+          ["select", spec],
+          ["select_reverse", spec],
+        ]) {
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace(fun, Type.list([table, secondArg, limit]), cause),
+            ),
+            expectedMap,
+          );
+        }
+      }
+    });
+
     it("ets match_spec_compile: a bad match spec", () => {
       const spec = Type.atom("a");
 
@@ -2529,6 +2625,106 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           }
         }
       }
+    });
+
+    describe("ets select and select_reverse with 3 args: the match spec", () => {
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      const specMessage = "not a valid match specification";
+
+      const specWithBody = (...body) =>
+        Type.list([Type.tuple([Type.atom("_"), Type.list(), Type.list(body)])]);
+
+      const goodSpec = specWithBody(Type.atom("$_"));
+
+      const assertFragments = (spec, limit, cause, expected) => {
+        const args = Type.list([Type.atom("my_table"), spec, limit]);
+
+        const expectedMap = Type.map(
+          expected.map(([position, message]) => [
+            Type.integer(position),
+            Type.bitstring(message),
+          ]),
+        );
+
+        for (const fun of ["select", "select_reverse"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args, cause)),
+            expectedMap,
+          );
+        }
+      };
+
+      it("a bad one", () => {
+        for (const spec of [
+          Type.atom("a"),
+          Type.list(),
+          Type.list([Type.atom("a")]),
+          Type.improperList([Type.listToArray(goodSpec)[0], Type.atom("a")]),
+          specWithBody(),
+          Type.reference(ERTS.nodeTable.LOCAL_NODE, 0, [1, 2, 3]),
+        ]) {
+          assertFragments(spec, Type.integer(1), null, [[2, specMessage]]);
+        }
+      });
+
+      it("a compiled one is fine", () => {
+        const compiledSpec = Erlang_Ets["match_spec_compile/1"](goodSpec);
+
+        assertFragments(compiledSpec, Type.integer(1), null, []);
+        assertFragments(compiledSpec, Type.integer(0), null, [
+          [3, "out of range"],
+        ]);
+      });
+
+      it("a bad one with other bad arguments", () => {
+        const spec = Type.atom("a");
+
+        assertFragments(spec, Type.integer(0), null, [
+          [2, specMessage],
+          [3, "out of range"],
+        ]);
+
+        assertFragments(spec, Type.integer(1), "id", [
+          [1, idMessage],
+          [2, specMessage],
+        ]);
+
+        assertFragments(spec, Type.float(1.5), "id", [
+          [1, idMessage],
+          [2, specMessage],
+          [3, "not an integer"],
+        ]);
+      });
+
+      // The server raises SystemLimitError here.
+      it("one past the system limit gives no fragments", () => {
+        let deep = Type.list();
+
+        for (let i = 0; i < 50_000; ++i) {
+          deep = Type.list([deep]);
+        }
+
+        assertFragments(specWithBody(deep), Type.integer(0), "id", []);
+      });
+
+      // Client-only: a page's bundle has the match spec compiler only when it can compile a spec.
+      it("one that isn't a reference is fine without the compiler", () => {
+        const originalModule = globalThis.Erlang_Ets;
+
+        try {
+          for (const module of [undefined, {}]) {
+            globalThis.Erlang_Ets = module;
+
+            assertFragments(Type.atom("a"), Type.integer(0), null, [
+              [3, "out of range"],
+            ]);
+          }
+        } finally {
+          globalThis.Erlang_Ets = originalModule;
+        }
+      });
     });
 
     it("ets update_counter: the table's cause, a bad operation and a bad default", () => {
