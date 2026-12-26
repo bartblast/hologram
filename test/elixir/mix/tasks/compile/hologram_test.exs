@@ -10075,6 +10075,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
                drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
              ]
 
+      # Page2 ships the implementation and what only it calls while its template calls the protocol,
+      # not while only its init/3 does.
+      init_mfas = [
+        {IncrementalBuild.InitHelper, :text, 0},
+        {IncrementalBuild.InitProtocol.Integer, :text, 1}
+      ]
+
+      shipped_init_mfas =
+        for {step, record} <- [{:initial, initial_record} | scratch_records],
+            mfa <- init_mfas,
+            mfa in record.mfas_by_bundle[{:page, IncrementalBuild.Page2}],
+            do: {step, mfa}
+
+      assert shipped_init_mfas ==
+               for(
+                 step <- [:call_init_code_from_template, :add_struct_types],
+                 mfa <- init_mfas,
+                 do: {step, mfa}
+               )
+
       incremental_records = running_vm_records ++ [restarted_vm_record] ++ new_vm_records
 
       # Only those bundles are built, and none after a restart with no edit: a build that builds them
