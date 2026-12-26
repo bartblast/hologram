@@ -158,6 +158,24 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def functions_in_guard_after_true_one(messages) do
+    count = function_or_lesser_count(wrap(1), wrap(2))
+
+    take(messages, ^count)
+  end
+
+  def functions_in_guard_before_false_one(messages) do
+    count = lesser_or_atom_count(wrap(1), wrap(2))
+
+    take(messages, ^count)
+  end
+
+  def functions_in_guard_before_true_one(messages) do
+    count = lesser_or_function_count(wrap(1), wrap(2))
+
+    take(messages, ^count)
+  end
+
   def functions_in_keywords(messages) do
     count =
       [first: wrap(1), second: wrap(2)]
@@ -509,11 +527,23 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
 
   defp equal_count(_first, _second), do: 2
 
+  defp function_or_lesser_count(first, second) when is_function(first) when first < second, do: 1
+
+  defp function_or_lesser_count(_first, _second), do: 2
+
   defp key_count(map) when is_map(map) and map_size(map) > 1, do: map_size(map)
 
   defp lesser_count(first, second) when first < second, do: 1
 
   defp lesser_count(_first, _second), do: 2
+
+  defp lesser_or_atom_count(first, second) when first < second when is_atom(first), do: 1
+
+  defp lesser_or_atom_count(_first, _second), do: 2
+
+  defp lesser_or_function_count(first, second) when first < second when is_function(first), do: 1
+
+  defp lesser_or_function_count(_first, _second), do: 2
 
   # Generated, so that both clauses' functions have the same text on the same line.
   for name <- [:first, :second] do

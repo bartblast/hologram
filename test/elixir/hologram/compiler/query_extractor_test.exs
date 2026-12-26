@@ -678,6 +678,34 @@ defmodule Hologram.Compiler.QueryExtractorTest do
                    fn -> derived_definition(Module152, :functions_in_guard, ir_plt) end
     end
 
+    test "refuses comparing the order of two functions in a guard when the other one is false", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :functions_in_guard_before_false_one in .+ orders functions with :erlang\.<\/2/,
+                   fn ->
+                     derived_definition(Module152, :functions_in_guard_before_false_one, ir_plt)
+                   end
+    end
+
+    test "takes a clause whose first guard is true when the second one orders functions", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_in_guard_after_true_one, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "takes a clause whose second guard is true when the first one orders functions", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_in_guard_before_true_one, ir_plt)
+
+      assert query.take == 1
+    end
+
     test "refuses picking the greater of two functions", %{ir_plt: ir_plt} do
       assert_raise Hologram.CompileError,
                    ~r/derived field :greater_function in .+ orders functions with :erlang\.max\/2/,
@@ -922,7 +950,7 @@ defmodule Hologram.Compiler.QueryExtractorTest do
             #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.missing_reader/0
             #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
             #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn/1
-            #{@app} lib/my_app/member.ex:63: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+            #{@app} lib/my_app/member.ex:66: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
         """)
 
       assert_error Hologram.CompileError, expected_msg, fn ->

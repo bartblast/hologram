@@ -1117,6 +1117,12 @@ defmodule Hologram.Compiler.QueryExtractor do
     )
   end
 
+  defp guard_value_or_refusal(guard, env, context) do
+    guard_value(guard, env, context)
+  rescue
+    error in Hologram.CompileError -> {:refused, error, __STACKTRACE__}
+  end
+
   defp guard_values(irs, env, build, context) do
     values = Enum.map(irs, &guard_value(&1, env, context))
 
@@ -1138,16 +1144,27 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   # Whether any of a clause's guards holds - none means the clause is not guarded. A guard that
-  # raises does not hold, as in Elixir.
+  # raises does not hold, as in Elixir. A guard the build refuses to answer stops the build only when
+  # no other guard holds, since the clause is taken whatever its answer.
   defp guards_outcome([], _env, outcome, _context), do: outcome
 
   defp guards_outcome(guards, env, outcome, context) do
-    values = Enum.map(guards, &guard_value(&1, env, context))
+    values = Enum.map(guards, &guard_value_or_refusal(&1, env, context))
+    refusal = Enum.find(values, &match?({:refused, _error, _stacktrace}, &1))
 
     cond do
-      {:known, true} in values -> outcome
-      :unknown in values -> :unknown
-      true -> :no_match
+      {:known, true} in values ->
+        outcome
+
+      refusal ->
+        {:refused, error, stacktrace} = refusal
+        reraise error, stacktrace
+
+      :unknown in values ->
+        :unknown
+
+      true ->
+        :no_match
     end
   end
 
