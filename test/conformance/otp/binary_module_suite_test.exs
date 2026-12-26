@@ -3,11 +3,11 @@ defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
 
   test "binary_module_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "binary_module_SUITE"}, tmp_dir,
-      # random_ref_fla_comp and random_ref_sr_comp compare the functions of binary with the ones of
-      # binref, the suite's own version of them.
+      # interesting calls the functions of binary and of binref, the suite's own version of them, by a
+      # module name known only at run time.
       called: [:binary, :binref],
-      # The two cases above make thousands of comparisons each, which takes about 25 seconds, and
-      # longer on CI.
+      # random_ref_fla_comp and random_ref_sr_comp compare the results of binary and binref thousands
+      # of times each, which takes about 25 seconds, and longer on CI.
       case_timeout: 50_000,
       failing: [
         {"asks for the functions the module exports with module_info/1, which the client doesn't have",
@@ -19,8 +19,8 @@ defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
          [:referenced]},
         {"overflows the browser's stack until compiled code can pause (#2304)",
          [:bin_to_list, :parts]},
-        {"overflows the browser's stack until compiled code can pause (#2304), and past that " <>
-           "spawns a process, which the client can't do yet either", [:copy]},
+        {"spawns a process, which the client can't do yet (#2304), and can overflow the browser's " <>
+           "stack before that, depending on the size of a random string", [:copy]},
         {"uses up reductions with bump_reductions/1, which the client doesn't have yet (#2311), " <>
            "and past that spawns a process, which it can't do yet either (#2304)",
          [:longest_common_trap]}

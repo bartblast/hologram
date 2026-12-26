@@ -3,8 +3,9 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
 
   test "unicode_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "unicode_SUITE"}, tmp_dir,
-      # ex_binaries_errors_utf32_big and ex_binaries_errors_utf32_little convert a binary of 8 KB
-      # once for each of its characters, which can take longer than the default limit.
+      # ex_binaries_errors_utf32_big and ex_binaries_errors_utf32_little convert several binaries of
+      # about 5 to 20 KB, each once for every character in it, which can take longer than the default
+      # limit.
       case_timeout: 50_000,
       failing:
         [
@@ -21,7 +22,7 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
              [:is_id, :is_whitespace]}
           ]),
       not_run: [
-        {"makes millions of conversions, which takes longer than a case may run",
+        {"makes hundreds of thousands of conversions or more, which takes longer than a case may run",
          [:random_lists, :utf16_illegal_sequences_bif]}
       ]
     )
