@@ -390,6 +390,33 @@ export default class EtsTable {
     }
   }
 
+  // Takes a JS Map from objects in the table, the same JS objects, not equal ones, to the ones that take
+  // their places. The key of the new object must be =:= to the old one's. A duplicate_bag can have one
+  // JS object in several places, and it's replaced in all of them. Not for a bag, where two objects
+  // could become equal.
+  replaceObjects(replacements) {
+    if (this.type === "duplicate_bag") {
+      const keys = Array.from(replacements.keys(), (object) =>
+        this.keyOf(object),
+      );
+
+      // Each key's array is gone through once, so a key with many objects takes linear time.
+      for (const key of this.#uniqueHashedKeys(keys)) {
+        const replaced = HashMap.get(this.objects, key).map(
+          (object) => replacements.get(object) ?? object,
+        );
+
+        this.objects = HashMap.put(this.objects, key, replaced);
+      }
+
+      return;
+    }
+
+    for (const object of replacements.values()) {
+      this.insert(object);
+    }
+  }
+
   // Returns a new JS array of the objects in the slot with the given index, which must be from 0 to
   // slotCount() - 1. The slots of an ordered_set have one object each, in key order. In the other
   // types a key's hash alone gives its slot, so an object stays in its slot when others come or go.

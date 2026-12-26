@@ -1559,6 +1559,172 @@ const Erlang_Ets = {
   // End _ms_compile/1
   // Deps: [:erlang.*/2, :erlang.+/1, :erlang.+/2, :erlang.-/1, :erlang.-/2, :erlang.//2, :erlang./=/2, :erlang.</2, :erlang.=/=/2, :erlang.=:=/2, :erlang.=</2, :erlang.==/2, :erlang.>/2, :erlang.>=/2, :erlang.abs/1, :erlang.band/2, :erlang.binary_part/2, :erlang.binary_part/3, :erlang.bit_size/1, :erlang.bnot/1, :erlang.bor/2, :erlang.bsl/2, :erlang.bsr/2, :erlang.bxor/2, :erlang.byte_size/1, :erlang.ceil/1, :erlang.div/2, :erlang.element/2, :erlang.float/1, :erlang.floor/1, :erlang.hd/1, :erlang.is_atom/1, :erlang.is_binary/1, :erlang.is_bitstring/1, :erlang.is_boolean/1, :erlang.is_float/1, :erlang.is_function/1, :erlang.is_function/2, :erlang.is_integer/1, :erlang.is_integer/3, :erlang.is_list/1, :erlang.is_map/1, :erlang.is_map_key/2, :erlang.is_number/1, :erlang.is_pid/1, :erlang.is_port/1, :erlang.is_record/3, :erlang.is_reference/1, :erlang.is_tuple/1, :erlang.length/1, :erlang.map_get/2, :erlang.map_size/1, :erlang.max/2, :erlang.min/2, :erlang.node/0, :erlang.node/1, :erlang.not/1, :erlang.rem/2, :erlang.round/1, :erlang.self/0, :erlang.size/1, :erlang.tl/1, :erlang.trunc/1, :erlang.tuple_size/1, :erlang.xor/2, :ets._ms_print_term/3]
 
+  // Start _ms_keeps_key/2
+  "_ms_keeps_key/2": (spec, table) => {
+    // Returns whether each clause of the match spec surely gives an object with the same key as the
+    // one it matched, as db_match_keeps_key() tells it. It goes only by how the terms look, so it
+    // refuses some clauses that would keep the key. The rest of the spec isn't checked, but a list or
+    // a clause of the wrong shape is refused too.
+
+    // The same as in _ms_compile/1.
+    const variableNumber = (term) => {
+      if (!Type.isAtom(term)) {
+        return -1;
+      }
+
+      const name = Type.atomToString(term);
+
+      if (name.length < 2 || name[0] !== "$") {
+        return -1;
+      }
+
+      if (name[1] === "0") {
+        return name.length === 2 ? 0 : -1;
+      }
+
+      let number = 0;
+
+      for (let i = 1; i < name.length; ++i) {
+        if (name[i] < "0" || name[i] > "9") {
+          return -1;
+        }
+
+        number = (Math.imul(number, 10) + (name.charCodeAt(i) - 48)) | 0;
+      }
+
+      return number;
+    };
+
+    const isAtomNamed = (term, name) =>
+      Type.isAtom(term) && Type.atomToString(term) === name;
+
+    // {const, T}
+    const isConst = (term) =>
+      Type.isTupleOfSize(term, 2) &&
+      isAtomNamed(Type.tupleGet(term, 0), "const");
+
+    // Compares a body part that isn't a tuple, a map or a nonempty list.
+    const isSameLeaf = (headPart, bodyPart, isConstMode) =>
+      Interpreter.isStrictlyEqual(headPart, bodyPart) &&
+      !["_", "$$", "$_"].some((name) => isAtomNamed(headPart, name)) &&
+      !(isConstMode && variableNumber(headPart) >= 0);
+
+    // Returns whether the body part surely builds the term that the head part matched, as
+    // db_match_eq_body() tells it. In const mode the body part is taken as it is, and otherwise it's an
+    // expression. It keeps a stack of its own, since a spec can be nested too deep for recursion.
+    const buildsMatchedTerm = (rootHeadPart, rootBodyPart, isRootConstMode) => {
+      const stack = [[rootHeadPart, rootBodyPart, isRootConstMode]];
+
+      while (stack.length > 0) {
+        const [headPart, bodyPart, isConstMode] = stack.pop();
+
+        if (Type.isNonemptyList(bodyPart)) {
+          if (!Type.isNonemptyList(headPart)) {
+            return false;
+          }
+
+          stack.push(
+            [Type.listTail(headPart), Type.listTail(bodyPart), isConstMode],
+            [Type.listHead(headPart), Type.listHead(bodyPart), isConstMode],
+          );
+        } else if (Type.isTuple(bodyPart)) {
+          let built = bodyPart;
+
+          if (!isConstMode) {
+            if (isConst(bodyPart)) {
+              stack.push([headPart, Type.tupleGet(bodyPart, 1), true]);
+              continue;
+            }
+
+            // Only {T} with a tuple T builds a tuple. Any other one is a call or a bad expression.
+            if (
+              !Type.isTupleOfSize(bodyPart, 1) ||
+              !Type.isTuple(Type.tupleGet(bodyPart, 0))
+            ) {
+              return false;
+            }
+
+            built = Type.tupleGet(bodyPart, 0);
+          }
+
+          const size = Type.tupleSize(built);
+
+          if (!Type.isTupleOfSize(headPart, size)) {
+            return false;
+          }
+
+          for (let i = 0; i < size; ++i) {
+            stack.push([
+              Type.tupleGet(headPart, i),
+              Type.tupleGet(built, i),
+              isConstMode,
+            ]);
+          }
+        } else if (
+          // A map in a head can match one with more pairs.
+          Type.isMap(bodyPart) ||
+          !isSameLeaf(headPart, bodyPart, isConstMode)
+        ) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    // {element, KeyPos, '$_'}
+    const isKeyOfMatchedObject = (term) =>
+      Type.isTupleOfSize(term, 3) &&
+      isAtomNamed(Type.tupleGet(term, 0), "element") &&
+      Interpreter.isStrictlyEqual(
+        Type.tupleGet(term, 1),
+        Type.integer(table.keypos),
+      ) &&
+      isAtomNamed(Type.tupleGet(term, 2), "$_");
+
+    const isKeyKept = (clause) => {
+      if (!Type.isTupleOfSize(clause, 3)) {
+        return false;
+      }
+
+      const head = Type.tupleGet(clause, 0);
+      const body = Type.tupleGet(clause, 2);
+
+      if (!Type.isProperList(body) || Type.listLength(body) !== 1) {
+        return false;
+      }
+
+      const expression = Type.listHead(body);
+
+      if (isAtomNamed(expression, "$_")) {
+        return true;
+      }
+
+      const isConstMode = isConst(expression);
+
+      if (!isConstMode && !Type.isTupleOfSize(expression, 1)) {
+        return false;
+      }
+
+      const built = Type.tupleGet(expression, isConstMode ? 1 : 0);
+
+      if (!table.isStorable(head) || !table.isStorable(built)) {
+        return false;
+      }
+
+      const builtKey = table.keyOf(built);
+
+      return (
+        buildsMatchedTerm(table.keyOf(head), builtKey, isConstMode) ||
+        (!isConstMode && isKeyOfMatchedObject(builtKey))
+      );
+    };
+
+    return Type.isProperList(spec) && Type.listToArray(spec).every(isKeyKept);
+  },
+  // End _ms_keeps_key/2
+  // Deps: []
+
   // Start _ms_print_term/3
   "_ms_print_term/3": (term, maxByteCount, renameAtom) => {
     // Prints a term the way %T does in the BEAM's error texts, as print_term() in
@@ -3118,6 +3284,49 @@ const Erlang_Ets = {
   },
   // End select_count/2
   // Deps: [:ets._select/3]
+
+  // Start select_replace/2
+  "select_replace/2": (tableId, spec) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "select_replace",
+        [tableId, spec],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    if (table.type === "bag") {
+      raiseBadarg("table_type");
+    }
+
+    // The BEAM checks the keys before it compiles the spec, so this error comes before a system_limit.
+    if (!Erlang_Ets["_ms_keeps_key/2"](spec, table)) {
+      raiseBadarg();
+    }
+
+    const {objects, results} = Erlang_Ets["_select/3"](
+      "select_replace",
+      [tableId, spec],
+      "write",
+    );
+
+    table.replaceObjects(
+      new Map(objects.map((object, i) => [object, results[i]])),
+    );
+
+    return Type.integer(objects.length);
+  },
+  // End select_replace/2
+  // Deps: [:ets._ms_keeps_key/2, :ets._select/3]
 
   // Start select_reverse/2
   "select_reverse/2": (tableId, spec) => {

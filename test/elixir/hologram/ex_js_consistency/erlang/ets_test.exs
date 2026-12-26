@@ -3457,6 +3457,323 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "select_replace/2" do
+    @replace_table_types @table_types -- [:bag]
+
+    # Checks the number of replaced objects and what's in each type of table after it.
+    defp assert_replaced(objects, spec, count, expected, options \\ []) do
+      for type <- @replace_table_types do
+        table = new_table_with(type, objects, options)
+
+        assert :ets.select_replace(table, spec) === count
+        assert_left(table, expected)
+      end
+    end
+
+    test "replaces nothing" do
+      key_kept = [{{:"$1", 4}, [], [{{:"$1", 5}}]}]
+
+      assert_replaced([], key_kept, 0, [])
+      assert_replaced(@objects, [], 0, @objects)
+      assert_replaced(@objects, key_kept, 0, @objects)
+      assert_replaced(@objects, [{{:a, 4}, [], [{{:a, 5}}]}], 0, @objects)
+      assert_replaced(@objects, [{{}, [], [:"$_"]}], 0, @objects)
+    end
+
+    test "replaces all objects" do
+      spec = [{{:"$1", :"$2"}, [], [{{:"$1", {:+, :"$2", 10}}}]}]
+
+      assert_replaced(@objects, spec, 3, [{:a, 11}, {:b, 12}, {:c, 13}])
+    end
+
+    test "counts an object replaced with an equal one" do
+      assert_replaced(@objects, [{:_, [], [:"$_"]}], 3, @objects)
+    end
+
+    test "a guard" do
+      spec = [{{:"$1", :"$2"}, [{:<, :"$2", 3}], [{{:"$1", 5}}]}]
+
+      assert_replaced(@objects, spec, 2, [{:a, 5}, {:b, 5}, {:c, 3}])
+    end
+
+    test "the first clause that matches decides" do
+      spec = [{{:b, :_}, [], [{{:b, 5}}]}, {{:"$1", :_}, [], [{{:"$1", 6}}]}]
+
+      assert_replaced(@objects, spec, 3, [{:a, 6}, {:b, 5}, {:c, 6}])
+    end
+
+    test "bound keys" do
+      spec = [{{:c, :_}, [], [{{:c, 5}}]}, {{:a, :_}, [], [{{:a, 6}}]}]
+
+      assert_replaced(@objects, spec, 2, [{:a, 6}, {:b, 2}, {:c, 5}])
+    end
+
+    test "a failing call in the body gives EXIT" do
+      spec = [{{:"$1", :"$2"}, [], [{{:"$1", {:hd, :"$2"}}}]}]
+
+      assert_replaced(@objects, spec, 3, [{:a, :EXIT}, {:b, :EXIT}, {:c, :EXIT}])
+    end
+
+    test "an object of another size" do
+      assert_replaced(@objects, [{{:"$1", :_}, [], [{{:"$1"}}]}], 3, [{:a}, {:b}, {:c}])
+
+      spec = [{{:"$1", :"$2"}, [], [{{:"$1", :"$2", :"$2"}}]}]
+      assert_replaced(@objects, spec, 3, [{:a, 1, 1}, {:b, 2, 2}, {:c, 3, 3}])
+    end
+
+    test "replaced objects of a duplicate bag stay in their places" do
+      table = new_table_with(:duplicate_bag, [{1, :a}, {2, :a}, {1, :b}, {1, :a}])
+
+      assert :ets.select_replace(table, [{{:"$1", :a}, [], [{{:"$1", :z}}]}]) == 3
+      assert :ets.lookup(table, 1) == [{1, :z}, {1, :b}, {1, :z}]
+      assert :ets.lookup(table, 2) == [{2, :z}]
+      assert :ets.info(table, :size) == 4
+    end
+
+    test "objects of a duplicate bag can become equal" do
+      table = new_table_with(:duplicate_bag, [{1, :a}, {1, :b}])
+
+      assert :ets.select_replace(table, [{{:"$1", :_}, [], [{{:"$1", :z}}]}]) == 2
+      assert :ets.lookup(table, 1) == [{1, :z}, {1, :z}]
+    end
+
+    test "integer and float keys keep their types" do
+      spec = [{{:"$1", :_}, [], [{{:"$1", :z}}]}]
+
+      ordered_table = new_table_with(:ordered_set, [{1, :a}, {2.0, :b}])
+      assert :ets.select_replace(ordered_table, spec) == 2
+      assert :ets.select(ordered_table, [{:_, [], [:"$_"]}]) === [{1, :z}, {2.0, :z}]
+
+      # The head's key is only == to the stored one.
+      assert :ets.select_replace(ordered_table, [{{2, :_}, [], [{{2, :y}}]}]) == 0
+      assert :ets.lookup(ordered_table, 2) === [{2.0, :z}]
+
+      table = new_table_with(:set, [{1, :a}, {1.0, :b}])
+      assert :ets.select_replace(table, [{{1.0, :_}, [], [{{1.0, :z}}]}]) == 1
+      assert :ets.lookup(table, 1) === [{1, :a}]
+      assert :ets.lookup(table, 1.0) === [{1.0, :z}]
+    end
+
+    test "a walk of a fixed table goes on from a replaced key" do
+      for type <- @replace_table_types do
+        table = new_table_with(type, @objects)
+        :ets.safe_fixtable(table, true)
+        key = :ets.first(table)
+        next_key = :ets.next(table, key)
+
+        assert :ets.select_replace(table, [{{key, :_}, [], [{{key, 5}}]}]) == 1
+        assert :ets.info(table, :size) == 3
+        assert :ets.lookup(table, key) == [{key, 5}]
+        assert :ets.next(table, key) == next_key
+      end
+    end
+
+    test "public table of another process" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+      :ets.insert(table, {:a, 1})
+
+      assert :ets.select_replace(table, [{{:a, :_}, [], [{{:a, 5}}]}]) == 1
+      assert :ets.lookup(table, :a) == [{:a, 5}]
+    end
+
+    test "accepts a body that surely keeps the key" do
+      for {keypos, object, head, body, expected} <- [
+            # The object as it is
+            {1, {:a, 1}, :_, :"$_", {:a, 1}},
+            {1, {:a, 1}, :"$1", :"$_", {:a, 1}},
+            {1, {:a, 1}, {:_, 1}, :"$_", {:a, 1}},
+            # Plain keys
+            {1, {:a, 1}, {:"$1", :_}, {{:"$1", 5}}, {:a, 5}},
+            {1, {:a, 1}, {:a, :_}, {{:a, 5}}, {:a, 5}},
+            {1, {1.0, 1}, {1.0, :_}, {{1.0, 5}}, {1.0, 5}},
+            {1, {"a", 1}, {"a", :_}, {{"a", 5}}, {"a", 5}},
+            {1, {[], 1}, {[], :_}, {{[], 5}}, {[], 5}},
+            {1, {:"$01", 1}, {:"$01", :_}, {:const, {:"$01", 5}}, {:"$01", 5}},
+            {2, {1, :a}, {:_, :"$2"}, {{5, :"$2"}}, {5, :a}},
+            # Tuple keys
+            {1, {{:a, :b}, 1}, {{:"$1", :b}, :_}, {{{{:"$1", :b}}, 5}}, {{:a, :b}, 5}},
+            {1, {{}, 1}, {{}, :_}, {{{{}}, 5}}, {{}, 5}},
+            # List keys
+            {1, {[1, 2], 1}, {[1, :"$1"], :_}, {{[1, :"$1"], 5}}, {[1, 2], 5}},
+            {1, {[1, 2], 1}, {[1 | :"$1"], :_}, {{[1 | :"$1"], 5}}, {[1, 2], 5}},
+            {1, {[1, 2], 1}, {[1, 2], :_}, {{[1 | {:const, [2]}], 5}}, {[1, 2], 5}},
+            # Constants
+            {1, {:a, 1}, {:a, :_}, {:const, {:a, {5}}}, {:a, {5}}},
+            {1, {{:a, [{1}]}, 1}, {{:a, [{1}]}, :_}, {:const, {{:a, [{1}]}, 5}},
+             {{:a, [{1}]}, 5}},
+            {1, {{:a, 1}, 1}, {{:a, 1}, :_}, {{{:const, {:a, 1}}, 5}}, {{:a, 1}, 5}},
+            # Only a part of the key is a constant
+            {1, {{:a, {1}, :b}, 1}, {{:"$1", {1}, :"$2"}, :_},
+             {{{{:"$1", {:const, {1}}, :"$2"}}, 5}}, {{:a, {1}, :b}, 5}},
+            # The key read from the object
+            {1, {:a, 1}, {:_, :_}, {{{:element, 1, :"$_"}, 5}}, {:a, 5}},
+            {2, {1, :a}, {:_, :_}, {{5, {:element, 2, :"$_"}}}, {5, :a}}
+          ] do
+        assert_replaced([object], [{head, [], [body]}], 1, [expected], keypos: keypos)
+      end
+    end
+
+    test "raises ArgumentError for a body that may change the key and replaces nothing" do
+      message = build_argument_error_msg(2, "not a valid match specification")
+      good_clause = {:_, [], [:"$_"]}
+
+      clauses = [
+        # The head has no key
+        {:_, [], [{{:a, 5}}]},
+        {:"$1", [], [{{:a, 5}}]},
+        {{}, [], [{{:a, 5}}]},
+        # Other keys
+        {{1, :_}, [], [{{1.0, 5}}]},
+        {{1.0, :_}, [], [{{1, 5}}]},
+        {{:a, :_}, [], [{{:b, 5}}]},
+        {{:"$1", :"$2"}, [], [{{:"$2", 5}}]},
+        {{:"$1", :_}, [], [{{:a, 5}}]},
+        # Atoms that aren't the matched term in a body
+        {{:_, :_}, [], [{{:_, 5}}]},
+        {{:"$_", :_}, [], [{{:"$_", 5}}]},
+        {{:"$$", :_}, [], [{{:"$$", 5}}]},
+        {{:"$1", :_}, [], [{:const, {:"$1", 5}}]},
+        {{:"$1", :_}, [], [{{{:const, :"$1"}, 5}}]},
+        {{[1 | :"$1"], :_}, [], [{:const, {[1 | :"$1"], 5}}]},
+        # A map can match one with more pairs
+        {{%{}, :_}, [], [{{%{}, 5}}]},
+        {{%{a: 1}, :_}, [], [{{%{a: 1}, 5}}]},
+        {{%{a: 1}, :_}, [], [{:const, {%{a: 1}, 5}}]},
+        # Tuple keys
+        {{{:a, 1}, :_}, [], [{{{:a, 1}, 5}}]},
+        {{{:a, 1}, :_}, [], [{{{{:a}}, 5}}]},
+        {{{:a, 1}, :_}, [], [{{{{1, :a}}, 5}}]},
+        {{{}, :_}, [], [{{{}, 5}}]},
+        {{{:a}, :_}, [], [{{{:a}, 5}}]},
+        {{:a, :_}, [], [{{{{:a}}, 5}}]},
+        {{{:"$1", :"$2"}, :_}, [], [{{{{{:const, 1}, :"$2"}}, 5}}]},
+        # List keys
+        {{[1, 2], :_}, [], [{{[1], 5}}]},
+        {{[1], :_}, [], [{{[1, 2], 5}}]},
+        {{[1, 2], :_}, [], [{{[1, 3], 5}}]},
+        {{[1 | :"$1"], :_}, [], [{{[1, :"$1"], 5}}]},
+        {{[], :_}, [], [{{[1], 5}}]},
+        {{:"$1", :_}, [], [{{[:"$1"], 5}}]},
+        # Calls
+        {{:a, :_}, [], [{{{:hd, [:a]}, 5}}]},
+        {{:"$1", :_}, [], [{{{:element, 2, :"$_"}, 5}}]},
+        {{:"$1", :_}, [], [{{{:element, 1, :"$1"}, 5}}]},
+        {{:"$1", :_}, [], [{{{:element, 1.0, :"$_"}, 5}}]},
+        {{:"$1", :_}, [], [{:const, {{:element, 1, :"$_"}, 5}}]},
+        # No tuple with a key
+        {{:"$1", :_}, [], [true]},
+        {{:"$1", :_}, [], [:"$1"]},
+        {{:"$1", :_}, [], [[:"$1", 5]]},
+        {{:"$1", :_}, [], [{}]},
+        {{:"$1", :_}, [], [{:"$1"}]},
+        {{:"$1", :_}, [], [{{}}]},
+        {{:"$1", :_}, [], [{:const, {}}]},
+        {{:"$1", :_}, [], [{:const, :a}]},
+        {{:"$1", :_}, [], [{:"$1", 5}]},
+        # Wrong bodies and clauses
+        {{:"$1", :_}, [], []},
+        {{:"$1", :_}, [], :"$_"},
+        {{:"$1", :_}, [], [:"$_", :"$_"]},
+        {{:"$1", :_}, [], [:"$_" | :a]},
+        {:_, [:"$_"]},
+        :a
+      ]
+
+      specs = Enum.flat_map(clauses, &[[&1], [good_clause, &1]])
+
+      for type <- @replace_table_types,
+          spec <- [:a, [good_clause | :a], {:_, [], [:"$_"]} | specs] do
+        table = new_table_with(type, @objects)
+
+        assert_error ArgumentError, message, {:ets, :select_replace, [table, spec]}
+        assert_left(table, @objects)
+      end
+
+      # The key is at keypos in both tuples.
+      table = new_table_with(:set, @objects, keypos: 2)
+
+      for body <- [{{:"$1", 5}}, {{:"$2"}}, {{5, {:element, 1, :"$_"}}}] do
+        assert_error ArgumentError,
+                     message,
+                     {:ets, :select_replace, [table, [{{:"$1", :"$2"}, [], [body]}]]}
+      end
+
+      assert_left(table, @objects)
+    end
+
+    test "checks the key before the rest of the match spec" do
+      deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
+      message = build_argument_error_msg(2, "not a valid match specification")
+
+      limit_message =
+        "a system limit has been reached due to " <> String.replace(message, "were found ", "")
+
+      for type <- @replace_table_types do
+        table = new_table_with(type, @objects)
+
+        # A bad guard
+        assert_error ArgumentError,
+                     message,
+                     {:ets, :select_replace, [table, [{:_, [{1}], [:"$_"]}]]}
+
+        assert_error ArgumentError,
+                     message,
+                     {:ets, :select_replace, [table, [{{:"$1", :_}, [], [{{:a, deep}}]}]]}
+
+        for clause <- [
+              {{:"$1", :_}, [], [{{:"$1", deep}}]},
+              {{deep, :_}, [], [{{deep, 5}}]}
+            ] do
+          assert_error SystemLimitError, limit_message, {:ets, :select_replace, [table, [clause]]}
+        end
+
+        assert_left(table, @objects)
+      end
+    end
+
+    test "raises ArgumentError for a bag, whatever the match spec is" do
+      message =
+        build_argument_error_msg(
+          1,
+          "the table identifier refers to an ETS table of a type not supported by this operation"
+        )
+
+      table = new_table_with(:bag, @objects)
+
+      for spec <- [[], :a, [{:_, [], [:"$_"]}]] do
+        assert_error ArgumentError, message, {:ets, :select_replace, [table, spec]}
+      end
+
+      assert_left(table, @objects)
+    end
+
+    # The match spec is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :select_replace, [table, :a]}
+      end
+    end
+  end
+
   describe "setopts/2" do
     # :ets.info/2 doesn't give the heir's data, so the messages below show it.
     test "heir with data, without data and none" do

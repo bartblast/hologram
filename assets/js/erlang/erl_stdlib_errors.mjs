@@ -987,7 +987,7 @@ const Erlang_Erl_Stdlib_Errors = {
       return [formatCause(), formatObjects(args[1])];
     }
 
-    if (funName === "internal_select_delete") {
+    if (["internal_select_delete", "select_replace"].includes(funName)) {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "bad_matchspec"] : [tableError];

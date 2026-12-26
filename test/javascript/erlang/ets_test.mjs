@@ -54,6 +54,7 @@ describe("Erlang_Ets", () => {
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
   const ets_select = Erlang_Ets["select/2"];
   const ets_select_count = Erlang_Ets["select_count/2"];
+  const ets_select_replace = Erlang_Ets["select_replace/2"];
   const ets_select_reverse = Erlang_Ets["select_reverse/2"];
   const ets_setopts = Erlang_Ets["setopts/2"];
   const ets_slot = Erlang_Ets["slot/2"];
@@ -80,12 +81,35 @@ describe("Erlang_Ets", () => {
     return ets_new(tableName, Type.list(options));
   }
 
+  // A table of the given type with the objects.
+  function newTableWith(type, stored, options = []) {
+    const table = newTable([atom(type), ...options]);
+    ets_insert(table, Type.list(stored));
+
+    return table;
+  }
+
   // The write_concurrency option with a fixed number of locks.
   function fixedLocks(count) {
     return tuple([
       atom("write_concurrency"),
       tuple([atom("debug_hash_fixed_number_of_locks"), count]),
     ]);
+  }
+
+  // Checks what's in the table, in any order.
+  function assertLeft(table, expected) {
+    const spec = Type.list([
+      tuple([atom("_"), Type.list(), Type.list([atom("$_")])]),
+    ]);
+    const left = Type.listToArray(ets_select(table, spec));
+
+    assert.sameDeepMembers(left, expected);
+
+    assert.deepStrictEqual(
+      ets_info_2(table, atom("size")),
+      integer(expected.length),
+    );
   }
 
   // Runs the function in a new process, which stays alive, and returns {process, result}.
@@ -2258,26 +2282,6 @@ describe("Erlang_Ets", () => {
       return tuple([head, Type.list(guards), Type.list([body])]);
     }
 
-    function newTableWith(type, stored, options = []) {
-      const table = newTable([atom(type), ...options]);
-      ets_insert(table, Type.list(stored));
-
-      return table;
-    }
-
-    // Checks what's in the table, in any order.
-    function assertLeft(table, expected) {
-      const spec = Type.list([clause(any, atom("$_"))]);
-      const left = Type.listToArray(ets_select(table, spec));
-
-      assert.sameDeepMembers(left, expected);
-
-      assert.deepStrictEqual(
-        ets_info_2(table, atom("size")),
-        integer(expected.length),
-      );
-    }
-
     // Checks the number of deleted objects and the ones left in each type of table.
     function assertDeleted(stored, clauses, count, left, options = []) {
       for (const type of TABLE_TYPES) {
@@ -4155,13 +4159,6 @@ describe("Erlang_Ets", () => {
       return tuple([head, Type.list(guards), Type.list([body])]);
     }
 
-    function newTableWith(type, stored, options = []) {
-      const table = newTable([atom(type), ...options]);
-      ets_insert(table, Type.list(stored));
-
-      return table;
-    }
-
     // Checks select_count/2 and select_reverse/2 against the result of select/2.
     function assertCountAndReverse(type, table, spec, result) {
       const results = Type.listToArray(result);
@@ -4827,6 +4824,771 @@ describe("Erlang_Ets", () => {
           3,
         );
       }
+    });
+  });
+
+  describe("select_replace/2", () => {
+    const REPLACE_TABLE_TYPES = ["duplicate_bag", "ordered_set", "set"];
+
+    const any = atom("_");
+    const c = atom("c");
+    const constant = atom("const");
+    const element = atom("element");
+    const five = integer(5);
+    // One JS object, since the bytes and the hash it caches are compared too.
+    const text = Type.bitstring("a");
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+    const wholeObject = atom("$_");
+    const y = atom("y");
+    const z = atom("z");
+
+    const objectA = tuple([a, integer(1)]);
+    const objectB = tuple([b, integer(2)]);
+    const objectC = tuple([c, integer(3)]);
+    const objects = [objectB, objectC, objectA];
+
+    // A clause with one body expression.
+    function clause(head, body = wholeObject, guards = []) {
+      return tuple([head, Type.list(guards), Type.list([body])]);
+    }
+
+    // The body expression that builds a tuple.
+    function built(...elements) {
+      return tuple([tuple(elements)]);
+    }
+
+    function replace(table, clauses) {
+      return ets_select_replace(table, Type.list(clauses));
+    }
+
+    // Checks the number of replaced objects and what's in each type of table after it.
+    function assertReplaced(stored, clauses, count, expected, options = []) {
+      for (const type of REPLACE_TABLE_TYPES) {
+        const table = newTableWith(type, stored, options);
+
+        assert.deepStrictEqual(replace(table, clauses), integer(count));
+        assertLeft(table, expected);
+      }
+    }
+
+    it("replaces nothing", () => {
+      const keyKept = clause(tuple([var1, integer(4)]), built(var1, five));
+
+      assertReplaced([], [keyKept], 0, []);
+      assertReplaced(objects, [], 0, objects);
+      assertReplaced(objects, [keyKept], 0, objects);
+
+      assertReplaced(
+        objects,
+        [clause(tuple([a, integer(4)]), built(a, five))],
+        0,
+        objects,
+      );
+
+      assertReplaced(objects, [clause(tuple([]))], 0, objects);
+    });
+
+    it("replaces all objects", () => {
+      const sum = tuple([atom("+"), var2, integer(10)]);
+
+      assertReplaced(
+        objects,
+        [clause(tuple([var1, var2]), built(var1, sum))],
+        3,
+        [
+          tuple([a, integer(11)]),
+          tuple([b, integer(12)]),
+          tuple([c, integer(13)]),
+        ],
+      );
+    });
+
+    it("counts an object replaced with an equal one", () => {
+      assertReplaced(objects, [clause(any)], 3, objects);
+    });
+
+    it("a guard", () => {
+      const guard = tuple([atom("<"), var2, integer(3)]);
+
+      assertReplaced(
+        objects,
+        [clause(tuple([var1, var2]), built(var1, five), [guard])],
+        2,
+        [tuple([a, five]), tuple([b, five]), objectC],
+      );
+    });
+
+    it("the first clause that matches decides", () => {
+      const six = integer(6);
+
+      assertReplaced(
+        objects,
+        [
+          clause(tuple([b, any]), built(b, five)),
+          clause(tuple([var1, any]), built(var1, six)),
+        ],
+        3,
+        [tuple([a, six]), tuple([b, five]), tuple([c, six])],
+      );
+    });
+
+    it("bound keys", () => {
+      const six = integer(6);
+
+      assertReplaced(
+        objects,
+        [
+          clause(tuple([c, any]), built(c, five)),
+          clause(tuple([a, any]), built(a, six)),
+        ],
+        2,
+        [tuple([a, six]), objectB, tuple([c, five])],
+      );
+    });
+
+    it("a failing call in the body gives EXIT", () => {
+      const exit = atom("EXIT");
+      const failingCall = tuple([atom("hd"), var2]);
+
+      assertReplaced(
+        objects,
+        [clause(tuple([var1, var2]), built(var1, failingCall))],
+        3,
+        [tuple([a, exit]), tuple([b, exit]), tuple([c, exit])],
+      );
+    });
+
+    it("an object of another size", () => {
+      assertReplaced(objects, [clause(tuple([var1, any]), built(var1))], 3, [
+        tuple([a]),
+        tuple([b]),
+        tuple([c]),
+      ]);
+
+      assertReplaced(
+        objects,
+        [clause(tuple([var1, var2]), built(var1, var2, var2))],
+        3,
+        [
+          tuple([a, integer(1), integer(1)]),
+          tuple([b, integer(2), integer(2)]),
+          tuple([c, integer(3), integer(3)]),
+        ],
+      );
+    });
+
+    it("replaced objects of a duplicate bag stay in their places", () => {
+      const one = integer(1);
+      const two = integer(2);
+
+      const table = newTableWith("duplicate_bag", [
+        tuple([one, a]),
+        tuple([two, a]),
+        tuple([one, b]),
+        tuple([one, a]),
+      ]);
+
+      assert.deepStrictEqual(
+        replace(table, [clause(tuple([var1, a]), built(var1, z))]),
+        integer(3),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(table, one),
+        Type.list([tuple([one, z]), tuple([one, b]), tuple([one, z])]),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(table, two),
+        Type.list([tuple([two, z])]),
+      );
+
+      assert.deepStrictEqual(ets_info_2(table, atom("size")), integer(4));
+    });
+
+    it("objects of a duplicate bag can become equal", () => {
+      const one = integer(1);
+
+      const table = newTableWith("duplicate_bag", [
+        tuple([one, a]),
+        tuple([one, b]),
+      ]);
+
+      assert.deepStrictEqual(
+        replace(table, [clause(tuple([var1, any]), built(var1, z))]),
+        integer(2),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(table, one),
+        Type.list([tuple([one, z]), tuple([one, z])]),
+      );
+    });
+
+    it("integer and float keys keep their types", () => {
+      const orderedTable = newTableWith("ordered_set", [
+        tuple([integer(1), a]),
+        tuple([float(2.0), b]),
+      ]);
+
+      assert.deepStrictEqual(
+        replace(orderedTable, [clause(tuple([var1, any]), built(var1, z))]),
+        integer(2),
+      );
+
+      assert.deepStrictEqual(
+        ets_select(orderedTable, Type.list([clause(any)])),
+        Type.list([tuple([integer(1), z]), tuple([float(2.0), z])]),
+      );
+
+      // The head's key is only == to the stored one.
+      assert.deepStrictEqual(
+        replace(orderedTable, [
+          clause(tuple([integer(2), any]), built(integer(2), y)),
+        ]),
+        integer(0),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(orderedTable, integer(2)),
+        Type.list([tuple([float(2.0), z])]),
+      );
+
+      const table = newTableWith("set", [
+        tuple([integer(1), a]),
+        tuple([float(1.0), b]),
+      ]);
+
+      assert.deepStrictEqual(
+        replace(table, [
+          clause(tuple([float(1.0), any]), built(float(1.0), z)),
+        ]),
+        integer(1),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(table, integer(1)),
+        Type.list([tuple([integer(1), a])]),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(table, float(1.0)),
+        Type.list([tuple([float(1.0), z])]),
+      );
+    });
+
+    it("a walk of a fixed table goes on from a replaced key", () => {
+      for (const type of REPLACE_TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+        ets_safe_fixtable(table, isTrue);
+        const key = ets_first(table);
+        const nextKey = ets_next(table, key);
+
+        assert.deepStrictEqual(
+          replace(table, [clause(tuple([key, any]), built(key, five))]),
+          integer(1),
+        );
+
+        assert.deepStrictEqual(ets_info_2(table, atom("size")), integer(3));
+
+        assert.deepStrictEqual(
+          ets_lookup(table, key),
+          Type.list([tuple([key, five])]),
+        );
+
+        assert.deepStrictEqual(ets_next(table, key), nextKey);
+      }
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+      ets_insert(table, objectA);
+
+      assert.deepStrictEqual(
+        replace(table, [clause(tuple([a, any]), built(a, five))]),
+        integer(1),
+      );
+
+      assert.deepStrictEqual(
+        ets_lookup(table, a),
+        Type.list([tuple([a, five])]),
+      );
+    });
+
+    it("accepts a body that surely keeps the key", () => {
+      for (const [keypos, object, head, body, expected] of [
+        // The object as it is
+        [1, tuple([a, integer(1)]), any, wholeObject, tuple([a, integer(1)])],
+        [1, tuple([a, integer(1)]), var1, wholeObject, tuple([a, integer(1)])],
+        [
+          1,
+          tuple([a, integer(1)]),
+          tuple([any, integer(1)]),
+          wholeObject,
+          tuple([a, integer(1)]),
+        ],
+        // Plain keys
+        [
+          1,
+          tuple([a, integer(1)]),
+          tuple([var1, any]),
+          tuple([tuple([var1, five])]),
+          tuple([a, five]),
+        ],
+        [
+          1,
+          tuple([a, integer(1)]),
+          tuple([a, any]),
+          tuple([tuple([a, five])]),
+          tuple([a, five]),
+        ],
+        [
+          1,
+          tuple([float(1.0), integer(1)]),
+          tuple([float(1.0), any]),
+          tuple([tuple([float(1.0), five])]),
+          tuple([float(1.0), five]),
+        ],
+        [
+          1,
+          tuple([text, integer(1)]),
+          tuple([text, any]),
+          tuple([tuple([text, five])]),
+          tuple([text, five]),
+        ],
+        [
+          1,
+          tuple([Type.list(), integer(1)]),
+          tuple([Type.list(), any]),
+          tuple([tuple([Type.list(), five])]),
+          tuple([Type.list(), five]),
+        ],
+        [
+          1,
+          tuple([atom("$01"), integer(1)]),
+          tuple([atom("$01"), any]),
+          tuple([constant, tuple([atom("$01"), five])]),
+          tuple([atom("$01"), five]),
+        ],
+        [
+          2,
+          tuple([integer(1), a]),
+          tuple([any, var2]),
+          tuple([tuple([five, var2])]),
+          tuple([five, a]),
+        ],
+        // Tuple keys
+        [
+          1,
+          tuple([tuple([a, b]), integer(1)]),
+          tuple([tuple([var1, b]), any]),
+          tuple([tuple([tuple([tuple([var1, b])]), five])]),
+          tuple([tuple([a, b]), five]),
+        ],
+        [
+          1,
+          tuple([tuple([]), integer(1)]),
+          tuple([tuple([]), any]),
+          tuple([tuple([tuple([tuple([])]), five])]),
+          tuple([tuple([]), five]),
+        ],
+        // List keys
+        [
+          1,
+          tuple([Type.list([integer(1), integer(2)]), integer(1)]),
+          tuple([Type.list([integer(1), var1]), any]),
+          tuple([tuple([Type.list([integer(1), var1]), five])]),
+          tuple([Type.list([integer(1), integer(2)]), five]),
+        ],
+        [
+          1,
+          tuple([Type.list([integer(1), integer(2)]), integer(1)]),
+          tuple([Type.improperList([integer(1), var1]), any]),
+          tuple([tuple([Type.improperList([integer(1), var1]), five])]),
+          tuple([Type.list([integer(1), integer(2)]), five]),
+        ],
+        [
+          1,
+          tuple([Type.list([integer(1), integer(2)]), integer(1)]),
+          tuple([Type.list([integer(1), integer(2)]), any]),
+          tuple([
+            tuple([
+              Type.improperList([
+                integer(1),
+                tuple([constant, Type.list([integer(2)])]),
+              ]),
+              five,
+            ]),
+          ]),
+          tuple([Type.list([integer(1), integer(2)]), five]),
+        ],
+        // Constants
+        [
+          1,
+          tuple([a, integer(1)]),
+          tuple([a, any]),
+          tuple([constant, tuple([a, tuple([five])])]),
+          tuple([a, tuple([five])]),
+        ],
+        [
+          1,
+          tuple([tuple([a, Type.list([tuple([integer(1)])])]), integer(1)]),
+          tuple([tuple([a, Type.list([tuple([integer(1)])])]), any]),
+          tuple([
+            constant,
+            tuple([tuple([a, Type.list([tuple([integer(1)])])]), five]),
+          ]),
+          tuple([tuple([a, Type.list([tuple([integer(1)])])]), five]),
+        ],
+        [
+          1,
+          tuple([tuple([a, integer(1)]), integer(1)]),
+          tuple([tuple([a, integer(1)]), any]),
+          tuple([tuple([tuple([constant, tuple([a, integer(1)])]), five])]),
+          tuple([tuple([a, integer(1)]), five]),
+        ],
+        // Only a part of the key is a constant
+        [
+          1,
+          tuple([tuple([a, tuple([integer(1)]), b]), integer(1)]),
+          tuple([tuple([var1, tuple([integer(1)]), var2]), any]),
+          tuple([
+            tuple([
+              tuple([
+                tuple([var1, tuple([constant, tuple([integer(1)])]), var2]),
+              ]),
+              five,
+            ]),
+          ]),
+          tuple([tuple([a, tuple([integer(1)]), b]), five]),
+        ],
+        // The key read from the object
+        [
+          1,
+          tuple([a, integer(1)]),
+          tuple([any, any]),
+          tuple([tuple([tuple([element, integer(1), wholeObject]), five])]),
+          tuple([a, five]),
+        ],
+        [
+          2,
+          tuple([integer(1), a]),
+          tuple([any, any]),
+          tuple([tuple([five, tuple([element, integer(2), wholeObject])])]),
+          tuple([five, a]),
+        ],
+      ]) {
+        assertReplaced(
+          [object],
+          [clause(head, body)],
+          1,
+          [expected],
+          [tuple([atom("keypos"), integer(keypos)])],
+        );
+      }
+    });
+
+    it("raises ArgumentError for a body that may change the key and replaces nothing", () => {
+      const message = buildArgumentErrorMsg(
+        2,
+        "not a valid match specification",
+      );
+
+      const goodClause = clause(any);
+
+      const clauses = [
+        // The head has no key
+        clause(any, tuple([tuple([a, five])])),
+        clause(var1, tuple([tuple([a, five])])),
+        clause(tuple([]), tuple([tuple([a, five])])),
+        // Other keys
+        clause(tuple([integer(1), any]), tuple([tuple([float(1.0), five])])),
+        clause(tuple([float(1.0), any]), tuple([tuple([integer(1), five])])),
+        clause(tuple([a, any]), tuple([tuple([b, five])])),
+        clause(tuple([var1, var2]), tuple([tuple([var2, five])])),
+        clause(tuple([var1, any]), tuple([tuple([a, five])])),
+        // Atoms that aren't the matched term in a body
+        clause(tuple([any, any]), tuple([tuple([any, five])])),
+        clause(tuple([wholeObject, any]), tuple([tuple([wholeObject, five])])),
+        clause(tuple([atom("$$"), any]), tuple([tuple([atom("$$"), five])])),
+        clause(tuple([var1, any]), tuple([constant, tuple([var1, five])])),
+        clause(
+          tuple([var1, any]),
+          tuple([tuple([tuple([constant, var1]), five])]),
+        ),
+        clause(
+          tuple([Type.improperList([integer(1), var1]), any]),
+          tuple([
+            constant,
+            tuple([Type.improperList([integer(1), var1]), five]),
+          ]),
+        ),
+        // A map can match one with more pairs
+        clause(tuple([Type.map(), any]), tuple([tuple([Type.map(), five])])),
+        clause(
+          tuple([Type.map([[a, integer(1)]]), any]),
+          tuple([tuple([Type.map([[a, integer(1)]]), five])]),
+        ),
+        clause(
+          tuple([Type.map([[a, integer(1)]]), any]),
+          tuple([constant, tuple([Type.map([[a, integer(1)]]), five])]),
+        ),
+        // Tuple keys
+        clause(
+          tuple([tuple([a, integer(1)]), any]),
+          tuple([tuple([tuple([a, integer(1)]), five])]),
+        ),
+        clause(
+          tuple([tuple([a, integer(1)]), any]),
+          tuple([tuple([tuple([tuple([a])]), five])]),
+        ),
+        clause(
+          tuple([tuple([a, integer(1)]), any]),
+          tuple([tuple([tuple([tuple([integer(1), a])]), five])]),
+        ),
+        clause(tuple([tuple([]), any]), tuple([tuple([tuple([]), five])])),
+        clause(tuple([tuple([a]), any]), tuple([tuple([tuple([a]), five])])),
+        clause(tuple([a, any]), tuple([tuple([tuple([tuple([a])]), five])])),
+        clause(
+          tuple([tuple([var1, var2]), any]),
+          tuple([
+            tuple([
+              tuple([tuple([tuple([constant, integer(1)]), var2])]),
+              five,
+            ]),
+          ]),
+        ),
+        // List keys
+        clause(
+          tuple([Type.list([integer(1), integer(2)]), any]),
+          tuple([tuple([Type.list([integer(1)]), five])]),
+        ),
+        clause(
+          tuple([Type.list([integer(1)]), any]),
+          tuple([tuple([Type.list([integer(1), integer(2)]), five])]),
+        ),
+        clause(
+          tuple([Type.list([integer(1), integer(2)]), any]),
+          tuple([tuple([Type.list([integer(1), integer(3)]), five])]),
+        ),
+        clause(
+          tuple([Type.improperList([integer(1), var1]), any]),
+          tuple([tuple([Type.list([integer(1), var1]), five])]),
+        ),
+        clause(
+          tuple([Type.list(), any]),
+          tuple([tuple([Type.list([integer(1)]), five])]),
+        ),
+        clause(tuple([var1, any]), tuple([tuple([Type.list([var1]), five])])),
+        // Calls
+        clause(
+          tuple([a, any]),
+          tuple([tuple([tuple([atom("hd"), Type.list([a])]), five])]),
+        ),
+        clause(
+          tuple([var1, any]),
+          tuple([tuple([tuple([element, integer(2), wholeObject]), five])]),
+        ),
+        clause(
+          tuple([var1, any]),
+          tuple([tuple([tuple([element, integer(1), var1]), five])]),
+        ),
+        clause(
+          tuple([var1, any]),
+          tuple([tuple([tuple([element, float(1.0), wholeObject]), five])]),
+        ),
+        clause(
+          tuple([var1, any]),
+          tuple([
+            constant,
+            tuple([tuple([element, integer(1), wholeObject]), five]),
+          ]),
+        ),
+        // No tuple with a key
+        clause(tuple([var1, any]), isTrue),
+        clause(tuple([var1, any]), var1),
+        clause(tuple([var1, any]), Type.list([var1, five])),
+        clause(tuple([var1, any]), tuple([])),
+        clause(tuple([var1, any]), tuple([var1])),
+        clause(tuple([var1, any]), tuple([tuple([])])),
+        clause(tuple([var1, any]), tuple([constant, tuple([])])),
+        clause(tuple([var1, any]), tuple([constant, a])),
+        clause(tuple([var1, any]), tuple([var1, five])),
+        // Wrong bodies and clauses
+        tuple([tuple([var1, any]), Type.list(), Type.list()]),
+        tuple([tuple([var1, any]), Type.list(), wholeObject]),
+        tuple([
+          tuple([var1, any]),
+          Type.list(),
+          Type.list([wholeObject, wholeObject]),
+        ]),
+        tuple([
+          tuple([var1, any]),
+          Type.list(),
+          Type.improperList([wholeObject, a]),
+        ]),
+        tuple([any, Type.list([wholeObject])]),
+        a,
+      ];
+
+      const specs = clauses.flatMap((badClause) => [
+        Type.list([badClause]),
+        Type.list([goodClause, badClause]),
+      ]);
+
+      for (const type of REPLACE_TABLE_TYPES) {
+        for (const spec of [
+          a,
+          Type.improperList([goodClause, a]),
+          goodClause,
+          ...specs,
+        ]) {
+          const table = newTableWith(type, objects);
+
+          assertBoxedError(
+            () => ets_select_replace(table, spec),
+            "ArgumentError",
+            message,
+          );
+
+          assertLeft(table, objects);
+        }
+      }
+
+      // The key is at keypos in both tuples.
+      const table = newTableWith("set", objects, [
+        tuple([atom("keypos"), integer(2)]),
+      ]);
+
+      for (const body of [
+        built(var1, five),
+        built(var2),
+        built(five, tuple([element, integer(1), wholeObject])),
+      ]) {
+        assertBoxedError(
+          () => replace(table, [clause(tuple([var1, var2]), body)]),
+          "ArgumentError",
+          message,
+        );
+      }
+
+      assertLeft(table, objects);
+    });
+
+    it("checks the key before the rest of the match spec", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 100_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const message = buildArgumentErrorMsg(
+        2,
+        "not a valid match specification",
+      );
+
+      const limitMessage = `a system limit has been reached due to ${message.replace("were found ", "")}`;
+
+      for (const type of REPLACE_TABLE_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const [badClause, errorType, errorMessage] of [
+          // A bad guard
+          [
+            clause(any, wholeObject, [tuple([integer(1)])]),
+            "ArgumentError",
+            message,
+          ],
+          [
+            clause(tuple([var1, any]), built(a, deep)),
+            "ArgumentError",
+            message,
+          ],
+          [
+            clause(tuple([var1, any]), built(var1, deep)),
+            "SystemLimitError",
+            limitMessage,
+          ],
+          [
+            clause(tuple([deep, any]), built(deep, five)),
+            "SystemLimitError",
+            limitMessage,
+          ],
+        ]) {
+          assertBoxedError(
+            () => replace(table, [badClause]),
+            errorType,
+            errorMessage,
+          );
+        }
+
+        assertLeft(table, objects);
+      }
+    });
+
+    it("raises ArgumentError for a bag, whatever the match spec is", () => {
+      const table = newTableWith("bag", objects);
+
+      for (const spec of [Type.list(), a, Type.list([clause(any)])]) {
+        assertBoxedError(
+          () => ets_select_replace(table, spec),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier refers to an ETS table of a type not supported by this operation",
+          ),
+        );
+      }
+
+      assertLeft(table, objects);
+    });
+
+    // The match spec is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be written", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_select_replace(table, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      const badGuard = tuple([integer(1)]);
+
+      assertPortOnceInTrace(
+        "ets",
+        Erlang_Ets,
+        "select_replace",
+        [newTable(), Type.list([clause(any, wholeObject, [badGuard])])],
+        "_select",
+        3,
+      );
     });
   });
 

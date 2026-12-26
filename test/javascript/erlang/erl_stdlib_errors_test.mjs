@@ -2432,13 +2432,14 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets info, internal_select_delete, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause", () => {
+    it("ets info, internal_select_delete, safe_fixtable, select_replace, setopts and slot: a bad second argument, or only the table for a table cause", () => {
       const args = Type.list([Type.atom("my_table"), Type.integer(-1)]);
 
       for (const [fun, message] of [
         ["info", "not a valid info item"],
         ["internal_select_delete", "not a valid match specification"],
         ["safe_fixtable", "not a boolean value"],
+        ["select_replace", "not a valid match specification"],
         ["setopts", "invalid options"],
         ["slot", "out of range"],
       ]) {

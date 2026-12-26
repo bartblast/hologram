@@ -686,6 +686,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :safe_fixtable, 2}, {:erlang, :timestamp, 0}},
     {{:ets, :select, 2}, {:ets, :_select, 3}},
     {{:ets, :select_count, 2}, {:ets, :_select, 3}},
+    {{:ets, :select_replace, 2}, {:ets, :_ms_keeps_key, 2}},
+    {{:ets, :select_replace, 2}, {:ets, :_select, 3}},
     {{:ets, :select_reverse, 2}, {:ets, :_select, 3}},
     {{:ets, :update_counter, 3}, {:ets, :_update_counter, 1}},
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
