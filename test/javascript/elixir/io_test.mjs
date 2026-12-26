@@ -15,6 +15,7 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -24,7 +25,7 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Elixir_IO", () => {
-  let consoleLogStub;
+  let collected, consoleLogStub;
 
   // Calls the function with a scheduler and a stub of the compiled :io.put_chars/2, which unit tests
   // don't load, and gives it the stub.
@@ -44,25 +45,96 @@ describe("Elixir_IO", () => {
     }
   };
 
-  const assertWarningPutToStandardError = (putChars, text) => {
+  const assertWarningPutToStandardError = (putChars, text, entries = []) => {
     sinon.assert.calledOnceWithExactly(
       putChars,
       Type.atom("standard_error"),
       Type.list([
         Type.bitstring(`warning: ${text}`),
-        Type.list(),
+        Type.list(
+          entries.map((entry) =>
+            Type.list([Type.bitstring("\n  "), Type.bitstring(entry)]),
+          ),
+        ),
         Type.integer(10),
         Type.integer(10),
       ]),
     );
   };
 
+  const diagnosticsKey = Type.atom("elixir_code_diagnostics");
+
+  // Does what the compiled Code.with_diagnostics/2, which unit tests don't load, does around the
+  // function, and gives the diagnostics as they are in the process dictionary, newest first.
+  const collectDiagnostics = (fun, log = Type.boolean(false)) => {
+    ERTS.processDictionary.put(diagnosticsKey, Type.tuple([Type.list(), log]));
+
+    try {
+      fun();
+    } finally {
+      const collector = ERTS.processDictionary.delete(diagnosticsKey);
+      assert.deepStrictEqual(Type.tupleGet(collector, 1), log);
+      collected = Type.tupleGet(collector, 0);
+    }
+
+    return collected;
+  };
+
+  const buildDiagnostic = (message, position, file, stacktrace) =>
+    Type.map([
+      [Type.atom("severity"), Type.atom("warning")],
+      [Type.atom("source"), file],
+      [Type.atom("file"), file],
+      [Type.atom("position"), position],
+      [Type.atom("message"), message],
+      [Type.atom("stacktrace"), stacktrace],
+      [Type.atom("span"), Type.nil()],
+    ]);
+
+  // Compares the terms, not the objects, since bitstrings cache their text and bytes.
+  const assertDiagnostics = (diagnostics, expected) =>
+    assert.isTrue(
+      Interpreter.isStrictlyEqual(diagnostics, Type.list(expected)),
+      Interpreter.inspect(diagnostics),
+    );
+
+  // The boxed entry of a frame that pushFrame() pushed.
+  const boxedFrameEntry = (functionName, line) =>
+    Type.tuple([
+      Type.alias("MyModule"),
+      Type.atom(functionName),
+      Type.integer(1),
+      Type.keywordList([
+        [Type.atom("file"), Type.charlist("lib/my_module.ex")],
+        [Type.atom("line"), Type.integer(line)],
+      ]),
+    ]);
+
+  const pushFrame = (functionName, line, hidden = false) =>
+    ERTS.callStack.push({
+      module: "MyModule",
+      moduleIsAtom: false,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line,
+      errorInfo: null,
+      hidden,
+      site: 0,
+    });
+
+  const frameEntry = (functionName, line) =>
+    `lib/my_module.ex:${line}: MyModule.${functionName}/1`;
+
   beforeEach(() => {
+    collected = null;
+    ERTS.etsTables.reset();
     StandardDevices.reset();
     consoleLogStub = sinon.stub(console, "log").callsFake((_msg) => undefined);
   });
 
   afterEach(() => {
+    ERTS.etsTables.reset();
     console.log.restore();
   });
 
@@ -384,6 +456,122 @@ describe("Elixir_IO", () => {
         sinon.assert.notCalled(consoleWarnStub);
       });
     });
+
+    describe("current stacktrace", () => {
+      const message = Type.bitstring("my warning");
+
+      // Goes through the module proxy, so that the port has a frame of its own, as in a bundle.
+      const warnThroughProxy = () => globalThis.Elixir_IO["warn/1"](message);
+
+      const assertWarning = (entries) => {
+        assert.deepStrictEqual(warnThroughProxy(), Type.atom("ok"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleWarnStub,
+          ["my warning", ...entries].join("\n  "),
+        );
+      };
+
+      beforeEach(() => {
+        Interpreter.defineManuallyPortedFunction(
+          "IO",
+          "warn/1",
+          "public",
+          warn,
+        );
+
+        ERTS.callStack.reset();
+        globalThis.Hologram.config.stacktraces = true;
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.config.stacktraces = false;
+        ERTS.callStack.reset();
+        delete globalThis.Elixir_IO;
+      });
+
+      it("callers, innermost first", () => {
+        pushFrame("outer", 3);
+        pushFrame("inner", 7);
+
+        assertWarning([frameEntry("inner", 7), frameEntry("outer", 3)]);
+      });
+
+      it("at most 6 entries", () => {
+        for (let i = 1; i <= 8; ++i) {
+          pushFrame(`fun_${i}`, i);
+        }
+
+        assertWarning([8, 7, 6, 5, 4, 3].map((i) => frameEntry(`fun_${i}`, i)));
+      });
+
+      it("caller that made a tail call", () => {
+        pushFrame("outer", 3);
+        pushFrame("tail_caller", 5, true);
+        pushFrame("inner", 7);
+
+        assertWarning([frameEntry("inner", 7), frameEntry("outer", 3)]);
+      });
+
+      it("recursive calls", () => {
+        pushFrame("outer", 3);
+        pushFrame("recursive", 5);
+        pushFrame("recursive", 5);
+        pushFrame("recursive", 5);
+        pushFrame("recursive", 7);
+
+        assertWarning([
+          frameEntry("recursive", 7),
+          frameEntry("recursive", 5),
+          frameEntry("outer", 3),
+        ]);
+      });
+
+      // Client-only: on the BEAM it would take the name from the test VM's own device.
+      it("name standard_error held by another process", () => {
+        withScheduler((putChars) => {
+          Scheduler.unregister(Type.atom("standard_error"));
+          Scheduler.register(Type.atom("standard_error"), Scheduler.current());
+
+          pushFrame("outer", 3);
+          pushFrame("inner", 7);
+          warnThroughProxy();
+
+          assertWarningPutToStandardError(putChars, "my warning", [
+            frameEntry("inner", 7),
+            frameEntry("outer", 3),
+          ]);
+
+          sinon.assert.notCalled(consoleWarnStub);
+        });
+      });
+
+      it("collected by Code.with_diagnostics/2", () => {
+        pushFrame("outer", 3);
+        pushFrame("inner", 7);
+
+        assertDiagnostics(collectDiagnostics(warnThroughProxy), [
+          buildDiagnostic(
+            Type.bitstring("my warning"),
+            Type.integer(0),
+            Type.nil(),
+            Type.list([
+              boxedFrameEntry("inner", 7),
+              boxedFrameEntry("outer", 3),
+            ]),
+          ),
+        ]);
+
+        sinon.assert.notCalled(consoleWarnStub);
+      });
+
+      // Client-only: the server always has a stacktrace.
+      it("client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+
+        assertWarning([]);
+      });
+    });
   });
 
   describe("warn/2", () => {
@@ -433,6 +621,541 @@ describe("Elixir_IO", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
       );
+    });
+
+    describe("with a location or a stacktrace", () => {
+      const {atom, bitstring, charlist, integer, list, tuple} = Type;
+
+      const message = bitstring("my warning");
+      const module = Type.alias("MyModule");
+      const file = bitstring("lib/my_module.ex");
+      const funArity = tuple([atom("my_fun"), integer(2)]);
+      const abc = atom("abc");
+
+      const invalidMessage = list([Bitstring.fromBytes([255])]);
+
+      const keyword = (data) =>
+        Type.keywordList(
+          Object.entries(data).map(([key, value]) => [atom(key), value]),
+        );
+
+      const env = (data) =>
+        Type.struct("Macro.Env", [
+          ...Object.entries({
+            module: Type.nil(),
+            function: Type.nil(),
+            file,
+            line: integer(7),
+            ...data,
+          }).map(([key, value]) => [atom(key), value]),
+        ]);
+
+      const frame = tuple([
+        module,
+        atom("my_fun"),
+        integer(1),
+        keyword({file: charlist("lib/my_module.ex"), line: integer(11)}),
+      ]);
+
+      const assertWarning = (stacktraceInfo, expected) => {
+        consoleWarnStub.resetHistory();
+
+        assert.deepStrictEqual(warn(message, stacktraceInfo), atom("ok"));
+        sinon.assert.calledOnceWithExactly(consoleWarnStub, expected);
+      };
+
+      const assertNoClause = (args, funName, clauseArgs) => {
+        assertBoxedError(
+          () => warn(...args),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(funName, clauseArgs),
+        );
+      };
+
+      afterEach(() => {
+        ERTS.appVersions = {};
+        ERTS.moduleMetadata = {};
+      });
+
+      // Unit tests run with client stacktraces off, where the bundle has no apps of modules, so no
+      // entry has one. On the server MyModule has none either.
+      it("stacktrace", () => {
+        const fun = Type.functionCapture("String", "length", 1, [], {});
+
+        const stacktrace = list([
+          frame,
+          tuple([module, atom("my_fun"), list([integer(1), abc]), list()]),
+          tuple([fun, integer(1), list()]),
+        ]);
+
+        assertWarning(
+          stacktrace,
+          "my warning\n" +
+            "  lib/my_module.ex:11: MyModule.my_fun/1\n" +
+            "  MyModule.my_fun(1, :abc)\n" +
+            "  &String.length/1/1",
+        );
+      });
+
+      // The app and its version differ from the Elixir twin, where the module has to be a real one.
+      it("stacktrace with a module of an app", () => {
+        ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
+        ERTS.appVersions = {my_app: "1.2.3"};
+
+        assertWarning(
+          list([frame]),
+          "my warning\n  (my_app 1.2.3) lib/my_module.ex:11: MyModule.my_fun/1",
+        );
+      });
+
+      it("keyword list", () => {
+        const line = integer(7);
+
+        for (const [data, expected] of [
+          [
+            {file, line, column: integer(3), module, function: funArity},
+            "lib/my_module.ex:7: MyModule.my_fun/2",
+          ],
+          [{file, line, module}, "lib/my_module.ex:7: MyModule (module)"],
+          [{file, line, function: funArity}, "lib/my_module.ex:7: (file)"],
+          [{file}, "lib/my_module.ex: (file)"],
+        ]) {
+          assertWarning(keyword(data), `my warning\n└─ ${expected}`);
+        }
+      });
+
+      it("keyword list without a file", () => {
+        assertWarning(keyword({line: integer(7), module}), "my warning");
+        assertWarning(keyword({file: Type.nil(), module}), "my warning");
+      });
+
+      // The protocol turns a list into text on the server, and is a stand-in here.
+      it("keyword list with a charlist file", () => {
+        const charlistFile = charlist("lib/żó.ex");
+
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callThrough()
+          .withArgs(charlistFile)
+          .returns(bitstring("lib/żó.ex"));
+
+        try {
+          assertWarning(
+            keyword({file: charlistFile, line: integer(7)}),
+            "my warning\n└─ lib/żó.ex:7: (file)",
+          );
+
+          sinon.assert.calledOnce(toString);
+        } finally {
+          globalThis.Elixir_String_Chars["to_string/1"].restore();
+        }
+      });
+
+      it("Macro.Env", () => {
+        for (const [data, expected] of [
+          [{module, function: funArity}, "MyModule.my_fun/2"],
+          [{module}, "MyModule (module)"],
+          [{}, "(file)"],
+        ]) {
+          assertWarning(
+            env(data),
+            `my warning\n└─ lib/my_module.ex:7: ${expected}`,
+          );
+        }
+      });
+
+      it("multi-line message", () => {
+        const multiLine = bitstring("line 1\nline 2");
+
+        warn(multiLine, list([frame]));
+        warn(multiLine, keyword({file, line: integer(7)}));
+
+        assert.deepStrictEqual(consoleWarnStub.args, [
+          ["line 1\nline 2\n  lib/my_module.ex:11: MyModule.my_fun/1"],
+          ["line 1\nline 2\n└─ lib/my_module.ex:7: (file)"],
+        ]);
+      });
+
+      // Client-only: on the BEAM it would take the name from the test VM's own device.
+      it("name standard_error held by another process", () => {
+        withScheduler((putChars) => {
+          Scheduler.unregister(atom("standard_error"));
+          Scheduler.register(atom("standard_error"), Scheduler.current());
+
+          warn(message, list([frame, frame]));
+
+          assertWarningPutToStandardError(putChars, "my warning", [
+            "lib/my_module.ex:11: MyModule.my_fun/1",
+            "lib/my_module.ex:11: MyModule.my_fun/1",
+          ]);
+
+          putChars.resetHistory();
+          warn(message, keyword({file, line: integer(7)}));
+
+          assertWarningPutToStandardError(
+            putChars,
+            "my warning\n└─ lib/my_module.ex:7: (file)",
+          );
+
+          sinon.assert.notCalled(consoleWarnStub);
+        });
+      });
+
+      it("raises FunctionClauseError for another term", () => {
+        for (const term of [
+          abc,
+          list([abc]),
+          list([tuple([module, integer(1), list()])]),
+          Type.map(),
+        ]) {
+          assertNoClause([message, term], "IO.warn/2", [message, term]);
+        }
+      });
+
+      it("raises FunctionClauseError for a file that isn't chardata", () => {
+        const args = [message, keyword({file: abc})];
+        assertNoClause(args, "IO.chardata_to_string/1", [abc]);
+
+        const envArgs = [message, env({file: integer(1)})];
+        assertNoClause(envArgs, "IO.chardata_to_string/1", [integer(1)]);
+      });
+
+      it("raises MatchError for a function that isn't a pair", () => {
+        assertBoxedError(
+          () => warn(message, keyword({file, module, function: abc})),
+          "MatchError",
+          "no match of right hand side value:\n\n    :abc\n",
+        );
+      });
+
+      it("raises for a keyword list entry that isn't a pair", () => {
+        const entry = tuple([atom("file"), file, abc]);
+
+        assertBoxedError(
+          () => warn(message, list([tuple([atom("line"), abc]), entry])),
+          "CaseClauseError",
+          'no case clause matching:\n\n    {:file, "lib/my_module.ex", :abc}\n',
+        );
+      });
+
+      it("raises for a malformed stacktrace entry", () => {
+        const args = [message, list([frame, abc])];
+        assertNoClause(args, "Exception.format_stacktrace_entry/1", [abc]);
+
+        const noLocation = tuple([module, atom("my_fun"), integer(1), abc]);
+
+        assertNoClause(
+          [message, list([noLocation])],
+          "Exception.format_location/1",
+          [abc],
+        );
+      });
+
+      it("raises for an improper stacktrace", () => {
+        assertBoxedError(
+          () => warn(message, Type.improperList([frame, abc])),
+          "ErlangError",
+          "Erlang error: {:bad_generator, :abc}",
+        );
+      });
+
+      it("raises ArgumentError for invalid UTF-8 in the message with a file", () => {
+        assertBoxedError(
+          () => warn(invalidMessage, keyword({file})),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      // The protocol raises UnicodeConversionError on the server, and is a stand-in here.
+      it("gives a file with invalid UTF-8 to String.Chars", () => {
+        const invalidFile = Bitstring.fromBytes([255]);
+
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .returns(message);
+
+        try {
+          warn(list(), keyword({file: invalidFile}));
+          sinon.assert.calledOnceWithExactly(toString, list([invalidFile]));
+        } finally {
+          toString.restore();
+        }
+      });
+
+      it("raises for the message that has no text first", () => {
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callsFake(() => Interpreter.raiseArgumentError("no text"));
+
+        try {
+          assertBoxedError(
+            () => warn(tuple([abc]), keyword({file: abc})),
+            "ArgumentError",
+            "no text",
+          );
+        } finally {
+          toString.restore();
+        }
+      });
+
+      it("raises for the function before the file", () => {
+        assertBoxedError(
+          () => warn(message, keyword({file: abc, module, function: abc})),
+          "MatchError",
+          "no match of right hand side value:\n\n    :abc\n",
+        );
+      });
+
+      it("raises for the file before an invalid message", () => {
+        const args = [invalidMessage, keyword({file: abc})];
+        assertNoClause(args, "IO.chardata_to_string/1", [abc]);
+      });
+
+      it("raises for an invalid message before a malformed entry", () => {
+        const callable = () => warn(invalidMessage, list([frame, abc]));
+
+        assertBoxedError(
+          callable,
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+        );
+
+        const reason = tuple([
+          atom("error"),
+          bitstring(""),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        const chardata = list([bitstring("warning:"), charlist(" "), reason]);
+
+        try {
+          callable();
+        } catch (error) {
+          // Bitstrings cache their text and bytes, so the terms are compared, not the objects.
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(
+              error.stacktrace[0].arityOrArgs,
+              list([chardata]),
+            ),
+          );
+        }
+      });
+
+      it("raises for a function name that isn't an atom before an invalid message", () => {
+        const badFunction = tuple([message, integer(2)]);
+
+        assertNoClause(
+          [invalidMessage, keyword({file, module, function: badFunction})],
+          "Exception.format_mfa/3",
+          [module, message, integer(2)],
+        );
+      });
+    });
+
+    describe("inside Code.with_diagnostics/2", () => {
+      const {atom, bitstring, charlist, integer, list, tuple} = Type;
+
+      const message = bitstring("my warning");
+      const module = Type.alias("MyModule");
+      const file = bitstring("lib/my_module.ex");
+      const line = integer(7);
+      const column = integer(3);
+      const funArity = tuple([atom("my_fun"), integer(2)]);
+      const invalidMessage = list([Bitstring.fromBytes([255])]);
+      const log = Type.boolean(true);
+
+      const keyword = (data) =>
+        Type.keywordList(
+          Object.entries(data).map(([key, value]) => [atom(key), value]),
+        );
+
+      const locationStacktrace = (mfa, entryLine) =>
+        list([
+          tuple([
+            ...mfa,
+            keyword({file: charlist("lib/my_module.ex"), line: entryLine}),
+          ]),
+        ]);
+
+      const fileMfa = [atom("elixir_compiler"), atom("__FILE__"), integer(1)];
+
+      const assertCollected = (stacktraceInfo, ...expected) => {
+        const diagnostics = collectDiagnostics(() =>
+          assert.deepStrictEqual(warn(message, stacktraceInfo), atom("ok")),
+        );
+
+        assertDiagnostics(diagnostics, [buildDiagnostic(message, ...expected)]);
+        sinon.assert.notCalled(consoleWarnStub);
+      };
+
+      it("collects a warning with a stacktrace", () => {
+        const stacktrace = list([
+          boxedFrameEntry("my_fun", 11),
+          boxedFrameEntry("other_fun", 12),
+        ]);
+
+        assertCollected(stacktrace, integer(0), Type.nil(), stacktrace);
+        assertCollected(list(), integer(0), Type.nil(), list());
+      });
+
+      it("keeps a malformed stacktrace as it is", () => {
+        const stacktrace = Type.improperList([
+          boxedFrameEntry("my_fun", 11),
+          atom("abc"),
+          atom("abc"),
+        ]);
+
+        assertCollected(stacktrace, integer(0), Type.nil(), stacktrace);
+      });
+
+      it("collects a warning with a keyword list", () => {
+        const mfa = [module, atom("my_fun"), integer(2)];
+
+        assertCollected(
+          keyword({file, line, column, module, function: funArity}),
+          tuple([line, column]),
+          file,
+          locationStacktrace(mfa, line),
+        );
+
+        assertCollected(
+          keyword({file, line}),
+          line,
+          file,
+          locationStacktrace(fileMfa, line),
+        );
+
+        assertCollected(
+          keyword({file, column}),
+          Type.nil(),
+          file,
+          locationStacktrace(fileMfa, Type.nil()),
+        );
+
+        assertCollected(keyword({line}), integer(0), Type.nil(), list());
+      });
+
+      // The protocol turns a list into text on the server, and is a stand-in here.
+      it("keeps a charlist file as it is", () => {
+        const charlistFile = charlist("lib/my_module.ex");
+
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .callThrough()
+          .withArgs(charlistFile)
+          .returns(file);
+
+        try {
+          assertCollected(
+            keyword({file: charlistFile, line}),
+            line,
+            charlistFile,
+            locationStacktrace(fileMfa, line),
+          );
+
+          sinon.assert.calledOnce(toString);
+        } finally {
+          globalThis.Elixir_String_Chars["to_string/1"].restore();
+        }
+      });
+
+      it("collects a warning with a Macro.Env", () => {
+        const env = Type.struct("Macro.Env", [
+          [atom("module"), module],
+          [atom("function"), Type.nil()],
+          [atom("file"), file],
+          [atom("line"), line],
+        ]);
+
+        assertCollected(
+          env,
+          line,
+          file,
+          locationStacktrace([module, atom("__MODULE__"), integer(0)], line),
+        );
+      });
+
+      it("keeps several warnings, newest first", () => {
+        const diagnostics = collectDiagnostics(() => {
+          warn(bitstring("warning 1"), list());
+          warn(list([bitstring("warning"), bitstring(" 2")]), list());
+        });
+
+        assertDiagnostics(
+          diagnostics,
+          ["warning 2", "warning 1"].map((text) =>
+            buildDiagnostic(bitstring(text), integer(0), Type.nil(), list()),
+          ),
+        );
+      });
+
+      it("prints the warning too when log is true", () => {
+        const diagnostics = collectDiagnostics(() => {
+          assert.deepStrictEqual(
+            warn(message, keyword({file, line, column})),
+            atom("ok"),
+          );
+        }, log);
+
+        assertDiagnostics(diagnostics, [
+          buildDiagnostic(
+            message,
+            tuple([line, column]),
+            file,
+            locationStacktrace(fileMfa, line),
+          ),
+        ]);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleWarnStub,
+          "my warning\n└─ lib/my_module.ex:7: (file)",
+        );
+      });
+
+      it("keeps the error of an invalid message", () => {
+        const diagnostics = collectDiagnostics(() =>
+          warn(invalidMessage, list()),
+        );
+
+        const error = tuple([
+          atom("error"),
+          bitstring(""),
+          Bitstring.fromBytes([255]),
+        ]);
+
+        assertDiagnostics(diagnostics, [
+          buildDiagnostic(error, integer(0), Type.nil(), list()),
+        ]);
+      });
+
+      it("raises for an invalid message and doesn't collect it when log is true", () => {
+        assertBoxedError(
+          () => collectDiagnostics(() => warn(invalidMessage, list()), log),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+        );
+
+        assertDiagnostics(collected, []);
+      });
+
+      it("raises CaseClauseError when log is not a boolean", () => {
+        assertBoxedError(
+          () => collectDiagnostics(() => warn(message, list()), Type.nil()),
+          "CaseClauseError",
+          "no case clause matching:\n\n    {[], nil}\n",
+        );
+
+        sinon.assert.notCalled(consoleWarnStub);
+      });
+
+      it("prints again afterwards", () => {
+        collectDiagnostics(() => warn(message, list()));
+        sinon.assert.notCalled(consoleWarnStub);
+
+        warn(message, list());
+        sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+      });
     });
 
     // Client-only: on the BEAM these would take the name from the test VM's own device.
@@ -508,89 +1231,290 @@ describe("Elixir_IO", () => {
   });
 
   describe("warn_once/3", () => {
-    let consoleWarnStub;
+    const atom = Type.atom;
+    const integer = Type.integer;
+    const key = atom("my_key");
+    const message = Type.bitstring("my warning");
+    const warnOnce = Elixir_IO["warn_once/3"];
+
+    let consoleWarnStub, messageBody, messageFun;
+
+    // Goes through the module proxy, so that the port has a frame of its own, as in a bundle.
+    const warnOnceThroughProxy = (warningKey, levels) =>
+      globalThis.Elixir_IO["warn_once/3"](warningKey, messageFun, levels);
+
+    // Calls the port from the function with the given name.
+    const warnOnceFrom = (functionName, warningKey = key, line = 7) => {
+      pushFrame(functionName, line);
+
+      try {
+        return warnOnceThroughProxy(warningKey, integer(2));
+      } finally {
+        ERTS.callStack.pop();
+      }
+    };
+
+    const assertWarning = (levels, entries) => {
+      ERTS.etsTables.reset();
+      consoleWarnStub.resetHistory();
+
+      assert.deepStrictEqual(
+        warnOnceThroughProxy(key, integer(levels)),
+        atom("ok"),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        consoleWarnStub,
+        ["my warning", ...entries].join("\n  "),
+      );
+    };
 
     beforeEach(() => {
       consoleWarnStub = sinon
         .stub(console, "warn")
         .callsFake((_msg) => undefined);
+
+      messageBody = sinon.stub().returns(message);
+
+      messageFun = Type.anonymousFunction(
+        0,
+        [{params: () => [], guards: [], body: messageBody}],
+        contextFixture(),
+      );
+
+      Interpreter.defineManuallyPortedFunction(
+        "IO",
+        "warn_once/3",
+        "public",
+        warnOnce,
+      );
+
+      ERTS.callStack.reset();
+      globalThis.Hologram.config.stacktraces = true;
     });
 
     afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+      ERTS.callStack.reset();
+      delete globalThis.Elixir_IO;
       console.warn.restore();
     });
 
-    const warn_once = Elixir_IO["warn_once/3"];
+    it("prints once per key", () => {
+      assert.deepStrictEqual(warnOnceFrom("my_fun"), atom("ok"));
 
-    it("evaluates message function and warns", () => {
-      const messageFun = Type.anonymousFunction(
-        0,
+      sinon.assert.calledOnceWithExactly(
+        consoleWarnStub,
+        `my warning\n  ${frameEntry("my_fun", 7)}`,
+      );
+
+      // Another line of the same function doesn't count as another caller.
+      assert.deepStrictEqual(warnOnceFrom("my_fun", key, 9), atom("ok"));
+      sinon.assert.calledOnce(consoleWarnStub);
+
+      warnOnceFrom("my_fun", atom("other_key"));
+      sinon.assert.calledTwice(consoleWarnStub);
+    });
+
+    it("prints the same key again for another calling function", () => {
+      warnOnceFrom("my_fun");
+      warnOnceFrom("other_fun");
+      warnOnceFrom("my_fun");
+
+      assert.deepStrictEqual(consoleWarnStub.args, [
+        [`my warning\n  ${frameEntry("my_fun", 7)}`],
+        [`my warning\n  ${frameEntry("other_fun", 7)}`],
+      ]);
+    });
+
+    it("calls the message function only when it prints", () => {
+      warnOnceFrom("my_fun");
+      warnOnceFrom("my_fun");
+
+      sinon.assert.calledOnce(messageBody);
+    });
+
+    it("keeps the count in elixir_config", () => {
+      const counterKey = Type.tuple([
+        atom("warn"),
+        key,
+        Type.alias("MyModule"),
+        atom("my_fun"),
+        integer(1),
+      ]);
+
+      const table = ERTS.etsTables.find(atom("elixir_config"), "read");
+
+      for (const count of [0, 1, 1]) {
+        warnOnceFrom("my_fun");
+
+        assert.deepStrictEqual(table.lookup(counterKey), [
+          Type.tuple([counterKey, integer(count)]),
+        ]);
+      }
+    });
+
+    it("collected by Code.with_diagnostics/2, once per key", () => {
+      const diagnostics = collectDiagnostics(() => {
+        warnOnceFrom("my_fun");
+        warnOnceFrom("my_fun");
+      });
+
+      assertDiagnostics(diagnostics, [
+        buildDiagnostic(
+          message,
+          integer(0),
+          Type.nil(),
+          Type.list([boxedFrameEntry("my_fun", 7)]),
+        ),
+      ]);
+
+      sinon.assert.notCalled(consoleWarnStub);
+    });
+
+    // On the server the entries of Process.info/2 and IO.warn_once/3 have an app, a file and a line,
+    // which hand-ported functions don't have on the client.
+    it("drops the given number of stacktrace levels", () => {
+      pushFrame("outer", 3);
+      pushFrame("inner", 7);
+
+      const entries = [
+        "Process.info/2",
+        "IO.warn_once/3",
+        frameEntry("inner", 7),
+        frameEntry("outer", 3),
+      ];
+
+      assertWarning(0, entries);
+      assertWarning(1, entries.slice(1));
+      assertWarning(2, entries.slice(2));
+      assertWarning(3, entries.slice(3));
+    });
+
+    it("drops levels from the end for a negative number", () => {
+      pushFrame("outer", 3);
+      pushFrame("inner", 7);
+
+      assertWarning(-1, [
+        "Process.info/2",
+        "IO.warn_once/3",
+        frameEntry("inner", 7),
+      ]);
+    });
+
+    it("prints each time when no levels are left", () => {
+      pushFrame("my_fun", 7);
+
+      for (const levels of [100, -100, 100]) {
+        warnOnceThroughProxy(key, integer(levels));
+      }
+
+      assert.deepStrictEqual(consoleWarnStub.args, [
+        ["my warning"],
+        ["my warning"],
+        ["my warning"],
+      ]);
+    });
+
+    it("raises FunctionClauseError if the number of levels is not an integer", () => {
+      const trace = Type.list(
         [
-          {
-            params: () => [],
-            guards: [],
-            body: () => Type.bitstring("my warning"),
-          },
-        ],
-        {},
+          ["Process", "info", 2],
+          ["IO", "warn_once", 3],
+        ].map(([module, name, arity]) =>
+          Type.tuple([
+            Type.alias(module),
+            atom(name),
+            integer(arity),
+            Type.list(),
+          ]),
+        ),
       );
 
-      const result = warn_once(
-        Type.atom("my_key"),
-        messageFun,
-        Type.integer(0),
+      assertBoxedError(
+        () => warnOnceThroughProxy(key, atom("abc")),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Enum.drop/2", [trace, atom("abc")]),
       );
 
-      assert.deepStrictEqual(result, Type.atom("ok"));
+      sinon.assert.notCalled(messageBody);
+    });
+
+    // Client-only: on the BEAM it would delete the table of the test VM, which Elixir needs.
+    it("raises ArgumentError when the app deleted elixir_config", () => {
+      ERTS.etsTables.delete(
+        ERTS.etsTables.find(atom("elixir_config"), "write"),
+      );
+
+      const callable = () => warnOnceFrom("my_fun");
+
+      assertBoxedError(
+        callable,
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+
+      try {
+        callable();
+      } catch (error) {
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => [frame.module, frame.function]),
+          [
+            ["ets", "update_counter"],
+            ["IO", "warn_once"],
+            ["MyModule", "my_fun"],
+          ],
+        );
+      }
+
+      sinon.assert.notCalled(messageBody);
+      sinon.assert.notCalled(consoleWarnStub);
+    });
+
+    // Client-only: the server always has a stacktrace.
+    it("prints once per key with client stacktraces off", () => {
+      globalThis.Hologram.config.stacktraces = false;
+
+      for (const levels of [0, 2, 100]) {
+        assert.deepStrictEqual(
+          warnOnceThroughProxy(key, integer(levels)),
+          atom("ok"),
+        );
+      }
+
       sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+      sinon.assert.calledOnce(messageBody);
+
+      warnOnceThroughProxy(atom("other_key"), integer(2));
+      sinon.assert.calledTwice(consoleWarnStub);
     });
 
     // Client-only: on the BEAM it would take the name from the test VM's own device.
     it("goes to :io.put_chars/2 once another process has the name standard_error", () => {
-      const messageFun = Type.anonymousFunction(
-        0,
-        [
-          {
-            params: () => [],
-            guards: [],
-            body: () => Type.bitstring("my warning"),
-          },
-        ],
-        contextFixture(),
-      );
-
       withScheduler((putChars) => {
-        Scheduler.unregister(Type.atom("standard_error"));
-        Scheduler.register(Type.atom("standard_error"), Scheduler.current());
+        Scheduler.unregister(atom("standard_error"));
+        Scheduler.register(atom("standard_error"), Scheduler.current());
 
-        const result = warn_once(
-          Type.atom("my_key"),
-          messageFun,
-          Type.integer(0),
-        );
+        assert.deepStrictEqual(warnOnceFrom("my_fun"), atom("ok"));
+        warnOnceFrom("my_fun");
 
-        assert.deepStrictEqual(result, Type.atom("ok"));
-        assertWarningPutToStandardError(putChars, "my warning");
+        assertWarningPutToStandardError(putChars, "my warning", [
+          frameEntry("my_fun", 7),
+        ]);
+
         sinon.assert.notCalled(consoleWarnStub);
       });
     });
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the message function waits", () => {
-      const messageFun = Type.anonymousFunction(
-        0,
-        [
-          {
-            params: () => [],
-            guards: [],
-            body: async () => Type.bitstring("my warning"),
-          },
-        ],
-        contextFixture(),
-      );
+      messageBody.callsFake(async () => message);
 
       assertCallbackCantWaitError(
-        () => warn_once(Type.atom("my_key"), messageFun, Type.integer(0)),
+        () => warnOnce(key, messageFun, integer(0)),
         "IO.warn_once/3",
       );
     });

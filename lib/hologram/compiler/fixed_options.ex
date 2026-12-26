@@ -157,6 +157,13 @@ defmodule Hologram.Compiler.FixedOptions do
   # arity.
   @capturing_mfas [{:erlang, :make_fun, 3}, {Function, :capture, 3}]
 
+  # The names of the functions that run, or make a fun of, the function their args name, whatever their
+  # arity.
+  @naming_functions for {module, function, _arity} <-
+                          [{:erlang, :apply, 3} | @capturing_mfas] ++ MFARunners.functions(),
+                        into: %{},
+                        do: {{module, function}, true}
+
   # Library functions whose only call by name can't be one of a guarded function. file:write/2 calls
   # the module of a #file_descriptor{} record, which is a module with file operations, like
   # raw_file_io.
@@ -347,38 +354,30 @@ defmodule Hologram.Compiler.FixedOptions do
 
   When the function takes the names in a tuple and the code doesn't show it, that call has everything
   unknown.
+
+  A named function can itself run, or make a fun of, a function its args name, like in
+  `Task.start(:timer, :tc, [:io, :format, args])`. The calls it names follow its own, to any depth. When
+  its args aren't known, one with everything unknown does.
+
+  A function that runs another one is known only by its written module: in
+  `Task.start(mod, :tc, [:io, :format, args])` the call of `:tc` is returned, but not the one it makes.
+  A rule's module named as a value, like `:io` here, is still a sign (see `module_signs/2`).
   """
   @spec split_named(mfa, [value]) :: [named_call, ...] | nil
-  def split_named({:erlang, :apply, 3}, [module, function, args_list]),
-    do: [{module, function, list_values(args_list)}]
-
-  def split_named(mfa, [module, function, arity]) when mfa in @capturing_mfas do
-    case arity do
-      {:fixed, number} when number in 0..255 ->
-        [{module, function, List.duplicate(:unknown, number)}]
-
-      _unknown ->
-        [{module, function, :unknown}]
-    end
+  def split_named(mfa, args) do
+    if named_calls = named_calls(mfa, args),
+      do: Enum.flat_map(named_calls, &[&1 | calls_run_by(&1)])
   end
 
-  def split_named({runner_module, runner_function, _arity} = mfa, args) do
-    case MFARunners.split(runner_module, runner_function, args, &shape/1) do
-      nil ->
-        nil
+  # The calls that the args of a function named by another call name.
+  defp calls_run_by({{:fixed, module}, {:fixed, function}, args}) when is_list(args),
+    do: split_named({module, function, length(args)}, args) || []
 
-      {named_calls, other_args} ->
-        calls =
-          Enum.map(named_calls, fn {module, function, args_list, front_args} ->
-            {module, function, list_values(args_list, front_args)}
-          end)
+  defp calls_run_by({{:fixed, module}, {:fixed, function}, :unknown})
+       when is_map_key(@naming_functions, {module, function}),
+       do: [{:unknown, :unknown, :unknown}]
 
-        # The other args of rpc:parallel_eval/1 are the tuples the code doesn't show.
-        if calls == [] or (mfa == {:rpc, :parallel_eval, 1} and other_args != []),
-          do: [{:unknown, :unknown, :unknown} | calls],
-          else: calls
-    end
-  end
+  defp calls_run_by(_named_call), do: []
 
   defp collect_names(%IR.AtomType{value: value}, names) when is_map_key(@guarded_names, value),
     do: [value | names]
@@ -499,6 +498,38 @@ defmodule Hologram.Compiler.FixedOptions do
     case shape(args_list) do
       {:list, values} -> List.duplicate(:unknown, front_args) ++ values
       _unknown -> :unknown
+    end
+  end
+
+  # The calls the args of the given function name, without those that the named functions name.
+  defp named_calls({:erlang, :apply, 3}, [module, function, args_list]),
+    do: [{module, function, list_values(args_list)}]
+
+  defp named_calls(mfa, [module, function, arity]) when mfa in @capturing_mfas do
+    case arity do
+      {:fixed, number} when number in 0..255 ->
+        [{module, function, List.duplicate(:unknown, number)}]
+
+      _unknown ->
+        [{module, function, :unknown}]
+    end
+  end
+
+  defp named_calls({runner_module, runner_function, _arity} = mfa, args) do
+    case MFARunners.split(runner_module, runner_function, args, &shape/1) do
+      nil ->
+        nil
+
+      {named_calls, other_args} ->
+        calls =
+          Enum.map(named_calls, fn {module, function, args_list, front_args} ->
+            {module, function, list_values(args_list, front_args)}
+          end)
+
+        # The other args of rpc:parallel_eval/1 are the tuples the code doesn't show.
+        if calls == [] or (mfa == {:rpc, :parallel_eval, 1} and other_args != []),
+          do: [{:unknown, :unknown, :unknown} | calls],
+          else: calls
     end
   end
 

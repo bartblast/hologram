@@ -206,6 +206,48 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
+    test "function that runs the one its args name, as a literal" do
+      for {{module, function, args}, targets} <- [
+            {{:timer, :tc, [:m, :w, [1]]}, [{:timer, :tc, 3}, {:m, :w, 1}]},
+            {{:erlang, :apply, [:m, :w, [1]]}, [{:erlang, :apply, 3}, {:m, :w, 1}]},
+            {{Registry, :dispatch, [:r, :k, {:m, :w, [1]}]},
+             [{Registry, :dispatch, 3}, {:m, :w, 2}]},
+            {{:timer, :tc, [:proc_lib, :spawn, [:m, :w, [1]]]},
+             [{:timer, :tc, 3}, {:proc_lib, :spawn, 3}, {:m, :w, 1}]},
+            {{:timer, :tc, [:m, 1, [1]]}, [{:timer, :tc, 3}]}
+          ] do
+        assert list([
+                 {:move, {:literal, args}, {:x, 2}},
+                 {:move, {:atom, function}, {:x, 1}},
+                 {:move, {:atom, module}, {:x, 0}},
+                 @spawn
+               ]) == targets
+      end
+    end
+
+    # What erlc makes of spawn(timer, tc, [m, w, [X]]).
+    test "function that runs the one its args name, with its args built from registers" do
+      assert list([
+               {:put_list, {:x, 0}, nil, {:x, 0}},
+               {:put_list, {:x, 0}, nil, {:x, 0}},
+               {:put_list, {:atom, :w}, {:x, 0}, {:x, 0}},
+               {:put_list, {:atom, :m}, {:x, 0}, {:x, 2}},
+               {:move, {:atom, :tc}, {:x, 1}},
+               {:move, {:atom, :timer}, {:x, 0}},
+               @spawn
+             ]) == [{:timer, :tc, 3}, {:m, :w, 1}]
+    end
+
+    test "front arg that takes the place of a module" do
+      # Agent.get(A, erlang, apply, [w, [1]])
+      assert list([
+               {:move, {:literal, [:w, [1]]}, {:x, 3}},
+               {:move, {:atom, :apply}, {:x, 2}},
+               {:move, {:atom, :erlang}, {:x, 1}},
+               {:call_ext, 4, {:extfunc, Agent, :get, 4}}
+             ]) == [{:erlang, :apply, 3}]
+    end
+
     test "call of another function" do
       assert list_after_setup([{:call_ext, 2, {:extfunc, :erlang, :spawn_link, 2}}]) == []
       assert list_after_setup([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}]) == []
