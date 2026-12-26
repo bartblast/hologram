@@ -311,15 +311,20 @@ export default class RegexParser {
 
   static parse(source, opts = {}) {
     const parser = new RegexParser(source, opts);
-    const ast = parser.#parsePattern();
-    parser.#reportDeferredErrors(ast);
+    const parsedAst = parser.#parsePattern();
+    parser.#reportDeferredErrors(parsedAst);
+
+    // Has to come first: PCRE2 compiles a repeat that's possessive in the pattern in
+    // another way than one that it makes possessive itself
+    const ast = putCrlfStarts(parsedAst, opts, {
+      newlineType: parser.#newlineType,
+      ucp: parser.#ucp,
+      unicode: parser.#unicode,
+    });
 
     parser.#autoPossessify(ast, opts);
 
-    return putNeededCharacter(
-      putCrlfStarts(ast, opts, parser.#newlineType),
-      opts,
-    );
+    return putNeededCharacter(ast, opts);
   }
 
   constructor(source, opts = {}) {

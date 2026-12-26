@@ -211,5 +211,200 @@ describe("RegexCrlfStarts", () => {
       assert.isFalse(skips("^\\n", {no_start_optimize: true}));
       assert.isTrue(skips("^a", {no_start_optimize: true}));
     });
+
+    it("is false when a match can start with LF but not with CR", () => {
+      assert.isFalse(skips("[\\t-\\f]b"));
+      assert.isFalse(skips("[^\\x0b-\\x20]b"));
+      assert.isFalse(skips("[a\\t-\\x0b]b"));
+      assert.isFalse(skips("[\\t-\\f]b|\\d"));
+      assert.isFalse(skips("[\\t-\\f]b|\\h"));
+      assert.isFalse(skips("[\\t-\\f]b|^x"));
+      assert.isFalse(skips("[\\t-\\f]b|\\bx"));
+      assert.isFalse(skips("[\\t-\\f]b|(x)\\1"));
+      assert.isFalse(skips("x?[\\t-\\f]b"));
+      assert.isFalse(skips("(?:x|[\\t-\\f])b"));
+      assert.isFalse(skips("(*UTF)a|[\\t-\\f]b"));
+      assert.isFalse(skips("[\\t-\\f\\x{100}]b", {unicode: true}));
+    });
+
+    it("is true when a match can start with CR too, or can be empty", () => {
+      assert.isTrue(skips("[\\x05-\\x20]b"));
+      assert.isTrue(skips("[\\t-\\f]b|\\s"));
+      assert.isTrue(skips("[\\t-\\f]b|\\W"));
+      assert.isTrue(skips("[\\t-\\f]b|\\R"));
+      assert.isTrue(skips("[\\t-\\f]b|\\v"));
+      assert.isTrue(skips("(?:\\s)?[\\t-\\f]b"));
+      assert.isTrue(skips("[\\t-\\f]b|x?"));
+      assert.isTrue(skips("[^\\x{100}]a|[\\t-\\f]b", {unicode: true}));
+      assert.isTrue(skips("[^[:cntrl:]]|[\\t-\\f]b", {ucp: true}));
+    });
+
+    it("is true for an item where PCRE2 gives up on what a match can start with", () => {
+      assert.isTrue(skips("[\\t-\\f]b|\\p{L}"));
+      assert.isTrue(skips("[\\t-\\f]b|[\\p{L}]"));
+      assert.isTrue(skips("[\\t-\\f]b|\\N"));
+      assert.isTrue(skips("[\\t-\\f]b|\\X"));
+      assert.isTrue(skips("[\\t-\\f]b|$x"));
+      assert.isTrue(skips("[\\t-\\f]b|\\Ax"));
+      assert.isTrue(skips("[\\t-\\f]b|\\Kx"));
+      assert.isTrue(skips("[\\t-\\f]b|[^x]"));
+      assert.isTrue(skips("[\\t-\\f]b|(*FAIL)"));
+      assert.isTrue(skips("[\\t-\\f]b|(?!)"));
+      assert.isFalse(skips("[\\t-\\f]b|(?!){1}x"));
+      assert.isTrue(skips("(x)?\\1[\\t-\\f]b"));
+      assert.isTrue(skips("([\\t-\\f])b|(?1)x"));
+      assert.isTrue(skips("(?(?=a)b|[\\t-\\f])"));
+      assert.isTrue(skips("^x|[\\t-\\f]b", {multiline: true}));
+      assert.isTrue(skips("\\d|[\\t-\\f]b", {ucp: true}));
+      assert.isTrue(skips("k?[\\t-\\f]b", {caseless: true, unicode: true}));
+      assert.isFalse(skips("k?[\\t-\\f]b", {caseless: true}));
+      assert.isFalse(
+        skips("k[\\t-\\f]b|[\\t-\\f]b", {caseless: true, unicode: true}),
+      );
+    });
+
+    it("looks into a lookahead unless it's before an item that takes a character", () => {
+      assert.isFalse(skips("(?=\\s)a|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)a{2}|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)\\d|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)\\b(?!x)a|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)[xX]|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)[kK]|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)[ab]|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)a?|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)\\d+|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)(a)|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)[^a]|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=[\\t-\\f])[\\s\\S]"));
+    });
+
+    it("looks into a lookahead before a possessive repeat that's an atomic group", () => {
+      assert.isTrue(skips("(?=\\s)\\d{1,3}+|[\\t-\\f]b"));
+      assert.isTrue(skips("(?=\\s)\\h{1,2}+|[\\t-\\f]b"));
+      assert.isTrue(
+        skips("(?=\\s)k{1,2}+|[\\t-\\f]b", {caseless: true, unicode: true}),
+      );
+      assert.isFalse(skips("(?=\\s)k{1,2}+|[\\t-\\f]b", {caseless: true}));
+      assert.isFalse(skips("(?=\\s)\\d{1}+|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)a{1,3}+|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)\\d{1,3}|[\\t-\\f]b"));
+      assert.isFalse(skips("(?=\\s)\\d{1,3}x|[\\t-\\f]b"));
+    });
+
+    it("takes a repeated (?!) for an ordinary lookahead", () => {
+      assert.isFalse(skips("(?!){0,2}[\\t-\\f]b"));
+      assert.isFalse(skips("(?!){0,3}[\\t-\\f]b"));
+      assert.isFalse(skips("(?!){1,3}x|[\\t-\\f]b"));
+      assert.isFalse(skips("(?!){1}+x|[\\t-\\f]b"));
+      assert.isFalse(skips("(?!){2}+x|[\\t-\\f]b"));
+    });
+
+    it("gives up after 1000 groups, counting each copy of a repeated one", () => {
+      assert.isFalse(skips("(?:x?){999}[\\t-\\f]b"));
+      assert.isTrue(skips("(?:x?){1000}[\\t-\\f]b"));
+      assert.isFalse(skips("(?:x?){0,500}[\\t-\\f]b"));
+      assert.isTrue(skips("(?:x?){0,501}[\\t-\\f]b"));
+      assert.isFalse(skips("(?:(?:x?){1,3}){199}[\\t-\\f]b"));
+      assert.isTrue(skips("(?:(?:x?){1,3}){200}[\\t-\\f]b"));
+      assert.isFalse(skips("(?:\\d{1,3}+|){499}[\\t-\\f]b"));
+      assert.isTrue(skips("(?:\\d{1,3}+|){500}[\\t-\\f]b"));
+      assert.isTrue(
+        skips("(?:".repeat(30) + "x?" + "){1,3}".repeat(30) + "[\\t-\\f]b"),
+      );
+    });
+
+    // Writing the copies out took seconds, longer than the test runner allows
+    it("looks at many big repeats without writing them out", () => {
+      const repeats = "(?:b){65535}".repeat(300);
+
+      assert.isTrue(skips(`(?:(?:a${repeats})?){500}[\\t-\\f]b`));
+      assert.isFalse(skips(`(?:(?:a${repeats})?){499}[\\t-\\f]b`));
+    });
+
+    // Going some calls deeper for each copy overflowed the stack, so most of the stack is
+    // used up first
+    it("looks at a long optional repeat with little stack left", () => {
+      const callDeeper = (count, fun) =>
+        count === 0 ? fun() : [callDeeper(count - 1, fun)].flat()[0];
+
+      let depth = 1000;
+
+      try {
+        while (true) {
+          callDeeper(depth, () => null);
+          depth += 100;
+        }
+      } catch {
+        depth = Math.floor(depth * 0.75);
+      }
+
+      callDeeper(depth, () => {
+        assert.isTrue(skips("(?<!\\b){0,1000}[\\t-\\f]b"));
+        assert.isFalse(skips("(?<!\\b){0,999}[\\t-\\f]b"));
+      });
+    });
+
+    it("takes a negative lookahead with only settings that change nothing for an empty one", () => {
+      assert.isTrue(skips("(?!(?-i))x|[\\t-\\f]b"));
+      assert.isTrue(skips("(?!(?^)(?-xJUna))x|[\\t-\\f]b"));
+      assert.isTrue(skips("(?i)(?!(?i))x|[\\t-\\f]b"));
+      assert.isTrue(skips("(?aP)(?!(?aT))x|[\\t-\\f]b"));
+      assert.isTrue(skips("(?xx)(?!(?xx))x|[\\t-\\f]b"));
+
+      const options = {
+        caseless: "i",
+        dotall: "s",
+        dupnames: "J",
+        extended: "x",
+        multiline: "m",
+        no_auto_capture: "n",
+        ungreedy: "U",
+      };
+
+      for (const [name, letter] of Object.entries(options)) {
+        const source = `(?!(?${letter}))z|[\\t-\\f]b`;
+
+        assert.isFalse(skips(source));
+        assert.isTrue(skips(source, {[name]: true}));
+      }
+    });
+
+    it("looks past a negative lookahead with a setting that changes an option", () => {
+      assert.isFalse(skips("(?i)(?!(?^))x|[\\t-\\f]b"));
+      assert.isFalse(skips("(?!(?i)(?-i))x|[\\t-\\f]b"));
+      assert.isFalse(skips("(?xx)(?!(?x))x|[\\t-\\f]b"));
+      assert.isFalse(skips("(?aT)(?!(?aP))x|[\\t-\\f]b"));
+      assert.isFalse(skips("(?!(?-i)){2}x|[\\t-\\f]b"));
+    });
+
+    it("looks into an optional lookaround and an optional condition", () => {
+      assert.isFalse(skips("(?!\\s)a|[\\t-\\f]b"));
+      assert.isTrue(skips("(?!\\s)?[\\t-\\f]b"));
+      assert.isTrue(skips("(?!\\s)+a|[\\t-\\f]b"));
+      assert.isFalse(skips("(?!\\s){2}a|[\\t-\\f]b"));
+      assert.isFalse(skips("(?<!a)a|[\\t-\\f]b"));
+      assert.isTrue(skips("(?<!a)?[\\t-\\f]b"));
+      assert.isFalse(skips("(?<!\\b)?[\\t-\\f]b"));
+      assert.isFalse(skips("(?(?=a)b|[\\t-\\f])?[\\t-\\f]b"));
+      assert.isTrue(skips("(?(?=a)b|[\\t-\\f])*+[\\t-\\f]b"));
+    });
+
+    it("leaves out an item repeated 0 times when it looks at what a match can start with", () => {
+      assert.isFalse(skips("\\s{0}[\\t-\\f]b"));
+      assert.isFalse(skips("(?:\\s){0}[\\t-\\f]b"));
+      assert.isTrue(skips("(?:x|^y){0}[\\t-\\f]b", {multiline: true}));
+    });
+
+    it("applies an option setting when it looks at what a match can start with", () => {
+      assert.isTrue(skips("(?m)^x|[\\t-\\f]b"));
+      assert.isTrue(skips("(?m:^x)|[\\t-\\f]b"));
+      assert.isFalse(skips("(?-m)^x|[\\t-\\f]b", {multiline: true}));
+      assert.isTrue(skips("(?i)a|k?[\\t-\\f]b", {unicode: true}));
+    });
+
+    it("doesn't look at what a match can start with without start optimizations", () => {
+      assert.isTrue(skips("(*NO_START_OPT)[\\t-\\f]b"));
+      assert.isTrue(skips("[\\t-\\f]b", {no_start_optimize: true}));
+    });
   });
 });

@@ -105,6 +105,107 @@ defmodule Hologram.Regex.AutoPossessifier do
     word: {"L", "N", "P", "Po"}
   }
 
+  @typedoc """
+  The options in effect at an item: the letters of the ASCII options, which keep some items from
+  ucp, the options that a setting inside the pattern can change, and the ones for the whole pattern.
+  """
+  @type item_options :: %{
+          optional(atom) => any,
+          ascii: MapSet.t(String.t()),
+          flags: %{atom => boolean},
+          ucp?: boolean,
+          unicode?: boolean
+        }
+
+  @doc """
+  Returns the options in effect after an option setting. The x, J and n option letters are left out,
+  since the parser handles them.
+  """
+  @spec apply_option_setting(item_options, tuple) :: item_options
+  def apply_option_setting(options, {:option_setting, reset?, set, unset}) do
+    # (?^ resets i, m and s to their defaults
+    initial_flags =
+      if reset? do
+        %{options.flags | caseless: false, dotall: false, multiline: false}
+      else
+        options.flags
+      end
+
+    letters = [{"i", :caseless}, {"m", :multiline}, {"s", :dotall}, {"U", :ungreedy}]
+
+    flags =
+      for {letters_part, value} <- [{set, true}, {unset, false}],
+          {letter, flag} <- letters,
+          String.contains?(letters_part, letter),
+          reduce: initial_flags do
+        acc -> Map.put(acc, flag, value)
+      end
+
+    ascii =
+      options.ascii
+      |> MapSet.union(ascii_kinds(set))
+      |> MapSet.difference(ascii_kinds(unset))
+
+    %{options | ascii: ascii, flags: flags}
+  end
+
+  @doc """
+  Describes what an item outside a class matches. Returns `nil` for one that PCRE2 has no rules for.
+  """
+  @spec describe_item(tuple, item_options) :: map | nil
+  def describe_item({:anchor, "lineEnd"}, state) do
+    %{type: if(state.flags.multiline, do: ?m, else: ?$)}
+  end
+
+  def describe_item({:anchor, "subjectEnd"}, _state), do: %{type: ?z}
+
+  def describe_item({:anchor, "subjectEndBeforeFinalNewline"}, _state), do: %{type: ?Z}
+
+  def describe_item({:class, negated?, items}, state), do: describe_class(items, negated?, state)
+
+  def describe_item({:dot}, state), do: %{type: if(state.flags.dotall, do: ?a, else: ?.)}
+
+  def describe_item({:grapheme_cluster}, _state), do: %{type: ?X}
+
+  def describe_item({:literal, code_point}, state) do
+    describe_literal(code_point, false, state)
+  end
+
+  def describe_item({:newline_sequence}, _state), do: %{type: ?R}
+
+  def describe_item({:not_newline}, _state), do: %{type: ?.}
+
+  def describe_item({:shorthand, <<letter>> = name, negated?} = node, state) do
+    property = %{"d" => "Nd", "s" => "Xsp", "w" => "Xwd"}[name]
+
+    if property && read_with_ucp?(node, state) do
+      describe_property(property, negated?, false)
+    else
+      %{type: if(negated?, do: letter - 32, else: letter)}
+    end
+  end
+
+  def describe_item({:unicode_property, name, negated?}, state) do
+    describe_property(name, negated?, state.flags.caseless)
+  end
+
+  def describe_item(_node, _state), do: nil
+
+  @doc """
+  Returns the options in effect at the start of a pattern. The settings are the ones in effect after
+  its start options.
+  """
+  @spec initial_options(list, %{optional(atom) => any, ucp: boolean, unicode: boolean}) ::
+          item_options
+  def initial_options(opts, settings) do
+    %{
+      ascii: MapSet.new(),
+      flags: Map.new([:caseless, :dotall, :multiline, :ungreedy], &{&1, &1 in opts}),
+      ucp?: settings.ucp,
+      unicode?: settings.unicode
+    }
+  end
+
   @doc """
   Returns true when PCRE2 finds that the node can't match the empty string. False doesn't mean that
   it can, since PCRE2 doesn't look into calls and references.
@@ -170,20 +271,20 @@ defmodule Hologram.Regex.AutoPossessifier do
   """
   @spec run(tuple, list, %{newline: atom, ucp: boolean, unicode: boolean}) :: tuple
   def run(ast, opts, settings) do
-    state =
-      write(ast, [], %{
-        ascii: MapSet.new(),
-        flags: Map.new([:caseless, :dotall, :multiline, :ungreedy], &{&1, &1 in opts}),
+    initial_state =
+      opts
+      |> initial_options(settings)
+      |> Map.merge(%{
         groups: %{},
         item_steps: %{},
         newline: settings.newline,
         single_byte?: false,
         step_count: 0,
         steps: [],
-        subroutine?: false,
-        ucp?: settings.ucp,
-        unicode?: settings.unicode
+        subroutine?: false
       })
+
+    state = write(ast, [], initial_state)
 
     put_possessive(ast, [], possessive_paths(state))
   end
@@ -584,34 +685,6 @@ defmodule Hologram.Regex.AutoPossessifier do
     |> close_group(group_id, Map.put(group, :starts, [group_id + 1]))
   end
 
-  # The x, J and n option letters are handled by the parser.
-  defp apply_option_setting(state, {:option_setting, reset?, set, unset}) do
-    # (?^ resets i, m and s to their defaults
-    initial_flags =
-      if reset? do
-        %{state.flags | caseless: false, dotall: false, multiline: false}
-      else
-        state.flags
-      end
-
-    letters = [{"i", :caseless}, {"m", :multiline}, {"s", :dotall}, {"U", :ungreedy}]
-
-    flags =
-      for {letters_part, value} <- [{set, true}, {unset, false}],
-          {letter, flag} <- letters,
-          String.contains?(letters_part, letter),
-          reduce: initial_flags do
-        acc -> Map.put(acc, flag, value)
-      end
-
-    ascii =
-      state.ascii
-      |> MapSet.union(ascii_kinds(set))
-      |> MapSet.difference(ascii_kinds(unset))
-
-    %{state | ascii: ascii, flags: flags}
-  end
-
   # What the ASCII option letters keep from ucp, as their second letters: the shorthands with D, S
   # and W, the POSIX classes with P and the digit ones with T.
   defp ascii_kinds(letters) do
@@ -724,45 +797,6 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   # ---- Items ----
-
-  # Describes what an item outside a class matches. Returns nil for one that PCRE2 has no rules for.
-  defp describe_item({:anchor, "lineEnd"}, state) do
-    %{type: if(state.flags.multiline, do: ?m, else: ?$)}
-  end
-
-  defp describe_item({:anchor, "subjectEnd"}, _state), do: %{type: ?z}
-
-  defp describe_item({:anchor, "subjectEndBeforeFinalNewline"}, _state), do: %{type: ?Z}
-
-  defp describe_item({:class, negated?, items}, state), do: describe_class(items, negated?, state)
-
-  defp describe_item({:dot}, state), do: %{type: if(state.flags.dotall, do: ?a, else: ?.)}
-
-  defp describe_item({:grapheme_cluster}, _state), do: %{type: ?X}
-
-  defp describe_item({:literal, code_point}, state) do
-    describe_literal(code_point, false, state)
-  end
-
-  defp describe_item({:newline_sequence}, _state), do: %{type: ?R}
-
-  defp describe_item({:not_newline}, _state), do: %{type: ?.}
-
-  defp describe_item({:shorthand, <<letter>> = name, negated?} = node, state) do
-    property = %{"d" => "Nd", "s" => "Xsp", "w" => "Xwd"}[name]
-
-    if property && read_with_ucp?(node, state) do
-      describe_property(property, negated?, false)
-    else
-      %{type: if(negated?, do: letter - 32, else: letter)}
-    end
-  end
-
-  defp describe_item({:unicode_property, name, negated?}, state) do
-    describe_property(name, negated?, state.flags.caseless)
-  end
-
-  defp describe_item(_node, _state), do: nil
 
   defp read_with_ucp?({type, name, _negated?}, state) do
     kinds =
@@ -886,8 +920,9 @@ defmodule Hologram.Regex.AutoPossessifier do
   end
 
   defp describe_class([_first, _second] = items, false, state) do
-    # Two characters that are each other's only case variant are a caseless literal
-    with [first, second] <- Enum.flat_map(items, &single_code_point/1),
+    # Two characters that are each other's only case variant are a caseless literal. For [kK] and [sS]
+    # PCRE2 counts the Unicode variants, like the Kelvin sign, also outside Unicode mode.
+    with [first, second] when first not in ~c"KSks" <- Enum.flat_map(items, &single_code_point/1),
          [^second] <- case_variants(first, state) do
       %{chars: [first, second], negated?: false}
     else

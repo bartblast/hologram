@@ -149,6 +149,13 @@ describe("RegexAutoPossessifier", () => {
           {caseless: true, ucp: true, unicode: false},
         ],
         [
+          "[xX]*\\p{N}(?R)?",
+          ["possessive", "greedy"],
+          {ucp: true, unicode: false},
+        ],
+        ["[kK]*\\p{N}(?R)?", ["greedy", "greedy"], {ucp: true, unicode: false}],
+        ["[kK]*\\p{N}(?R)?", ["greedy", "greedy"], {unicode: false}],
+        [
           "[\\xe9a]*\\xc9(?R)?",
           ["possessive", "greedy"],
           {caseless: true, unicode: false},

@@ -168,8 +168,8 @@ defmodule Hologram.Regex.Parser do
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture`, `:caseless`,
   `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
   making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, and when the newline can
-  be CR LF also `:dotall`. Ignores the others. Returns `:error` when the
-  pattern uses a construct the parser doesn't handle.
+  be CR LF also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns
+  `:error` when the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -192,17 +192,18 @@ defmodule Hologram.Regex.Parser do
           do: LookbehindLengths.put(parsed_ast),
           else: parsed_ast
 
+      settings = Map.take(end_state, [:newline, :ucp, :unicode])
+
+      # Has to come first: PCRE2 compiles a repeat that's possessive in the pattern in another way
+      # than one that it makes possessive itself
+      crlf_ast = CrlfStarts.put(ast, opts, settings)
+
       possessified_ast =
         if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
-          do: AutoPossessifier.run(ast, opts, Map.take(end_state, [:newline, :ucp, :unicode])),
-          else: ast
+          do: AutoPossessifier.run(crlf_ast, opts, settings),
+          else: crlf_ast
 
-      final_ast =
-        possessified_ast
-        |> CrlfStarts.put(opts, end_state.newline)
-        |> NeededCharacter.put(opts)
-
-      {:ok, final_ast}
+      {:ok, NeededCharacter.put(possessified_ast, opts)}
     end
   catch
     :unsupported -> :error

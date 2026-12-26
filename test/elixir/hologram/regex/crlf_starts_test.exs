@@ -209,5 +209,181 @@ defmodule Hologram.Regex.CrlfStartsTest do
       refute skips?("^\\n", [:no_start_optimize, newline: :crlf])
       assert skips?("^a", [:no_start_optimize, newline: :crlf])
     end
+
+    test "is false when a match can start with LF but not with CR" do
+      refute skips?("[\\t-\\f]b")
+      refute skips?("[^\\x0b-\\x20]b")
+      refute skips?("[a\\t-\\x0b]b")
+      refute skips?("[\\t-\\f]b|\\d")
+      refute skips?("[\\t-\\f]b|\\h")
+      refute skips?("[\\t-\\f]b|^x")
+      refute skips?("[\\t-\\f]b|\\bx")
+      refute skips?("[\\t-\\f]b|(x)\\1")
+      refute skips?("x?[\\t-\\f]b")
+      refute skips?("(?:x|[\\t-\\f])b")
+      refute skips?("(*UTF)a|[\\t-\\f]b")
+      refute skips?("[\\t-\\f\\x{100}]b", [:unicode, newline: :crlf])
+    end
+
+    test "is true when a match can start with CR too, or can be empty" do
+      assert skips?("[\\x05-\\x20]b")
+      assert skips?("[\\t-\\f]b|\\s")
+      assert skips?("[\\t-\\f]b|\\W")
+      assert skips?("[\\t-\\f]b|\\R")
+      assert skips?("[\\t-\\f]b|\\v")
+      assert skips?("(?:\\s)?[\\t-\\f]b")
+      assert skips?("[\\t-\\f]b|x?")
+      assert skips?("[^\\x{100}]a|[\\t-\\f]b", [:unicode, newline: :crlf])
+      assert skips?("[^[:cntrl:]]|[\\t-\\f]b", [:ucp, newline: :crlf])
+    end
+
+    test "is true for an item where PCRE2 gives up on what a match can start with" do
+      assert skips?("[\\t-\\f]b|\\p{L}")
+      assert skips?("[\\t-\\f]b|[\\p{L}]")
+      assert skips?("[\\t-\\f]b|\\N")
+      assert skips?("[\\t-\\f]b|\\X")
+      assert skips?("[\\t-\\f]b|$x")
+      assert skips?("[\\t-\\f]b|\\Ax")
+      assert skips?("[\\t-\\f]b|\\Kx")
+      assert skips?("[\\t-\\f]b|[^x]")
+      assert skips?("[\\t-\\f]b|(*FAIL)")
+      assert skips?("[\\t-\\f]b|(?!)")
+      refute skips?("[\\t-\\f]b|(?!){1}x")
+      assert skips?("(x)?\\1[\\t-\\f]b")
+      assert skips?("([\\t-\\f])b|(?1)x")
+      assert skips?("(?(?=a)b|[\\t-\\f])")
+      assert skips?("^x|[\\t-\\f]b", [:multiline, newline: :crlf])
+      assert skips?("\\d|[\\t-\\f]b", [:ucp, newline: :crlf])
+      assert skips?("k?[\\t-\\f]b", [:caseless, :unicode, newline: :crlf])
+      refute skips?("k?[\\t-\\f]b", [:caseless, newline: :crlf])
+      refute skips?("k[\\t-\\f]b|[\\t-\\f]b", [:caseless, :unicode, newline: :crlf])
+    end
+
+    test "looks into a lookahead unless it's before an item that takes a character" do
+      refute skips?("(?=\\s)a|[\\t-\\f]b")
+      refute skips?("(?=\\s)a{2}|[\\t-\\f]b")
+      refute skips?("(?=\\s)\\d|[\\t-\\f]b")
+      refute skips?("(?=\\s)\\b(?!x)a|[\\t-\\f]b")
+      refute skips?("(?=\\s)[xX]|[\\t-\\f]b")
+      assert skips?("(?=\\s)[kK]|[\\t-\\f]b")
+      assert skips?("(?=\\s)[ab]|[\\t-\\f]b")
+      assert skips?("(?=\\s)a?|[\\t-\\f]b")
+      assert skips?("(?=\\s)\\d+|[\\t-\\f]b")
+      assert skips?("(?=\\s)(a)|[\\t-\\f]b")
+      assert skips?("(?=\\s)[^a]|[\\t-\\f]b")
+      refute skips?("(?=[\\t-\\f])[\\s\\S]")
+    end
+
+    test "looks into a lookahead before a possessive repeat that's an atomic group" do
+      assert skips?("(?=\\s)\\d{1,3}+|[\\t-\\f]b")
+      assert skips?("(?=\\s)\\h{1,2}+|[\\t-\\f]b")
+      assert skips?("(?=\\s)k{1,2}+|[\\t-\\f]b", [:caseless, :unicode, newline: :crlf])
+      refute skips?("(?=\\s)k{1,2}+|[\\t-\\f]b", [:caseless, newline: :crlf])
+      refute skips?("(?=\\s)\\d{1}+|[\\t-\\f]b")
+      refute skips?("(?=\\s)a{1,3}+|[\\t-\\f]b")
+      refute skips?("(?=\\s)\\d{1,3}|[\\t-\\f]b")
+      refute skips?("(?=\\s)\\d{1,3}x|[\\t-\\f]b")
+    end
+
+    test "takes a repeated (?!) for an ordinary lookahead" do
+      refute skips?("(?!){0,2}[\\t-\\f]b")
+      refute skips?("(?!){0,3}[\\t-\\f]b")
+      refute skips?("(?!){1,3}x|[\\t-\\f]b")
+      refute skips?("(?!){1}+x|[\\t-\\f]b")
+      refute skips?("(?!){2}+x|[\\t-\\f]b")
+    end
+
+    test "gives up after 1000 groups, counting each copy of a repeated one" do
+      refute skips?("(?:x?){999}[\\t-\\f]b")
+      assert skips?("(?:x?){1000}[\\t-\\f]b")
+      refute skips?("(?:x?){0,500}[\\t-\\f]b")
+      assert skips?("(?:x?){0,501}[\\t-\\f]b")
+      refute skips?("(?:(?:x?){1,3}){199}[\\t-\\f]b")
+      assert skips?("(?:(?:x?){1,3}){200}[\\t-\\f]b")
+      refute skips?("(?:\\d{1,3}+|){499}[\\t-\\f]b")
+      assert skips?("(?:\\d{1,3}+|){500}[\\t-\\f]b")
+
+      assert skips?(
+               String.duplicate("(?:", 30) <>
+                 "x?" <> String.duplicate("){1,3}", 30) <> "[\\t-\\f]b"
+             )
+    end
+
+    # Writing the copies out took many seconds
+    @tag timeout: 5_000
+    test "looks at many big repeats without writing them out" do
+      repeats = String.duplicate("(?:b){65535}", 300)
+
+      assert skips?("(?:(?:a#{repeats})?){500}[\\t-\\f]b")
+      refute skips?("(?:(?:a#{repeats})?){499}[\\t-\\f]b")
+    end
+
+    test "looks at a long optional repeat" do
+      assert skips?("(?<!\\b){0,1000}[\\t-\\f]b")
+      refute skips?("(?<!\\b){0,999}[\\t-\\f]b")
+    end
+
+    test "takes a negative lookahead with only settings that change nothing for an empty one" do
+      assert skips?("(?!(?-i))x|[\\t-\\f]b")
+      assert skips?("(?!(?^)(?-xJUna))x|[\\t-\\f]b")
+      assert skips?("(?i)(?!(?i))x|[\\t-\\f]b")
+      assert skips?("(?aP)(?!(?aT))x|[\\t-\\f]b")
+      assert skips?("(?xx)(?!(?xx))x|[\\t-\\f]b")
+
+      options = [
+        caseless: "i",
+        dotall: "s",
+        dupnames: "J",
+        extended: "x",
+        multiline: "m",
+        no_auto_capture: "n",
+        ungreedy: "U"
+      ]
+
+      for {name, letter} <- options do
+        source = "(?!(?#{letter}))z|[\\t-\\f]b"
+
+        refute skips?(source)
+        assert skips?(source, [name, newline: :crlf])
+      end
+    end
+
+    test "looks past a negative lookahead with a setting that changes an option" do
+      refute skips?("(?i)(?!(?^))x|[\\t-\\f]b")
+      refute skips?("(?!(?i)(?-i))x|[\\t-\\f]b")
+      refute skips?("(?xx)(?!(?x))x|[\\t-\\f]b")
+      refute skips?("(?aT)(?!(?aP))x|[\\t-\\f]b")
+      refute skips?("(?!(?-i)){2}x|[\\t-\\f]b")
+    end
+
+    test "looks into an optional lookaround and an optional condition" do
+      refute skips?("(?!\\s)a|[\\t-\\f]b")
+      assert skips?("(?!\\s)?[\\t-\\f]b")
+      assert skips?("(?!\\s)+a|[\\t-\\f]b")
+      refute skips?("(?!\\s){2}a|[\\t-\\f]b")
+      refute skips?("(?<!a)a|[\\t-\\f]b")
+      assert skips?("(?<!a)?[\\t-\\f]b")
+      refute skips?("(?<!\\b)?[\\t-\\f]b")
+      refute skips?("(?(?=a)b|[\\t-\\f])?[\\t-\\f]b")
+      assert skips?("(?(?=a)b|[\\t-\\f])*+[\\t-\\f]b")
+    end
+
+    test "leaves out an item repeated 0 times when it looks at what a match can start with" do
+      refute skips?("\\s{0}[\\t-\\f]b")
+      refute skips?("(?:\\s){0}[\\t-\\f]b")
+      assert skips?("(?:x|^y){0}[\\t-\\f]b", [:multiline, newline: :crlf])
+    end
+
+    test "applies an option setting when it looks at what a match can start with" do
+      assert skips?("(?m)^x|[\\t-\\f]b")
+      assert skips?("(?m:^x)|[\\t-\\f]b")
+      refute skips?("(?-m)^x|[\\t-\\f]b", [:multiline, newline: :crlf])
+      assert skips?("(?i)a|k?[\\t-\\f]b", [:unicode, newline: :crlf])
+    end
+
+    test "doesn't look at what a match can start with without start optimizations" do
+      assert skips?("(*NO_START_OPT)[\\t-\\f]b")
+      assert skips?("[\\t-\\f]b", [:no_start_optimize, newline: :crlf])
+    end
   end
 end

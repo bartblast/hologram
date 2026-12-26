@@ -141,6 +141,9 @@ defmodule Hologram.Regex.AutoPossessifierTest do
         {"a*A(?R)?", ["greedy", "greedy"], [:caseless, unicode: false]},
         {"\\xe9*\\xc9(?R)?", ["possessive", "greedy"], [:caseless, unicode: false]},
         {"\\xe9*\\xc9(?R)?", ["greedy", "greedy"], [:caseless, :ucp, unicode: false]},
+        {"[xX]*\\p{N}(?R)?", ["possessive", "greedy"], [:ucp, unicode: false]},
+        {"[kK]*\\p{N}(?R)?", ["greedy", "greedy"], [:ucp, unicode: false]},
+        {"[kK]*\\p{N}(?R)?", ["greedy", "greedy"], [unicode: false]},
         {"[\\xe9a]*\\xc9(?R)?", ["possessive", "greedy"], [:caseless, unicode: false]},
         {"[^\\xe9]*\\xe9(?R)?", ["possessive", "greedy"], [unicode: false]},
         {"[\\x00-\\xff]*\\d(?R)?", ["greedy", "greedy"], [unicode: false]}

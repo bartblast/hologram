@@ -983,6 +983,24 @@ describe("RegexEngine", () => {
         assert.deepEqual(starts("\\nb", "a\r\nb", {newline: "crlf"}), [2]);
       });
 
+      it("starts a match between CR and LF when it can start with LF but not with CR", () => {
+        const subject = "a\r\nb";
+
+        for (const newline of ["any", "anycrlf", "crlf"]) {
+          assert.deepEqual(starts("[\\t-\\f]b", subject, {newline}), [2]);
+        }
+
+        const opts = {newline: "crlf"};
+
+        assert.deepEqual(starts("[^\\x0b-\\x20]b", subject, opts), [2]);
+        assert.deepEqual(starts("[\\t-\\f]b|\\p{L}x", subject, opts), []);
+
+        assert.deepEqual(
+          starts("[\\t-\\f]b", subject, {...opts, no_start_optimize: true}),
+          [],
+        );
+      });
+
       it("doesn't start a match between CR and LF for an explicit newline after ^ or .*", () => {
         const opts = {multiline: true, newline: "any"};
 

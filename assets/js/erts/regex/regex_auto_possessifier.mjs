@@ -482,7 +482,7 @@ export function autoPossessify(ast, opts) {
 }
 
 // Tracks the ASCII option letters too, which elsewhere only affect parsing
-function applyOptionSetting(flags, node) {
+export function applyOptionSetting(flags, node) {
   const [set, unset] = [node.set, node.unset].map((letters) =>
     (letters.match(/a[DPSTW]?/g) ?? []).flatMap((option) => [
       ...(ASCII_OPTION_KINDS[option] ?? option[1]),
@@ -635,11 +635,14 @@ function describeClass({items, negated}, flags) {
     return describeLiteral(literals[0], negated, flags);
   }
 
-  // Two characters that are each other's only case variant are a caseless literal
+  // Two characters that are each other's only case variant are a caseless literal. For
+  // [kK] and [sS] PCRE2 counts the Unicode variants, like the Kelvin sign, also outside
+  // Unicode mode.
   if (
     items.length === 2 &&
     !negated &&
     variants.length === 1 &&
+    ERTS.regex.caseVariants(literals[0]).length === 1 &&
     variants[0] === literals[1]
   ) {
     return {chars: literals, negated: false};
@@ -794,7 +797,7 @@ function describeClassMember(item, flags) {
 
 // Describes what an item outside a class matches. Returns null for one that PCRE2
 // has no rules for.
-function describeItem(node, flags) {
+export function describeItem(node, flags) {
   switch (node.type) {
     case "anchor":
       switch (node.kind) {
