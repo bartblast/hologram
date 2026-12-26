@@ -4441,6 +4441,13 @@ describe("Type", () => {
     });
   });
 
+  it("maxInteger()", () => {
+    const result = Type.maxInteger();
+
+    // Compared outside of assert.equal(), which would print the whole integer on a failure
+    assert.isTrue(result === 2n ** 4_194_240n - 1n);
+  });
+
   describe("maybeNormalizeNumberTerms()", () => {
     it("left is integer, right is integer", () => {
       const term1 = Type.integer(1);

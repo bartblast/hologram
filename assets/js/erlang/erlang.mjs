@@ -8715,6 +8715,9 @@ const Erlang = {
         case "endian":
           return Type.atom("little");
 
+        case "max_integer":
+          return Type.maxInteger();
+
         // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
         // (paths, etc.), and :web identifies the browser or webview.
         case "os_type":
@@ -8740,6 +8743,18 @@ const Erlang = {
       throw new HologramInterpreterError(
         `the ${Interpreter.inspect(item)} system info item is not yet implemented in Hologram`,
       );
+    }
+
+    // In bytes, like the wordsize item. Both sizes are the same on a 64-bit BEAM.
+    if (Type.isRecordTuple(item, "wordsize", 2)) {
+      const kind = Type.tupleGet(item, 1);
+
+      if (
+        Interpreter.isStrictlyEqual(kind, Type.atom("internal")) ||
+        Interpreter.isStrictlyEqual(kind, Type.atom("external"))
+      ) {
+        return Type.integer(8);
+      }
     }
 
     Interpreter.raiseBifError("badarg", "erlang", "system_info", [item]);

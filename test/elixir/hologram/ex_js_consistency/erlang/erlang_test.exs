@@ -21010,6 +21010,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:endian) == :little
     end
 
+    test "returns the max integer" do
+      # 2^4194240 is past the limit itself, so the expected value is built from its half
+      half = Bitwise.bsl(1, 4_194_239)
+      expected = half - 1 + half
+
+      # Compared outside of the assertion, which would print the whole integer on a failure
+      equal? = :erlang.system_info(:max_integer) == expected
+
+      assert equal?
+    end
+
     # Note: JS test is named "returns the emulated OTP release"
     # The client port hardcodes the newest emulated OTP release, so this test
     # fails when the server runtime gets ahead of it - bump the release in the
@@ -21026,10 +21037,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:wordsize) == 8
     end
 
+    test "returns the internal word size" do
+      assert :erlang.system_info({:wordsize, :internal}) == 8
+    end
+
+    test "returns the external word size" do
+      assert :erlang.system_info({:wordsize, :external}) == 8
+    end
+
     test "raises ArgumentError on non-atom item" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),
                    {:erlang, :system_info, [123]}
+    end
+
+    test "raises ArgumentError on unknown word size kind" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system info item"),
+                   {:erlang, :system_info, [{:wordsize, :abc}]}
+    end
+
+    test "raises ArgumentError on wordsize tuple of another size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid system info item"),
+                   {:erlang, :system_info, [{:wordsize}]}
     end
 
     test "error frame carries args and error_info" do

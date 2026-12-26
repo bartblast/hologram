@@ -1092,6 +1092,12 @@ export default class Type {
     return {type: "match_placeholder"};
   }
 
+  // The BEAM's biggest integer. It takes 512 KB and is rarely asked for, so it's built on each call
+  // rather than kept.
+  static maxInteger() {
+    return (1n << BigInt(MAX_INTEGER_BITS)) - 1n;
+  }
+
   static maybeNormalizeNumberTerms(term1, term2) {
     const type =
       Type.isFloat(term1) || Type.isFloat(term2) ? "float" : "integer";

@@ -37177,6 +37177,13 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns the max integer", () => {
+      const result = system_info(Type.atom("max_integer"));
+
+      // Compared outside of assert.equal(), which would print the whole integer on a failure
+      assert.isTrue(result === 2n ** 4_194_240n - 1n);
+    });
+
     it("returns the OS type", () => {
       const result = system_info(Type.atom("os_type"));
 
@@ -37207,9 +37214,42 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(8));
     });
 
+    it("returns the internal word size", () => {
+      const result = system_info(
+        Type.tuple([Type.atom("wordsize"), Type.atom("internal")]),
+      );
+
+      assert.deepEqual(result, Type.integer(8));
+    });
+
+    it("returns the external word size", () => {
+      const result = system_info(
+        Type.tuple([Type.atom("wordsize"), Type.atom("external")]),
+      );
+
+      assert.deepEqual(result, Type.integer(8));
+    });
+
     it("raises ArgumentError on non-atom item", () => {
       assertBoxedError(
         () => system_info(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system info item"),
+      );
+    });
+
+    it("raises ArgumentError on unknown word size kind", () => {
+      assertBoxedError(
+        () =>
+          system_info(Type.tuple([Type.atom("wordsize"), Type.atom("abc")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid system info item"),
+      );
+    });
+
+    it("raises ArgumentError on wordsize tuple of another size", () => {
+      assertBoxedError(
+        () => system_info(Type.tuple([Type.atom("wordsize")])),
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid system info item"),
       );
