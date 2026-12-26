@@ -654,6 +654,13 @@ export default class DataLayer {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.Query.Stage",
+      "pinned_value/1",
+      "public",
+      ManuallyPortedElixirHologramQueryStage["pinned_value/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Hologram.Query.Stage",
       "put_attribute/2",
       "public",
       ManuallyPortedElixirHologramQueryStage["put_attribute/2"],

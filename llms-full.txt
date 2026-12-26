@@ -5837,7 +5837,7 @@ Task |> filter(assignee_id == user_id)
 
 `MyApp.Task` has no `user_id` field, so this fails, and the error says `user_id` probably needs a pin. Access rules read the logged-in user with `user_id()`, but a query can't. Pin the ID instead.
 
-A pinned value is only ever a value. On the server, Hologram sends it to Postgres as a query parameter, apart from the SQL text, so a value typed into a form can't change what the query does. That rules out SQL injection, and you don't escape anything yourself. A pinned string never names a field either: `filter(status == ^input)` compares `status` with the text of `input`, whatever it holds.
+A pinned value is only ever a value. On the server, Hologram sends it to Postgres as a query parameter, apart from the SQL text, so a value typed into a form can't change what the query does. That rules out SQL injection, and you don't escape anything yourself. A pinned string never names a field either: `filter(status == ^input)` compares `status` with the text of `input`. A tuple is never a value, so pinning one in a condition raises. After `in`, a pinned list or range is the set of values to match. To compare two fields, write both names: `filter(due_on == starts_on)`.
 
 #### Filtering
 
@@ -5952,7 +5952,7 @@ This finds the users whose every project has a task in progress. A path like `pr
 
 ##### Filters Built from Data
 
-A filter chosen at runtime, like one assembled from a search form, is a pinned list of predicates:
+A filter whose conditions your code chooses at runtime is a pinned list of predicates:
 
 ```elixir
 predicates = [status: :todo, priority: {:in, [:normal, :high]}]
@@ -5970,6 +5970,8 @@ Each entry pairs a field with a value or a `{operator, value}` tuple, using `:==
   any: {[:project, :tasks], [status: :doing]}
 ]
 ```
+
+Check the type of every value from the browser before it goes in the list, since a tuple, a list or a range is read as a condition there. Filters Built at Runtime shows how.
 
 A search ignores case and accents here too. For an exact one, put `mode: :exact` after the term:
 
@@ -6184,12 +6186,28 @@ A composed query works like any other, but the build can't follow it through var
 
 ##### Filters Built at Runtime
 
-When the conditions themselves are data, like the fields a user filled in a filter form, build them as a list and pin the whole list:
+For a filter form, add one `filter` call per field the user filled in, and pin its value:
 
 ```elixir
-predicates =
-  [status: status, assignee_id: assignee_id]
-  |> Enum.reject(fn {_name, value} -> is_nil(value) end)
+def filter_tasks(params) do
+  Task
+  |> filter_status(params.status)
+  |> filter_assignee(params.assignee_id)
+  |> sort(due_on)
+end
+
+defp filter_status(query, nil), do: query
+defp filter_status(query, status), do: filter(query, status: ^status)
+
+defp filter_assignee(query, nil), do: query
+defp filter_assignee(query, assignee_id), do: filter(query, assignee_id: ^assignee_id)
+```
+
+When your code picks the conditions themselves, build them as a list and pin the whole list:
+
+```elixir
+open = [status: [:todo, :doing]]
+predicates = if overdue?, do: [due_on: {:<, today}] ++ open, else: open
 
 Task
 |> filter(^predicates)
@@ -6197,7 +6215,7 @@ Task
 |> DB.read()
 ```
 
-Each entry pairs a field name with what it must match, and all of them must hold. A plain value means equality, so `assignee_id: nil` matches the unassigned tasks. That's why the example leaves out the fields the user didn't fill in. Other values say more:
+Each entry pairs a field name with what it must match, and all of them must hold. A plain value means equality, so `assignee_id: nil` matches the unassigned tasks. Other values say more:
 
 ```elixir
 [priority: {:>=, :normal}, due_on: {:<, today}]
@@ -6207,6 +6225,8 @@ Each entry pairs a field name with what it must match, and all of them must hold
 ```
 
 An operator tuple compares, with `:==`, `:!=`, `:<`, `:<=`, `:>`, `:>=`, `:in` or `:not_in`. A list is a membership, an integer range covers its bounds, and `:starts_with` and `:contains` search. A path is the list of its names. A pinned list is the whole filter, so `filter(^predicates and status == :todo)` fails the build. Pass the other condition to a `filter` call of its own, or put an `or` together with it in the list: `[or: [predicates, [status: :todo]]]`. Write the field names in your code rather than turning user input into atoms. A name the entity type doesn't declare, or a value that doesn't fit the field, raises when the query runs.
+
+In a pinned list, tuples, lists and ranges are conditions, wherever they come from. So check the type of every value that comes from the browser before you put it anywhere in the list, inside an operator tuple too: `is_binary/1` for a string, `is_integer/1` for a number. Write a list of values as `{:in, values}`, which refuses a tuple in it. Or pin the value on its own, as in the filter form above.
 
 The list can hold `or` and quantifiers too, so a fragment built once works as a whole filter and inside a quantifier:
 

@@ -262,6 +262,11 @@ defmodule Hologram.Query do
       `{:outer, levels, name}` names an attribute or a path of the row that many quantifiers out
       (`[any: {[:messages], [server_created_seq: {:>, {:attribute, {:outer, 1, :last_seen_seq}}}]}]`)
 
+  A pinned value is only ever a value, so a tuple pinned in a value's place raises. In a pinned list
+  of predicates a tuple, a list or a range is a condition, wherever it comes from, so check the type
+  of a value a browser sent before putting it anywhere in the list, and write a list of values as
+  `{:in, values}`, which refuses a tuple in it.
+
   Each predicate becomes one or more `{attribute, operator, value}` triples, a disjunction one
   `{:or, alternatives}` clause and a quantifier one `{quantifier, {source, clauses}}` clause,
   appended in the given order. A query term is a Hologram.Query

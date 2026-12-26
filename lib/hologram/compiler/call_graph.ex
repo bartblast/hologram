@@ -515,6 +515,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Hologram.Query.Stage, :increment, 3},
     {Hologram.Query.Stage, :normalize, 1},
     {Hologram.Query.Stage, :one, 1},
+    {Hologram.Query.Stage, :pinned_value, 1},
     {Hologram.Query.Stage, :put_attribute, 2},
     {Hologram.Query.Stage, :put_attribute, 3},
     {Hologram.Query.Stage, :skip, 2},

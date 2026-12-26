@@ -2444,6 +2444,17 @@ const Elixir_Hologram_Query_Stage = {
 
   "one/1": (query) => setCardinality(query, "one"),
 
+  // A pinned value is only ever a value, never a tuple the stages read as notation of their own.
+  "pinned_value/1": (value) => {
+    if (Type.isTuple(value)) {
+      Interpreter.raiseMisuseError(
+        `a pinned value can't be a tuple, got: ${Interpreter.inspect(value)} - to compare with another attribute, write its name without the pin`,
+      );
+    }
+
+    return value;
+  },
+
   "put_attribute/2": (entity, values) => {
     const entityType = entityTypeOf(entity, "put_attribute");
     const pairs = putPairs(values, "put_attribute");
