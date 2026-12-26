@@ -63,6 +63,10 @@ defmodule Hologram.Assets.PathRegistryTest do
     File.write!(file_path, content)
   end
 
+  test "app_static_dir/0" do
+    assert app_static_dir() == AssetPathRegistryStub.static_dir()
+  end
+
   test "get_mapping/0", %{mapping: mapping} do
     AssetPathRegistry.start_link([])
     assert get_mapping() == mapping
@@ -448,6 +452,49 @@ defmodule Hologram.Assets.PathRegistryTest do
       assert_receive {:answers, answers}
 
       assert answers == MapSet.new([{:ok, asset_path}])
+    end
+  end
+
+  describe "root_copy?/1" do
+    setup do
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+      write_static_file("test_file_12-0f5f13cf0b14c88bd431ef163b63d68d.css", "old content")
+      write_static_file("test_file_13-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+
+      AssetPathRegistry.start_link([])
+
+      :ok
+    end
+
+    test "copy the key of a root file maps to" do
+      assert root_copy?("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css")
+    end
+
+    test "copy in a folder" do
+      file_path = "test_dir_1/test_dir_2/test_file_1-d41d8cd98f00b204e9800998ecf8427e.css"
+
+      assert lookup("test_dir_1/test_dir_2/test_file_1.css") == {:ok, "/" <> file_path}
+      refute root_copy?(file_path)
+    end
+
+    test "plain root file" do
+      refute root_copy?("test_file_12.css")
+    end
+
+    test "copy that no longer holds the content of the file at its key" do
+      refute root_copy?("test_file_12-0f5f13cf0b14c88bd431ef163b63d68d.css")
+    end
+
+    test "copy with nothing at its key" do
+      file_name = "test_file_13-96c15c2bb2921193bf290df8cd85e2ba.css"
+
+      assert lookup(file_name) == {:ok, "/" <> file_name}
+      refute root_copy?(file_name)
+    end
+
+    test "name that isn't in the static dir" do
+      refute root_copy?("test_file_14-96c15c2bb2921193bf290df8cd85e2ba.css")
     end
   end
 

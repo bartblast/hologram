@@ -45,6 +45,14 @@ defmodule Hologram.Assets.PathRegistry do
   end
 
   @doc """
+  Returns the path of the app's static dir the registry is filled from.
+  """
+  @spec app_static_dir() :: String.t()
+  def app_static_dir do
+    impl().static_dir()
+  end
+
+  @doc """
   Returns the implementation of the asset path registry's bundles dir path.
   """
   @spec bundles_dir() :: String.t()
@@ -113,6 +121,19 @@ defmodule Hologram.Assets.PathRegistry do
     list_bundle_paths()
     |> build_bundle_entries()
     |> refresh_entries(&bundle_key?/1)
+  end
+
+  @doc """
+  Returns true if the given file name is that of the digested copy a file at the root of the app's
+  static dir is served from, or false otherwise. A copy the registry maps no file to, such as one an
+  earlier build left, isn't one, and neither is a copy in a folder.
+  """
+  @spec root_copy?(String.t()) :: boolean
+  def root_copy?(file_name) do
+    static_path = asset_key(file_name)
+
+    not String.contains?(file_name, "/") and static_path != file_name and
+      lookup(static_path) == {:ok, "/" <> file_name}
   end
 
   @doc """

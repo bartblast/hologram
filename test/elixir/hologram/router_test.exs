@@ -1011,6 +1011,153 @@ defmodule Hologram.RouterTest do
     end
   end
 
+  describe "root static files" do
+    defp assert_passed_on(conn) do
+      assert conn.halted == false
+      assert conn.resp_body == nil
+      assert conn.state == :unset
+      assert conn.status == nil
+    end
+
+    defp write_static_file(relative_path, content) do
+      AssetPathRegistryStub.static_dir()
+      |> Path.join(relative_path)
+      |> File.write!(content)
+    end
+
+    setup do
+      write_static_file("my_file.css", "new content")
+      write_static_file("my_file-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+      write_static_file("my_file-96c15c2bb2921193bf290df8cd85e2ba.css.gz", "my_gzip_copy_content")
+      write_static_file("my_file-0f5f13cf0b14c88bd431ef163b63d68d.css", "old content")
+
+      AssetPathRegistry.update([""])
+
+      [copy_path: "/my_file-96c15c2bb2921193bf290df8cd85e2ba.css"]
+    end
+
+    test "serves the copy of a root file", %{copy_path: copy_path} do
+      assert AssetPathRegistry.lookup("my_file.css") == {:ok, copy_path}
+
+      conn =
+        :get
+        |> Plug.Test.conn(copy_path)
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 200
+      assert conn.resp_body == "new content"
+      assert Plug.Conn.get_resp_header(conn, "cache-control") == ["public"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/css"]
+      assert [_etag] = Plug.Conn.get_resp_header(conn, "etag")
+      assert Plug.Conn.get_resp_header(conn, "vary") == ["Accept-Encoding"]
+    end
+
+    test "sends the default headers of Plug.Static for a query starting with vsn", %{
+      copy_path: copy_path
+    } do
+      opts = Plug.Static.init(at: "/", from: AssetPathRegistryStub.static_dir(), gzip: true)
+
+      default_conn =
+        :get
+        |> Plug.Test.conn(copy_path <> "?vsn=d")
+        |> Plug.Static.call(opts)
+
+      conn =
+        :get
+        |> Plug.Test.conn(copy_path <> "?vsn=d")
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_headers == default_conn.resp_headers
+    end
+
+    test "serves the gzip copy to a client that accepts gzip", %{copy_path: copy_path} do
+      conn =
+        :get
+        |> Plug.Test.conn(copy_path)
+        |> Plug.Conn.put_req_header("accept-encoding", "gzip")
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body == "my_gzip_copy_content"
+      assert Plug.Conn.get_resp_header(conn, "content-encoding") == ["gzip"]
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/css"]
+    end
+
+    test "answers HEAD", %{copy_path: copy_path} do
+      conn =
+        :head
+        |> Plug.Test.conn(copy_path)
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 200
+      assert conn.resp_body == ""
+    end
+
+    test "serves a copy whose name needs percent-encoding" do
+      write_static_file("my file.css", "new content")
+      write_static_file("my file-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+      AssetPathRegistry.update([""])
+
+      conn =
+        :get
+        |> Plug.Test.conn("/my%20file-96c15c2bb2921193bf290df8cd85e2ba.css")
+        |> call([])
+
+      assert conn.status == 200
+      assert conn.resp_body == "new content"
+    end
+
+    test "passes a request for the plain root file on" do
+      :get
+      |> Plug.Test.conn("/my_file.css")
+      |> call([])
+      |> assert_passed_on()
+    end
+
+    test "passes a request for a copy that no longer holds the content of its file on" do
+      :get
+      |> Plug.Test.conn("/my_file-0f5f13cf0b14c88bd431ef163b63d68d.css")
+      |> call([])
+      |> assert_passed_on()
+    end
+
+    test "passes a request for a copy in a folder on" do
+      :get
+      |> Plug.Test.conn("/test_dir_1/test_dir_2/test_file_1-d41d8cd98f00b204e9800998ecf8427e.css")
+      |> call([])
+      |> assert_passed_on()
+    end
+
+    test "passes a request for a copy in a folder on when its slashes are percent-encoded" do
+      :get
+      |> Plug.Test.conn(
+        "/test_dir_1%2Ftest_dir_2%2Ftest_file_1-d41d8cd98f00b204e9800998ecf8427e.css"
+      )
+      |> call([])
+      |> assert_passed_on()
+    end
+
+    test "passes a POST to the path of a copy on", %{copy_path: copy_path} do
+      :post
+      |> Plug.Test.conn(copy_path, "")
+      |> call([])
+      |> assert_passed_on()
+    end
+
+    test "passes a request for a copy gone from the disk on", %{copy_path: copy_path} do
+      static_dir = AssetPathRegistryStub.static_dir()
+      File.rm!(static_dir <> copy_path)
+
+      :get
+      |> Plug.Test.conn(copy_path)
+      |> call([])
+      |> assert_passed_on()
+    end
+  end
+
   describe "test of a request" do
     # The process that answers a request belongs to no test: its starter has ended, and it prints
     # through the node's own group leader.
