@@ -216,9 +216,8 @@ describe("Deserializer", () => {
           vars: {x: Type.integer(10), y: Type.integer(20)},
         });
 
-        // The clauses the capture had when it was serialized are not what comes back: the
-        // deserialized capture gets one clause calling the named function, the way
-        // :erlang.make_fun/3 builds one, so that it can be called.
+        // The context the capture had when it was serialized is not what comes back: the
+        // deserialized capture gets the one :erlang.make_fun/3 gives.
         describe("capture", () => {
           const assertCapture = (
             deserialized,
@@ -228,7 +227,6 @@ describe("Deserializer", () => {
             assert.equal(deserialized.capturedModule, capturedModule);
             assert.equal(deserialized.capturedFunction, capturedFunction);
             assert.equal(deserialized.arity, 1);
-            assert.equal(deserialized.clauses.length, 1);
 
             assert.deepStrictEqual(
               deserialized.context,
@@ -249,17 +247,10 @@ describe("Deserializer", () => {
             "Enum",
             "reverse",
             1,
-            [],
             context,
           );
 
-          const erlangTerm = Type.functionCapture(
-            ":lists",
-            "sort",
-            1,
-            [],
-            context,
-          );
+          const erlangTerm = Type.functionCapture(":lists", "sort", 1, context);
 
           it("Elixir module, top-level", () => {
             const deserialized = deserialize(serialize(elixirTerm, "server"));
@@ -285,6 +276,54 @@ describe("Deserializer", () => {
             );
 
             assertCapture(deserialized.x, ":lists", "sort");
+          });
+
+          describe("client destination", () => {
+            const buildCapture = () =>
+              Interpreter.buildFunctionCapture(
+                Type.atom("erlang"),
+                Type.atom("abs"),
+                1,
+              );
+
+            const assertRestored = (restored) => {
+              assert.isTrue(
+                Interpreter.isStrictlyEqual(restored, buildCapture()),
+              );
+
+              assert.deepStrictEqual(
+                Interpreter.callAnonymousFunction(restored, [Type.integer(-5)]),
+                Type.integer(5),
+              );
+            };
+
+            const restore = (term) => deserialize(serialize(term, "client"));
+
+            it("top-level", () => {
+              assertRestored(restore(buildCapture()));
+            });
+
+            it("in a list", () => {
+              const restored = restore(Type.list([buildCapture()]));
+
+              assertRestored(Type.listToArray(restored)[0]);
+            });
+
+            it("in a map, as a key and as a value", () => {
+              const restored = restore(
+                Type.map([
+                  [Type.atom("a"), buildCapture()],
+                  [buildCapture(), Type.integer(1)],
+                ]),
+              );
+
+              assertRestored(Type.mapGet(restored, Type.atom("a")));
+
+              assert.deepStrictEqual(
+                Type.mapGet(restored, buildCapture()),
+                Type.integer(1),
+              );
+            });
           });
         });
 

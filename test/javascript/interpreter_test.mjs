@@ -913,13 +913,7 @@ describe("Interpreter", () => {
 
     it("calls the waiting copy of a private function a capture in its module names", async () => {
       // &my_private/1, built in Aaa.Bbb
-      const fun = Type.functionCapture(
-        "Aaa.Bbb",
-        "my_private",
-        1,
-        clausesReturning("plain"),
-        context,
-      );
+      const fun = Type.functionCapture("Aaa.Bbb", "my_private", 1, context);
 
       const result = await Interpreter.asyncCallAnonymousFunction(fun, [
         Type.integer(1),
@@ -953,27 +947,33 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("async"));
     });
 
-    it("runs the body of a capture whose function the client doesn't have", () => {
-      // Like &Hologram.DB.sql/1, whose body raises the server-only error
-      const fun = Type.functionCapture(
-        "Xxx",
-        "my_fun",
+    // Like &Hologram.DB.sql/1
+    it("raises UndefinedFunctionError for a capture of a function the client doesn't have", () => {
+      const missingFunction = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("missing"),
         1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("$1")],
-            guards: [],
-            body: (_context) => Type.atom("raised"),
-          },
-        ],
-        context,
       );
 
-      const result = Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
+      const missingModule = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
 
-      assert.deepStrictEqual(result, Type.atom("raised"));
+      const args = [Type.integer(1)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(missingFunction, args),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "missing", 1),
+      );
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(missingModule, args),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
     });
 
     it("raises BadFunctionError for a term that isn't a fun", () => {
@@ -1421,6 +1421,84 @@ describe("Interpreter", () => {
       );
     });
 
+    it("calls a capture of a named function, hiding the caller's frame", async () => {
+      globalThis.Hologram.config = {stacktraces: true};
+
+      try {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_captured_fun",
+          1,
+          (_x) => Type.atom("plain"),
+        );
+
+        Interpreter.defineErlangFunctionCopy(
+          "aaa_bbb",
+          "my_captured_fun",
+          1,
+          async (x) => {
+            framesDuringCall = CallStack.snapshot();
+            return x;
+          },
+        );
+
+        const fun = Interpreter.buildFunctionCapture(
+          Type.atom("aaa_bbb"),
+          Type.atom("my_captured_fun"),
+          1,
+        );
+
+        CallStack.push(buildFrame("my_outer_fun"));
+        CallStack.push(buildFrame("my_fun"));
+
+        const result = await Interpreter.asyncCallFunLast(fun, [
+          Type.integer(1),
+        ]);
+
+        assert.deepStrictEqual(result, Type.integer(1));
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["my_captured_fun", "my_outer_fun"],
+        );
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
+
+    it("raises UndefinedFunctionError for a capture of a missing function", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(fun, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
+    });
+
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("abs"),
+        1,
+      );
+
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
     testPendingLambda(Interpreter.asyncCallFunLast, {tailCall: true});
   });
 
@@ -1720,7 +1798,6 @@ describe("Interpreter", () => {
       assert.equal(result.capturedModule, "Kernel");
       assert.equal(result.capturedFunction, "inspect");
       assert.equal(result.arity, 1);
-      assert.equal(result.clauses.length, 1);
       assert.deepStrictEqual(result.context, Interpreter.buildContext());
 
       const callResult = Interpreter.callAnonymousFunction(result, [
@@ -1740,7 +1817,6 @@ describe("Interpreter", () => {
       assert.equal(result.capturedModule, ":erlang");
       assert.equal(result.capturedFunction, "+");
       assert.equal(result.arity, 2);
-      assert.equal(result.clauses.length, 1);
 
       const callResult = Interpreter.callAnonymousFunction(result, [
         Type.integer(2),
@@ -2276,17 +2352,33 @@ describe("Interpreter", () => {
     it("doesn't push a frame for a capture of a named function", () => {
       let framesDuringCall;
 
-      const capture = Type.functionCapture(
+      defineFunctionFixture(
         "Ccc.Ddd",
         "my_fun",
         1,
+        "public",
         okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
       );
 
-      Interpreter.callAnonymousFunction(capture, [Type.integer(1)]);
+      const capture = Interpreter.buildFunctionCapture(
+        Type.alias("Ccc.Ddd"),
+        Type.atom("my_fun"),
+        1,
+      );
 
-      assert.deepStrictEqual(framesDuringCall, []);
+      try {
+        Interpreter.callAnonymousFunction(capture, [Type.integer(1)]);
+      } finally {
+        delete globalThis.Elixir_Ccc_Ddd;
+      }
+
+      // The one frame is the function's own.
+      assert.deepStrictEqual(
+        framesDuringCall.map((frame) => [frame.module, frame.function]),
+        [["Ccc.Ddd", "my_fun"]],
+      );
+
+      assert.deepStrictEqual(CallStack.snapshot(), []);
     });
 
     it("doesn't track frames when client stacktraces are disabled", () => {
@@ -2446,23 +2538,26 @@ describe("Interpreter", () => {
     });
 
     it("raises for a capture of a function that waits", () => {
-      // &Aaa.Bbb.my_fun/1
-      const fun = Type.functionCapture(
-        "Aaa.Bbb",
-        "my_fun",
+      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", waitingClauses);
+
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
         1,
-        waitingClauses,
-        context,
       );
 
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the function &Aaa.Bbb.my_fun/1",
-          "it was called from code that can't wait for it",
-        ),
-      );
+      try {
+        assertBoxedError(
+          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+          "Hologram.MisuseError",
+          buildCantWaitErrorMsg(
+            "the function &Aaa.Bbb.my_fun/1",
+            "it was called from code that can't wait for it",
+          ),
+        );
+      } finally {
+        delete globalThis.Elixir_Aaa_Bbb;
+      }
     });
 
     it("names the caller when given", () => {
@@ -2652,6 +2747,36 @@ describe("Interpreter", () => {
       );
     });
 
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("+"),
+        2,
+      );
+
+      const args = [Type.integer(1)];
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises UndefinedFunctionError for a capture of a missing function", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
+    });
+
     it("raises for a compiled fun whose lambda waits", () => {
       const fun = Type.compiledFunction(
         Type.atom("my_module"),
@@ -2778,6 +2903,103 @@ describe("Interpreter", () => {
 
         assert.isFalse(CallStack.peek().hidden);
       }
+    });
+
+    it("calls a capture of a named function, hiding the caller's frame", () => {
+      globalThis.Hologram.config = {stacktraces: true};
+
+      try {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_captured_fun",
+          1,
+          (x) => {
+            framesDuringCall = CallStack.snapshot();
+            return x;
+          },
+        );
+
+        const fun = Interpreter.buildFunctionCapture(
+          Type.atom("aaa_bbb"),
+          Type.atom("my_captured_fun"),
+          1,
+        );
+
+        CallStack.push(buildFrame("my_outer_fun"));
+        CallStack.push(buildFrame("my_fun"));
+
+        const result = Interpreter.callFunLast(fun, [Type.integer(1)]);
+
+        assert.deepStrictEqual(result, Type.integer(1));
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["my_captured_fun", "my_outer_fun"],
+        );
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
+
+    it("raises UndefinedFunctionError for a capture of a missing function", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(fun, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
+    });
+
+    it("raises for a capture of a function that waits", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_captured_fun",
+        1,
+        async (x) => x,
+      );
+
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_captured_fun"),
+        1,
+      );
+
+      try {
+        assertBoxedError(
+          () => Interpreter.callFunLast(fun, [Type.integer(1)]),
+          "Hologram.MisuseError",
+          buildCantWaitErrorMsg(
+            "the function &:aaa_bbb.my_captured_fun/1",
+            "it was called from code that can't wait for it",
+          ),
+        );
+      } finally {
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
+
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("abs"),
+        1,
+      );
+
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
     });
 
     testPendingLambda(Interpreter.callFunLast, {tailCall: true});
@@ -3227,7 +3449,7 @@ describe("Interpreter", () => {
 
     describe("anonymous function type", () => {
       const capture = (module, fun, arity) =>
-        Type.functionCapture(module, fun, arity, [], contextFixture());
+        Type.functionCapture(module, fun, arity, contextFixture());
 
       const closure = () => Type.anonymousFunction(1, [], contextFixture());
 
@@ -3244,8 +3466,8 @@ describe("Interpreter", () => {
 
       it("equal captures", () => {
         const result = Interpreter.compareTerms(
-          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
-          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
         );
 
         assert.equal(result, 0);
@@ -3786,25 +4008,13 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(1),
             ],
           ]),
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(1),
             ],
           ]),
@@ -3817,25 +4027,13 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(2),
             ],
           ]),
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(1),
             ],
           ]),
@@ -7332,13 +7530,7 @@ describe("Interpreter", () => {
       // it("local function capture")
 
       it("remote function capture", () => {
-        const anonFun = Type.functionCapture(
-          "MyModule",
-          "my_fun",
-          2,
-          clauses,
-          context,
-        );
+        const anonFun = Type.functionCapture("MyModule", "my_fun", 2, context);
 
         assert.equal(Interpreter.inspect(anonFun), "&MyModule.my_fun/2");
       });
@@ -7967,7 +8159,7 @@ describe("Interpreter", () => {
           [Type.float(1.5), "1.5"],
           [nativeRecordFixture(), "#nr:point{x = 1,y = 2}"],
           [
-            Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+            Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
             "&MyModule.my_fun/2",
           ],
           [{entity: "MyApp.Task"}, '{"entity":"MyApp.Task"}'],
@@ -8892,7 +9084,6 @@ describe("Interpreter", () => {
             "MyModule",
             "my_function",
             3,
-            dummyClauses,
             context,
           );
 
@@ -8900,7 +9091,6 @@ describe("Interpreter", () => {
             "MyModule",
             "my_function",
             3,
-            dummyClauses,
             context,
           );
 
@@ -8913,7 +9103,6 @@ describe("Interpreter", () => {
               "MyModule1",
               "my_function",
               3,
-              dummyClauses,
               context,
             );
 
@@ -8921,7 +9110,6 @@ describe("Interpreter", () => {
               "MyModule2",
               "my_function",
               3,
-              dummyClauses,
               context,
             );
 
@@ -8933,7 +9121,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function_1",
               3,
-              dummyClauses,
               context,
             );
 
@@ -8941,7 +9128,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function_2",
               3,
-              dummyClauses,
               context,
             );
 
@@ -8953,7 +9139,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function",
               3,
-              dummyClauses,
               context,
             );
 
@@ -8961,7 +9146,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function",
               4,
-              dummyClauses,
               context,
             );
 
@@ -9072,7 +9256,6 @@ describe("Interpreter", () => {
               "my_module",
               "my_fun",
               1,
-              dummyClauses,
               context,
             );
 

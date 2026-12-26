@@ -455,38 +455,14 @@ export default class Interpreter {
     return context;
   }
 
-  // Builds the capture of a named function, &module.functionName/arity: one clause taking the
-  // arity's worth of arguments and calling the function with them. The module and the function
-  // name are boxed atoms, the arity a number.
+  // Builds the capture of a named function, &module.functionName/arity. The module and the function
+  // name are boxed atoms, the arity a number. The capture's context has no module, so a call can't
+  // reach a private function.
   static buildFunctionCapture(module, functionName, arity) {
-    const paramNames = Array.from(
-      {length: arity},
-      (_elem, index) => `$${index + 1}`,
-    );
-
-    const clauses = [
-      {
-        params: (_context) =>
-          paramNames.map((name) => Type.variablePattern(name)),
-        guards: [],
-        body: (context) => {
-          const args = Type.list(paramNames.map((name) => context.vars[name]));
-
-          return Interpreter.callNamedFunction(
-            module,
-            functionName,
-            args,
-            context,
-          );
-        },
-      },
-    ];
-
     return Type.functionCapture(
       Type.capturedModuleName(module),
       Type.atomToString(functionName),
       arity,
-      clauses,
       Interpreter.buildContext(),
     );
   }
@@ -522,26 +498,8 @@ export default class Interpreter {
       return Interpreter.#callCompiledFun(fun, argsArray, true);
     }
 
-    // A capture of a function the client doesn't have, like a server-only one, runs its own body,
-    // which raises what the capture raises outside waiting code.
     if (fun.capturedModule !== null) {
-      const module = fun.capturedModule.startsWith(":")
-        ? Type.atom(fun.capturedModule.slice(1))
-        : Type.alias(fun.capturedModule);
-
-      const moduleProxy = Interpreter.moduleProxy(module);
-
-      if (
-        typeof moduleProxy !== "undefined" &&
-        `${fun.capturedFunction}/${fun.arity}` in moduleProxy
-      ) {
-        return Interpreter.asyncCallNamedFunction(
-          module,
-          Type.atom(fun.capturedFunction),
-          Type.list(argsArray),
-          fun.context,
-        );
-      }
+      return Interpreter.#callCapturedFunction(fun, argsArray, true);
     }
 
     return Interpreter.#callAnonymousFunctionClauses(
@@ -583,11 +541,37 @@ export default class Interpreter {
       return Interpreter.#callCompiledFun(fun, argsArray);
     }
 
+    if (fun.capturedModule !== null) {
+      return Interpreter.#callCapturedFunction(fun, argsArray);
+    }
+
     return Interpreter.#callAnonymousFunctionClauses(
       fun,
       fun.clauses,
       argsArray,
     );
+  }
+
+  // Calls the function a capture that canCallFun() accepted names, or its waiting version when
+  // waiting is true. A capture pushes no frame of its own: the function's wrapper pushes the
+  // frame, as on the BEAM, where such a capture is the named function. A function the client
+  // doesn't have, like a server-only one, raises here, once the capture is called.
+  static #callCapturedFunction(fun, argsArray, waiting = false) {
+    const module = fun.capturedModule.startsWith(":")
+      ? Type.atom(fun.capturedModule.slice(1))
+      : Type.alias(fun.capturedModule);
+
+    const functionName = Type.atom(fun.capturedFunction);
+    const args = Type.list(argsArray);
+
+    return waiting
+      ? Interpreter.asyncCallNamedFunction(
+          module,
+          functionName,
+          args,
+          fun.context,
+        )
+      : Interpreter.callNamedFunction(module, functionName, args, fun.context);
   }
 
   // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
@@ -606,11 +590,7 @@ export default class Interpreter {
   // Runs the first of the given clauses of the anonymous function that matches the args, which
   // callAnonymousFunction() and asyncCallAnonymousFunction() have checked the arity of.
   static #callAnonymousFunctionClauses(fun, clauses, argsArray) {
-    // A capture of a named function pushes no frame of its own - the call
-    // delegates to the named function, whose own dispatch wrapper pushes the
-    // frame, matching the BEAM where such a capture IS the named function.
-    let popsFrameOnExit =
-      globalThis.Hologram.config.stacktraces && fun.capturedModule === null;
+    let popsFrameOnExit = globalThis.Hologram.config.stacktraces;
 
     // The BEAM merges a function called right where it's written into the
     // function around it. Its frame is only there for when no clause matches.

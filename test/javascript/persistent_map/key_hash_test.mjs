@@ -35,7 +35,7 @@ function assertSame(term1, term2) {
 }
 
 function capture(module, fun, arity) {
-  return Type.functionCapture(module, fun, arity, [], context);
+  return Type.functionCapture(module, fun, arity, context);
 }
 
 function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
@@ -220,14 +220,12 @@ describe("KeyHash", () => {
             "Elixir.MyModule",
             "my_fun",
             2,
-            [],
             contextFixture({module: "Elixir.ModuleA"}),
           ),
           Type.functionCapture(
             "Elixir.MyModule",
             "my_fun",
             2,
-            [],
             contextFixture({module: "Elixir.ModuleB"}),
           ),
         );

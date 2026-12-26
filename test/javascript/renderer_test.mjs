@@ -20131,7 +20131,6 @@ describe("Renderer", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 

@@ -1002,79 +1002,49 @@ describe("ErlangTermPrinter", () => {
       });
 
       it("capture of an Elixir function", () => {
-        const fun = Type.functionCapture(
-          "Enum",
-          "map",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture("Enum", "map", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun 'Elixir.Enum':map/2");
       });
 
       it("capture of an Erlang function", () => {
-        const fun = Type.functionCapture(
-          ":lists",
-          "map",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":lists", "map", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun lists:map/2");
       });
 
       it("capture of an operator", () => {
-        const fun = Type.functionCapture(
-          ":erlang",
-          "+",
-          2,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":erlang", "+", 2, contextFixture());
 
         assert.equal(printValue(fun), "fun erlang:'+'/2");
       });
 
       it("capture with a reserved word in a name", () => {
-        const fun = Type.functionCapture(
-          ":a",
-          "after",
-          1,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":a", "after", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun a:after/1");
       });
 
       it("capture with an at sign in a name", () => {
-        const fun = Type.functionCapture(":a@b", "x", 1, [], contextFixture());
+        const fun = Type.functionCapture(":a@b", "x", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun 'a@b':x/1");
       });
 
       it("capture with an escape in a name", () => {
-        const fun = Type.functionCapture(
-          ":a",
-          "\x1b\n",
-          1,
-          [],
-          contextFixture(),
-        );
+        const fun = Type.functionCapture(":a", "\x1b\n", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun a:'\\033\\n'/1");
       });
 
       it("capture with latin1 letters in a name", () => {
-        const fun = Type.functionCapture(":é", "x", 1, [], contextFixture());
+        const fun = Type.functionCapture(":é", "x", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun é:x/1");
       });
 
       it("capture with a letter past latin1 in a name", () => {
-        const fun = Type.functionCapture(":a", "ā", 1, [], contextFixture());
+        const fun = Type.functionCapture(":a", "ā", 1, contextFixture());
 
         assert.equal(printValue(fun), "fun a:'ā'/1");
       });

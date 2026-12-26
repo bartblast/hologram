@@ -128,7 +128,6 @@ describe("Serializer", () => {
                 "Calendar.ISO",
                 "date_to_string",
                 4,
-                [],
                 context,
               );
 
@@ -142,15 +141,10 @@ describe("Serializer", () => {
                 "Calendar.ISO",
                 "date_to_string",
                 4,
-                [
-                  (param) => Type.integer(param),
-                  (param) => Type.bitstring(param),
-                ],
                 context,
               );
 
-              const expected =
-                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"frameArity":null,"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}]';
+              const expected = `[4,"cCalendar.ISO${DELIMITER}date_to_string${DELIMITER}4"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -163,7 +157,6 @@ describe("Serializer", () => {
                   "Calendar.ISO",
                   "date_to_string",
                   4,
-                  [],
                   context,
                 ),
               };
@@ -179,16 +172,11 @@ describe("Serializer", () => {
                   "Calendar.ISO",
                   "date_to_string",
                   4,
-                  [
-                    (param) => Type.integer(param),
-                    (param) => Type.bitstring(param),
-                  ],
                   context,
                 ),
               };
 
-              const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"frameArity":null,"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}}]';
+              const expected = `[4,{"a":"cCalendar.ISO${DELIMITER}date_to_string${DELIMITER}4"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -1518,7 +1506,7 @@ describe("Serializer", () => {
             '{"t":"r","n":"jmy_node@my_host","c":4,"i":[3,2,1]}',
           ],
           [
-            Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+            Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
             `"cMyModule${DELIMITER}my_fun${DELIMITER}2"`,
           ],
           [{}, "{}"],

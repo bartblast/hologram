@@ -27,6 +27,8 @@ Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is 
 ({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
 Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
 its module, name, total arity, index, old index, old uniq, new uniq, uniq and env, without its code.
+Unreleased: a capture of a named function sent to the client is written with the "c" prefix, as it is
+for the server, instead of whole.
 Unreleased: a Regex struct with a compiled pattern sent to the client is a map with the "p" key, which
 holds the parsed pattern as plain JSON (see RegexAstFormat). The key is left out when there is no
 parsed pattern, and the client then compiles the pattern from its source.
@@ -118,7 +120,7 @@ export default class Serializer {
   static _write(value, key, depth, results, walk) {
     switch (Type.typeOf(value)) {
       case "anonymous_function":
-        if (walk.destination !== "client") {
+        if (walk.destination !== "client" || value.capturedModule !== null) {
           return JSON.stringify($.#serializeFunctionCapture(value));
         }
 
@@ -191,7 +193,9 @@ export default class Serializer {
   static #childrenOf(value, walk) {
     switch (Type.typeOf(value)) {
       case "anonymous_function":
-        if (walk.destination !== "client") return null;
+        if (walk.destination !== "client" || value.capturedModule !== null) {
+          return null;
+        }
 
         return value.lambda === null
           ? $.#objectChildren(value, walk)

@@ -1081,7 +1081,7 @@ describe("Erlang", () => {
 
     describe("function captures", () => {
       const buildCapture = (module, name, arity) =>
-        Type.functionCapture(module, name, arity, [], contextFixture());
+        Type.functionCapture(module, name, arity, contextFixture());
 
       it("Elixir function", () => {
         assertEncoded(
@@ -3660,7 +3660,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3672,7 +3671,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -3680,7 +3678,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4133,7 +4130,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4145,7 +4141,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4153,7 +4148,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4493,7 +4487,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4505,7 +4498,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4513,7 +4505,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4714,7 +4705,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4726,7 +4716,6 @@ describe("Erlang", () => {
         ":lists",
         "sort",
         1,
-        [],
         contextFixture(),
       );
 
@@ -4734,7 +4723,6 @@ describe("Erlang", () => {
         ":lists",
         "reverse",
         1,
-        [],
         contextFixture(),
       );
 
@@ -16685,7 +16673,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_0",
         0,
-        [],
         contextFixture(),
       );
 
@@ -16702,7 +16689,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -16719,7 +16705,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_2",
         2,
-        [],
         contextFixture(),
       );
 
@@ -16732,13 +16717,7 @@ describe("Erlang", () => {
     });
 
     it("external function, Erlang module", () => {
-      const fun = Type.functionCapture(
-        ":erlang",
-        "abs",
-        1,
-        [],
-        contextFixture(),
-      );
+      const fun = Type.functionCapture(":erlang", "abs", 1, contextFixture());
 
       assertExternalItems(fun, Type.atom("erlang"), "abs", 1);
     });
@@ -17002,7 +16981,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -17018,7 +16996,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -17090,7 +17067,6 @@ describe("Erlang", () => {
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
         "fun_1",
         1,
-        [],
         contextFixture(),
       );
 
@@ -17102,13 +17078,7 @@ describe("Erlang", () => {
     });
 
     it("external function, Erlang module", () => {
-      const fun = Type.functionCapture(
-        ":erlang",
-        "abs",
-        1,
-        [],
-        contextFixture(),
-      );
+      const fun = Type.functionCapture(":erlang", "abs", 1, contextFixture());
 
       assertBoxedStrictEqual(
         fun_info_mfa(fun),
@@ -17245,14 +17215,13 @@ describe("Erlang", () => {
 
     describe("capture", () => {
       const capture = (module, name) =>
-        Type.functionCapture(`:${module}`, name, 1, [], contextFixture());
+        Type.functionCapture(`:${module}`, name, 1, contextFixture());
 
       it("Elixir module", () => {
         const fun = Type.functionCapture(
           "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
           "fun_1",
           1,
-          [],
           contextFixture(),
         );
 
@@ -24808,7 +24777,7 @@ describe("Erlang", () => {
 
       it("prints external funs in errors", () => {
         const buildCapture = (module, name, arity) =>
-          Type.functionCapture(module, name, arity, [], contextFixture());
+          Type.functionCapture(module, name, arity, contextFixture());
 
         const enumMap = buildCapture("Enum", "map", 2);
 
@@ -28806,14 +28775,14 @@ describe("Erlang", () => {
 
     it("capture of an Elixir function", () => {
       assertHash(
-        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        Type.functionCapture("Enum", "map", 2, contextFixture()),
         3304570586,
       );
     });
 
     it("capture of an Erlang function", () => {
       assertHash(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         904024396,
       );
     });
@@ -29262,14 +29231,14 @@ describe("Erlang", () => {
 
     it("capture of an Elixir function", () => {
       assertHash(
-        Type.functionCapture("Enum", "map", 2, [], contextFixture()),
+        Type.functionCapture("Enum", "map", 2, contextFixture()),
         3561230584,
       );
     });
 
     it("capture of an Erlang function", () => {
       assertHash(
-        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        Type.functionCapture(":lists", "map", 2, contextFixture()),
         840287883,
       );
     });

@@ -918,21 +918,9 @@ describe("Type", () => {
 
     it("encodes boxed captures of the same function as the same map key", () => {
       const context = contextFixture();
-      const capture1 = Type.functionCapture(
-        "MyModule",
-        "my_fun",
-        2,
-        [],
-        context,
-      );
+      const capture1 = Type.functionCapture("MyModule", "my_fun", 2, context);
 
-      const capture2 = Type.functionCapture(
-        "MyModule",
-        "my_fun",
-        2,
-        [],
-        context,
-      );
+      const capture2 = Type.functionCapture("MyModule", "my_fun", 2, context);
 
       const expected = 'function_capture(["MyModule","my_fun",2])';
 
@@ -944,10 +932,10 @@ describe("Type", () => {
       const context = contextFixture();
 
       const encodedKeys = [
-        Type.functionCapture("MyModule", "my_fun", 2, [], context),
-        Type.functionCapture("OtherModule", "my_fun", 2, [], context),
-        Type.functionCapture("MyModule", "other_fun", 2, [], context),
-        Type.functionCapture("MyModule", "my_fun", 3, [], context),
+        Type.functionCapture("MyModule", "my_fun", 2, context),
+        Type.functionCapture("OtherModule", "my_fun", 2, context),
+        Type.functionCapture("MyModule", "other_fun", 2, context),
+        Type.functionCapture("MyModule", "my_fun", 3, context),
       ].map((capture) => Type.encodeMapKey(capture));
 
       assert.equal(new Set(encodedKeys).size, 4);
@@ -1510,7 +1498,7 @@ describe("Type", () => {
         );
 
       const buildCapture = (module, fun) =>
-        Type.functionCapture(module, fun, 2, "dummyClauses", {
+        Type.functionCapture(module, fun, 2, {
           module: Type.alias("MyModule"),
         });
 
@@ -1678,7 +1666,6 @@ describe("Type", () => {
     const capturedModule = "MyModule";
     const capturedFunction = "my_fun";
     const arity = 2;
-    const clauses = ["clause_dummy_1", "clause_dummy_2"];
 
     const context = contextFixture({
       module: "Aaa.Bbb",
@@ -1689,7 +1676,6 @@ describe("Type", () => {
       capturedModule,
       capturedFunction,
       arity,
-      clauses,
       context,
     );
 
@@ -1699,7 +1685,7 @@ describe("Type", () => {
       asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
-      clauses: clauses,
+      clauses: null,
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
       frameArity: null,
       name: null,

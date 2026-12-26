@@ -19,11 +19,11 @@ export default class Deserializer {
   // The version decides what an "s" string is: a string under version 4, a plain JavaScript string
   // under version 3, the form stored by earlier releases.
   //
-  // A fun written whole, as client-destination serialization writes it, gets a new uniq: the fun
+  // A closure written whole, as client-destination serialization writes it, gets a new uniq: the fun
   // sequence starts over on each page load, so the saved number could belong to a fun made since.
   // The new uniq is the saved one added to the sequence's current value, which keeps the restored
   // funs' order among themselves, and the sequence moves past the largest one, so funs made later
-  // get larger numbers. Copies of one fun within the serialized value come back as one fun.
+  // get larger numbers. Copies of one closure within the serialized value come back as one fun.
   //
   // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's
   // code registered (see Interpreter.resolveCompiledFun()). Saved state is read before the page's
@@ -113,9 +113,8 @@ export default class Deserializer {
     return Bitstring.fromHex(serialized.slice(2), parseInt(serialized[1]));
   }
 
-  // The capture is built the way :erlang.make_fun/3 builds one, so it can be called: its one
-  // clause calls the named function with the arity's worth of arguments. An Erlang module is
-  // written with a leading colon, an Elixir module without its Elixir prefix.
+  // The capture is built the way :erlang.make_fun/3 builds one. An Erlang module is written with a
+  // leading colon, an Elixir module without its Elixir prefix.
   static #deserializeBoxedFunctionCapture(serialized) {
     const [capturedModule, functionName, arity] = serialized.split(
       Serializer.DELIMITER,

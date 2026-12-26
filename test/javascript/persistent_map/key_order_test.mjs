@@ -43,7 +43,7 @@ function assertInOrder(terms) {
 }
 
 function capture(module, fun, arity) {
-  return Type.functionCapture(module, fun, arity, [], context);
+  return Type.functionCapture(module, fun, arity, context);
 }
 
 function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {

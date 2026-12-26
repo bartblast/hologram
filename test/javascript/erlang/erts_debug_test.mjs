@@ -25,7 +25,7 @@ describe("Erlang_Erts_Debug", () => {
     const same = Erlang_Erts_Debug["same/2"];
 
     const buildCapture = (name) =>
-      Type.functionCapture(":lists", name, 2, [], contextFixture());
+      Type.functionCapture(":lists", name, 2, contextFixture());
 
     const buildList = () => Type.list([Type.integer(1), Type.integer(2)]);
 

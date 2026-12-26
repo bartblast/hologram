@@ -324,7 +324,7 @@ describe("Erlang_Maps", () => {
 
     it("finds the value by another capture of the same function", () => {
       const buildCapture = () =>
-        Type.functionCapture("String", "length", 1, [], contextFixture());
+        Type.functionCapture("String", "length", 1, contextFixture());
 
       const map = Type.map([[buildCapture(), integer1]]);
 

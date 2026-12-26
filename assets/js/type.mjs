@@ -446,21 +446,17 @@ export default class Type {
     return float.value;
   }
 
-  static functionCapture(
-    capturedModule,
-    capturedFunction,
-    arity,
-    clauses,
-    context,
-  ) {
+  // A capture of a named function. A call runs the function itself, or its waiting version in
+  // waiting code (see Interpreter.asyncCallAnonymousFunction()), so the capture has no body. When
+  // the context has a module, the capture can call that module's private functions.
+  static functionCapture(capturedModule, capturedFunction, arity, context) {
     return {
       type: "anonymous_function",
       arity: arity,
-      // A capture's waiting version is the named function's, so it has no waiting body.
       asyncClauses: null,
       capturedFunction: capturedFunction,
       capturedModule: capturedModule,
-      clauses: clauses,
+      clauses: null,
       context: Interpreter.buildContext({module: context.module, vars: {}}),
       // A capture pushes no frame of its own.
       frameArity: null,
