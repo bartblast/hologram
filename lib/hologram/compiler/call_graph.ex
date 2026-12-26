@@ -179,7 +179,7 @@ defmodule Hologram.Compiler.CallGraph do
   # nothing printed meaning 0). It isn't enough for data a compile reads from the dump before it
   # rebuilds it, like the Erlang infos: a checkout built from an earlier commit of the same branch
   # would raise on every compile.
-  @dump_version 10
+  @dump_version 12
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -3431,7 +3431,11 @@ defmodule Hologram.Compiler.CallGraph do
         edge
       end
 
-    add_edges(call_graph, edges)
+    # impl_for!/1 raises Protocol.UndefinedError, whose message lists what __protocol__(:impls) returns.
+    # No code calls that function on the protocol by its name.
+    undefined_error_edge = {{module, :impl_for!, 1}, {module, :__protocol__, 1}}
+
+    add_edges(call_graph, [undefined_error_edge | edges])
   end
 
   # The reflection functions (see Hologram.Compiler.DynamicCallSites) of the types that can appear

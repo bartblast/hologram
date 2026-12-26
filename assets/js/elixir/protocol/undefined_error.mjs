@@ -71,9 +71,10 @@ function renderDescription(description) {
   ]);
 }
 
-// A bundle holds a protocol's __protocol__/1 only when the app's code calls it.
-// Without it the call raises UndefinedFunctionError, and Exception.message/1
-// puts that in the message.
+// A bundle that holds a protocol's impl_for!/1, which raises this error, holds its
+// __protocol__/1 too (see add_protocol_call_graph_edges/2 in call_graph.ex). For a
+// module that isn't a protocol the call raises UndefinedFunctionError, and
+// Exception.message/1 puts that in the message, as on the server.
 function renderImplementations(protocol) {
   const result = Interpreter.callNamedFunction(
     protocol,
