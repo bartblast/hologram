@@ -159,6 +159,44 @@ defmodule Hologram.Assets.PathRegistryTest do
                {:ok, "/test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
     end
 
+    test "picks the plain file over a copy that holds its content at the root of the static dir in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+
+      init(nil)
+
+      assert lookup("test_file_12.css") == {:ok, "/test_file_12.css"}
+      assert lookup("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css") == :error
+    end
+
+    test "picks a copy that holds the content of the file at its key in a folder in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_dir_3/test_file_12.css", "new content")
+
+      write_static_file(
+        "test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css",
+        "new content"
+      )
+
+      init(nil)
+
+      assert lookup("test_dir_3/test_file_12.css") ==
+               {:ok, "/test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
+    end
+
+    test "picks a copy that holds the content of the file at its key at the root of the static dir in test" do
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+
+      init(nil)
+
+      assert lookup("test_file_12.css") ==
+               {:ok, "/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
+    end
+
     test "picks the copy the cache manifest names as the latest outside dev and test" do
       put_hologram_env("prod")
 
@@ -533,6 +571,19 @@ defmodule Hologram.Assets.PathRegistryTest do
 
       assert lookup("test_dir_3/test_file_12.css") ==
                {:ok, "/test_dir_3/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
+    end
+
+    test "keeps the plain file at the root of the static dir when a copy that holds its content appears in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_file_12.css", "new content")
+      update(["test_file_12.css"])
+
+      write_static_file("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css", "new content")
+      update(["test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"])
+
+      assert lookup("test_file_12.css") == {:ok, "/test_file_12.css"}
+      assert lookup("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css") == :error
     end
 
     test "adds a new file" do

@@ -256,12 +256,21 @@ defmodule Hologram.Assets.PathRegistry do
   # its digest is the MD5 of the file at its key, which is how phx.digest names it. Elsewhere the
   # static files are built once, and the cache manifest phx.digest writes along names the latest
   # copy of each key, which also settles between the copies of an earlier run, with no file read.
+  #
+  # In dev a copy never stands in for a file at the root of the static dir: new Phoenix apps set
+  # raise_on_missing_only on their Plug.Static there, which raises on a request for a root copy
+  # before it reaches Hologram.Router.
   defp copy_picker(static_dir) do
-    if Hologram.env() in [:dev, :test] do
-      &pick_copy_by_content(static_dir, &1, &2)
-    else
-      latest_copies = read_latest_copies(static_dir)
-      &pick_copy_by_manifest(latest_copies, &1, &2)
+    case Hologram.env() do
+      :dev ->
+        &pick_folder_copy_by_content(static_dir, &1, &2)
+
+      :test ->
+        &pick_copy_by_content(static_dir, &1, &2)
+
+      _env ->
+        latest_copies = read_latest_copies(static_dir)
+        &pick_copy_by_manifest(latest_copies, &1, &2)
     end
   end
 
@@ -371,6 +380,12 @@ defmodule Hologram.Assets.PathRegistry do
 
   defp pick_copy_by_manifest(latest_copies, key, key_copies) do
     Enum.find(key_copies, fn {_key, path, _digest} -> path == latest_copies[key] end)
+  end
+
+  defp pick_folder_copy_by_content(static_dir, key, key_copies) do
+    if String.contains?(key, "/") do
+      pick_copy_by_content(static_dir, key, key_copies)
+    end
   end
 
   # The "latest" map of the cache manifest `mix phx.digest` writes, from each key to its newest
