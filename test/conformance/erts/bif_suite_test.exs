@@ -16,9 +16,6 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
         {"calls halt/2, which the client doesn't have, and past that starts another node, " <>
            "which the client can't do", [:erlang_halt]},
         {"needs a port, and the client has none", [:min_max]},
-        {"sets a time limit, which sends and receives messages, and the client can't do that " <>
-           "yet (#2304), and past that starts another node, which the client can't do",
-         [:halt_flush_timeout]},
         {"spawns a process, which the client can't do yet (#2304)",
          [
            :error_stacktrace,
@@ -33,7 +30,7 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
         {"spawns a process, which the client can't do yet (#2304), and past that traces " <>
            "calls, which it can't do yet either (#2329)", [:error_stacktrace_during_call_trace]},
         {"starts another node, which the client can't do",
-         [:display, :erl_crash_dump_bytes, :node_1]}
+         [:display, :erl_crash_dump_bytes, :halt_flush_timeout, :node_1]}
       ]
     )
   end

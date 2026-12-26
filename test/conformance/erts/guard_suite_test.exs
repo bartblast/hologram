@@ -7,9 +7,8 @@ defmodule Hologram.Conformance.ERTS.GuardSuiteTest do
         {"expects its process not to be <0.0.0>, which is the client's page process",
          [:guard_bifs]},
         {"needs a port, and the client has none", [:type_tests]},
-        {"sets a time limit, which sends and receives messages, and past that spawns a " <>
-           "process, and the client can't do either yet (#2304)", [:test_heap_guards]},
-        {"spawns a process, which the client can't do yet (#2304)", [:guard_bif_binary_part]}
+        {"spawns a process, which the client can't do yet (#2304)",
+         [:guard_bif_binary_part, :test_heap_guards]}
       ]
     )
   end
