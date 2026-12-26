@@ -1125,9 +1125,17 @@ export default class Tabs {
       return;
     }
 
+    // Rows of this tab's types can be missing from what such a leader's stream sent, so its frame says
+    // nothing of how far a tab that follows got. The tab leaves right after it, and settles the
+    // pages' answers by the place it had before (see #partOverTypes).
+    const frame =
+      unserving && !Tabs.leader && message.event === "sync_deltas"
+        ? {...message.frame, cursor: null, final_seq: null}
+        : message.frame;
+
     SyncStream.receiveFrame(
       message.event,
-      message.frame,
+      frame,
       Tabs.#namesOwnLazyTypes(message) && !unserving,
     );
 

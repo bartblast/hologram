@@ -4589,12 +4589,53 @@ describe("Tabs", () => {
           sinon.assert.calledOnceWithExactly(
             SyncStream.receiveFrame,
             "sync_deltas",
-            deltas.frame,
+            {...deltas.frame, cursor: null, final_seq: null},
             false,
           );
 
           assert.isNull(Tabs.name);
         });
+
+        for (const [what, place, kept] of [
+          [
+            "keeps the answers of a page only such a leader has reached",
+            "40",
+            true,
+          ],
+          [
+            "drops the answers of a page its own place has reached",
+            "50",
+            false,
+          ],
+        ]) {
+          it(`${what}, and leaves`, async () => {
+            sinon.stub(Durability, "detach");
+            sinon.stub(Batches, "disown");
+            SyncStream.receiveFrame.callThrough();
+
+            await follow();
+
+            LocalDatabase.adoptSyncTokensDigest("digest-1");
+            SyncStream.syncCursor = null;
+            fileAnswer();
+            SyncStream.syncCursor = `${place}.0.0.0.0.0.0`;
+
+            Tabs.receive(
+              frame("sync_deltas", {
+                applied_seq: null,
+                cursor: "60.0.0.0.0.0.0",
+                deltas: {},
+                final_seq: 60,
+                sync_tokens_digest: "digest-1",
+              }),
+            );
+
+            await waitForEventLoop();
+
+            assert.isNull(Tabs.name);
+            assert.equal(LocalDatabase.queryState("a_query") !== null, kept);
+          });
+        }
 
         it("applies a start-over for somebody else of such a leader before leaving", async () => {
           sinon.stub(Durability, "detach");
