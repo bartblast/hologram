@@ -78,6 +78,16 @@ export default class Inspector {
     return Interpreter.inspectAtomAs("literal", atomStr);
   }
 
+  // Raises the error of the server, which subtracts from the limit without checking it first.
+  static #assertNumericLimit(limit) {
+    if (typeof limit !== "number") {
+      Interpreter.raiseBifError("badarith", "erlang", "-", [
+        limit,
+        Type.integer(1),
+      ]);
+    }
+  }
+
   // Based on Inspect.Map.to_assoc/3
   static *#assocItemDoc([key, value], limit) {
     const keyResult = yield {term: key, limit};
@@ -92,17 +102,30 @@ export default class Inspector {
     };
   }
 
-  static #bitstringDoc(term) {
+  // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
+  // the limit, the bytes of any other bitstring count against it.
+  // Based on Inspect.BitString.inspect_bitstring/2
+  static #bitstringDoc(term, limit) {
     if (Bitstring.isPrintableText(term)) {
-      return Type.bitstring(
-        `"${Inspector.#escapeText(Bitstring.cachedText(term))}"`,
-      );
+      const text = Inspector.#escapeText(Bitstring.cachedText(term));
+
+      return {doc: Type.bitstring(`"${text}"`), limit};
     }
 
-    const leftoverBitCount = Bitstring.leftoverBitCount(term);
-    const itemTexts = Array.from(Bitstring.toBytes(term), String);
+    Inspector.#assertNumericLimit(limit);
 
-    if (leftoverBitCount > 0) {
+    const bytes = Bitstring.toBytes(term);
+
+    // Elixir counts the limit down to exactly 0, which a negative limit or a float never gets to
+    const isCut = Number.isInteger(limit) && limit >= 0 && limit < bytes.length;
+
+    const shownBytes = isCut ? bytes.subarray(0, limit) : bytes;
+    const itemTexts = Array.from(shownBytes, String);
+    const leftoverBitCount = Bitstring.leftoverBitCount(term);
+
+    if (isCut) {
+      itemTexts.push("...");
+    } else if (leftoverBitCount > 0) {
       const leftoverBits = Number(itemTexts.at(-1)) >>> (8 - leftoverBitCount);
 
       itemTexts[itemTexts.length - 1] =
@@ -114,7 +137,7 @@ export default class Inspector {
       true,
     );
 
-    return InspectAlgebra.group(
+    const doc = InspectAlgebra.group(
       InspectAlgebra.concat(
         InspectAlgebra.concat(
           Type.bitstring("<<"),
@@ -123,6 +146,8 @@ export default class Inspector {
         Type.bitstring(">>"),
       ),
     );
+
+    return {doc, limit: Math.max(0, limit - bytes.length)};
   }
 
   // Prints the items until the limit runs out, each with what the ones before it left of the limit.
@@ -192,12 +217,7 @@ export default class Inspector {
   // The limit the next item of a container is printed with.
   // Based on call_container_fun/3
   static #decrementLimit(limit) {
-    if (typeof limit !== "number") {
-      Interpreter.raiseBifError("badarith", "erlang", "-", [
-        limit,
-        Type.integer(1),
-      ]);
-    }
+    Inspector.#assertNumericLimit(limit);
 
     return limit <= 0 ? limit : limit - 1;
   }
@@ -417,15 +437,12 @@ export default class Inspector {
     };
   }
 
-  // Returns the document of a term that is printed as a whole.
+  // Returns the document of a term, other than a bitstring, that is printed as a whole.
   static #leafDoc(term) {
     // Cases ordered by expected frequency (most common first)
     switch (Type.typeOf(term)) {
       case "atom":
         return Type.bitstring(Inspector.inspectAtom(term));
-
-      case "bitstring":
-        return Inspector.#bitstringDoc(term);
 
       case "integer":
         return Type.bitstring(Type.integerToBigInt(term).toString());
@@ -497,7 +514,7 @@ export default class Inspector {
   }
 
   // The sorted pairs stay an array: a map rebuilt from them wouldn't keep their order.
-  // Deps: [:lists.sort/1]
+  // Deps: [:lists.keyfind/3, :lists.sort/1]
   static #mapPairs(term, {customOptions}) {
     const sortMaps = Type.atom("sort_maps");
 
@@ -509,11 +526,20 @@ export default class Inspector {
       ]);
     }
 
-    const pairs = Type.mapEntries(term);
-
-    const isSorted = Type.isTruthy(
-      Interpreter.accessKeywordListElement(customOptions, sortMaps, Type.nil()),
+    const sortMapsOption = Erlang_Lists["keyfind/3"](
+      sortMaps,
+      Type.integer(1),
+      customOptions,
     );
+
+    const isFound = Type.isTuple(sortMapsOption);
+
+    if (isFound && Type.tupleSize(sortMapsOption) !== 2) {
+      Interpreter.raiseCaseClauseError(sortMapsOption);
+    }
+
+    const isSorted = isFound && Type.isTruthy(Type.tupleGet(sortMapsOption, 1));
+    const pairs = Type.mapEntries(term);
 
     return isSorted
       ? Type.listToArray(
@@ -552,7 +578,8 @@ export default class Inspector {
 
   // Returns the options the printer reads. The last one with a given key counts, and the unknown
   // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
-  // compares the limit with 0 and raises only when it subtracts from it.
+  // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
+  // below the next integer, which shows as many items and stays distinct from an integer limit.
   // Based on Inspect.Opts.new/1 and Kernel.inspect/2
   static #parseOptions(opts) {
     const values = {
@@ -593,7 +620,7 @@ export default class Inspector {
     if (Type.isInteger(limit) || Type.isFloat(limit)) {
       limit = Type.isInteger(limit)
         ? Number(Type.integerToBigInt(limit))
-        : Type.floatToNumber(limit);
+        : Math.ceil(Type.floatToNumber(limit)) - 0.5;
     } else if (Type.atomText(limit) === "infinity") {
       limit = Infinity;
     }
@@ -654,7 +681,10 @@ export default class Inspector {
       let result;
 
       if (generator === null) {
-        result = {doc: Inspector.#leafDoc(request.term), limit: request.limit};
+        result =
+          Type.typeOf(request.term) === "bitstring"
+            ? Inspector.#bitstringDoc(request.term, request.limit)
+            : {doc: Inspector.#leafDoc(request.term), limit: request.limit};
       } else {
         generators.push(generator);
       }

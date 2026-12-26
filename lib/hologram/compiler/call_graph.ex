@@ -993,6 +993,7 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     inspector_class: [
       {:erlang, :float_to_binary, 2},
+      {:lists, :keyfind, 3},
       {:lists, :sort, 1}
     ],
     interpreter_class: [

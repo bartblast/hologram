@@ -553,6 +553,47 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert Kernel.inspect({1..2, 3..4, 5..6}, limit: 2) == "{1..2, 3..4, ...}"
     end
 
+    test "limit option, counts the bytes of a non-printable bitstring" do
+      term = <<200, 1, 2>>
+
+      assert Kernel.inspect(term, limit: 0) == "<<...>>"
+      assert Kernel.inspect(term, limit: 2) == "<<200, 1, ...>>"
+      assert Kernel.inspect(term, limit: 3) == "<<200, 1, 2>>"
+      assert Kernel.inspect(term, limit: 4) == "<<200, 1, 2>>"
+    end
+
+    test "limit option, counts the last bits of a bitstring that don't make a whole byte as a byte" do
+      term = <<200, 1, 3::size(2)>>
+
+      assert Kernel.inspect(term, limit: 2) == "<<200, 1, ...>>"
+      assert Kernel.inspect(term, limit: 3) == "<<200, 1, 3::size(2)>>"
+      assert Kernel.inspect([term, 1, 2], limit: 5) == "[<<200, 1, 3::size(2)>>, 1, ...]"
+    end
+
+    test "limit option, counts the bytes of a bitstring nested in a list" do
+      term = [<<200, 1, 2>>, 5, 6, 7]
+
+      assert Kernel.inspect(term, limit: 1) == "[<<...>>, ...]"
+      assert Kernel.inspect(term, limit: 3) == "[<<200, 1, ...>>, ...]"
+      assert Kernel.inspect(term, limit: 6) == "[<<200, 1, 2>>, 5, 6, ...]"
+    end
+
+    test "limit option, doesn't cut a bitstring if negative or a float" do
+      term = <<200, 1, 2>>
+
+      for limit <- [-1, 0.0, 2.0, 2.5] do
+        assert Kernel.inspect(term, limit: wrap_term(limit)) == "<<200, 1, 2>>"
+      end
+
+      assert Kernel.inspect([term, 5, 6, 7], limit: wrap_term(6.0)) ==
+               "[<<200, 1, 2>>, 5, 6, ...]"
+    end
+
+    test "limit option, doesn't count or cut a printable string" do
+      assert Kernel.inspect("abc", limit: 0) == ~s'"abc"'
+      assert Kernel.inspect(["abc", 1, 2], limit: 2) == ~s'["abc", 1, ...]'
+    end
+
     test "limit option, prints empty containers whatever the limit" do
       for limit <- [0, -1] do
         assert Kernel.inspect([], limit: limit) == "[]"
@@ -577,12 +618,26 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "[#{Enum.join(0..999, ", ")}]"
     end
 
+    test "limit option, :infinity, bitstring" do
+      term = :binary.copy(<<255>>, 1_000)
+
+      assert Kernel.inspect(term, limit: :infinity) ==
+               "<<#{String.duplicate("255, ", 999)}255>>"
+    end
+
     test "limit option, defaults to the limit in the client config" do
       limit = %Inspect.Opts{}.limit
       term = Enum.to_list(0..200)
 
       assert Kernel.inspect(term, []) ==
                "[#{Enum.join(0..(limit - 1), ", ")}, ...]"
+    end
+
+    test "limit option, defaults to the limit in the client config, bitstring" do
+      limit = %Inspect.Opts{}.limit
+      term = :binary.copy(<<255>>, limit + 1)
+
+      assert Kernel.inspect(term, []) == "<<#{String.duplicate("255, ", limit)}...>>"
     end
 
     test "limit option, the last of repeated options counts" do
@@ -730,9 +785,18 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       end
     end
 
+    test "refused options, raises ArithmeticError if the limit isn't a number, bitstring" do
+      for term <- [<<255>>, <<255, 254>>, <<3::size(2)>>] do
+        assert_error ArithmeticError, "bad argument in arithmetic expression: {} - 1", fn ->
+          Kernel.inspect(term, limit: wrap_term({}))
+        end
+      end
+    end
+
     test "refused options, doesn't read the limit when no container has items" do
       assert Kernel.inspect(1, limit: wrap_term(:abc)) == "1"
       assert Kernel.inspect([], limit: wrap_term(:abc)) == "[]"
+      assert Kernel.inspect("abc", limit: wrap_term(:abc)) == ~s'"abc"'
     end
 
     test "refused options, raises CaseClauseError if pretty isn't a boolean" do
@@ -780,6 +844,18 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
       assert_error FunctionClauseError, expected_msg, fn ->
         Kernel.inspect(%{}, opts)
+      end
+    end
+
+    test "refused options, raises CaseClauseError if the sort_maps custom option isn't a pair and a map is printed" do
+      for option <- [{:sort_maps}, {:sort_maps, 1, 2}] do
+        opts = [custom_options: wrap_term([option])]
+
+        assert Kernel.inspect([1], opts) == "[1]"
+
+        assert_error CaseClauseError, build_case_clause_error_msg(option), fn ->
+          Kernel.inspect(%{}, opts)
+        end
       end
     end
   end

@@ -13324,6 +13324,102 @@ describe("Interpreter", () => {
         );
       });
 
+      it("counts the bytes of a non-printable bitstring", () => {
+        const term = Bitstring.fromBytes([200, 1, 2]);
+
+        assert.equal(inspectWithLimit(term, Type.integer(0)), "<<...>>");
+        assert.equal(
+          inspectWithLimit(term, Type.integer(2)),
+          "<<200, 1, ...>>",
+        );
+        assert.equal(inspectWithLimit(term, Type.integer(3)), "<<200, 1, 2>>");
+        assert.equal(inspectWithLimit(term, Type.integer(4)), "<<200, 1, 2>>");
+      });
+
+      it("counts the last bits of a bitstring that don't make a whole byte as a byte", () => {
+        // <<200, 1, 3::size(2)>>
+        const term = Type.bitstring([
+          Type.bitstringSegment(Type.integer(200), {type: "integer"}),
+          Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+          Type.bitstringSegment(Type.integer(3), {
+            type: "integer",
+            size: Type.integer(2),
+          }),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(2)),
+          "<<200, 1, ...>>",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "<<200, 1, 3::size(2)>>",
+        );
+
+        assert.equal(
+          inspectWithLimit(
+            Type.list([term, ...integers(1, 2)]),
+            Type.integer(5),
+          ),
+          "[<<200, 1, 3::size(2)>>, 1, ...]",
+        );
+      });
+
+      it("counts the bytes of a bitstring nested in a list", () => {
+        const term = Type.list([
+          Bitstring.fromBytes([200, 1, 2]),
+          ...integers(5, 6, 7),
+        ]);
+
+        assert.equal(inspectWithLimit(term, Type.integer(1)), "[<<...>>, ...]");
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(3)),
+          "[<<200, 1, ...>>, ...]",
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(6)),
+          "[<<200, 1, 2>>, 5, 6, ...]",
+        );
+      });
+
+      it("doesn't cut a bitstring if negative or a float", () => {
+        const term = Bitstring.fromBytes([200, 1, 2]);
+
+        for (const limit of [
+          Type.integer(-1),
+          Type.float(0.0),
+          Type.float(2.0),
+          Type.float(2.5),
+        ]) {
+          assert.equal(inspectWithLimit(term, limit), "<<200, 1, 2>>");
+        }
+
+        assert.equal(
+          inspectWithLimit(
+            Type.list([term, ...integers(5, 6, 7)]),
+            Type.float(6.0),
+          ),
+          "[<<200, 1, 2>>, 5, 6, ...]",
+        );
+      });
+
+      it("doesn't count or cut a printable string", () => {
+        const term = Type.list([Type.bitstring("abc"), ...integers(1, 2)]);
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("abc"), Type.integer(0)),
+          '"abc"',
+        );
+
+        assert.equal(
+          inspectWithLimit(term, Type.integer(2)),
+          '["abc", 1, ...]',
+        );
+      });
+
       it("prints empty containers whatever the limit", () => {
         for (const limit of integers(0, -1)) {
           assert.equal(inspectWithLimit(Type.list(), limit), "[]");
@@ -13358,6 +13454,15 @@ describe("Interpreter", () => {
         );
       });
 
+      it(":infinity, bitstring", () => {
+        const bytes = Array.from({length: 1_000}, () => 255);
+
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes(bytes), Type.atom("infinity")),
+          `<<${bytes.join(", ")}>>`,
+        );
+      });
+
       it("defaults to the limit in the client config", () => {
         const values = Array.from({length: 201}, (_item, index) => index);
         const term = Type.list(integers(...values));
@@ -13373,6 +13478,21 @@ describe("Interpreter", () => {
 
           globalThis.Hologram.config = {inspectLimit: 3};
           assert.equal(Interpreter.inspect(term), "[0, 1, 2, ...]");
+        } finally {
+          globalThis.Hologram.config = originalConfig;
+        }
+      });
+
+      it("defaults to the limit in the client config, bitstring", () => {
+        const originalConfig = globalThis.Hologram.config;
+
+        try {
+          globalThis.Hologram.config = {inspectLimit: 3};
+
+          assert.equal(
+            Interpreter.inspect(Bitstring.fromBytes([255, 254, 253, 252])),
+            "<<255, 254, 253, ...>>",
+          );
         } finally {
           globalThis.Hologram.config = originalConfig;
         }
@@ -13701,11 +13821,26 @@ describe("Interpreter", () => {
         );
       });
 
+      it("raises ArithmeticError if the limit isn't a number, bitstring", () => {
+        for (const term of [
+          Bitstring.fromBytes([255]),
+          Bitstring.fromBytes([255, 254]),
+          Type.bitstring([1, 1]),
+        ]) {
+          assertBoxedError(
+            () => inspectWith(term, {limit: Type.tuple()}),
+            "ArithmeticError",
+            "bad argument in arithmetic expression: {} - 1",
+          );
+        }
+      });
+
       it("doesn't read the limit when no container has items", () => {
         const opts = {limit: Type.atom("abc")};
 
         assert.equal(inspectWith(Type.integer(1), opts), "1");
         assert.equal(inspectWith(Type.list(), opts), "[]");
+        assert.equal(inspectWith(Type.bitstring("abc"), opts), '"abc"');
       });
 
       it("raises CaseClauseError if pretty isn't a boolean", () => {
@@ -13784,6 +13919,27 @@ describe("Interpreter", () => {
             Type.nil(),
           ]),
         );
+      });
+
+      it("raises CaseClauseError if the sort_maps custom option isn't a pair and a map is printed", () => {
+        for (const option of [
+          Type.tuple([Type.atom("sort_maps")]),
+          Type.tuple([
+            Type.atom("sort_maps"),
+            Type.integer(1),
+            Type.integer(2),
+          ]),
+        ]) {
+          const opts = {custom_options: Type.list([option])};
+
+          assert.equal(inspectWith(list, opts), "[1]");
+
+          assertBoxedError(
+            () => inspectWith(Type.map(), opts),
+            "CaseClauseError",
+            buildCaseClauseErrorMsg(option),
+          );
+        }
       });
     });
 
