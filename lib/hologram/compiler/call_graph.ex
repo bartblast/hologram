@@ -107,6 +107,15 @@ defmodule Hologram.Compiler.CallGraph do
           types: MapSet.t(module)
         }
 
+  # What build_chunk_reach/4 returns: the modules it built, the client protocols, the chunks' entry
+  # vertices by struct type, and what its last round reached.
+  @type chunk_reach :: %{
+          built_modules: [module],
+          client_protocols: MapSet.t(module),
+          entries_by_type: %{module => [vertex]},
+          reach: reach
+        }
+
   # The scripts that run regexes on the client, and the names their chunks have in place of struct
   # types (see Hologram.Compiler.put_regex_chunks/1).
   @type regex_script :: :regex_compiler | :regex_engine
@@ -1599,7 +1608,8 @@ defmodule Hologram.Compiler.CallGraph do
   Grows the graph until it holds the code of every chunk: what the struct functions of the struct
   types, the `message/1` of the exception types and their implementations of the client protocols
   (see list_client_protocols/4) reach. Returns those entry vertices by type (see
-  list_chunk_entries/2), the client protocols and the modules it asked to build, in the order asked.
+  list_chunk_entries/2), the client protocols, the modules it asked to build, in the order asked, and
+  what the walk reached.
 
   A graph build_reach/2 grew from nothing holds what the pages and the runtime reach, so a struct
   type no page names, its implementations, and what only they call, are not in it until this walk
@@ -1626,13 +1636,10 @@ defmodule Hologram.Compiler.CallGraph do
   follow lead to, once a chunk reaches their rule, and follows every gated call of the rules it
   reached by name.
 
-  What the walk reached is not kept: build_reach/2's reach is left as it is.
+  What the walk reached is returned under `:reach`, for prune/2, and not kept: build_reach/2's reach
+  is left as it is.
   """
-  @spec build_chunk_reach(t, [module], [module], ([module] -> any)) :: %{
-          built_modules: [module],
-          client_protocols: MapSet.t(module),
-          entries_by_type: %{module => [vertex]}
-        }
+  @spec build_chunk_reach(t, [module], [module], ([module] -> any)) :: chunk_reach
   def build_chunk_reach(
         %{pid: pid, module_info_plt: module_info_plt} = call_graph,
         pages,
@@ -1668,13 +1675,14 @@ defmodule Hologram.Compiler.CallGraph do
 
     entries_by_type = list_chunk_entries(client_protocols, module_info_plt)
 
-    built_modules =
+    {built_modules, reach} =
       build_chunk_reach_rounds(call_graph, entries_by_type, client_protocols, build_modules, [])
 
     %{
       built_modules: built_modules,
       client_protocols: client_protocols,
-      entries_by_type: entries_by_type
+      entries_by_type: entries_by_type,
+      reach: reach
     }
   end
 
@@ -1715,8 +1723,8 @@ defmodule Hologram.Compiler.CallGraph do
   pages and the broadcast callers are the ones the module info PLT flags, so the call graph must
   have such a PLT. The graph must hold the broadcast callers already, since the edges of one tell
   which of its functions broadcast. So the reach never holds code that nothing calls any more,
-  though the graph can. What the walk reached is kept in the agent, and dumped with the graph, for
-  narrow_diff/2 and build_chunk_reach/4 to read.
+  though the graph can until prune/2 drops it. What the walk reached is kept in the agent, and dumped
+  with the graph, for narrow_diff/2, build_chunk_reach/4 and prune/2 to read.
   """
   @spec build_reach(t, ([module] -> any)) :: [module]
   def build_reach(%{pid: pid, module_info_plt: module_info_plt} = call_graph, build_modules) do
@@ -2933,6 +2941,60 @@ defmodule Hologram.Compiler.CallGraph do
   def protocol_metadata_mfa?(_vertex, _module_infos), do: false
 
   @doc """
+  Drops from the graph the modules nothing reaches any more, and returns them: Elixir and Erlang ones.
+  After it the graph is the one a build from nothing makes of the same modules.
+
+  Takes what build_chunk_reach/4 returned, and reads the reach build_reach/2 kept, so both must have
+  walked the graph since it last changed. The modules kept are the ones those walks would ask for on an
+  empty graph: those of the vertices either reached, client and server code apart, that need their
+  module built, those of the walks' entries (the runtime's, the pages', the broadcast callers' and the
+  chunks'), and the struct types. The Elixir ones among them are modules the module info PLT knows.
+
+  A module that isn't kept loses the edges from its vertices, its place among the graph's modules (see
+  `modules/1`) and its entry in the Erlang info PLT, so a later walk that reaches it builds it again. A
+  vertex of it stays while kept code calls or names it.
+
+  A vertex without edges stays only when it's that of a function a kept module defines. Others are left
+  by removed code, which named a module or called a function its module lacks. The functions of a module
+  built from its IR (see build_for_module/3) can't be told apart like that, so their vertices all stay.
+  """
+  @spec prune(t, chunk_reach) :: [module]
+  def prune(%{pid: pid, erlang_info_plt: erlang_info_plt} = call_graph, chunk_reach) do
+    info_modules = if erlang_info_plt, do: PLT.keys(erlang_info_plt), else: []
+
+    dropped_modules =
+      Agent.get_and_update(
+        pid,
+        fn %{graph: graph, modules: modules, reach: reach} = state ->
+          live_modules = list_live_modules(call_graph, reach, chunk_reach)
+          live_graph_modules = MapSet.intersection(modules, live_modules)
+
+          new_graph =
+            graph
+            |> remove_dead_edges(live_modules)
+            |> remove_stray_vertices(live_graph_modules, erlang_info_plt)
+
+          dropped_modules =
+            info_modules
+            |> MapSet.new()
+            |> MapSet.union(modules)
+            |> MapSet.difference(live_modules)
+            |> MapSet.to_list()
+
+          {dropped_modules, %{state | graph: new_graph, modules: live_graph_modules}}
+        end,
+        :infinity
+      )
+
+    if erlang_info_plt, do: Enum.each(dropped_modules, &PLT.delete(erlang_info_plt, &1))
+
+    # Some of them start at a function of a module that was dropped.
+    add_non_discoverable_edges(call_graph)
+
+    dropped_modules
+  end
+
+  @doc """
   Replaces the graph of the underlying Agent process with the given graph, keeping the modules.
   """
   @spec put_graph(t, Digraph.t()) :: t
@@ -3793,7 +3855,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # Walks a round from the given entries of the struct types (see list_chunk_entries/2), builds the
-  # modules it asks for, and goes on until a round asks for none. Returns the modules built.
+  # modules it asks for, and goes on until a round asks for none. Returns the modules built and what
+  # the last round reached.
   defp build_chunk_reach_rounds(
          call_graph,
          entries_by_type,
@@ -3808,7 +3871,7 @@ defmodule Hologram.Compiler.CallGraph do
       pausable_execution?: pausable_execution?
     } = call_graph
 
-    frontier_modules =
+    {frontier_modules, reach} =
       Agent.get(
         pid,
         &walk_chunk_reach(
@@ -3823,7 +3886,7 @@ defmodule Hologram.Compiler.CallGraph do
       )
 
     if frontier_modules == [] do
-      built_modules
+      {built_modules, reach}
     else
       build_modules.(frontier_modules)
 
@@ -3883,6 +3946,27 @@ defmodule Hologram.Compiler.CallGraph do
       )
     end
   end
+
+  # The functions a built Elixir module gives a vertex of their own, as the keys of a map: the
+  # compiled ones of a BEAM-built module. A module built from its IR has no info, and the graph doesn't
+  # keep which functions it defines.
+  defp defined_functions(_module, nil), do: :unknown
+
+  defp defined_functions(module, erlang_info_plt) do
+    case PLT.get(erlang_info_plt, module) do
+      {:ok, info} -> info.compiled
+      :error -> :unknown
+    end
+  end
+
+  # Whether a built module gives itself the vertex even without edges: that of a function it defines
+  # (see defined_functions/2). Its own vertex is in the graph only through an edge.
+  defp defined_vertex?({_module, _function, _arity}, :unknown), do: true
+
+  defp defined_vertex?({_module, function, arity}, defined_functions),
+    do: Map.has_key?(defined_functions, {function, arity})
+
+  defp defined_vertex?(_vertex, _defined_functions), do: false
 
   defp empty_reach do
     %{
@@ -4411,83 +4495,19 @@ defmodule Hologram.Compiler.CallGraph do
     {%{client: client_vertices, server: server_vertices}, frontier_modules}
   end
 
-  # Whether a reached vertex needs its module built before its edges are complete: a function of an
-  # unbuilt module (see unbuilt_module?/4), or the vertex of such a module when building it would
-  # give that vertex edges, which no Erlang module does: its name is often just an atom in some data.
-  # A module's OTP vertex gets its edges when the module is built (see otp_vertex/1), so it needs that
-  # only when there is something OTP calls on the module, which only building tells for an Erlang module.
-  # The module's own vertex gets an edge to it only with pausable execution on. A dynamic, a gated or an
-  # indirect call exists only once its function's module is built. The callback vertex and the option
-  # vertices name no real module.
+  # Whether a reached vertex needs its module built before its edges are complete: one that ever does
+  # (see needs_module?/3), of an unbuilt module (see unbuilt_module?/4).
   defp frontier_vertex?(
-         {:dynamic_call, _mfa, _name, _arity, _kind},
-         _modules,
-         _module_infos,
-         _erlang_infos,
-         _pausable_execution?
-       ),
-       do: false
-
-  defp frontier_vertex?(
-         {:gated_call, _from, _option_vertex, _to},
-         _modules,
-         _module_infos,
-         _erlang_infos,
-         _pausable_execution?
-       ),
-       do: false
-
-  defp frontier_vertex?(
-         {:indirect_call, _mfa, _target, _arg_kinds},
-         _modules,
-         _module_infos,
-         _erlang_infos,
-         _pausable_execution?
-       ),
-       do: false
-
-  defp frontier_vertex?(
-         @callback_call_vertex,
-         _modules,
-         _module_infos,
-         _erlang_infos,
-         _pausable_execution?
-       ),
-       do: false
-
-  defp frontier_vertex?(
-         {module, @otp_function, 0},
-         graph_modules,
-         module_info_plt,
-         erlang_info_plt,
-         _pausable_execution?
-       ) do
-    (not Reflection.alias?(module) or otp_callbacks?(module_info_plt, module) or
-       flag?(module_info_plt, module, :child_spec?)) and
-      unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
-  end
-
-  defp frontier_vertex?(
-         {module, _function, _arity} = mfa,
-         graph_modules,
-         module_info_plt,
-         erlang_info_plt,
-         _pausable_execution?
-       ) do
-    not option_vertex?(mfa) and
-      unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
-  end
-
-  defp frontier_vertex?(
-         module,
+         vertex,
          graph_modules,
          module_info_plt,
          erlang_info_plt,
          pausable_execution?
        ) do
-    (Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1)) or
-       (pausable_execution? and otp_callbacks?(module_info_plt, module))) and
-      unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
+    needs_module?(vertex, module_info_plt, pausable_execution?) and
+      vertex
+      |> vertex_module()
+      |> unbuilt_module?(graph_modules, module_info_plt, erlang_info_plt)
   end
 
   # The modules of what the gate's walk reached beyond the page's own reach (see
@@ -4643,6 +4663,39 @@ defmodule Hologram.Compiler.CallGraph do
     else
       MapSet.member?(compiled_erlang_mfas, mfa)
     end
+  end
+
+  # Whether a reached vertex has its edges only once its module is built: a function, or the vertex of
+  # a module that building gives edges, which no Erlang module's gets: its name is often just an atom
+  # in some data. A module's OTP vertex gets its edges when the module is built (see otp_vertex/1), so
+  # it needs that only when there is something OTP calls on the module, which only building tells for an
+  # Erlang module. The module's own vertex gets an edge to it only with pausable execution on. A
+  # dynamic, a gated or an indirect call exists only once its function's module is built. The callback
+  # vertex and the option vertices name no real module.
+  #
+  # The walks ask it which modules to build, and prune/2 which ones to keep.
+  defp needs_module?({:dynamic_call, _mfa, _name, _arity, _kind}, _module_infos, _pausable?),
+    do: false
+
+  defp needs_module?({:gated_call, _from, _option_vertex, _to}, _module_infos, _pausable?),
+    do: false
+
+  defp needs_module?({:indirect_call, _mfa, _target, _arg_kinds}, _module_infos, _pausable?),
+    do: false
+
+  defp needs_module?(@callback_call_vertex, _module_infos, _pausable?), do: false
+
+  defp needs_module?({module, @otp_function, 0}, module_info_plt, _pausable?) do
+    not Reflection.alias?(module) or otp_callbacks?(module_info_plt, module) or
+      flag?(module_info_plt, module, :child_spec?)
+  end
+
+  defp needs_module?({_module, _function, _arity} = mfa, _module_infos, _pausable?),
+    do: not option_vertex?(mfa)
+
+  defp needs_module?(module, module_info_plt, pausable_execution?) do
+    Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1)) or
+      (pausable_execution? and otp_callbacks?(module_info_plt, module))
   end
 
   # Whether the Elixir function builds errors or structs, so it gets no waiting copy (see
@@ -4808,6 +4861,45 @@ defmodule Hologram.Compiler.CallGraph do
     else
       list_chunk_mfas_with_page_off_rules(new_page_off_rules, context)
     end
+  end
+
+  # The modules prune/2 keeps: those of the vertices the walks reached that need their module built, as
+  # the walks ask for them (see frontier/6), those of the walks' entries, which the walks ask for even
+  # when the module lacks the function, and the struct types. An Elixir module the module info PLT has
+  # no entry for is left out, since the walks don't ask for one (see unbuilt_module?/4).
+  defp list_live_modules(
+         %{module_info_plt: module_info_plt, pausable_execution?: pausable_execution?},
+         reach,
+         %{entries_by_type: entries_by_type, reach: chunk_reach}
+       ) do
+    client_vertices =
+      reach.reached_vertices
+      |> MapSet.union(chunk_reach.reached_vertices)
+      |> Enum.filter(&needs_module?(&1, module_info_plt, pausable_execution?))
+
+    server_vertices =
+      reach.server_vertices
+      |> MapSet.union(chunk_reach.server_vertices)
+      |> Enum.filter(&server_needs_module?(&1, module_info_plt))
+
+    entry_modules =
+      Enum.flat_map(
+        [%{page?: true}, %{broadcast_caller?: true}, %{struct?: true}],
+        &PLT.keys(module_info_plt, &1)
+      )
+
+    chunk_entries = Enum.flat_map(entries_by_type, fn {_type, entries} -> entries end)
+
+    [
+      client_vertices,
+      server_vertices,
+      list_runtime_entry_mfas(),
+      chunk_entries,
+      entry_modules
+    ]
+    |> Enum.concat()
+    |> MapSet.new(&vertex_module/1)
+    |> MapSet.filter(&(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1)))
   end
 
   # The MFAs of all the given pages together, with the given option rules off, walked once and not page
@@ -5480,6 +5572,29 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp reject_server_only_mfas(mfas), do: Enum.reject(mfas, &(&1 in @server_only_mfas))
 
+  # The graph without the edges that start at a vertex of a module that isn't among the given ones. The
+  # vertices stay.
+  defp remove_dead_edges(graph, live_modules) do
+    %{outgoing_edges: outgoing_edges, incoming_edges: incoming_edges} = graph
+
+    {live_edges, dead_edges} =
+      Map.split_with(outgoing_edges, fn {source, _targets} ->
+        MapSet.member?(live_modules, vertex_module(source))
+      end)
+
+    dead_pairs =
+      for {source, targets} <- dead_edges, {target, _flag} <- targets, do: {source, target}
+
+    new_incoming_edges =
+      Enum.reduce(dead_pairs, incoming_edges, fn {source, target}, acc ->
+        sources = Map.delete(acc[target], source)
+
+        if sources == %{}, do: Map.delete(acc, target), else: Map.put(acc, target, sources)
+      end)
+
+    %{graph | outgoing_edges: live_edges, incoming_edges: new_incoming_edges}
+  end
+
   # An edge map (outgoing or incoming) without the given vertices, whether as the vertex an entry is
   # for or among its neighbours. An entry left with no neighbour is dropped, as a graph built edge by
   # edge has none.
@@ -5522,6 +5637,28 @@ defmodule Hologram.Compiler.CallGraph do
     graph
     |> Digraph.add_edges(caller_edges)
     |> Digraph.remove_vertices(@manually_ported_elixir_mfas)
+  end
+
+  # The graph without the vertices that have no edges, except those of the functions the given built
+  # modules define (see defined_functions/2).
+  defp remove_stray_vertices(graph, built_modules, erlang_info_plt) do
+    %{vertices: vertices, outgoing_edges: outgoing_edges, incoming_edges: incoming_edges} = graph
+
+    stray_vertices =
+      vertices
+      |> Map.keys()
+      |> Enum.reject(&(is_map_key(outgoing_edges, &1) or is_map_key(incoming_edges, &1)))
+      |> Enum.group_by(&vertex_module/1)
+      |> Enum.flat_map(fn {module, edgeless_vertices} ->
+        if MapSet.member?(built_modules, module) do
+          functions = defined_functions(module, erlang_info_plt)
+          Enum.reject(edgeless_vertices, &defined_vertex?(&1, functions))
+        else
+          edgeless_vertices
+        end
+      end)
+
+    %{graph | vertices: Map.drop(vertices, stray_vertices)}
   end
 
   # Resolves an error_info map key to an atom: an absent key resolves to the
@@ -5656,10 +5793,19 @@ defmodule Hologram.Compiler.CallGraph do
   defp server_entries(module), do: [{module, :command, 3}, {module, :init, 3}]
 
   # Whether a vertex server code reached needs its module built before its edges are complete (see
-  # frontier_vertex?/5). The walk never goes past a vertex it stops at, so that one needs nothing, and
-  # it never enters an OTP vertex, so neither does a module named as a value for its OTP callbacks.
+  # frontier_vertex?/5).
   defp server_frontier_vertex?(vertex, graph_modules, module_info_plt, erlang_info_plt) do
-    frontier_vertex?(vertex, graph_modules, module_info_plt, erlang_info_plt, false) and
+    server_needs_module?(vertex, module_info_plt) and
+      vertex
+      |> vertex_module()
+      |> unbuilt_module?(graph_modules, module_info_plt, erlang_info_plt)
+  end
+
+  # Whether a vertex server code reached has its edges only once its module is built (see
+  # needs_module?/3). The walk never goes past a vertex it stops at, so that one needs nothing, and
+  # it never enters an OTP vertex, so neither does a module named as a value for its OTP callbacks.
+  defp server_needs_module?(vertex, module_info_plt) do
+    needs_module?(vertex, module_info_plt, false) and
       not server_opaque_vertex?(vertex, module_info_plt)
   end
 
@@ -5740,7 +5886,8 @@ defmodule Hologram.Compiler.CallGraph do
   # A module built from its BEAM file gets an entry even with no beam, so it is asked for once. Only a
   # BEAM-built Elixir module (see start/1) can have an entry and no definition in the graph: one whose
   # BEAM file is gone. Its entry's digest changes once the file is back (see
-  # Hologram.Compiler.check_erlang_modules/1), which builds it again.
+  # Hologram.Compiler.check_erlang_modules/1), which builds it again. If nothing reaches it, prune/2
+  # drops the entry first.
   defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
     if Reflection.alias?(module) do
       not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
@@ -5796,9 +5943,9 @@ defmodule Hologram.Compiler.CallGraph do
   # One round of build_chunk_reach/4, run inside the agent: walks the graph without the manually ported
   # functions from the given entries with every type they belong to reachable, on a reach of its own,
   # stopping at the functions of the given client protocols only, and returns the modules the reached
-  # vertices need built (see frontier/6). It takes the gated calls build_reach/2 left and the rules it
-  # reached by name from the kept reach, since a chunk can open the first ones and those rules open the
-  # chunks' own.
+  # vertices need built (see frontier/6) and what it reached. It takes the gated calls build_reach/2
+  # left and the rules it reached by name from the kept reach, since a chunk can open the first ones
+  # and those rules open the chunks' own.
   defp walk_chunk_reach(
          %{graph: graph, modules: graph_modules, reach: kept_reach},
          entries_by_type,
@@ -5845,7 +5992,8 @@ defmodule Hologram.Compiler.CallGraph do
         pausable_execution?
       )
 
-    frontier_modules
+    # What only this walk was told is left out.
+    {frontier_modules, Map.drop(new_reach, [:opaque_protocols, :opaque_vertices])}
   end
 
   # What the given page reaches through the implementations it can dispatch to, from the walk of the

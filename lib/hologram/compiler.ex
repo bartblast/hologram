@@ -327,12 +327,13 @@ defmodule Hologram.Compiler do
 
   @doc """
   Whether the application versions `build_app_versions/1` computes can differ from the ones an earlier
-  compile computed, given that compile's module digests diff and the project's OTP application.
+  compile computed from the same call graph, given that compile's module digests diff and the project's
+  OTP application. When the graph changed they can differ whatever the diff holds, since an edited
+  function can start or stop calling another application.
 
-  They change in two ways. A module of an application appears in or disappears from the call graph,
-  which takes an added or a removed module. Or an application's version changes, which for a
-  dependency comes with its modules being recompiled, so they show up as edited. An edit to the
-  project's own modules does neither, which is what an ordinary save is, so the kept versions stand.
+  With the graph the same, only an application's version can change, which for a dependency comes with
+  its modules being recompiled, so they show up in the diff. An edit to the project's own modules
+  doesn't change one, so the kept versions stand.
 
   A module of no application, or of a sibling application in an umbrella, counts as not the
   project's: recomputing then is safe, and cheap next to being wrong.
@@ -728,15 +729,13 @@ defmodule Hologram.Compiler do
   @doc """
   Grows the call graph until it holds the code of every chunk (see `CallGraph.build_chunk_reach/4`),
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
-  that walk returns: the chunks' entry vertices by type, the client protocols and the modules built.
+  that walk returns: the chunks' entry vertices by type, the client protocols, the modules built and
+  what it reached.
   Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
   Erlang modules are built as in `build_reach!/2`.
   """
-  @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) :: %{
-          built_modules: [module],
-          client_protocols: MapSet.t(module),
-          entries_by_type: %{module => [CallGraph.vertex()]}
-        }
+  @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) ::
+          CallGraph.chunk_reach()
   def build_chunk_reach!(call_graph, ir_plt, pages, components) do
     CallGraph.build_chunk_reach(
       call_graph,

@@ -572,8 +572,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Walks the graph from its entries, whatever the last compile reached, and grows it by the
       # modules the patched functions start reaching, their IR included. A compile that left the graph
       # as it was would reach the same again and does not walk.
-      built_modules =
-        if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt)
+      if not graph_unchanged?, do: Compiler.build_reach!(call_graph, ir_plt)
 
       # What the chunks hold is derived from the graph alone, since the graph holds every struct
       # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
@@ -593,6 +592,12 @@ defmodule Mix.Tasks.Compile.Hologram do
           component_modules,
           chunk_analysis_kept?
         )
+
+      # What neither walk reached is dropped before anything reads the graph as a whole, so that the
+      # graph is the one a build into an empty build dir makes. The IR and the encodings of the
+      # dropped modules go with the IR prune before the bundling.
+      pruned_modules =
+        if graph_unchanged?, do: [], else: CallGraph.prune(call_graph, chunk_reach)
 
       # What the data layer kept of each page's reach that still holds, and the pages whose reach it
       # lists again, if it derives at all (see partition_kept_page_reach/4).
@@ -823,15 +828,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       }
 
       # Derived before the graph is split into runtime and page parts, so that the
-      # applications reached from pages are named as well. Kept whenever the runtime's MFAs are:
-      # the walk built nothing then, and no dependency was edited. A changed Erlang module counts as
-      # a built one: it can belong to a dependency and call into others.
+      # applications reached from pages are named as well. Kept whenever the runtime's MFAs are: the
+      # graph is the same then, and no dependency was edited.
       app_versions =
         build_app_versions(
           cache.app_versions,
           call_graph_for_runtime,
           module_digests_diff,
-          built_modules ++ chunk_built_modules(chunk_reach) ++ changed_erlang_modules
+          graph_unchanged?
         )
 
       call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules)
@@ -916,7 +920,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       # What an earlier compile kept that no page or the runtime reaches any more is dropped in two
       # steps, encodings included. The modules neither this compile's listings nor any page's last
       # built state names go here, before the bundling: the encodings go with the modules this prune
-      # drops and with the removed modules, whose IR was deleted before it. What only the old state of
+      # drops, with the ones the graph dropped, whether or not they had IR, and with the
+      # removed modules, whose IR was deleted before it. What only the old state of
       # a page to rebuild names goes once the batches have listed the page again (see
       # drop_unreached_modules/2), and so do the functions no bundle holds any more of the modules
       # that stay (see drop_unreached_functions/2). A component no page reaches keeps no IR: the prop
@@ -928,10 +933,24 @@ defmodule Mix.Tasks.Compile.Hologram do
       # that a later compile that does rebuild it finds the IR it reads.
       # The chunks' modules are kept like the runtime's: their bundles are rendered from the same
       # IR and encodings.
+      #
+      # A module only an old state names goes here if the graph doesn't hold it. The dependents of a
+      # changed struct are looked up in the graph, so what is kept of such a module would miss the
+      # change, and be used if a later compile's page reaches the module again. Its IR can be back
+      # since the graph dropped it: the validations build the IR of what they check. The manually ported
+      # modules keep their IR even when the graph doesn't hold them: none of them names an entity type
+      # that hides a value, so their IR can't go stale with a secret in it.
+      graph_modules = CallGraph.modules(call_graph)
+
+      graph_modules_by_page =
+        Enum.map(modules_by_page, fn {page_module, modules} ->
+          {page_module, MapSet.intersection(modules, graph_modules)}
+        end)
+
       kept_modules =
         Compiler.list_kept_modules(
           runtime_mfas ++ chunk_mfas(chunk_mfas_by_signature),
-          modules_by_page,
+          graph_modules_by_page,
           new_module_info_plt
         )
 
@@ -955,6 +974,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> patch_encode_plt(cache.encoding_inputs, encoding_inputs, ir_diff)
         |> Compiler.delete_module_encodings(
           dropped_modules ++
+            pruned_modules ++
             module_digests_diff.removed_modules ++ MapSet.to_list(copy_changed_modules)
         )
 
@@ -1306,20 +1326,21 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # The versions of the applications the graph reaches, kept between compiles: an ordinary save edits
-  # the project's own modules, which can move neither the set of applications the graph reaches nor
-  # any of their versions (see Hologram.Compiler.app_versions_changed?/2). Unless the walk built
-  # modules into the graph: one of them can belong to an application the graph did not reach before.
-  defp build_app_versions(nil, call_graph, _module_digests_diff, _built_modules) do
+  # The versions of the applications the graph reaches, kept between compiles: they are a fact of the
+  # graph, so a compile that left it as it was keeps them, unless a dependency outside the graph was
+  # edited, which can move a version (see Hologram.Compiler.app_versions_changed?/2). Any change of
+  # the graph can move the set: an edited function can start calling an application the graph didn't
+  # reach, or stop calling one nothing else reaches, whether or not a module was built or dropped.
+  defp build_app_versions(nil, call_graph, _module_digests_diff, _graph_unchanged?) do
     Compiler.build_app_versions(call_graph)
   end
 
-  defp build_app_versions(kept_app_versions, call_graph, module_digests_diff, built_modules) do
-    if built_modules != [] or
-         Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app()) do
-      Compiler.build_app_versions(call_graph)
-    else
+  defp build_app_versions(kept_app_versions, call_graph, module_digests_diff, graph_unchanged?) do
+    if graph_unchanged? and
+         not Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app()) do
       kept_app_versions
+    else
+      Compiler.build_app_versions(call_graph)
     end
   end
 
@@ -2798,8 +2819,8 @@ defmodule Mix.Tasks.Compile.Hologram do
     do: {%{}, page_modules}
 
   # With the inputs unchanged, the edited modules' encodings are dropped and the rest are kept; a
-  # removed module's go with the delete that follows, with the modules the IR prune drops and the
-  # modules whose copies changed. Changed inputs, or none kept (a cold compile), empty the PLT: a
+  # removed module's go with the delete that follows, with the modules the IR prune or the graph
+  # drops and the modules whose copies changed. Changed inputs, or none kept (a cold compile), empty the PLT: a
   # change in the async MFAs can change the JavaScript of functions in modules the edit did not
   # touch, the callers of a function that starts or stops awaiting, so everything is encoded again
   # for that one compile. The copy MFAs aren't compared (see encoding_inputs_kept?/2).

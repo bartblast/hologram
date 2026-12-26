@@ -565,6 +565,20 @@ defmodule Hologram.Compiler.CallGraphTest do
     call_graph
   end
 
+  # Walks the call graph for the pages and for the chunks and prunes it, the way the compile task does
+  # when the graph changed. Returns the modules the prune dropped, sorted.
+  defp reach_prune(call_graph, modules) do
+    build_modules = &reach_build(call_graph, modules, &1)
+    components = for {module, {%{component?: true}, _functions}} <- modules, do: module
+
+    build_reach(call_graph, build_modules)
+    chunk_reach = build_chunk_reach(call_graph, [ReachTest.Page], components, build_modules)
+
+    call_graph
+    |> prune(chunk_reach)
+    |> Enum.sort()
+  end
+
   # An implementation of ReachTest.Proto for the given type whose function calls the given callees.
   defp reach_impl(type, callees) do
     {%{
@@ -640,6 +654,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       records?: Keyword.get(opts, :records?, false),
       skipped: MapSet.new(opts[:skipped] || [])
     }
+  end
+
+  # The modules the graph has an Erlang info of.
+  defp erlang_info_modules(call_graph) do
+    call_graph.erlang_info_plt
+    |> PLT.keys()
+    |> MapSet.new()
   end
 
   # The info of an Erlang module of the given ones, or of one with no functions, which the runtime's
@@ -12095,6 +12116,172 @@ defmodule Hologram.Compiler.CallGraphTest do
                [{Struct1, :my_fun, 1}],
                module_info_plt_fixture()
              )
+    end
+  end
+
+  describe "prune/2" do
+    # Each helper is called from one place only.
+    test "keeps what only the client, the server, a chunk, a broadcast caller, the runtime or a flag needs" do
+      modules = %{
+        ReachTest.Caller =>
+          {%{broadcast_caller?: true},
+           [
+             {:notify, 0, [{Realtime, :broadcast_action, 2}, {ReachTest.CallerHelper, :fun, 0}]},
+             {:other, 0, [{ReachTest.Late, :fun, 0}]}
+           ]},
+        ReachTest.CallerHelper => {%{}, [{:fun, 0, []}]},
+        ReachTest.Error => {%{struct?: true}, []},
+        ReachTest.ImplHelper => {%{}, [{:fun, 0, []}]},
+        ReachTest.Late => {%{}, [{:fun, 0, [{ReachTest.Unreached, :fun, 0}]}]},
+        ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]},
+        ReachTest.NamedHelper => {%{}, [{:fun, 0, []}]},
+        ReachTest.Page =>
+          {%{page?: true, layout_module: ReachTest.Layout},
+           [
+             {:init, 3, [{ReachTest.ServerHelper, :fun, 0}]},
+             {:template, 0, [{ReachTest.NamedHelper, :fun, 0}, {ReachTest.Proto, :fun, 1}]}
+           ]},
+        # A page with no code the walks start from.
+        ReachTest.Page2 => {%{page?: true, layout_module: ReachTest.Layout}, []},
+        ReachTest.Proto => {%{protocol?: true, protocol_functions: [fun: 1]}, [{:fun, 1, []}]},
+        ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [{ReachTest.ImplHelper, :fun, 0}]),
+        ReachTest.ServerHelper => {%{}, [{:fun, 0, []}]},
+        ReachTest.TypeB => {%{struct?: true}, [{:__struct__, 0, []}, {:__struct__, 1, []}]},
+        ReachTest.Unreached => {%{}, [{:fun, 0, []}]},
+        # The runtime's code.
+        Kernel => {%{}, [{:inspect, 1, []}]}
+      }
+
+      call_graph = reach_full(modules)
+      runtime_modules = Enum.map(list_runtime_entry_mfas(), &elem(&1, 0))
+      assert Kernel in runtime_modules
+
+      dropped_modules = [ReachTest.Late, ReachTest.Unreached]
+      assert reach_prune(call_graph, modules) == dropped_modules
+
+      assert modules(call_graph) ==
+               modules
+               |> Map.keys()
+               |> MapSet.new()
+               |> MapSet.difference(MapSet.new(dropped_modules))
+    end
+
+    test "drops the modules only an edited function called, with their edges and infos" do
+      old_modules =
+        []
+        |> reach_modules_with_server_calls([{ReachTest.Late, :fun, 0}])
+        |> Map.merge(%{
+          ReachTest.Late => {%{}, [{:fun, 0, [{:my_module, :fun, 0}]}]},
+          :my_module => {%{}, [{:fun, 0, [{:my_other_module, :fun, 0}]}]},
+          :my_other_module => {%{}, [{:fun, 0, []}]}
+        })
+
+      new_modules =
+        old_modules
+        |> Map.merge(reach_modules_with_server_calls([]))
+        |> Map.put(ReachTest.Late, old_modules[ReachTest.Late])
+
+      {call_graph, _built_modules} = reach_cold(old_modules, [ReachTest.Page, ReachTest.Caller])
+      reach_prune(call_graph, old_modules)
+
+      assert ReachTest.Late in modules(call_graph)
+      assert has_edge?(call_graph, {ReachTest.Late, :fun, 0}, {:my_module, :fun, 0})
+      assert PLT.member?(call_graph.erlang_info_plt, :my_module)
+      assert PLT.member?(call_graph.erlang_info_plt, :my_other_module)
+
+      reach_edit(call_graph, new_modules, [ReachTest.Page])
+
+      assert reach_prune(call_graph, new_modules) == [
+               ReachTest.Late,
+               :my_module,
+               :my_other_module
+             ]
+
+      {cold_call_graph, _built_modules} =
+        reach_cold(new_modules, [ReachTest.Page, ReachTest.Caller])
+
+      reach_prune(cold_call_graph, new_modules)
+
+      assert CallGraph.get_graph(call_graph) == CallGraph.get_graph(cold_call_graph)
+      assert modules(call_graph) == modules(cold_call_graph)
+
+      assert erlang_info_modules(call_graph) == erlang_info_modules(cold_call_graph)
+
+      refute has_vertex?(call_graph, {:my_module, :fun, 0})
+      refute has_vertex?(call_graph, {ReachTest.Late, :fun, 0})
+    end
+
+    # The caller stays, since it broadcasts, but nothing reaches its other function.
+    test "keeps the vertex of a dropped module's function that kept code calls" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Caller =>
+            {%{broadcast_caller?: true},
+             [
+               {:notify, 0, [{Realtime, :broadcast_action, 2}]},
+               {:other, 0, [{ReachTest.Late, :fun, 0}]}
+             ]},
+          ReachTest.Late => {%{}, [{:fun, 0, [{ReachTest.PortHelper, :fun, 0}]}]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+        })
+
+      call_graph = reach_full(modules)
+      dropped_modules = reach_prune(call_graph, modules)
+
+      assert ReachTest.Late in dropped_modules
+      assert ReachTest.PortHelper in dropped_modules
+      refute ReachTest.Late in modules(call_graph)
+
+      assert has_edge?(call_graph, {ReachTest.Caller, :other, 0}, {ReachTest.Late, :fun, 0})
+      refute has_edge?(call_graph, {ReachTest.Late, :fun, 0}, {ReachTest.PortHelper, :fun, 0})
+      refute has_vertex?(call_graph, {ReachTest.PortHelper, :fun, 0})
+    end
+
+    test "drops the vertices without edges of a kept module, except those of the functions it defines" do
+      modules = reach_modules_with_server_calls([], [{ReachTest.Late, :fun, 0}])
+      call_graph = %{reach_start(modules) | erlang_info_plt: PLT.start()}
+      reach_build(call_graph, modules, [ReachTest.Page, ReachTest.Caller, ReachTest.Late])
+
+      PLT.put(
+        call_graph.erlang_info_plt,
+        ReachTest.Late,
+        erlang_info([{{:fun, 0}, []}, {{:unused, 0}, []}])
+      )
+
+      add_vertex(call_graph, ReachTest.Late)
+      add_vertex(call_graph, {ReachTest.Late, :gone, 0})
+      add_vertex(call_graph, {ReachTest.Late, :unused, 0})
+
+      refute ReachTest.Late in reach_prune(call_graph, modules)
+
+      refute has_vertex?(call_graph, ReachTest.Late)
+      refute has_vertex?(call_graph, {ReachTest.Late, :gone, 0})
+      assert has_vertex?(call_graph, {ReachTest.Late, :unused, 0})
+    end
+
+    test "changes nothing on a second run" do
+      modules = Map.put(reach_modules(), :my_module, {%{}, [{:fun, 0, []}]})
+      call_graph = reach_full(modules)
+
+      assert :my_module in reach_prune(call_graph, modules)
+
+      graph = CallGraph.get_graph(call_graph)
+      graph_modules = modules(call_graph)
+      info_modules = erlang_info_modules(call_graph)
+
+      assert reach_prune(call_graph, modules) == []
+
+      assert CallGraph.get_graph(call_graph) == graph
+      assert modules(call_graph) == graph_modules
+      assert erlang_info_modules(call_graph) == info_modules
+    end
+
+    test "works without an Erlang info PLT" do
+      modules = Map.delete(reach_modules(), ReachTest.Proto.TypeB)
+      call_graph = reach_full(modules)
+
+      assert ReachTest.Unreached in reach_prune(call_graph, modules)
+      refute ReachTest.Unreached in modules(call_graph)
     end
   end
 
