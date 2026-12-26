@@ -38,7 +38,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   @ordering_bifs [:<, :>=]
 
   # Read at compile time, so a change in the list changes this module, and with it the digest that
-  # decides whether kept compiled code is still good (see Hologram.Compiler.CompiledErlang.digest/3).
+  # decides whether kept compiled code is still good (see Hologram.Compiler.CompiledErlang.digest/4).
   @server_only_mfas CallGraph.server_only_mfas()
 
   @doc """
@@ -411,7 +411,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
        do: Context.location_js(context)
 
   defp tail_call_js(context, module, name, arity) do
-    if :erlang.is_builtin(module, name, arity) and {module, name} != {:erlang, :apply} do
+    if Context.c_function?(module, name, arity) do
       Context.location_js(context)
     else
       Context.tail_call_js(context)

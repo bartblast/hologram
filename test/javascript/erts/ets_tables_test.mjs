@@ -8,12 +8,14 @@ import {runInNewContext} from "node:vm";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+const elixirConfig = Type.atom("elixir_config");
 const myTable = Type.atom("my_table");
 
 const time = {
@@ -346,6 +348,148 @@ describe("EtsTables", () => {
       EtsTables.delete(table);
 
       assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+    });
+  });
+
+  describe("elixir_config", () => {
+    const newName = Type.atom("new_name");
+
+    // The text of each object, sorted, since a set has no order of its own.
+    function sortedObjects(table) {
+      return table
+        .allObjects()
+        .map((object) => Interpreter.inspect(object))
+        .sort();
+    }
+
+    const expectedObjects = [
+      "{:argv, []}",
+      "{:at_exit, []}",
+      "{:debug_info, true}",
+      "{:docs, true}",
+      "{:ignore_already_consolidated, false}",
+      "{:ignore_module_conflict, false}",
+      "{:infer_signatures, [:elixir]}",
+      "{:module_definition, :compiled}",
+      "{:no_halt, false}",
+      "{:no_warn_undefined, []}",
+      "{:on_undefined_variable, :raise}",
+      "{:parser_options, [columns: true]}",
+      "{:relative_paths, true}",
+      "{:tracers, []}",
+      '{{:uri, "ftp"}, 21}',
+      '{{:uri, "http"}, 80}',
+      '{{:uri, "https"}, 443}',
+      '{{:uri, "ldap"}, 389}',
+      '{{:uri, "sftp"}, 22}',
+      '{{:uri, "tftp"}, 69}',
+      '{{:uri, "ws"}, 80}',
+      '{{:uri, "wss"}, 443}',
+    ];
+
+    it("find() gives it, with its settings and objects", () => {
+      const table = EtsTables.find(elixirConfig, "read");
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(EtsTables.find(elixirConfig, "write"), table);
+      assert.strictEqual(EtsTables.find(table.reference, "read"), table);
+
+      assert.deepStrictEqual(table.id, elixirConfig);
+      assert.isTrue(table.isNamed);
+      assert.strictEqual(table.keypos, 1);
+      assert.strictEqual(table.protection, "public");
+      assert.isTrue(table.hasReadConcurrency);
+      assert.isFalse(table.writeConcurrency);
+      assert.isFalse(table.hasDecentralizedCounters);
+      assert.isFalse(table.isCompressed);
+      assert.isNull(table.heir);
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.strictEqual(table.type, "set");
+
+      assert.deepStrictEqual(sortedObjects(table), expectedObjects);
+    });
+
+    it("find() for writing gives it when nothing asked for it before", () => {
+      assert.instanceOf(EtsTables.find(elixirConfig, "write"), EtsTable);
+    });
+
+    it("whereis() gives it", () => {
+      const table = EtsTables.whereis(elixirConfig);
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(EtsTables.find(elixirConfig, "read"), table);
+    });
+
+    it("the root process owns it when a spawned one asks first", () => {
+      let table;
+
+      const process = Scheduler.spawn(() => {
+        table = EtsTables.find(elixirConfig, "write");
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+      assert.strictEqual(EtsTables.find(elixirConfig, "read"), table);
+    });
+
+    it("in a build without the scheduler", () => {
+      ERTS.scheduler = null;
+      const table = EtsTables.find(elixirConfig, "write");
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+    });
+
+    it("create() can't take its name", () => {
+      assert.isNull(createNamed({name: elixirConfig}));
+    });
+
+    it("rename() can't take its name", () => {
+      const table = createNamed();
+
+      assert.isFalse(EtsTables.rename(table, elixirConfig));
+      assert.strictEqual(EtsTables.whereis(myTable), table);
+    });
+
+    it("doesn't come back after delete()", () => {
+      EtsTables.delete(EtsTables.whereis(elixirConfig));
+
+      assert.isNull(EtsTables.whereis(elixirConfig));
+      assert.strictEqual(EtsTables.find(elixirConfig, "read"), "id");
+      assert.isNotNull(createNamed({name: elixirConfig}));
+    });
+
+    it("doesn't come back under its old name after rename()", () => {
+      const table = EtsTables.whereis(elixirConfig);
+
+      assert.isTrue(EtsTables.rename(table, newName));
+      assert.isNull(EtsTables.whereis(elixirConfig));
+      assert.strictEqual(EtsTables.whereis(newName), table);
+    });
+
+    it("comes back with its first objects after reset()", () => {
+      const table = EtsTables.whereis(elixirConfig);
+      table.insert(Type.tuple([Type.atom("docs"), Type.boolean(false)]));
+      table.insert(Type.tuple([Type.atom("other"), Type.integer(1)]));
+
+      EtsTables.reset();
+      const newTable = EtsTables.whereis(elixirConfig);
+
+      assert.notStrictEqual(newTable, table);
+      assert.deepStrictEqual(sortedObjects(newTable), expectedObjects);
+    });
+
+    it("all() has it only once something asked for it", () => {
+      assert.deepStrictEqual(EtsTables.all(), []);
+
+      EtsTables.whereis(elixirConfig);
+      assert.deepStrictEqual(EtsTables.all(), [elixirConfig]);
     });
   });
 

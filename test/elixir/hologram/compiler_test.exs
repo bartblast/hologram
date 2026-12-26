@@ -568,6 +568,7 @@ defmodule Hologram.CompilerTest do
       beam_elixir_modules: MapSet.new(),
       held_types: MapSet.new(),
       ir_plt: PLT.start(),
+      pausable_execution?: false,
       runtime: %{
         exception_message_callers: [],
         exposed: %{},
@@ -1732,7 +1733,7 @@ defmodule Hologram.CompilerTest do
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
 
-    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt} = gate
+    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: false} = gate
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
@@ -7475,7 +7476,7 @@ defmodule Hologram.CompilerTest do
       info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
 
       assert info.beam_path == consolidated_beam_path
-      assert list_changed_erlang_modules(call_graph) == []
+      assert check_erlang_modules(call_graph) == []
     end
 
     test "gives a module in the set the dynamic calls of its IR", %{build_reach: build_reach} do
@@ -9470,6 +9471,58 @@ defmodule Hologram.CompilerTest do
                    end
 
       assert File.ls!(opts[:static_dir]) == []
+    end
+  end
+
+  describe "check_erlang_modules/1" do
+    test "lists the edited, the removed and the returned modules, sorted" do
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      missing_module = :compiler_test_nonexistent_1
+      removed_module = :compiler_test_nonexistent_2
+
+      for {module, digest} <- [
+            {:lists, "edited"},
+            {:maps, CompiledErlang.digest(:maps, [], @erlang_js_dir)},
+            {:sets, :missing},
+            {missing_module, :missing},
+            {removed_module, "my_digest"}
+          ] do
+        info = CompiledErlang.info(module, @erlang_js_dir)
+        PLT.put(erlang_info_plt, module, %{info | digest: digest})
+      end
+
+      assert check_erlang_modules(call_graph) == [removed_module, :lists, :sets]
+    end
+
+    @tag :skip_on_windows
+    test "puts the new stamps of the unchanged modules into their infos" do
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      [lists_info, maps_info] =
+        for module <- [:lists, :maps], do: CompiledErlang.info(module, @erlang_js_dir)
+
+      edited_info = %{maps_info | beam_stamp: nil, digest: "edited"}
+
+      PLT.put(erlang_info_plt, :lists, %{lists_info | beam_stamp: nil})
+      PLT.put(erlang_info_plt, :maps, edited_info)
+
+      assert check_erlang_modules(call_graph) == [:maps]
+
+      assert lists_info.beam_stamp != nil
+      assert PLT.get_all(erlang_info_plt) == %{lists: lists_info, maps: edited_info}
+    end
+
+    test "no Erlang modules" do
+      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+
+      assert check_erlang_modules(call_graph) == []
     end
   end
 
@@ -13209,6 +13262,7 @@ defmodule Hologram.CompilerTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -13357,6 +13411,7 @@ defmodule Hologram.CompilerTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -13402,37 +13457,6 @@ defmodule Hologram.CompilerTest do
         end)
 
       assert count == 0
-    end
-  end
-
-  describe "list_changed_erlang_modules/1" do
-    test "lists the edited, the removed and the returned modules, sorted" do
-      erlang_info_plt = PLT.start()
-
-      call_graph =
-        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
-
-      missing_module = :compiler_test_nonexistent_1
-      removed_module = :compiler_test_nonexistent_2
-
-      for {module, digest} <- [
-            {:lists, "edited"},
-            {:maps, CompiledErlang.digest(:maps, @erlang_js_dir)},
-            {:sets, :missing},
-            {missing_module, :missing},
-            {removed_module, "my_digest"}
-          ] do
-        info = CompiledErlang.info(module, @erlang_js_dir)
-        PLT.put(erlang_info_plt, module, %{info | digest: digest})
-      end
-
-      assert list_changed_erlang_modules(call_graph) == [removed_module, :lists, :sets]
-    end
-
-    test "no Erlang modules" do
-      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
-
-      assert list_changed_erlang_modules(call_graph) == []
     end
   end
 
@@ -13730,10 +13754,20 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_erlang_digests/1" do
-    test "gives the digest in each entry" do
-      plt = PLT.start(items: [module_1: %{digest: "my_digest"}, module_2: %{digest: :missing}])
+    test "gives what the digest is worked out again from in each entry" do
+      entry_1 = %{
+        beam_md5: "my_beam_md5",
+        beam_stamp: {1, 2, 3, 4},
+        digest: "my_digest",
+        named_types: [Module1]
+      }
 
-      assert list_erlang_digests(plt) == %{module_1: "my_digest", module_2: :missing}
+      entry_2 = %{beam_md5: nil, beam_stamp: nil, digest: :missing, named_types: []}
+
+      plt =
+        PLT.start(items: [module_1: Map.put(entry_1, :records?, false), module_2: entry_2])
+
+      assert list_erlang_digests(plt) == %{module_1: entry_1, module_2: entry_2}
     end
   end
 
@@ -15095,8 +15129,34 @@ defmodule Hologram.CompilerTest do
       assert {{Module1, :my_fun, 0}, {module, :run, 1}} in edges
       assert {{module, :run, 1}, {:lists, :reverse, 1}} in edges
 
-      assert PLT.get!(erlang_info_plt, module) == CompiledErlang.info(module, @erlang_js_dir)
-      assert list_changed_erlang_modules(call_graph) == []
+      kept_info = PLT.get!(erlang_info_plt, module)
+      info = CompiledErlang.info(module, @erlang_js_dir)
+
+      # The stamp goes from nil to a value as the file ages.
+      assert %{kept_info | beam_stamp: nil} == %{info | beam_stamp: nil}
+
+      assert check_erlang_modules(call_graph) == []
+    end
+
+    @tag :tmp_dir
+    test "raises for an Elixir module without debug info", %{tmp_dir: tmp_dir} do
+      module = :compiler_test_patch_erlang_modules_no_debug_info
+
+      [{^module, binary}] =
+        Code.compile_string("defmodule #{inspect(module)} do\n  def run, do: 1\nend")
+
+      :code.delete(module)
+      :code.purge(module)
+
+      {:ok, {^module, stripped_binary}} = :beam_lib.strip(binary)
+      write_beam(stripped_binary, module, tmp_dir)
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(module)} has no debug info/, fn ->
+        patch_erlang_modules!(call_graph, PLT.start(), [module])
+      end
     end
 
     test "builds the missing IR of a BEAM-built Elixir module and its dynamic calls" do

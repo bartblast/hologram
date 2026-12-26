@@ -1,10 +1,17 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
-import Elixir_String_Unicode from "./string/unicode.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
+
+// The characters Elixir's String.trim/1 removes. JavaScript's trim() has the same ones, except that
+// it also removes U+FEFF and keeps U+0085. Each of them is a single UTF-16 code unit.
+const WHITESPACE = new Set(
+  "\t\n\v\f\r \u0085\u00a0\u1680" +
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+    "\u2028\u2029\u202f\u205f\u3000",
+);
 
 // Whether the subject binary contains the pattern binary. Compares text when both are valid UTF-8,
 // bytes otherwise.
@@ -44,6 +51,28 @@ function replaceBytes(subject, pattern, replacement) {
   parts.push(Bitstring.fromBytes(bytes.subarray(from)));
 
   return Bitstring.concat(parts);
+}
+
+// Removes the characters Elixir takes for whitespace from the end of the text.
+function trimEnd(text) {
+  let end = text.length;
+
+  while (end > 0 && WHITESPACE.has(text[end - 1])) {
+    end--;
+  }
+
+  return text.slice(0, end);
+}
+
+// Removes the characters Elixir takes for whitespace from the start of the text.
+function trimStart(text) {
+  let start = 0;
+
+  while (start < text.length && WHITESPACE.has(text[start])) {
+    start++;
+  }
+
+  return text.slice(start);
 }
 
 const Elixir_String = {
@@ -101,28 +130,6 @@ const Elixir_String = {
     ]);
   },
 
-  // Hand-ported, not compiled: #2298 keeps the port for its fast path in the default mode, which
-  // lowers valid UTF-8 with the browser.
-  // Deps: [String.Unicode.downcase/3]
-  "downcase/1": (string) => {
-    const mode = Type.atom("default");
-
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String", "downcase", 2, [
-        string,
-        mode,
-      ]);
-    }
-
-    // TODO: in #2411, call the port of String.Unicode.downcase/3 for every string. The browser
-    // lowers a capital sigma at the end of a word to a final one, and the server doesn't.
-    if (Bitstring.isText(string)) {
-      return Type.bitstring(Bitstring.toText(string).toLowerCase());
-    }
-
-    return Elixir_String_Unicode["downcase/3"](string, Type.list(), mode);
-  },
-
   // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
   "replace/3": function (subject, pattern, replacement) {
     if (!Type.isBinary(subject)) {
@@ -170,7 +177,7 @@ const Elixir_String = {
     }
 
     if (Bitstring.isText(string)) {
-      return Type.bitstring(Bitstring.toText(string).trim());
+      return Type.bitstring(trimEnd(trimStart(Bitstring.toText(string))));
     }
 
     // A binary that isn't valid UTF-8 always has a byte run, which stops trimming at its end.
@@ -178,30 +185,14 @@ const Elixir_String = {
     const lastIndex = runs.length - 1;
 
     if (typeof runs[0] === "string") {
-      runs[0] = runs[0].trimStart();
+      runs[0] = trimStart(runs[0]);
     }
 
     if (typeof runs[lastIndex] === "string") {
-      runs[lastIndex] = runs[lastIndex].trimEnd();
+      runs[lastIndex] = trimEnd(runs[lastIndex]);
     }
 
     return Bitstring.fromUtf8Runs(runs);
-  },
-
-  // Hand-ported, not compiled: #2298 keeps the port for the default mode, like downcase/1. The port
-  // of String.Unicode.upcase/3 has the fast path.
-  // Deps: [String.Unicode.upcase/3]
-  "upcase/1": (string) => {
-    const mode = Type.atom("default");
-
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String", "upcase", 2, [
-        string,
-        mode,
-      ]);
-    }
-
-    return Elixir_String_Unicode["upcase/3"](string, Type.list(), mode);
   },
 };
 

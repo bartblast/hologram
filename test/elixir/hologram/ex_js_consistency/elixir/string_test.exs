@@ -216,87 +216,6 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
     end
   end
 
-  describe "downcase/1" do
-    test "ASCII string" do
-      assert String.downcase("HoLoGrAm") == "hologram"
-    end
-
-    test "Unicode string" do
-      assert String.downcase("ŹRÓDŁO") == "źródło"
-    end
-
-    test "invalid byte between text" do
-      assert String.downcase(<<" AbÉ", 255, "Cd ">>) == <<" abé", 255, "cd ">>
-    end
-
-    # The attempted function clauses come from the clause heads the runtime script
-    # registers at bundle load, which unit tests don't run, so the JavaScript twin
-    # asserts the message without them.
-    test "raises FunctionClauseError if the arg is not a bitstring" do
-      expected_msg =
-        build_function_clause_error_msg(
-          "String.downcase/2",
-          [:abc, :default],
-          downcase_clauses([
-            "def downcase(-\"\"-, _mode)",
-            "def downcase(string, :default) when -is_binary(string)-",
-            "def downcase(string, -:ascii-) when -is_binary(string)-",
-            "def downcase(string, -:greek-) when -is_binary(string)-",
-            "def downcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
-          ])
-        )
-
-      assert_error FunctionClauseError, expected_msg, fn ->
-        :abc
-        |> wrap_term()
-        |> String.downcase()
-      end
-    end
-
-    # The attempted function clauses come from the clause heads the runtime script
-    # registers at bundle load, which unit tests don't run, so the JavaScript twin
-    # asserts the message without them.
-    test "raises FunctionClauseError if the arg is a non-binary bitstring" do
-      arg = <<1::1, 0::1, 1::1, 0::1>>
-
-      expected_msg =
-        build_function_clause_error_msg(
-          "String.downcase/2",
-          [arg, :default],
-          downcase_clauses([
-            "def downcase(-\"\"-, _mode)",
-            "def downcase(string, :default) when -is_binary(string)-",
-            "def downcase(string, -:ascii-) when -is_binary(string)-",
-            "def downcase(string, -:greek-) when -is_binary(string)-",
-            "def downcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
-          ])
-        )
-
-      assert_error FunctionClauseError, expected_msg, fn ->
-        arg
-        |> wrap_term()
-        |> String.downcase()
-      end
-    end
-
-    test "error frame carries args" do
-      arg = wrap_term(:abc)
-
-      top_frame =
-        try do
-          String.downcase(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      # The server implements this function in Elixir code inside string.ex, so its frame
-      # location also carries the corresponding file and line, which the
-      # client doesn't mirror.
-      assert {String, :downcase, [:abc, :default], location} = wrap_term(top_frame)
-      assert location[:error_info] == nil
-    end
-  end
-
   describe "replace/3" do
     test "ASCII text" do
       assert String.replace("abcabc", "ab", "xy") == "xycxyc"
@@ -388,6 +307,55 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       assert String.trim("  \n\tabc\t\n  ") == "abc"
     end
 
+    test "trims every whitespace character at both ends" do
+      whitespace =
+        List.to_string([
+          0x0009,
+          0x000A,
+          0x000B,
+          0x000C,
+          0x000D,
+          0x0020,
+          0x0085,
+          0x00A0,
+          0x1680,
+          0x2000,
+          0x2001,
+          0x2002,
+          0x2003,
+          0x2004,
+          0x2005,
+          0x2006,
+          0x2007,
+          0x2008,
+          0x2009,
+          0x200A,
+          0x2028,
+          0x2029,
+          0x202F,
+          0x205F,
+          0x3000
+        ])
+
+      assert String.trim(whitespace <> "abc" <> whitespace) == "abc"
+    end
+
+    test "keeps U+FEFF at both ends" do
+      assert String.trim(" \uFEFFabc\uFEFF ") == "\uFEFFabc\uFEFF"
+    end
+
+    test "keeps whitespace inside the text" do
+      assert String.trim(" a \n\u0085 b ") == "a \n\u0085 b"
+    end
+
+    test "spaces only" do
+      assert String.trim("   ") == ""
+    end
+
+    test "U+0085 only" do
+      assert String.trim("\u0085") == ""
+    end
+
     test "invalid bytes only, never read as text" do
       assert String.trim(<<255, 254>>) == <<255, 254>>
     end
@@ -406,6 +374,14 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
 
     test "invalid byte between text" do
       assert String.trim(<<" AbÉ", 255, "Cd ">>) == <<"AbÉ", 255, "Cd">>
+    end
+
+    test "U+0085 next to an invalid byte" do
+      assert String.trim(<<"\u0085", 255, "\u0085">>) == <<255>>
+    end
+
+    test "U+FEFF next to an invalid byte" do
+      assert String.trim(<<"\uFEFF", 255, "\uFEFF">>) == <<"\uFEFF", 255, "\uFEFF">>
     end
 
     # The attempted function clauses come from the clause heads the runtime script
@@ -457,86 +433,6 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
       # client doesn't mirror.
       assert {String, :trim, [:abc], location} = wrap_term(top_frame)
       assert location[:error_info] == nil
-    end
-  end
-
-  describe "upcase/1" do
-    test "ASCII string" do
-      assert String.upcase("HoLoGrAm") == "HOLOGRAM"
-    end
-
-    test "Unicode string" do
-      assert String.upcase("źródło") == "ŹRÓDŁO"
-    end
-
-    test "invalid byte between text" do
-      assert String.upcase(<<" AbÉ", 255, "Cd ">>) == <<" ABÉ", 255, "CD ">>
-    end
-
-    # The attempted function clauses come from the clause heads the runtime script
-    # registers at bundle load, which unit tests don't run, so the JavaScript twin
-    # asserts the message without them.
-    test "raises FunctionClauseError if the arg is not a bitstring" do
-      expected_msg =
-        build_function_clause_error_msg("String.upcase/2", [:abc, :default], [
-          "def upcase(-\"\"-, _mode)",
-          "def upcase(string, :default) when -is_binary(string)-",
-          "def upcase(string, -:ascii-) when -is_binary(string)-",
-          "def upcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
-        ])
-
-      assert_error FunctionClauseError, expected_msg, fn ->
-        :abc
-        |> wrap_term()
-        |> String.upcase()
-      end
-    end
-
-    # The attempted function clauses come from the clause heads the runtime script
-    # registers at bundle load, which unit tests don't run, so the JavaScript twin
-    # asserts the message without them.
-    test "raises FunctionClauseError if the arg is a non-binary bitstring" do
-      arg = <<1::1, 0::1, 1::1, 0::1>>
-
-      expected_msg =
-        build_function_clause_error_msg("String.upcase/2", [arg, :default], [
-          "def upcase(-\"\"-, _mode)",
-          "def upcase(string, :default) when -is_binary(string)-",
-          "def upcase(string, -:ascii-) when -is_binary(string)-",
-          "def upcase(string, mode) when -is_binary(string)- and (-mode === :greek- or -mode === :turkic-)"
-        ])
-
-      assert_error FunctionClauseError, expected_msg, fn ->
-        arg
-        |> wrap_term()
-        |> String.upcase()
-      end
-    end
-
-    test "error frame carries args" do
-      arg = wrap_term(:abc)
-
-      top_frame =
-        try do
-          String.upcase(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      # The server implements this function in Elixir code inside string.ex, so its frame
-      # location also carries the corresponding file and line, which the
-      # client doesn't mirror.
-      assert {String, :upcase, [:abc, :default], location} = wrap_term(top_frame)
-      assert location[:error_info] == nil
-    end
-  end
-
-  # Elixir 1.20.4 added a separate String.downcase/2 clause for the :greek mode.
-  defp downcase_clauses(clauses) do
-    if Version.match?(System.version(), ">= 1.20.4") do
-      clauses
-    else
-      Enum.reject(clauses, &String.starts_with?(&1, "def downcase(string, -:greek-)"))
     end
   end
 end

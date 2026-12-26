@@ -69,6 +69,31 @@ describe("ActionScheduler", () => {
         Type.map([[Type.atom("a"), Type.integer(1)]]),
       );
     });
+
+    it("raises SystemLimitError and queues nothing when the action name has 256 characters", () => {
+      assertBoxedError(
+        () => ActionScheduler.dispatch("a".repeat(256), "page"),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+
+      assert.equal(clock.countTimers(), 0);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    it("raises SystemLimitError and queues nothing when a params key has 256 characters", () => {
+      assertBoxedError(
+        () =>
+          ActionScheduler.dispatch("my_action", "page", {
+            ["a".repeat(256)]: 1,
+          }),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+
+      assert.equal(clock.countTimers(), 0);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+    });
   });
 
   describe("dropPendingJsInterop()", () => {
@@ -253,6 +278,40 @@ describe("ActionScheduler", () => {
       ]);
 
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("leaves out a dispatch that can't be boxed and raises its error later", () => {
+      const clock = sinon.useFakeTimers();
+
+      try {
+        ActionScheduler.pendingJsInteropActions = [
+          ["action_1", "page", {}],
+          ["a".repeat(256), "page", {}],
+          ["my_action", "page", {["a".repeat(256)]: 1}],
+          ["action_2", "page", {}],
+        ];
+
+        ActionScheduler.queuePendingJsInterop();
+
+        assert.deepStrictEqual(
+          ActionQueue.entries.map(({action}) =>
+            Type.mapGet(action, Type.atom("name")),
+          ),
+          [Type.atom("action_1"), Type.atom("action_2")],
+        );
+
+        assert.equal(clock.countTimers(), 2);
+
+        for (let i = 0; i < 2; ++i) {
+          assertBoxedError(
+            () => clock.next(),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        }
+      } finally {
+        clock.restore();
+      }
     });
   });
 

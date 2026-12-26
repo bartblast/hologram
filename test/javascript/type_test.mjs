@@ -2755,6 +2755,28 @@ describe("Type", () => {
     });
   });
 
+  describe("isAtomTextTooLong()", () => {
+    it("empty text", () => {
+      assert.isFalse(Type.isAtomTextTooLong(""));
+    });
+
+    it("255 ASCII characters", () => {
+      assert.isFalse(Type.isAtomTextTooLong("a".repeat(255)));
+    });
+
+    it("256 ASCII characters", () => {
+      assert.isTrue(Type.isAtomTextTooLong("a".repeat(256)));
+    });
+
+    it("255 emoji", () => {
+      assert.isFalse(Type.isAtomTextTooLong("😀".repeat(255)));
+    });
+
+    it("256 emoji", () => {
+      assert.isTrue(Type.isAtomTextTooLong("😀".repeat(256)));
+    });
+  });
+
   describe("isBinary()", () => {
     it("returns true if the term is a binary bitsting", () => {
       const term = Type.bitstring("abc");

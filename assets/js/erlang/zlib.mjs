@@ -798,9 +798,11 @@ const Erlang_Zlib = {
   // End _huffman_code_lengths/2
   // Deps: []
 
-  // Decompresses a zlib stream that holds exactly the given number of bytes, and returns them as
-  // a Uint8Array. Throws a RangeError, like a DataView read past the end does, when the stream is
-  // malformed or truncated, or holds more or fewer bytes. Bytes after the stream are ignored.
+  // Decompresses a zlib stream that holds exactly the given number of bytes. Returns them as a
+  // Uint8Array in output, and the length of the stream with its header and checksum in bytesRead.
+  // Throws a RangeError, like a DataView read past the end does, when the stream is malformed or
+  // truncated, or holds more or fewer bytes. Bytes after the stream are ignored, and bytesRead
+  // doesn't count them.
   // Start _inflate/2
   "_inflate/2": (bytes, size) => {
     const MAX_CODE_LENGTH = 15;
@@ -1120,7 +1122,7 @@ const Erlang_Zlib = {
 
     if (checksum !== Erlang_Zlib["_adler32/1"](output)) fail("wrong checksum");
 
-    return output;
+    return {output, bytesRead: offset};
   },
   // End _inflate/2
   // Deps: [:zlib._adler32/1]

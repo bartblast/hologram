@@ -1,6 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {
+  assert,
+  assertBoxedError,
+  defineRuntimeGlobals,
+} from "./support/helpers.mjs";
 
 import Dispatch from "../../assets/js/dispatch.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -229,6 +233,53 @@ describe("Dispatch", () => {
           delay: Type.integer(0),
         }),
       );
+    });
+
+    describe("name length limit", () => {
+      const textSpecDom = (name) =>
+        Type.keywordList([[Type.atom("text"), Type.bitstring(name)]]);
+
+      // Example: $click="aaa{123}", whose value is the given name
+      const multiChunkSpecDom = (name) =>
+        Type.keywordList([
+          [Type.atom("text"), Type.bitstring(name.slice(0, -3))],
+          [Type.atom("expression"), Type.tuple([Type.integer(123)])],
+        ]);
+
+      const nameOfLength = (length) => "a".repeat(length - 3) + "123";
+
+      for (const [syntax, specDomFun] of [
+        ["single text chunk", textSpecDom],
+        ["multiple chunks", multiChunkSpecDom],
+      ]) {
+        it(`${syntax}, 255 characters`, () => {
+          const name = nameOfLength(255);
+
+          const dispatch = Dispatch.fromSpecDom(
+            specDomFun(name),
+            defaultTarget,
+            eventParam,
+          );
+
+          assert.equal(
+            Type.mapGet(dispatch, Type.atom("name")),
+            Type.atom(name),
+          );
+        });
+
+        it(`${syntax}, raises SystemLimitError for 256 characters`, () => {
+          assertBoxedError(
+            () =>
+              Dispatch.fromSpecDom(
+                specDomFun(nameOfLength(256)),
+                defaultTarget,
+                eventParam,
+              ),
+            "SystemLimitError",
+            "a system limit has been reached",
+          );
+        });
+      }
     });
 
     it("single expression chunk, longhand syntax, action with delay", () => {

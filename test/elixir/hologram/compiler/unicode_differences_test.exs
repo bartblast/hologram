@@ -259,6 +259,44 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
+  # The hand port of String.trim/1 has its own list of the whitespace characters.
+  @tag :tmp_dir
+  test "the client's String.trim/1 trims the characters the server trims", %{tmp_dir: tmp_dir} do
+    script_path = Path.join(tmp_dir, "run.mjs")
+
+    File.write!(script_path, """
+    import "#{BytecodeRunner.import_url("test/javascript/support/minimal_window.mjs")}";
+    import Bitstring from "#{BytecodeRunner.import_url("assets/js/bitstring.mjs")}";
+    import Type from "#{BytecodeRunner.import_url("assets/js/type.mjs")}";
+    import port from "#{BytecodeRunner.import_url("assets/js/elixir/string.mjs")}";
+
+    const trimmed = [];
+
+    for (let codePoint = 0; codePoint <= #{@max_code_point}; codePoint++) {
+      if (codePoint < 0xd800 || codePoint > 0xdfff) {
+        const string = Type.bitstring(String.fromCodePoint(codePoint));
+
+        if (Bitstring.isEmpty(port["trim/1"](string))) {
+          trimmed.push(codePoint);
+        }
+      }
+    }
+
+    console.log(JSON.stringify(trimmed));
+    """)
+
+    {output, status} = NodeRunner.run([script_path], tmp_dir, "trimming characters", 30_000)
+
+    assert status == 0, output
+
+    server_trimmed =
+      [0..0xD7FF, 0xE000..@max_code_point]
+      |> Stream.concat()
+      |> Enum.filter(&(String.trim(<<&1::utf8>>) == ""))
+
+    assert Jason.decode!(output) == server_trimmed
+  end
+
   describe "literals" do
     @describetag :tmp_dir
 

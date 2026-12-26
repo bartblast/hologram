@@ -119,4 +119,52 @@ defmodule Hologram.Compiler.Bytecode.ProcessInfoTest do
              {:process_info_test_dictionary, :f, 0, _caller_line}
            ] = own_trace
   end
+
+  # The BEAM file has no line for such a receive, so the BEAM gives the last one before it in the code.
+  test "the stacktrace of a process that waits in a receive without a timeout", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(process_info_test_no_timeout).
+    -export([f/1]).
+    f(Name) ->
+      Child = spawn(fun() -> {run(Name, [1, 2, 3])} end),
+      wait_for(Child, {status, waiting}, 5000),
+      {_, Trace} = process_info(Child, current_stacktrace),
+      exit(Child, kill),
+      [{F, [Line || {line, Line} <- Location]} || {M, F, _, Location} <- Trace, M =:= process_info_test_no_timeout].
+    run(after_call, List) -> {after_call(List)};
+    run(at_start, List) -> {at_start(List)}.
+    after_call([]) -> ok; after_call([_ | T]) -> X = after_call(T), receive go -> {X} end.
+    at_start([]) -> receive go -> ok end; at_start([_ | T]) -> {at_start(T)}.
+    wait_for(_Pid, _Expected, 0) -> timeout;
+    wait_for(Pid, Expected, N) ->
+      case process_info(Pid, status) of
+        Expected -> Expected;
+        _Other ->
+          receive after 1 -> ok end,
+          wait_for(Pid, Expected, N - 1)
+      end.
+    """
+
+    assert [
+             {:ok,
+              [
+                {:after_call, [line]},
+                {:after_call, [line]},
+                {:run, _after_call_run_line},
+                {_after_call_fun, _after_call_fun_line}
+              ]},
+             {:ok,
+              [
+                {:at_start, [call_line]},
+                {:at_start, [call_line]},
+                {:run, _at_start_run_line},
+                {_at_start_fun, _at_start_fun_line}
+              ]}
+           ] =
+             assert_waits_like_beam(source, [f: [:after_call], f: [:at_start]], tmp_dir,
+               stacktraces: true
+             )
+  end
 end

@@ -22,6 +22,13 @@ defmodule HologramFeatureTests.JavaScriptInterop.DispatchActionPage do
     """
   end
 
+  # Keeps an entry for each dispatch, so that a test can tell which ones ran.
+  def action(:dispatch_logged, params, component) do
+    log = List.wrap(component.state.result)
+
+    put_state(component, :result, [map_size(params) | log])
+  end
+
   def action(:dispatch_with_params, params, component) do
     put_state(component, :result, {params.amount, params.label})
   end

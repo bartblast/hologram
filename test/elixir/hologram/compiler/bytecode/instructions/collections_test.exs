@@ -30,10 +30,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
     }
   end
 
+  # Without a location the function is compiled with client stacktraces off, which leaves only the
+  # instructions' own JS.
   defp compile(body, arity \\ 1, location \\ nil) do
     :m
     |> beam_file([function(body, arity, location)])
-    |> Bytecode.compile(@families)
+    |> Bytecode.compile(@families, stacktraces?: location != nil)
   end
 
   defp assert_keys(binary, keys) do

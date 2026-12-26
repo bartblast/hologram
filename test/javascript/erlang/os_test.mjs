@@ -379,11 +379,50 @@ describe("Erlang_Os", () => {
   describe("set_signal/2", () => {
     const setSignal = Erlang_Os["set_signal/2"];
 
-    // Client-only, with no Elixir consistency twin - the BEAM on macOS and Linux handles signals
-    // and returns :ok, while the client answers like a BEAM without signals.
-    it("raises ArgumentError for a valid signal", () => {
+    for (const signal of [
+      "sigabrt",
+      "sigalrm",
+      "sigchld",
+      "sigcont",
+      "sighup",
+      "sigquit",
+      "sigstop",
+      "sigterm",
+      "sigtstp",
+      "sigusr1",
+      "sigusr2",
+      "sigwinch",
+    ]) {
+      it(`returns :ok for ${signal}`, () => {
+        assert.deepStrictEqual(
+          setSignal(Type.atom(signal), Type.atom("handle")),
+          Type.atom("ok"),
+        );
+      });
+    }
+
+    for (const option of ["default", "handle", "ignore"]) {
+      it(`returns :ok for the ${option} option`, () => {
+        assert.deepStrictEqual(
+          setSignal(Type.atom("sigusr2"), Type.atom(option)),
+          Type.atom("ok"),
+        );
+      });
+    }
+
+    it("raises ArgumentError when the signal can't be set", () => {
       assertBoxedError(
-        () => setSignal(Type.atom("sigterm"), Type.atom("ignore")),
+        () => setSignal(Type.atom("sigkill"), Type.atom("handle")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid signal name"),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - the BEAM accepts siginfo on macOS and refuses
+    // it on Linux, while the client accepts only the signals that both of them accept.
+    it("raises ArgumentError for siginfo", () => {
+      assertBoxedError(
+        () => setSignal(Type.atom("siginfo"), Type.atom("handle")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid signal name"),
       );

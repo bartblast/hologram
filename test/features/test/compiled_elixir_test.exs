@@ -22,11 +22,41 @@ defmodule HologramFeatureTests.CompiledElixirTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "String.downcase/1 gives the server's result for a capital sigma at the end of a word",
+          %{session: session} do
+    expected = KernelUtils.inspect(CompiledElixirPage.downcase_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run downcase/1"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "String.trim/1 gives the server's results for U+FEFF and U+0085", %{session: session} do
+    expected = KernelUtils.inspect(CompiledElixirPage.trim_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run trim/1"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a binary comprehension of the standard library", %{session: session} do
     session
     |> visit(CompiledElixirPage)
     |> click(button("Run URI encode"))
     |> assert_text(css("#result"), ~s/"a%20%C3%A9\/%C5%BC"/)
+  end
+
+  feature "URI.parse/1 gives the server's results, with the default port of the scheme", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledElixirPage.uri_parse_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run URI parse"))
+    |> assert_text(css("#result"), expected)
   end
 
   feature "comprehensions that build a binary and a bitstring", %{session: session} do

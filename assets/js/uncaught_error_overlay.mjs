@@ -2,6 +2,7 @@
 
 import ErrorOverlay from "./error_overlay.mjs";
 import Interpreter from "./interpreter.mjs";
+import ProcessExit from "./errors/process_exit.mjs";
 import Stacktrace from "./stacktrace.mjs";
 import Type from "./type.mjs";
 
@@ -45,7 +46,22 @@ export default class UncaughtErrorOverlay {
   }
 
   static #toFrameSegments(frame) {
-    const {app, appName, location, running} = Stacktrace.frameParts(frame);
+    let parts;
+
+    try {
+      parts = Stacktrace.frameParts(frame);
+    } catch (error) {
+      // An exit signal ended the process in the middle of the rendering.
+      if (ProcessExit.is(error)) {
+        throw error;
+      }
+
+      // A stacktrace the app raised with can hold a malformed frame, which must
+      // not keep the error from being shown.
+      return [{text: `    ${Interpreter.inspect(frame)}`, tone: "body"}];
+    }
+
+    const {app, appName, location, running} = parts;
 
     if (appName !== null && FRAMEWORK_APPS.has(appName)) {
       return [{text: `    ${app}${location}${running}`, tone: "chrome"}];

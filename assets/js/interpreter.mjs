@@ -278,7 +278,7 @@ export default class Interpreter {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      CallStack.revealApplyCaller();
+      CallStack.revealApplyCaller(true);
 
       Interpreter.raiseBifError("badarg", "erlang", "apply", [
         module,
@@ -1459,6 +1459,7 @@ export default class Interpreter {
         line: null,
         errorInfo: null,
         hidden: false,
+        site: 0,
       };
 
       fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
@@ -2508,37 +2509,47 @@ export default class Interpreter {
   // Records where execution has reached in the function currently running, so
   // its frame reports the line of the call being made rather than the line the
   // function started at - which is how the BEAM records it. The compiler emits
-  // a call to this before each call it encodes, under the stacktraces flag.
+  // a call to this before each call it encodes, under the stacktraces flag. It
+  // also clears the site that a failed apply left on the frame.
   static setFrameLine(line) {
     const frame = CallStack.peek();
 
     if (frame) {
       frame.line = line;
+
+      if (frame.site) {
+        frame.site = 0;
+      }
     }
   }
 
   // Like setFrameLine(), but also records the source file, for code compiled
   // from BEAM bytecode, whose functions are registered without a file and can
-  // have lines in other files (an included header).
-  static setFrameLocation(file, line) {
+  // have lines in other files (an included header). The site tells apart the
+  // calls of the function on the same line. The file and line are null for a
+  // call without a line, which the BEAM shows without a location.
+  static setFrameLocation(file, line, site = 0) {
     const frame = CallStack.peek();
 
     if (frame) {
       frame.file = file;
       frame.line = line;
+      frame.site = site;
     }
   }
 
   // Like setFrameLocation(), before a tail call that the BEAM makes without
   // keeping the caller's frame, so the frame is also hidden from traces until
-  // the function returns. The location is written only when given.
-  static markTailCall(file, line) {
+  // the function returns. The location, site included, is written only when
+  // given.
+  static markTailCall(file, line, site = 0) {
     const frame = CallStack.peek();
 
     if (frame) {
       if (line !== undefined) {
         frame.file = file;
         frame.line = line;
+        frame.site = site;
       }
 
       frame.hidden = true;
@@ -3682,6 +3693,7 @@ export default class Interpreter {
           line: null,
           errorInfo: null,
           hidden: false,
+          site: 0,
         });
       }
 
@@ -5359,14 +5371,16 @@ export default class Interpreter {
 
   // Raises the reason from the function running, with a copy of its frame on top of the error's
   // stacktrace, the way :erlang.error/1 puts it there: the function may rescue the error and
-  // carry on, recording other lines on its live frame. The reason is given unboxed, like
-  // raiseBifError()'s.
+  // carry on, recording other lines on its live frame. The copy has a site that no live frame has,
+  // since a call of a term that isn't a fun fails at the call itself, while the frames of the same
+  // function below wait after it, so the BEAM keeps an entry for both. The reason is given unboxed,
+  // like raiseBifError()'s.
   static #raiseFromRunningFunction(reason) {
     const error = new HologramBoxedError(Interpreter.#boxErrorReason(reason));
     const [runningFrame, ...outerFrames] = error.stacktrace;
 
     if (runningFrame) {
-      error.stacktrace = [{...runningFrame}, ...outerFrames];
+      error.stacktrace = [{...runningFrame, site: -1}, ...outerFrames];
     }
 
     throw error;

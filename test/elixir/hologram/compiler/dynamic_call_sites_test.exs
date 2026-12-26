@@ -20,6 +20,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     |> Enum.map(fn args -> Enum.map(args, &elem(&1, 0)) end)
   end
 
+  # Like call_arg_kinds/1, for the calls that the child specs make.
+  defp child_start_arg_kinds(function) do
+    function
+    |> clause(Module3)
+    |> child_start_args(@target)
+    |> Enum.map(fn args -> Enum.map(args, &elem(&1, 0)) end)
+  end
+
   defp clause(function, module \\ Module1) do
     %IR.ModuleDefinition{body: %IR.Block{expressions: expressions}} = IR.for_module(module)
 
@@ -35,10 +43,33 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     |> list_indirect_calls()
   end
 
+  defp indirect_child_starts(function) do
+    function
+    |> clause(Module4)
+    |> list_indirect_child_starts()
+  end
+
   defp named_targets(function) do
     function
     |> clause(Module5)
     |> list_named_targets()
+  end
+
+  # Like call_arg_kinds/1, for the calls that only might run Module3.target/2.
+  defp possible_call_arg_kinds(function) do
+    function
+    |> clause(Module3)
+    |> possible_call_args(Module3, @target)
+    |> Enum.map(fn args -> Enum.map(args, &elem(&1, 0)) end)
+  end
+
+  # Like call_arg_kinds/1, for the calls that the child specs make and that only might run
+  # Module3.target/2.
+  defp possible_child_start_arg_kinds(function) do
+    function
+    |> clause(Module3)
+    |> possible_child_start_args(@target)
+    |> Enum.map(fn args -> Enum.map(args, &elem(&1, 0)) end)
   end
 
   describe "call_args/3" do
@@ -126,6 +157,56 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
              ]
     end
 
+    test "call of :erlang.apply/3 or :erlang.make_fun/3 itself" do
+      for {function, callee} <- [
+            {:unknown_function_in_apply, {:erlang, :apply, 3}},
+            {:unknown_function_in_make_fun, {:erlang, :make_fun, 3}}
+          ] do
+        assert [[{:literal, module_ir}, {{:param, 0}, _function_ir}, {:other, _last_ir}]] =
+                 function
+                 |> clause(Module3)
+                 |> call_args(Module3, callee)
+
+        assert module_ir == %IR.AtomType{value: Module3}
+      end
+    end
+
+    test "calls that don't name the function, next to a direct call" do
+      assert call_arg_kinds(:unknown_function_after_local_call) == [[:literal, :other]]
+      assert call_arg_kinds(:unknown_function_on_unknown_module) == []
+      assert call_arg_kinds(:unknown_targets) == []
+    end
+
+    test "the function written out, with the module, the argument list or the arity not" do
+      assert call_arg_kinds(:written_function_with_unknown_rest) == []
+    end
+
+    test "spawn function called with apply/3, with everything written out" do
+      assert call_arg_kinds(:runner_applied) == [
+               [{:param, 0}, :other],
+               [:other, {:param, 0}],
+               [{:param, 0}, :other]
+             ]
+
+      assert call_arg_kinds(:runner_applied_after_local_call) == [
+               [:literal, :other],
+               [{:param, 0}, :other]
+             ]
+    end
+
+    test "spawn function called with apply/3, with another function or arity" do
+      assert call_arg_kinds(:runner_applied_on_other_functions) == []
+    end
+
+    test "spawn function not written out, or run by another one" do
+      assert call_arg_kinds(:runner_applied_with_unknown_args) == []
+      assert call_arg_kinds(:runner_applied_with_unknown_target) == []
+      assert call_arg_kinds(:runner_function_in_variable) == []
+      assert call_arg_kinds(:runner_module_in_variable) == []
+      assert call_arg_kinds(:runner_module_in_variable_applied) == []
+      assert call_arg_kinds(:runners_run_by_runners) == []
+    end
+
     test "call of a spawn function itself" do
       assert [[{:other, _time_ir}, {:literal, module_ir}, {:literal, _function_ir}, _args]] =
                :timer_functions
@@ -139,6 +220,203 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert :local_call
              |> clause(Module3)
              |> call_args(Module3, {Module1, :target, 2}) == []
+    end
+  end
+
+  describe "child_start_args/2" do
+    test "start function written out, in each place a start tuple can be in" do
+      assert child_start_arg_kinds(:child_starts_written_out) ==
+               List.duplicate([{:param, 0}, :other], 4)
+    end
+
+    test "each argument's IR" do
+      assert [[{{:param, 0}, %IR.Variable{name: :module}}, {:other, %IR.ListType{data: []}}]] =
+               :child_start_after_local_call
+               |> clause(Module3)
+               |> child_start_args(@target)
+    end
+
+    test "next to a direct call" do
+      assert child_start_arg_kinds(:child_start_after_local_call) == [[{:param, 0}, :other]]
+      assert call_arg_kinds(:child_start_after_local_call) == [[:literal, :other]]
+    end
+
+    test "start functions that run the function their args name" do
+      assert child_start_arg_kinds(:child_starts_naming_function) == [
+               [{:param, 0}, :other],
+               [:other, {:param, 0}]
+             ]
+    end
+
+    test "args list not written out" do
+      assert child_start_arg_kinds(:child_start_with_unknown_args) == [[:other, :other]]
+    end
+
+    test "start function of another module, name or arity" do
+      assert child_start_arg_kinds(:child_starts_of_other_functions) == []
+    end
+
+    test "child spec in a pattern" do
+      assert child_start_arg_kinds(:child_start_in_pattern) == []
+    end
+
+    test "module, function or the whole start not written out" do
+      assert child_start_arg_kinds(:unknown_child_start_parts) == []
+      assert child_start_arg_kinds(:unknown_child_starts) == []
+    end
+
+    test "calls that aren't in a child spec" do
+      assert child_start_arg_kinds(:local_call) == []
+      assert child_start_arg_kinds(:spawn_call_after_local_call) == []
+    end
+  end
+
+  describe "possible_call_args/3" do
+    test "apply/3 with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_apply) == [[{:param, 1}, :other]]
+    end
+
+    test "spawn/3 with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_spawn) == [[{:param, 1}, :other]]
+    end
+
+    test "make_fun/3 with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_make_fun) == [[:other, :other]]
+    end
+
+    test "function that takes a tuple, with the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_in_tuple) == [[{:param, 1}, :other]]
+    end
+
+    test "functions with two forms, with a node first and the function in a variable" do
+      assert possible_call_arg_kinds(:unknown_function_after_node) ==
+               List.duplicate([{:param, 1}, :other], 2)
+    end
+
+    test "the function in a variable, next to a direct call" do
+      assert possible_call_arg_kinds(:unknown_function_after_local_call) == [
+               [{:param, 1}, :other]
+             ]
+    end
+
+    test "the function and the module in variables" do
+      assert possible_call_arg_kinds(:unknown_function_on_unknown_module) == [
+               [{:param, 2}, :other],
+               [{:param, 2}, :other],
+               [:other, :other]
+             ]
+    end
+
+    test "the function in a variable, on another module" do
+      assert possible_call_arg_kinds(:unknown_function_on_other_module) == []
+    end
+
+    test "the function in a variable, with another arity" do
+      assert possible_call_arg_kinds(:unknown_function_with_other_arity) == []
+    end
+
+    test "the function in a variable, with the argument list or the arity not written out" do
+      assert possible_call_arg_kinds(:unknown_function_with_unknown_args) ==
+               List.duplicate([:other, :other], 4)
+    end
+
+    test "the function in a variable, with an argument put in front of the argument list" do
+      assert possible_call_arg_kinds(:unknown_function_with_front_arg) == [[:other, {:param, 1}]]
+    end
+
+    test "the function written out, with the module, the argument list or the arity not" do
+      assert possible_call_arg_kinds(:written_function_with_unknown_rest) == []
+    end
+
+    test "calls that name the function" do
+      assert possible_call_arg_kinds(:local_call) == []
+      assert possible_call_arg_kinds(:spawn_functions) == []
+      assert possible_call_arg_kinds(:make_fun_calls) == []
+    end
+
+    test "functions that take the target in a tuple or a list, with it in a variable" do
+      assert possible_call_arg_kinds(:unknown_targets) == List.duplicate([:other, :other], 4)
+    end
+
+    test "list of targets with one in a variable" do
+      assert call_arg_kinds(:unknown_target_in_list) == [[{:param, 0}, :other]]
+      assert possible_call_arg_kinds(:unknown_target_in_list) == [[:other, :other]]
+    end
+
+    test "functions that take a target, with a function or another target written out" do
+      assert possible_call_arg_kinds(:unknown_target_not_counted) == []
+    end
+
+    test "spawn function on a module in a variable" do
+      assert possible_call_arg_kinds(:runner_module_in_variable) == [[:other, :other]]
+
+      assert possible_call_arg_kinds(:runner_module_in_variable_applied) ==
+               List.duplicate([:other, :other], 2)
+    end
+
+    test "spawn function with its name in a variable" do
+      assert possible_call_arg_kinds(:runner_function_in_variable) == [[:other, :other]]
+    end
+
+    test "spawn function called with apply/3, with the argument list not written out" do
+      assert possible_call_arg_kinds(:runner_applied_with_unknown_args) ==
+               List.duplicate([:other, :other], 3)
+    end
+
+    test "spawn function called with apply/3, with the module or the function it runs in a variable" do
+      assert possible_call_arg_kinds(:runner_applied_with_unknown_target) == [
+               [{:param, 2}, :other],
+               [{:param, 2}, :other]
+             ]
+    end
+
+    test "spawn function called with apply/3, with everything written out" do
+      assert possible_call_arg_kinds(:runner_applied) == []
+      assert possible_call_arg_kinds(:runner_applied_on_other_functions) == []
+    end
+
+    test "spawn function run by another one" do
+      assert possible_call_arg_kinds(:runners_run_by_runners) == [
+               [{:param, 1}, :other],
+               [:other, :other],
+               [{:param, 1}, :other]
+             ]
+    end
+
+    test "module in a variable, with a function or an arity that no spawn function has" do
+      assert possible_call_arg_kinds(:unknown_module_without_runner) == []
+    end
+  end
+
+  describe "possible_child_start_args/2" do
+    test "module or function not written out" do
+      assert possible_child_start_arg_kinds(:unknown_child_start_parts) == [
+               [{:param, 2}, :other],
+               [{:param, 2}, :other],
+               [:other, :other],
+               [:other, :other],
+               [{:param, 2}, :other],
+               [{:param, 2}, :other]
+             ]
+    end
+
+    test "module or function not written out, with a written part that isn't the callee's" do
+      assert possible_child_start_arg_kinds(:unknown_child_start_parts_of_other_functions) == []
+    end
+
+    test "whole start, or the args of one that runs the function they name, not written out" do
+      assert possible_child_start_arg_kinds(:unknown_child_starts) ==
+               List.duplicate([:other, :other], 3)
+    end
+
+    test "start functions that name the function" do
+      assert possible_child_start_arg_kinds(:child_starts_written_out) == []
+      assert possible_child_start_arg_kinds(:child_starts_naming_function) == []
+      assert possible_child_start_arg_kinds(:child_start_with_unknown_args) == []
+    end
+
+    test "child spec in a pattern" do
+      assert possible_child_start_arg_kinds(:child_start_in_pattern) == []
     end
   end
 
@@ -352,6 +630,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert indirect_calls(:call_with_no_args) == []
     end
 
+    test "child spec that doesn't write out its start function" do
+      assert indirect_calls(:child_start_on_variable) == []
+    end
+
     test "call with a rebound param" do
       assert indirect_calls(:call_with_rebound_param) == [{{nil, :build, 1}, [:other]}]
     end
@@ -541,6 +823,74 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "functions that take a tuple, with a variable in its place" do
       assert indirect_calls(:tuple_functions_with_variable_tuple) == []
+    end
+  end
+
+  describe "list_indirect_child_starts/1" do
+    test "child spec in an anonymous function" do
+      assert indirect_child_starts(:child_start_in_anonymous_function) == [
+               {{nil, :build, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "start function written out" do
+      assert indirect_child_starts(:child_start_on_literal_module) == []
+    end
+
+    test "start function on a literal module with a variable argument list" do
+      assert indirect_child_starts(:child_start_on_literal_module_with_variable_args) == [
+               {{Module2, :build, nil}, nil}
+             ]
+    end
+
+    test "start function on a variable with a param" do
+      assert indirect_child_starts(:child_start_on_variable) == [
+               {{nil, :build, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "start function on a variable with a variable argument list" do
+      assert indirect_child_starts(:child_start_on_variable_with_variable_args) == [
+               {{nil, :build, nil}, nil}
+             ]
+    end
+
+    test "start function on a variable with a literal" do
+      assert indirect_child_starts(:child_start_with_literal) == []
+    end
+
+    test "start function on a variable with no arguments" do
+      assert indirect_child_starts(:child_start_with_no_args) == []
+    end
+
+    test "start function on a variable with a state value" do
+      assert indirect_child_starts(:child_start_with_state_value) == [
+               {{nil, :build, 1}, [:other]}
+             ]
+    end
+
+    test "start function with a variable function name" do
+      assert indirect_child_starts(:child_start_with_variable_function_name) == []
+    end
+
+    test "start functions that run the function their args name" do
+      assert indirect_child_starts(:child_starts_naming_function) == [
+               {{Module2, :init_args, nil}, nil},
+               {{nil, :init, 1}, [{:param, 1}]},
+               {{nil, :update, 2}, [:other, {:param, 1}]}
+             ]
+    end
+
+    test "start functions repeated, sorted" do
+      assert indirect_child_starts(:child_starts_repeated) == [
+               {{nil, :build, 1}, [{:param, 1}]},
+               {{nil, :run, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "calls that aren't in a child spec" do
+      assert indirect_child_starts(:apply_on_variable) == []
+      assert indirect_child_starts(:spawn_on_variable) == []
     end
   end
 

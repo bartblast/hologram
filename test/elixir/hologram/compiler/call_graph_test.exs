@@ -72,6 +72,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module66
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module67
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
@@ -352,6 +353,23 @@ defmodule Hologram.Compiler.CallGraphTest do
     end)
   end
 
+  # The definition of Protocol1 with my_fun/1 giving a supervisor a child on a module in a variable.
+  defp protocol_1_with_child_spec_ir do
+    start =
+      %IR.TupleType{
+        data: [
+          %IR.Variable{name: :module, version: 1},
+          %IR.AtomType{value: :start_link},
+          %IR.ListType{data: [%IR.Variable{name: :x, version: 0}]}
+        ]
+      }
+
+    function_def = fun_def_ir(%IR.MapType{data: [{%IR.AtomType{value: :start}, start}]})
+    assert DynamicCallSites.list_indirect_child_starts(function_def.clause) != []
+
+    put_in(IR.for_module(Protocol1).body.expressions, [function_def])
+  end
+
   # A call graph with pausable execution on, in which only the GenServer Module61 is built.
   defp otp_call_graph_fixture do
     call_graph = %{start(module_info_plt: module_info_plt_fixture()) | pausable_execution?: true}
@@ -568,6 +586,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_elixir_modules: MapSet.new(),
       held_types: Keyword.get(opts, :held_types, MapSet.new()),
       ir_plt: ir_plt,
+      pausable_execution?: false,
       runtime: runtime
     }
 
@@ -604,9 +623,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The info of an Erlang module that compiles the given functions, each with what it calls.
   defp erlang_info(compiled, opts \\ []) do
     %{
+      beam_md5: "my_beam_md5",
       beam_path: ~c"/my_module.beam",
+      beam_stamp: nil,
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      named_types: [],
       otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
@@ -1192,6 +1214,11 @@ defmodule Hologram.Compiler.CallGraphTest do
             ],
             do: {from, {module, name, arity}}
 
+      # elixir_config starts with the first call of one of these.
+      elixir_config_edges =
+        for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
+            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 1}}
+
       elixir_edges = [
         {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
         {{Supervisor, :start_link, 2}, {Supervisor.Default, :init, 1}},
@@ -1208,7 +1235,11 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+        {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+        {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
@@ -1217,18 +1248,23 @@ defmodule Hologram.Compiler.CallGraphTest do
           server_edges ++
           gen_server_edges ++
           gen_statem_edges ++
-          gen_event_edges ++ bridge_edges ++ system_edges ++ elixir_edges ++ other_edges
+          gen_event_edges ++
+          bridge_edges ++
+          system_edges ++
+          elixir_config_edges ++
+          elixir_edges ++
+          other_edges
 
       for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)
       end
 
       # Some edges start at private functions, whose arity can change with OTP.
-      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
-      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
-
       gen_event_info = CompiledErlang.info(:gen_event, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_event_info.compiled[{:decode_msg, 7}]
+
+      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
 
       gen_statem_info = CompiledErlang.info(:gen_statem, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_statem_info.compiled[{:loop_msg, 4}]
@@ -1244,6 +1280,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       # with no server.
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 6})
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
+    end
+
+    test "elixir_config is reached only from the functions that call it", %{
+      empty_call_graph: call_graph
+    } do
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+      add_non_discoverable_edges(pausable_call_graph)
+
+      info = CompiledErlang.info(:elixir_config, @erlang_js_dir)
+      build_beam_module(pausable_call_graph, :elixir_config, info, nil)
+
+      reaches_server? = fn function, arity ->
+        call_graph
+        |> get_graph()
+        |> Digraph.reachable([{:elixir_config, function, arity}])
+        |> Enum.any?(fn {module, _function, _arity} ->
+          module in [:gen_server, :hologram_kernel]
+        end)
+      end
+
+      for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2] do
+        assert reaches_server?.(name, arity)
+      end
+
+      for {name, arity} <- [get: 1, get: 2, identifier_tokenizer: 0, is_bootstrap: 0] do
+        assert has_vertex?(call_graph, {:elixir_config, name, arity})
+        refute reaches_server?.(name, arity)
+      end
     end
 
     test "both ends of the edges only pausable execution needs exist in the running version" do
@@ -1290,6 +1354,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                Supervisor,
                Task.Supervisor,
                :auth,
+               :elixir_config,
                :erl_distribution,
                :gen_event,
                :gen_server,
@@ -1525,16 +1590,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert edges(call_graph) == []
     end
 
-    test "atom type IR, which is kernel_sup", %{empty_call_graph: call_graph} do
-      ir = %IR.AtomType{value: :kernel_sup}
+    test "atom type IR, which is the name of a server started on demand" do
+      for {name, starter} <- [
+            erl_signal_server: {:hologram_kernel, :start_erl_signal_server, 1},
+            kernel_sup: {:hologram_kernel, :start_kernel_sup, 1}
+          ] do
+        call_graph = start()
+        ir = %IR.AtomType{value: name}
 
-      build(call_graph, ir, :vertex_1)
-      assert edges(call_graph) == []
+        build(call_graph, ir, :vertex_1)
+        assert edges(call_graph) == []
 
-      pausable_call_graph = %{call_graph | pausable_execution?: true}
+        pausable_call_graph = %{call_graph | pausable_execution?: true}
 
-      assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
-      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start, 1}}]
+        assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
+        assert edges(call_graph) == [{:vertex_1, starter}]
+      end
     end
 
     test "atom type IR, which as an alias of a non-existing module", %{
@@ -3743,6 +3814,33 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
+    test "child specs that don't write out their start functions, only with pausable execution on" do
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build(pausable_call_graph, IR.for_module(Module67))
+
+      unknown_module =
+        {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
+
+      unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
+
+      assert indirect_calls(pausable_call_graph) == [unknown_module, unknown_args]
+      assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
+      assert has_edge?(pausable_call_graph, {Module67, :my_fun_3, 1}, unknown_args)
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build(plain_call_graph, IR.for_module(Module67))
+
+      assert indirect_calls(plain_call_graph) == []
+    end
+
+    test "protocol's function gets no indirect calls of its child specs, with pausable execution on",
+         %{empty_call_graph: call_graph} do
+      build(%{call_graph | pausable_execution?: true}, protocol_1_with_child_spec_ir())
+
+      assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
+      assert indirect_calls(call_graph) == []
+    end
+
     test "function that starts a server written in Erlang, only with pausable execution on" do
       ir = %IR.RemoteFunctionCall{
         module: %IR.AtomType{value: GenServer},
@@ -4779,6 +4877,28 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
+    test "adds the indirect calls of child specs, on the callers of a function erlc inlined away too, only with pausable execution on" do
+      info = CompiledErlang.info(Module67, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_3, 1})
+
+      unknown_module =
+        {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
+
+      unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module67, info, IR.for_module(Module67))
+
+      assert indirect_calls(pausable_call_graph) == [unknown_module, unknown_args]
+      assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
+      assert has_edge?(pausable_call_graph, {Module67, :my_fun_2, 1}, unknown_args)
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module67, info, IR.for_module(Module67))
+
+      assert indirect_calls(plain_call_graph) == []
+    end
+
     test "adds edges to the functions a spawn and a hibernate/3 name that the info misses",
          %{empty_call_graph: call_graph} do
       info = CompiledErlang.info(Module60, @erlang_js_dir)
@@ -4817,6 +4937,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       info = CompiledErlang.info(Protocol1, @erlang_js_dir)
 
       build_beam_module(call_graph, Protocol1, info, IR.for_module(Protocol1))
+
+      assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
+      assert indirect_calls(call_graph) == []
+    end
+
+    test "adds no indirect calls of the child specs of a protocol's functions, with pausable execution on",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Protocol1, @erlang_js_dir)
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+
+      build_beam_module(pausable_call_graph, Protocol1, info, protocol_1_with_child_spec_ir())
 
       assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
       assert indirect_calls(call_graph) == []
@@ -8843,6 +8974,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -8875,6 +9007,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -8906,6 +9039,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -10579,7 +10713,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     assert is_list(result)
     assert {Kernel, :inspect, 1} in result
-    assert {String, :upcase, 1} in result
+    assert {String, :trim, 1} in result
 
     assert {FunctionClauseError, :blame, 2} in result
 
@@ -12856,6 +12990,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
+    end
+
+    # The child spec passes start_link/1 a written module, which keeps its site closed when it counts.
+    test "reads child specs with the call graph's pausable execution setting" do
+      module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4
+      worker = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
+      runtime_mfas = [{module, :child_with_literal, 0}, {worker, :start_link, 1}]
+
+      call_graph = %{start() | pausable_execution?: true}
+      build(call_graph, IR.for_module(module))
+      build(call_graph, IR.for_module(worker))
+
+      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).open == MapSet.new()
+
+      call_graph_with_setting_off = %{call_graph | pausable_execution?: false}
+
+      assert runtime_dynamic_calls(call_graph_with_setting_off, runtime_mfas, PLT.start()).open ==
+               MapSet.new([{:__changeset__, 0}])
     end
 
     test "gives the callers of Exception.message/1 outside the runtime", %{

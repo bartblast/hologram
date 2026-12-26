@@ -987,6 +987,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return [formatCause(), formatObjects(args[1])];
     }
 
+    if (["internal_select_delete", "select_replace"].includes(funName)) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_matchspec"] : [tableError];
+    }
+
     // With 4 args the last one is the default, which OTP leaves out.
     if (
       funName === "lookup_element" &&
@@ -1048,7 +1054,7 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     if (
-      funName === "select" &&
+      ["select", "select_count", "select_reverse"].includes(funName) &&
       args?.length === 2 &&
       Type.isProperList(argsOrArity)
     ) {

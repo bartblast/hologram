@@ -60,6 +60,30 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "deleting and replacing objects gives the same results as on the server", %{
+    session: session
+  } do
+    session
+    |> visit(Page1)
+    |> click(button("Delete and replace objects"))
+    |> assert_text(css("#result"), inspect(Page1.delete_and_replace_objects(), limit: :infinity))
+  end
+
+  feature "deleting and replacing objects raises the same errors as on the server", %{
+    session: session
+  } do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_delete_and_replace_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test delete and replace errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a named table can be found and renamed as on the server", %{session: session} do
     session
     |> visit(Page1)

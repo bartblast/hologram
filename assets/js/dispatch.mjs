@@ -3,6 +3,7 @@
 import Bitstring from "./bitstring.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Interpreter from "./interpreter.mjs";
+import JsInterop from "./js_interop.mjs";
 import Renderer from "./renderer.mjs";
 import Type from "./type.mjs";
 
@@ -188,7 +189,7 @@ export default class Dispatch {
     const nameBitstring = Renderer.valueDomToBitstring(this.#specDom);
     const nameText = Bitstring.toText(nameBitstring);
 
-    this.name = Type.atom(nameText);
+    this.name = JsInterop.atomFromName(nameText);
     this.params = Type.map([[Type.atom("event"), this.#eventParam]]);
     this.target = this.#defaultTarget;
     this.delay = Type.integer(0);
@@ -200,7 +201,7 @@ export default class Dispatch {
     const nameBitstring = Type.tupleGet(Type.listHead(this.#specDom), 1);
     const nameText = Bitstring.toText(nameBitstring);
 
-    this.name = Type.atom(nameText);
+    this.name = JsInterop.atomFromName(nameText);
     this.params = Type.map([[Type.atom("event"), this.#eventParam]]);
     this.target = this.#defaultTarget;
     this.delay = Type.integer(0);

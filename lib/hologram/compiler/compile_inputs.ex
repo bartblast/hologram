@@ -4,12 +4,15 @@ defmodule Hologram.Compiler.CompileInputs do
   finishes with every page built, so that the first compile in the next VM can tell that it has
   nothing to do (see `Mix.Tasks.Compile.Hologram`). It loads no module for that, except the entity
   types named by an Elixir-compiled module whose JS is built from its BEAM file: their server-only
-  attributes are part of that module's digest.
+  attributes are part of that module's digest. The struct types such a module names are recorded next
+  to its digest, so that the digest is worked out again without searching the module's debug info for
+  them. So are the MD5 and the stamp of its BEAM file, so that the file is read only when it may have
+  changed.
 
   For the modules: the Elixir compile manifest of every loaded application that has one, digested.
   The Elixir compiler rewrites an application's manifest whenever it compiles a module of it and
   leaves it alone otherwise. For the Erlang modules the call graph reaches, which no manifest
-  tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/3`), as the compile
+  tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/4`), as the compile
   built the graph from it. For the JavaScript a bundle inlines: every file and fingerprint pair
   the served bundles recorded for the files esbuild read (see `Hologram.Compiler.bundle/4`), so that
   a file two bundles read at different contents is recorded with both. For the rest of
@@ -23,15 +26,16 @@ defmodule Hologram.Compiler.CompileInputs do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
-  # Bumped when the record's shape changes: a dump of another version is not loaded. An upgrade of
-  # Hologram needs no bump, since it rewrites the :hologram application's manifest, which the record
-  # holds.
-  @dump_version 2
+  # Bumped when the record's shape changes, the shape of its Erlang entries included: a dump of another
+  # version is not loaded. The :hologram application's manifest, which the record holds, doesn't cover
+  # an upgrade of Hologram: a VM still running the old code can compile after the new code was built,
+  # and then records the new manifest with entries of the old shape.
+  @dump_version 3
 
   @type t :: %{
           bundle_inputs: map,
           client_config: String.t(),
-          erlang_digests: %{module => binary | :missing},
+          erlang_digests: %{module => CompiledErlang.entry()},
           js_inputs: [{String.t(), Compiler.js_input_fingerprint()}],
           manifests: [{atom, non_neg_integer}],
           static_files: [String.t()]
@@ -100,6 +104,10 @@ defmodule Hologram.Compiler.CompileInputs do
   fingerprint pair still holds (see `Hologram.Compiler.js_inputs_changed?/2`), and every recorded
   Erlang module has the same digest. A file recorded with two fingerprints, or as `:fresh`, always
   counts as changed.
+
+  The new stamps of the Erlang modules' BEAM files (see `Hologram.Compiler.CompiledErlang.list_changed/2`)
+  aren't saved in the record: this runs outside the compiler lock, so it could put back a record that
+  another process's compile just removed. The files are read again until a compile finishes.
   """
   @spec unchanged?(t, keyword) :: boolean
   def unchanged?(record, opts) do
@@ -113,16 +121,10 @@ defmodule Hologram.Compiler.CompileInputs do
       |> Compiler.fingerprint_js_inputs(nil)
 
     rest == build(opts) and not Compiler.js_inputs_changed?(js_inputs, js_fingerprints) and
-      erlang_digests_unchanged?(erlang_digests, opts)
-  end
-
-  defp erlang_digests_unchanged?(erlang_digests, opts) do
-    erlang_js_dir = Path.join(opts[:js_dir], "erlang")
-
-    erlang_digests
-    |> Map.keys()
-    |> CompiledErlang.digests(erlang_js_dir)
-    |> Kernel.==(erlang_digests)
+      match?(
+        {[], _new_stamps},
+        CompiledErlang.list_changed(erlang_digests, Path.join(opts[:js_dir], "erlang"))
+      )
   end
 
   defp list_static_files(static_dir) do

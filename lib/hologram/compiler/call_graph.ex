@@ -8,7 +8,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
-  alias Hologram.Compiler.Bytecode.KernelSupervisor
+  alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
@@ -27,9 +27,10 @@ defmodule Hologram.Compiler.CallGraph do
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
-  # built with, since only then code that names kernel_sup, the dynamic calls of OTP's servers, the
-  # modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor its children (see
-  # Hologram.Compiler.OtpChildren) get edges.
+  # built with, since only then code that names a server started on demand, the dynamic calls of
+  # OTP's servers, the modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor
+  # its children (see Hologram.Compiler.OtpChildren) get edges, and child specs give indirect calls
+  # (see Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1).
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
@@ -75,9 +76,11 @@ defmodule Hologram.Compiler.CallGraph do
   @type dynamic_call :: {:dynamic_call, mfa, atom, arity, DynamicCallSites.kind()}
 
   # A call that names its function but gives the graph no edge to it, found in a function's
-  # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1): the function it was
-  # found in, the function it names and the kinds of its arguments. A vertex the function has an edge
-  # to, like a dynamic call.
+  # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1), or with pausable
+  # execution on, in a child spec of one (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1): the function it was found in,
+  # the function it names and the kinds of its arguments. A vertex the function has an edge to, like a
+  # dynamic call.
   @type indirect_call ::
           {:indirect_call, mfa, DynamicCallSites.indirect_target(),
            [DynamicCallSites.arg_kind()] | nil}
@@ -177,7 +180,9 @@ defmodule Hologram.Compiler.CallGraph do
   # against an older Hologram gets the function only when it is recompiled, which changes its beam.
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
-  # nothing printed meaning 0).
+  # nothing printed meaning 0). It isn't enough for data a compile reads from the dump before it
+  # rebuilds it, like the Erlang infos: a checkout built from an earlier commit of the same branch
+  # would raise on every compile.
   @dump_version 11
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
@@ -265,8 +270,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkd, 1}}
   ]
 
-  # Edges for the dynamic calls of OTP's servers and of Elixir's supervisors. They are
-  # added only with pausable execution on, since no server can run without it.
+  # Edges for the dynamic calls of OTP's servers, Elixir's supervisors and elixir_config.
+  # They are added only with pausable execution on, since no server can run without it.
   # The callbacks of a server are listed on the functions that start one, and the
   # ones sys calls on gen_server, gen_statem and gen_event are listed on the function
   # that hands it the message. Some of them are called only if they exist, so a missing
@@ -277,6 +282,10 @@ defmodule Hologram.Compiler.CallGraph do
   # DynamicSupervisor starts Task.Supervised from a message, which doesn't name it. Its
   # edges start at the function of Task.Supervisor that sends the message, so a page
   # with a plain DynamicSupervisor doesn't get the code of tasks.
+  # The client starts elixir_config on demand, and its start function is listed on the
+  # functions that call the server. Naming it isn't enough, as for the other servers
+  # started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
+  # elixir_config is also the key of the settings other functions read without it.
   @otp_server_edges [
     {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -290,6 +299,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
     {{:auth, :start_link, 0}, {:auth, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
+    {{:elixir_config, :get_and_put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :serial, 1}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :update, 2}, {:hologram_kernel, :start_elixir_config, 1}},
     {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
@@ -333,7 +346,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
-    {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
+    {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
+    {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+    {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},
@@ -501,8 +518,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_part, 2}, {:erlang, :_binary_part, 3}},
     {{:erlang, :binary_part, 3}, {:erlang, :_binary_part, 3}},
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
-    {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
-    {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
+    {{:erlang, :binary_to_float, 1}, {:erlang, :_text_to_float, 1}},
+    {{:erlang, :binary_to_term, 1}, {:erlang, :binary_to_term, 2}},
+    {{:erlang, :binary_to_term, 2}, {:erlang, :_local_term_hash, 1}},
+    {{:erlang, :binary_to_term, 2}, {:erlang, :_text_to_float, 1}},
+    {{:erlang, :binary_to_term, 2}, {:zlib, :_inflate, 2}},
     {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
@@ -514,6 +534,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :exit, 3}, {:erlang, :_exit, 4}},
     {{:erlang, :exit_signal, 2}, {:erlang, :_exit, 4}},
     {{:erlang, :exit_signal, 3}, {:erlang, :_exit, 4}},
+    {{:erlang, :external_size, 1}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :external_size, 2}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :external_size, 2}, {:erlang, :_external_term_options, 1}},
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
@@ -523,12 +546,14 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
+    {{:erlang, :iolist_to_iovec, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :is_map_key, 2}, {:maps, :is_key, 2}},
     {{:erlang, :link, 1}, {:erlang, :_link, 2}},
     {{:erlang, :link, 2}, {:erlang, :_link, 2}},
     {{:erlang, :list_to_binary, 1}, {:erlang, :_iolist_chunks, 2}},
     {{:erlang, :list_to_bitstring, 1}, {:erlang, :_iolist_chunks, 2}},
     {{:erlang, :list_to_existing_atom, 1}, {:erlang, :list_to_atom, 1}},
+    {{:erlang, :list_to_float, 1}, {:erlang, :_text_to_float, 1}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
@@ -581,7 +606,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
     {{:erlang, :term_to_binary, 1}, {:erlang, :_encode_external_term, 2}},
     {{:erlang, :term_to_binary, 2}, {:erlang, :_encode_external_term, 2}},
+    {{:erlang, :term_to_binary, 2}, {:erlang, :_external_term_options, 1}},
     {{:erlang, :term_to_binary, 2}, {:zlib, :_deflate, 2}},
+    {{:erlang, :term_to_iovec, 1}, {:erlang, :term_to_binary, 1}},
+    {{:erlang, :term_to_iovec, 2}, {:erlang, :term_to_binary, 2}},
     {{:erlang, :time, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :time_offset, 0}, {:erlang, :monotonic_time, 0}},
     {{:erlang, :time_offset, 0}, {:os, :system_time, 0}},
@@ -666,14 +694,19 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :_ms_compile, 1}, {:erlang, :tuple_size, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :xor, 2}},
     {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
-    {{:ets, :_select, 2}, {:ets, :_ms_compile, 1}},
+    {{:ets, :_select, 3}, {:ets, :_ms_compile, 1}},
     {{:ets, :info, 1}, {:ets, :_info_item, 2}},
     {{:ets, :info, 2}, {:ets, :_info_item, 2}},
+    {{:ets, :internal_select_delete, 2}, {:ets, :_select, 3}},
     {{:ets, :lookup_element, 3}, {:ets, :_lookup_element, 1}},
     {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :monotonic_time, 0}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :timestamp, 0}},
-    {{:ets, :select, 2}, {:ets, :_select, 2}},
+    {{:ets, :select, 2}, {:ets, :_select, 3}},
+    {{:ets, :select_count, 2}, {:ets, :_select, 3}},
+    {{:ets, :select_replace, 2}, {:ets, :_ms_keeps_key, 2}},
+    {{:ets, :select_replace, 2}, {:ets, :_select, 3}},
+    {{:ets, :select_reverse, 2}, {:ets, :_select, 3}},
     {{:ets, :update_counter, 3}, {:ets, :_update_counter, 1}},
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
@@ -896,10 +929,8 @@ defmodule Hologram.Compiler.CallGraph do
     {Kernel, :inspect, 2},
     {Protocol.UndefinedError, :message, 1},
     {String, :contains?, 2},
-    {String, :downcase, 1},
     {String, :replace, 3},
     {String, :trim, 1},
-    {String, :upcase, 1},
     {String.Tokenizer, :tokenize, 1},
     # Elixir has it since 1.20.4.
     {String.Unicode, :case_context, 1},
@@ -1257,20 +1288,18 @@ defmodule Hologram.Compiler.CallGraph do
   @spec build(t, IR.t() | list | map | tuple, vertex | nil) :: t
   def build(call_graph, ir, from_vertex \\ nil)
 
-  # The client starts kernel_sup when something asks for its name, and no code calls the function that
-  # starts it (see Hologram.Compiler.Bytecode.KernelSupervisor).
-  def build(call_graph, %IR.AtomType{value: :kernel_sup}, from_vertex) do
-    if call_graph.pausable_execution? do
-      add_edge(call_graph, from_vertex, KernelSupervisor.starter())
-    end
-
-    call_graph
-  end
-
   def build(call_graph, %IR.AtomType{value: value}, from_vertex) do
     if Reflection.alias?(value) &&
          !protocol_metadata_mfa?(from_vertex, call_graph.module_info_plt) do
       add_edge(call_graph, from_vertex, value)
+    end
+
+    # The client starts some servers when something asks for their name, and no code calls the
+    # functions that start them (see Hologram.Compiler.Bytecode.OnDemandServers).
+    starter = OnDemandServers.starter(value)
+
+    if starter && call_graph.pausable_execution? do
+      add_edge(call_graph, from_vertex, starter)
     end
 
     call_graph
@@ -1522,9 +1551,10 @@ defmodule Hologram.Compiler.CallGraph do
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
   function, and with pausable execution on, the children each gives a supervisor (see
-  `Hologram.Compiler.OtpChildren`). They go on the function of the same name and arity, when the BEAM
-  file has it, and on each function erlc inlined it into. A protocol gets no indirect calls, as in the
-  IR build. Only the compiled ones among them get the children, and an edge to each function that a
+  `Hologram.Compiler.OtpChildren`) and the indirect calls its child specs make (see
+  `Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1`). They go on the function of the same name and
+  arity, when the BEAM file has it, and on each function erlc inlined it into. A protocol gets no
+  indirect calls, as in the IR build. Only the compiled ones among them get the children, and an edge to each function that a
   written-out call of a function in `Hologram.Compiler.MFARunners` names in the IR function (see
   `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang
   module has only the ones in its info.
@@ -3106,7 +3136,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
   open through the runtime's functions and the runtime's indirect calls (see
-  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
+  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/5`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
   The `:exception_message_callers` are the callers of `Exception.message/1` that are not runtime
@@ -3131,7 +3161,8 @@ defmodule Hologram.Compiler.CallGraph do
       |> DynamicCallGate.runtime_dynamic_calls(
         runtime_mfas,
         ir_plt,
-        call_graph.beam_elixir_modules
+        call_graph.beam_elixir_modules,
+        call_graph.pausable_execution?
       )
       |> Map.merge(%{
         exception_message_callers: exception_message_callers(graph, runtime_mfas),
@@ -3384,7 +3415,7 @@ defmodule Hologram.Compiler.CallGraph do
   # child it gives a supervisor.
   defp add_tracked_call_edges(call_graph, fun_def_vertex, clause, protocol?) do
     vertices =
-      tracked_call_vertices(fun_def_vertex, clause, protocol?) ++
+      tracked_call_vertices(call_graph, fun_def_vertex, clause, protocol?) ++
         child_vertices(call_graph, fun_def_vertex, clause)
 
     edges = Enum.map(vertices, &{fun_def_vertex, &1})
@@ -3533,7 +3564,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
         mfa = {module, name, arity},
-        tracked_calls = tracked_call_vertices(mfa, clause, protocol?),
+        tracked_calls = tracked_call_vertices(call_graph, mfa, clause, protocol?),
         targets =
           child_vertices(call_graph, mfa, clause) ++ DynamicCallSites.list_named_targets(clause),
         tracked_calls != [] or targets != [],
@@ -5792,7 +5823,7 @@ defmodule Hologram.Compiler.CallGraph do
   # A module built from its BEAM file gets an entry even with no beam, so it is asked for once. Only a
   # BEAM-built Elixir module (see start/1) can have an entry and no definition in the graph: one whose
   # BEAM file is gone. Its entry's digest changes once the file is back (see
-  # Hologram.Compiler.list_changed_erlang_modules/1), which builds it again.
+  # Hologram.Compiler.check_erlang_modules/1), which builds it again.
   defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
     if Reflection.alias?(module) do
       not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
@@ -5803,9 +5834,10 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
-  # calls and its indirect calls. A protocol's function gets no indirect calls: it dispatches with a
-  # remote call on the implementation module, and has edges to the implementations already.
-  defp tracked_call_vertices(mfa, clause, protocol?) do
+  # calls and its indirect calls, those its child specs make only with pausable execution on. A
+  # protocol's function gets no indirect calls: it dispatches with a remote call on the implementation
+  # module, and has edges to the implementations already.
+  defp tracked_call_vertices(call_graph, mfa, clause, protocol?) do
     dynamic_calls =
       for {name, arity, kind} <- DynamicCallSites.list(clause) do
         {:dynamic_call, mfa, name, arity, kind}
@@ -5813,8 +5845,13 @@ defmodule Hologram.Compiler.CallGraph do
 
     indirect_calls = if protocol?, do: [], else: DynamicCallSites.list_indirect_calls(clause)
 
+    indirect_child_starts =
+      if call_graph.pausable_execution? and not protocol?,
+        do: DynamicCallSites.list_indirect_child_starts(clause),
+        else: []
+
     indirect_call_vertices =
-      for {target, arg_kinds} <- indirect_calls do
+      for {target, arg_kinds} <- indirect_calls ++ indirect_child_starts, uniq: true do
         {:indirect_call, mfa, target, arg_kinds}
       end
 

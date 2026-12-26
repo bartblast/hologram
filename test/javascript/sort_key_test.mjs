@@ -33,15 +33,18 @@ describe("SortKey", () => {
       assert.equal(compute("Apple"), "apple");
     });
 
+    // The letter was added in Unicode 17, which not every supported browser knows.
+    it("downcases a recently added letter", () => {
+      assert.equal(compute("\u{16EA0}"), "\u{16EBB}");
+    });
+
     it("folds non-decomposable letters", () => {
       assert.equal(compute("straße"), "strasse");
       assert.equal(compute("Łukasz"), "lukasz");
       assert.equal(compute("Œuvre"), "oeuvre");
     });
 
-    // One letter with two lowercase spellings, so a dictionary puts them together - and the two
-    // tiers spell it differently on the way in, since only JavaScript applies Unicode's
-    // Final_Sigma mapping. Folding answers both at once.
+    // One letter with two lowercase spellings, so a dictionary puts them together.
     it("folds the two spellings of greek lowercase sigma together", () => {
       assert.equal(compute("ΑΘΗΝΑΣ"), "αθηνασ");
       assert.equal(compute("αθηνας"), "αθηνασ");

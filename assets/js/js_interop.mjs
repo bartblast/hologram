@@ -2,6 +2,7 @@
 
 import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import ERTS from "./erts.mjs";
+import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
 // How many levels deep box() goes before it raises. A plain object's getters can make new objects
@@ -9,6 +10,26 @@ import Type from "./type.mjs";
 const MAX_LEVELS = 1_000_000;
 
 export default class JsInterop {
+  // Makes the atom of a name given as JavaScript text. Raises what binary_to_atom/2 raises for a name
+  // with more characters than an atom can have. Anything that isn't a string goes through unchecked.
+  static atomFromName(name) {
+    if (typeof name === "string" && Type.isAtomTextTooLong(name)) {
+      // This function has no frame of its own, so the top one is of the code that runs it, like
+      // JS.call/4. The empty caller keeps that frame in the stacktrace.
+      Interpreter.raiseBifError(
+        "system_limit",
+        "erlang",
+        "binary_to_atom",
+        [Type.bitstring(name), Type.atom("utf8")],
+        undefined,
+        null,
+        {},
+      );
+    }
+
+    return Type.atom(name);
+  }
+
   // Converts a JavaScript value to a Hologram boxed type.
   static box(value) {
     return $._boxValue(value, false);
@@ -17,7 +38,7 @@ export default class JsInterop {
   // Like box() but uses atom keys for plain objects (matching Elixir action param conventions).
   // Goes through arrays and nested objects. Boxes other values the way box() does.
   // A lone surrogate in a key becomes U+FFFD, so the atom is the one binary_to_atom/2 makes from the
-  // same text.
+  // same text. A key with more characters than an atom can have raises, as it does there.
   static boxActionParam(value) {
     return $._boxValue(value, true);
   }
@@ -99,7 +120,7 @@ export default class JsInterop {
         const key = entries[i][0];
 
         pairs.push([
-          atomKeys ? Type.atom(key.toWellFormed()) : Type.bitstring(key),
+          atomKeys ? $.atomFromName(key.toWellFormed()) : Type.bitstring(key),
           $._boxStep(entries[i][1], depth + 1, results, walk),
         ]);
       }

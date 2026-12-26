@@ -25,7 +25,7 @@ export default class ActionScheduler {
   // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
   static dispatch(actionName, target, params = {}) {
     const action = Type.actionStruct({
-      name: Type.atom(actionName),
+      name: JsInterop.atomFromName(actionName),
       params: JsInterop.boxActionParam(params),
       target: Type.bitstring(target),
     });
@@ -81,16 +81,30 @@ export default class ActionScheduler {
   // any of it can be answered, so that is where it enters the queue, stamped with the mount's
   // page. A dispatch made once the runtime is up needs no buffer - it carries the epoch of the
   // page that made it and waits on that instead.
+  //
+  // A dispatch that can't be boxed, like one with a name too long for an atom, is left out. Its
+  // error is raised in a task of its own, so that it stops neither the mount nor the dispatches
+  // after it.
   static queuePendingJsInterop() {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];
 
     actions.forEach(([actionName, target, params]) => {
-      const action = Type.actionStruct({
-        name: Type.atom(actionName),
-        params: JsInterop.boxActionParam(params),
-        target: Type.bitstring(target),
-      });
+      let action;
+
+      try {
+        action = Type.actionStruct({
+          name: JsInterop.atomFromName(actionName),
+          params: JsInterop.boxActionParam(params),
+          target: Type.bitstring(target),
+        });
+      } catch (error) {
+        setTimeout(() => {
+          throw error;
+        });
+
+        return;
+      }
 
       ActionQueue.enqueue(
         action,
