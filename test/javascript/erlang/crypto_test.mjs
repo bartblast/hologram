@@ -10,6 +10,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -25,6 +26,10 @@ const buildData = (size) =>
 
 const toHex = (binary) =>
   Buffer.from(Bitstring.toBytes(binary)).toString("hex");
+
+// One byte more than the BEAM takes in one call. Reading the bytes would take seconds, but allocating
+// them doesn't.
+const buildTooLongData = () => Bitstring.fromBytes(new Uint8Array(2 ** 31));
 
 // Asserts that a NIF raised the error, given as in _raise_error/3, on a frame of its own.
 const assertNifError = (error, functionName, args, expected) => {
@@ -48,17 +53,31 @@ const assertNifError = (error, functionName, args, expected) => {
 
   assert.strictEqual(frame.module, "crypto");
   assert.strictEqual(frame.function, functionName);
-  assert.deepStrictEqual(frame.arityOrArgs, Type.list(args));
+
+  // Compared by identity, since a failed deep comparison would print the args, which can take 2 GB.
+  const frameArgs = Type.listToArray(frame.arityOrArgs);
+
+  assert.isTrue(
+    frameArgs.length === args.length &&
+      frameArgs.every((arg, i) => arg === args[i]),
+    "expected the args of the NIF in its frame",
+  );
+
   assert.isNull(frame.errorInfo);
 };
 
-// Asserts that a NIF raises the error, given as in _raise_error/3.
+// Asserts that a NIF raises the error, given as in _raise_error/3. The report of the error is put off,
+// as by the try in crypto.erl that catches it, since the report prints the args, which can take 2 GB.
 const assertNifRaises = (functionName, args, expected) => {
+  HologramBoxedError.deferring = true;
+
   try {
     Erlang_Crypto[`${functionName}/${args.length}`](...args);
   } catch (error) {
     assertNifError(error, functionName, args, expected);
     return;
+  } finally {
+    HologramBoxedError.deferring = false;
   }
 
   assert.fail("expected an error");
@@ -1613,6 +1632,23 @@ describe("Erlang_Crypto", () => {
       }
     });
 
+    // Client-only: on the BEAM the data would take 2 GB of real memory.
+    it("raises if the data is too long", () => {
+      const input = buildTooLongData();
+      const wrong = Type.atom("abc");
+
+      for (const changes of [
+        {},
+        {cipher: Type.atom("aes_128_ctr"), iv: fromHex(ctrIv)},
+        {cipher: wrong},
+        {key: wrong},
+        {cipher: Type.atom("aes_128_ctr"), iv: wrong},
+        {options: wrong},
+      ]) {
+        assertRaises({...changes, input}, 854, 3, "too long data");
+      }
+    });
+
     it("raises if the options are not a boolean or a proper list", () => {
       const pair = Type.tuple([Type.atom("encrypt"), Type.boolean(true)]);
 
@@ -2015,6 +2051,15 @@ describe("Erlang_Crypto", () => {
           1,
           "expected binary",
         );
+      }
+    });
+
+    // Client-only: on the BEAM the data would take 2 GB of real memory.
+    it("raises if the data is too long", () => {
+      const data = buildTooLongData();
+
+      for (const ref of [initCipher("aes_128_ctr"), Type.atom("abc")]) {
+        assertRaises([ref, data], 748, 1, "too long data");
       }
     });
 

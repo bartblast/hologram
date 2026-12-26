@@ -1471,6 +1471,16 @@ const Erlang_Crypto = {
       });
     }
 
+    if (dataBytes.length > 2_147_483_647) {
+      Erlang_Crypto["_raise_error/3"](functionName, args, {
+        id: "badarg",
+        file: "api_ng.c",
+        line: 854,
+        arg: 3,
+        message: "too long data",
+      });
+    }
+
     const call = {functionName, args};
 
     const state = Erlang_Crypto["_cipher_init/6"](
@@ -1509,6 +1519,10 @@ const Erlang_Crypto = {
 
     if (dataBytes === null) {
       raise(745, 1, "expected binary");
+    }
+
+    if (dataBytes.length > 2_147_483_647) {
+      raise(748, 1, "too long data");
     }
 
     const state = Erlang_Crypto["_get_state/2"](ref, "cipher");
