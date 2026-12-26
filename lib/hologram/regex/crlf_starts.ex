@@ -174,6 +174,14 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   @doc """
+  Returns whether PCRE2 skips starts that can't match. The items are the pattern's.
+  """
+  @spec start_optimized?(list(tuple), list) :: boolean
+  def start_optimized?(items, opts) do
+    :no_start_optimize not in opts and {:start_option, "NO_START_OPT", nil} not in items
+  end
+
+  @doc """
   Returns the options in effect at the start of a pattern, with the letters of all the ones that are
   set.
   """

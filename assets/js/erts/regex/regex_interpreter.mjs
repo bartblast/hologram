@@ -264,10 +264,11 @@ export default class RegexInterpreter {
         if (start < maxStartPosition) start = characterEnd(subject, start);
       }
 
-      // PCRE2 compares the least number of characters with the number of bytes left
+      // PCRE2 compares the least number of characters with the number of bytes left, see
+      // putMinimumLength(). Without unicode each character of the subject is one byte.
       if (
         subject.length - start < settings.minLength &&
-        bytesLeft(subject, start) < settings.minLength
+        (!state.unicode || bytesLeft(subject, start) < settings.minLength)
       ) {
         return null;
       }

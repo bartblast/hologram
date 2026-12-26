@@ -147,6 +147,29 @@ describe("RegexInterpreter", () => {
     });
 
     describe("backreferences", () => {
+      it("doesn't start with fewer characters left than PCRE2 thinks a match has", () => {
+        assert.isNull(match("(aa|b\\1?)", "b"));
+        assert.isNull(match("(aa|b\\1?)", "xb"));
+        assert.isNull(match("(aa|b\\1?)", "b", {anchored: true}));
+        assert.isNull(match("(aa|b\\1?)", "b", {notempty: true}));
+        assert.isNull(match("(aa|b\\1?)", "bb", {startPosition: 1}));
+        assert.deepEqual(match("(aa|b\\1?)", "bb"), {start: 0, end: 1});
+
+        assert.deepEqual(match("(aa|b\\1?)", "b", {no_start_optimize: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("counts the characters left in bytes with unicode only", () => {
+        assert.isNull(match("(aa|é\\1?)", "é"));
+
+        assert.deepEqual(match("(aa|é\\1?)", "é", {unicode: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
       it("matches captured text", () => {
         assert.deepEqual(match("(a)\\1", "aa"), {start: 0, end: 2});
       });

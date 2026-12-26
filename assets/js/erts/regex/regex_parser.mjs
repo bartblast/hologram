@@ -6,6 +6,7 @@ import {autoPossessify} from "./regex_auto_possessifier.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
 import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
+import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 import {putTornStarts} from "./regex_torn_starts.mjs";
@@ -326,14 +327,27 @@ export default class RegexParser {
       unicode: parser.#unicode,
     };
 
-    // These two have to come first: PCRE2 compiles a repeat that's possessive in the
+    const hasTornStarts = parser.#hasSingleByte && parser.#unicode;
+
+    const hasReference = [...parser.#references.keys()].some(({type}) =>
+      ["backreference", "subroutine"].includes(type),
+    );
+
+    // These three have to come first: PCRE2 compiles a repeat that's possessive in the
     // pattern in another way than one that it makes possessive itself
     const crlfAst = putCrlfStarts(parsedAst, opts, settings);
 
-    const ast =
-      parser.#hasSingleByte && parser.#unicode
-        ? putTornStarts(crlfAst, opts, settings)
+    const measuredAst =
+      hasTornStarts || hasReference
+        ? putMinimumLength(crlfAst, opts, {
+            hasTornStarts,
+            unicode: parser.#unicode,
+          })
         : crlfAst;
+
+    const ast = hasTornStarts
+      ? putTornStarts(measuredAst, opts, settings)
+      : measuredAst;
 
     parser.#autoPossessify(ast, opts);
 

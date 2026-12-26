@@ -425,6 +425,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.CrlfStarts,
                Hologram.Regex.LookbehindCaptures,
                Hologram.Regex.LookbehindLengths,
+               Hologram.Regex.MinimumLength,
                Hologram.Regex.NeededCharacter,
                Hologram.Regex.Parser,
                Hologram.Regex.TornStarts,

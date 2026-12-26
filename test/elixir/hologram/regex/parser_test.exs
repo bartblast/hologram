@@ -82,6 +82,23 @@ defmodule Hologram.Regex.ParserTest do
              ]
     end
 
+    test "in front for the least length of a pattern with a backreference in its group" do
+      assert parse("(aa|b\\1?)", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "minLength", 2},
+                  {:group, 1, nil,
+                   {:alternation,
+                    [
+                      concat([lit(?a), lit(?a)]),
+                      concat([
+                        lit(?b),
+                        {:quantifier, 0, 1, "greedy", {:backreference, 1, nil}}
+                      ])
+                    ]}}
+                ])}
+    end
+
     test "in front with the needed character" do
       assert parse("(*CRLF)a*b", []) ==
                {:ok,

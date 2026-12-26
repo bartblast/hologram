@@ -74,6 +74,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex.CrlfStarts,
     HologramRegex.LookbehindCaptures,
     HologramRegex.LookbehindLengths,
+    HologramRegex.MinimumLength,
     HologramRegex.NeededCharacter,
     HologramRegex.Parser,
     HologramRegex.TornStarts,

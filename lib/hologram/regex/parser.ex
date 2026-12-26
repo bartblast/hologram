@@ -16,6 +16,7 @@ defmodule Hologram.Regex.Parser do
   alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.LookbehindCaptures
   alias Hologram.Regex.LookbehindLengths
+  alias Hologram.Regex.MinimumLength
   alias Hologram.Regex.NeededCharacter
   alias Hologram.Regex.TornStarts
 
@@ -26,6 +27,7 @@ defmodule Hologram.Regex.Parser do
               extended_more: false,
               group_count: 0,
               has_atomic_group: false,
+              has_reference: false,
               has_single_byte: false,
               lookbehind_count: 0,
               newline: :lf,
@@ -38,6 +40,7 @@ defmodule Hologram.Regex.Parser do
             extended_more: boolean,
             group_count: non_neg_integer,
             has_atomic_group: boolean,
+            has_reference: boolean,
             has_single_byte: boolean,
             lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
@@ -202,14 +205,18 @@ defmodule Hologram.Regex.Parser do
 
       settings = Map.take(end_state, [:newline, :ucp, :unicode])
 
-      # These two have to come first: PCRE2 compiles a repeat that's possessive in the pattern in
+      torn_starts? = end_state.has_single_byte and unicode?
+
+      # These three have to come first: PCRE2 compiles a repeat that's possessive in the pattern in
       # another way than one that it makes possessive itself
       crlf_ast = CrlfStarts.put(ast, opts, settings)
 
+      measured_ast = put_minimum_length(crlf_ast, opts, torn_starts?, end_state)
+
       torn_ast =
-        if end_state.has_single_byte and unicode?,
-          do: TornStarts.put(crlf_ast, opts, settings),
-          else: crlf_ast
+        if torn_starts?,
+          do: TornStarts.put(measured_ast, opts, settings),
+          else: measured_ast
 
       possessified_ast =
         if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
@@ -231,6 +238,12 @@ defmodule Hologram.Regex.Parser do
   defp auto_possessified?(source, state) do
     state.ucp or state.newline == :nul or state.has_atomic_group or
       :re.run(source, @auto_possessified_source_pattern, [{:capture, :none}]) == :match
+  end
+
+  defp put_minimum_length(ast, opts, torn_starts?, state) do
+    if torn_starts? or state.has_reference,
+      do: MinimumLength.put(ast, opts, %{torn_starts?: torn_starts?, unicode: state.unicode}),
+      else: ast
   end
 
   defp start_option_names(source) do
@@ -655,7 +668,7 @@ defmodule Hologram.Regex.Parser do
     if length(digits) > 1 and hd(digits) <= ?7 and number > state.group_count do
       parse_octal_literal(chars, state)
     else
-      {{:backreference, number, nil}, rest, state}
+      {{:backreference, number, nil}, rest, %{state | has_reference: true}}
     end
   end
 
@@ -727,11 +740,11 @@ defmodule Hologram.Regex.Parser do
     case number_result do
       nil ->
         {name, rest} = parse_subpattern_name(rest, state, ?})
-        {{:backreference, nil, name}, rest, state}
+        {{:backreference, nil, name}, rest, %{state | has_reference: true}}
 
       {number, rest} ->
         case skip_spaces_and_tabs(rest) do
-          [?} | rest] -> {{:backreference, number, nil}, rest, state}
+          [?} | rest] -> {{:backreference, number, nil}, rest, %{state | has_reference: true}}
           _invalid -> unsupported()
         end
     end
@@ -743,10 +756,10 @@ defmodule Hologram.Regex.Parser do
     case try_parse_group_number(rest, state) do
       nil ->
         {name, rest} = parse_subpattern_name(rest, state, terminator)
-        {{:subroutine, nil, name}, rest, state}
+        {{:subroutine, nil, name}, rest, %{state | has_reference: true}}
 
       {number, [^terminator | rest]} ->
-        {{:subroutine, number, nil}, rest, state}
+        {{:subroutine, number, nil}, rest, %{state | has_reference: true}}
 
       {_number, _rest} ->
         unsupported()
@@ -756,7 +769,7 @@ defmodule Hologram.Regex.Parser do
   defp parse_g_reference(chars, state) do
     case try_parse_group_number(chars, state) do
       nil -> unsupported()
-      {number, rest} -> {{:backreference, number, nil}, rest, state}
+      {number, rest} -> {{:backreference, number, nil}, rest, %{state | has_reference: true}}
     end
   end
 
@@ -793,15 +806,16 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?P, ?= | rest], state) do
     {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:backreference, nil, name}, rest, state}
+    {{:backreference, nil, name}, rest, %{state | has_reference: true}}
   end
 
   defp parse_group_extension([?P, ?> | rest], state) do
     {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:subroutine, nil, name}, rest, state}
+    {{:subroutine, nil, name}, rest, %{state | has_reference: true}}
   end
 
-  defp parse_group_extension([?R, ?) | rest], state), do: {{:subroutine, 0, nil}, rest, state}
+  defp parse_group_extension([?R, ?) | rest], state),
+    do: {{:subroutine, 0, nil}, rest, %{state | has_reference: true}}
 
   # A numbered subroutine call comes before the option settings, since (?-1) is one and (?-i) isn't
   defp parse_group_extension([char | _rest] = chars, state) when char in ?0..?9 do
@@ -815,7 +829,7 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?& | rest], state) do
     {name, rest} = parse_subpattern_name(rest, state, ?))
-    {{:subroutine, nil, name}, rest, state}
+    {{:subroutine, nil, name}, rest, %{state | has_reference: true}}
   end
 
   defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
@@ -866,7 +880,7 @@ defmodule Hologram.Regex.Parser do
   defp parse_k_reference([delimiter | rest], state)
        when is_map_key(@k_reference_terminators, delimiter) do
     {name, rest} = parse_subpattern_name(rest, state, @k_reference_terminators[delimiter])
-    {{:backreference, nil, name}, rest, state}
+    {{:backreference, nil, name}, rest, %{state | has_reference: true}}
   end
 
   defp parse_k_reference(_chars, _state), do: unsupported()
@@ -885,7 +899,7 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_numbered_subroutine(chars, state) do
     {number, rest} = try_parse_group_number(chars, state)
-    {{:subroutine, number, nil}, require_group_close(rest), state}
+    {{:subroutine, number, nil}, require_group_close(rest), %{state | has_reference: true}}
   end
 
   # Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh} code point form, with

@@ -1273,6 +1273,12 @@ describe("RegexEngine", () => {
       ]);
     });
 
+    it("stops when PCRE2 thinks that a match has more characters than are left", () => {
+      assert.deepEqual(matchGlobal("(aa|b\\1?)", "bab"), [
+        {start: 0, end: 1, captures: [null, {start: 0, end: 1}]},
+      ]);
+    });
+
     it("advances over one byte from an empty match inside a character", () => {
       assert.deepEqual(matchGlobal("^\\C|", "😀", {unicode: true}), [
         {start: 0, end: 0.25, captures: [null]},

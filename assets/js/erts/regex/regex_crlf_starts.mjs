@@ -124,6 +124,16 @@ export function isGroup({content, type}) {
   );
 }
 
+// Returns whether PCRE2 skips starts that can't match. The items are the pattern's.
+export function isStartOptimized(items, opts) {
+  return (
+    opts.no_start_optimize !== true &&
+    !items.some(
+      ({name, type}) => type === "startOption" && name === "NO_START_OPT",
+    )
+  );
+}
+
 // Returns whether a match can start with CR and with LF, or null when PCRE2 doesn't know what a
 // match can start with. A port of set_start_bits() in pcre2_study.c. The two can be wrong
 // in a pattern with an explicit CR or LF. In any other only a class can match one of the

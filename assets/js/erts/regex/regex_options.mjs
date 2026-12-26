@@ -74,9 +74,10 @@ function neededCharacterRegexp(codePoint, isCaseless) {
 // field left out when no verb sets it: newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
 // UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
-// true when the parser put it there (see putCrlfStarts()), skipsTornStart and
-// minLength are what the parser found about a pattern with \C (see
-// putTornStarts()), neededCharacter is a regexp for the character that the parser
+// true when the parser put it there (see putCrlfStarts()), skipsTornStart is
+// true when the parser found that PCRE2 skips the starts inside a character (see
+// putTornStarts()), minLength is the least number of characters that PCRE2 finds
+// a match to have (see putMinimumLength()), neededCharacter is a regexp for the character that the parser
 // found in every match (see putNeededCharacter()), and matchLimit and
 // matchLimitRecursion hold the lowest value among their verbs. The limits matter
 // only to the interpreter, which takes the lower of a limit verb and the run

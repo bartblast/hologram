@@ -1801,6 +1801,43 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{0, 1}, {0, 1}]}
     end
 
+    test "doesn't match a text too short for a backreference inside its own group" do
+      pattern = "(aa|b\\1?)"
+
+      assert :re.run("b", pattern) == :nomatch
+      assert :re.run("b", pattern, [:unicode]) == :nomatch
+      assert :re.run("b", "(?<x>aa|b\\k<x>?)") == :nomatch
+      assert :re.run("b", "(aa|b\\g{-1}?)") == :nomatch
+      assert :re.run("bdb", "(aa|b\\2?)(ccc|d\\1)") == :nomatch
+      assert :re.run("bb", pattern) == {:match, [{0, 1}, {0, 1}]}
+      assert :re.run("b", pattern, [:no_start_optimize]) == {:match, [{0, 1}, {0, 1}]}
+    end
+
+    test "doesn't match a text too short for a call to a group around it that the match isn't in" do
+      pattern = "(?2)(x|(bbbb|c(?1)))"
+
+      assert :re.run("cxx", pattern) == :nomatch
+      assert :re.run("cxx", pattern, [:unicode]) == :nomatch
+      assert :re.run("xcx", "(x|(bbbb|c(?1)))(?2)") == :nomatch
+      assert :re.run("cxx", pattern, [:no_start_optimize]) == {:match, [{0, 3}, {2, 1}]}
+    end
+
+    test "counts the bytes left for a backreference inside its own group" do
+      assert :re.run(<<0xE9>>, "(aa|\\xE9\\1?)") == :nomatch
+      assert :re.run("é", "(aa|é\\1?)", [:unicode]) == {:match, [{0, 2}, {0, 2}]}
+      assert :re.run("é", "(aaa|é\\1?)", [:unicode]) == :nomatch
+    end
+
+    test "doesn't match the rest of a text too short for a backreference inside its own group" do
+      pattern = "(aa|b\\1?)"
+
+      assert :re.run("bab", pattern, [:global]) == {:match, [[{0, 1}, {0, 1}]]}
+      assert :re.run("xb", pattern, [{:offset, 1}]) == :nomatch
+      assert :re.run("xbx", pattern, [{:offset, 1}]) == {:match, [{1, 1}, {1, 1}]}
+      assert :re.run("b", pattern, [:anchored]) == :nomatch
+      assert :re.run("b", pattern, [:notempty]) == :nomatch
+    end
+
     test "a repeated \\X gives back joined characters together" do
       assert :re.run("🇫🇷🇩🇪", "\\X*\\X", [:unicode]) == {:match, [{0, 8}]}
       assert :re.run("🇫🇷🇩🇪", "^\\X*🇩", [:unicode]) == :nomatch

@@ -4375,6 +4375,45 @@ describe("RegexParser", () => {
         );
       });
 
+      it("puts the least length of a pattern with a backreference in its group in front", () => {
+        assert.deepEqual(RegexParser.parse("(aa|b\\1?)", {}), {
+          type: "concatenation",
+          items: [
+            {type: "startOption", name: "minLength", value: 2},
+            {
+              type: "group",
+              number: 1,
+              name: null,
+              content: {
+                type: "alternation",
+                branches: [
+                  {
+                    type: "concatenation",
+                    items: [
+                      {type: "literal", codePoint: 97},
+                      {type: "literal", codePoint: 97},
+                    ],
+                  },
+                  {
+                    type: "concatenation",
+                    items: [
+                      {type: "literal", codePoint: 98},
+                      {
+                        type: "quantifier",
+                        min: 0,
+                        max: 1,
+                        mode: "greedy",
+                        item: {type: "backreference", number: 1, name: null},
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      });
+
       it("puts the needed character in front", () => {
         const crlf = {type: "startOption", name: "CRLF", value: null};
 

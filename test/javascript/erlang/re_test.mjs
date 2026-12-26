@@ -4145,6 +4145,105 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("doesn't match a text too short for a backreference inside its own group", () => {
+      const runText = (subject, pattern, ...opts) =>
+        run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          opts.map((opt) => Type.atom(opt)),
+        );
+
+      const pattern = "(aa|b\\1?)";
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runText("b", pattern), nomatch);
+      assert.deepEqual(runText("b", pattern, "unicode"), nomatch);
+      assert.deepEqual(runText("b", "(?<x>aa|b\\k<x>?)"), nomatch);
+      assert.deepEqual(runText("b", "(aa|b\\g{-1}?)"), nomatch);
+      assert.deepEqual(runText("bdb", "(aa|b\\2?)(ccc|d\\1)"), nomatch);
+
+      assertMatchResult(runText("bb", pattern), [
+        [0, 1],
+        [0, 1],
+      ]);
+
+      assertMatchResult(runText("b", pattern, "no_start_optimize"), [
+        [0, 1],
+        [0, 1],
+      ]);
+    });
+
+    it("doesn't match a text too short for a call to a group around it that the match isn't in", () => {
+      const runText = (subject, pattern, ...opts) =>
+        run(
+          Type.bitstring(subject),
+          Type.bitstring(pattern),
+          opts.map((opt) => Type.atom(opt)),
+        );
+
+      const pattern = "(?2)(x|(bbbb|c(?1)))";
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(runText("cxx", pattern), nomatch);
+      assert.deepEqual(runText("cxx", pattern, "unicode"), nomatch);
+      assert.deepEqual(runText("xcx", "(x|(bbbb|c(?1)))(?2)"), nomatch);
+
+      assertMatchResult(runText("cxx", pattern, "no_start_optimize"), [
+        [0, 3],
+        [2, 1],
+      ]);
+    });
+
+    it("counts the bytes left for a backreference inside its own group", () => {
+      const unicode = [Type.atom("unicode")];
+      const nomatch = Type.atom("nomatch");
+
+      assert.deepEqual(
+        run(Bitstring.fromBytes([0xe9]), Type.bitstring("(aa|\\xE9\\1?)"), []),
+        nomatch,
+      );
+
+      assertMatchResult(
+        run(Type.bitstring("é"), Type.bitstring("(aa|é\\1?)"), unicode),
+        [
+          [0, 2],
+          [0, 2],
+        ],
+      );
+
+      assert.deepEqual(
+        run(Type.bitstring("é"), Type.bitstring("(aaa|é\\1?)"), unicode),
+        nomatch,
+      );
+    });
+
+    it("doesn't match the rest of a text too short for a backreference inside its own group", () => {
+      const runText = (subject, ...opts) =>
+        run(Type.bitstring(subject), Type.bitstring("(aa|b\\1?)"), opts);
+
+      const nomatch = Type.atom("nomatch");
+      const offset = Type.tuple([Type.atom("offset"), Type.integer(1)]);
+      const index = Type.tuple([Type.integer(0), Type.integer(1)]);
+
+      assert.deepEqual(
+        runText("bab", Type.atom("global")),
+        Type.tuple([
+          Type.atom("match"),
+          Type.list([Type.list([index, index])]),
+        ]),
+      );
+
+      assert.deepEqual(runText("xb", offset), nomatch);
+
+      assertMatchResult(runText("xbx", offset), [
+        [1, 1],
+        [1, 1],
+      ]);
+
+      assert.deepEqual(runText("b", Type.atom("anchored")), nomatch);
+      assert.deepEqual(runText("b", Type.atom("notempty")), nomatch);
+    });
+
     it("a repeated \\X gives back joined characters together", () => {
       const runUnicode = (subject, pattern) =>
         run(Type.bitstring(subject), Type.bitstring(pattern), [
