@@ -176,7 +176,7 @@ defmodule Hologram.Compiler.CallGraph do
   # nothing printed meaning 0). It isn't enough for data a compile reads from the dump before it
   # rebuilds it, like the Erlang infos: a checkout built from an earlier commit of the same branch
   # would raise on every compile.
-  @dump_version 9
+  @dump_version 10
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -5647,7 +5647,7 @@ defmodule Hologram.Compiler.CallGraph do
   # A module built from its BEAM file gets an entry even with no beam, so it is asked for once. Only a
   # BEAM-built Elixir module (see start/1) can have an entry and no definition in the graph: one whose
   # BEAM file is gone. Its entry's digest changes once the file is back (see
-  # Hologram.Compiler.list_changed_erlang_modules/1), which builds it again.
+  # Hologram.Compiler.check_erlang_modules/1), which builds it again.
   defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
     if Reflection.alias?(module) do
       not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
