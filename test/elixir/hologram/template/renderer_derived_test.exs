@@ -200,6 +200,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         csrf_token: @page_opts[:csrf_token],
         identity_tag: "test-identity-tag",
         instance_id: @page_opts[:instance_id],
+        instance_token: "test-instance-token",
         mount_data: result.mount_data,
         page_digest: PageDigestRegistry.lookup(page_module),
         replica_id: @page_opts[:replica_id],
