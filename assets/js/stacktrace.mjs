@@ -249,28 +249,30 @@ export default class Stacktrace {
       ? Type.integerToNumber(arityOrArgs)
       : null;
 
-    const generated = {
+    const generatedParts = () => ({
       app: "",
       appName: null,
       location: formatLocation(location),
-    };
+    });
 
     if (functionName === "__MODULE__" && arity === 0) {
       return {
-        ...generated,
+        ...generatedParts(),
         running: `${Interpreter.inspect(moduleTerm)} (module)`,
       };
     }
 
     if (functionName === "__MODULE__" && arity === 1) {
-      return {...generated, running: "(module)"};
+      return {...generatedParts(), running: "(module)"};
     }
 
     if (functionName === "__FILE__" && arity === 1) {
-      return {...generated, running: "(file)"};
+      return {...generatedParts(), running: "(file)"};
     }
 
-    // A PID gets past :application.get_application/1, which takes one too.
+    // Checked before the location, as Elixir does, so a frame wrong in both raises
+    // for the module. A PID gets past :application.get_application/1, which takes
+    // one too.
     if (!Type.isAtom(moduleTerm) && !Type.isPid(moduleTerm)) {
       Interpreter.raiseFunctionClauseError(
         "application",
@@ -292,9 +294,9 @@ export default class Stacktrace {
     }
 
     return {
-      ...generated,
       app,
       appName,
+      location: formatLocation(location),
       running: formatMfa(moduleTerm, functionTerm, arityOrArgs),
     };
   }

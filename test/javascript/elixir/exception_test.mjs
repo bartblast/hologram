@@ -356,12 +356,36 @@ describe("Elixir_Exception", () => {
         }
       });
 
-      it("module that's no atom", () => {
+      const assertNoApplicationClause = (location) =>
         assertBoxedError(
-          () => render(Type.tuple([name, fun, one, Type.list()])),
+          () => render(Type.tuple([name, fun, one, location])),
           "FunctionClauseError",
           buildFunctionClauseErrorMsg(":application.get_application/1", [name]),
         );
+
+      it("module that's no atom", () => {
+        assertNoApplicationClause(Type.list());
+      });
+
+      it("module that's no atom and location that's no list", () => {
+        assertNoApplicationClause(abc);
+      });
+
+      // The protocol raises on the server, and is a stand-in here.
+      it("module that's no atom and file with no text form", () => {
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .returns(Type.bitstring("abc"));
+
+        try {
+          assertNoApplicationClause(
+            Type.keywordList([[Type.atom("file"), Type.tuple([one])]]),
+          );
+
+          sinon.assert.notCalled(toString);
+        } finally {
+          toString.restore();
+        }
       });
     });
 

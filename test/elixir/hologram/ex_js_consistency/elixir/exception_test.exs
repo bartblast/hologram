@@ -202,6 +202,22 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
       )
     end
 
+    test "malformed frames, module that's no atom and location that's no list" do
+      assert_no_clause(
+        {"my_fun", :my_fun, 1, :abc},
+        ":application.get_application/1",
+        ["my_fun"]
+      )
+    end
+
+    test "malformed frames, module that's no atom and file with no text form" do
+      assert_no_clause(
+        {"my_fun", :my_fun, 1, [file: {1}]},
+        ":application.get_application/1",
+        ["my_fun"]
+      )
+    end
+
     test "names the arguments a frame kept in place of its arity" do
       frames = [{MyModule, :my_fun, [:abc, 1], [file: @file_path, line: 11]}]
 
