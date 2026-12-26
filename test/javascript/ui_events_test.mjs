@@ -12,6 +12,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PagePrefetch from "../../assets/js/page_prefetch.mjs";
 import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
@@ -819,7 +820,7 @@ describe("UiEvents", () => {
       const warnStub = sinon.stub(console, "warn");
 
       try {
-        Hologram.isMounting = true;
+        PageMount.isMounting = true;
 
         const dispatch = UiEvents.handle(
           notIgnoredEvent,
@@ -838,7 +839,7 @@ describe("UiEvents", () => {
           ":my_command",
         );
       } finally {
-        Hologram.isMounting = false;
+        PageMount.isMounting = false;
         warnStub.restore();
       }
     });

@@ -124,6 +124,21 @@ describe("Type", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("keeps pending matches out of the function's context", () => {
+      const context = contextFixture({
+        vars: {a: Type.integer(1), __matched__: {b: Type.integer(2)}},
+      });
+
+      const result = Type.anonymousFunction(1, ["clause_dummy"], context);
+
+      assert.deepStrictEqual(result.context.vars, {a: Type.integer(1)});
+
+      assert.deepStrictEqual(context.vars, {
+        a: Type.integer(1),
+        __matched__: {b: Type.integer(2)},
+      });
+    });
   });
 
   it("atom()", () => {

@@ -265,7 +265,7 @@ describe("InitialScripts", () => {
       ScriptRegistry.statuses.clear();
     });
 
-    // What the start does before it tracks the scripts (see Hologram.#init).
+    // What the start does before it tracks the scripts (see Hologram.#loadInitialScripts).
     const requireInitialScripts = () => {
       ScriptRegistry.statuses.clear();
 

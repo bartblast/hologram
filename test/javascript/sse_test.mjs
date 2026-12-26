@@ -30,6 +30,8 @@ import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
+import PendingActions from "../../assets/js/pending_actions.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
@@ -4168,10 +4170,24 @@ describe("Sse", () => {
       it("runs a copy once the page was left before the earlier one ran", () => {
         deliver([chat], {id: "left-page"});
 
-        sinon.stub(PageEpochs, "isLeft").returns(true);
+        sinon.stub(PageEpochs, "componentsEpoch").value(1_000);
         deliver([chat], {id: "left-page"});
 
         assert.deepStrictEqual(ranTargets(), [chat, chat]);
+      });
+
+      it("doesn't run a copy while the earlier one waits on the same page, restored", () => {
+        deliver([chat], {id: "restored-page"});
+
+        PendingActions.restore(
+          1_001,
+          PendingActions.list(PageEpochs.componentsEpoch),
+        );
+
+        sinon.stub(PageEpochs, "componentsEpoch").value(1_001);
+        deliver([chat], {id: "restored-page"});
+
+        assert.deepStrictEqual(ranTargets(), [chat]);
       });
 
       it("doesn't run a copy once the earlier one ran, on a later page either", () => {
@@ -4180,7 +4196,7 @@ describe("Sse", () => {
         const onRun = scheduleStub.firstCall.args[4];
         onRun();
 
-        sinon.stub(PageEpochs, "isLeft").returns(true);
+        sinon.stub(PageEpochs, "componentsEpoch").value(1_000);
         deliver([chat], {id: "ran-then-left"});
 
         assert.deepStrictEqual(ranTargets(), [chat]);
@@ -4379,6 +4395,56 @@ describe("Sse", () => {
       );
     });
 
+    // On a fake clock, as an opened stream sets timers that would outlive the test.
+    it("takes the event's id for the last grant heard of", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+        await Sse.connect();
+        Sse.eventSource.onopen({});
+
+        Sse.eventSource.listeners.add_sub_receipts({
+          data: serializedText(Type.list([receiptA])),
+          lastEventId: "7",
+        });
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 7,
+        });
+      } finally {
+        timers.restore();
+      }
+    });
+
+    it("starts from no grant on a new stream once it opens", async () => {
+      const timers = sinon.useFakeTimers();
+
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+        SubscriptionReceiptRegistry.startStream("old-handshake-id");
+        SubscriptionReceiptRegistry.lastGrantId = 7;
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "old-handshake-id",
+          id: 7,
+        });
+
+        Sse.eventSource.onopen({});
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 0,
+        });
+      } finally {
+        timers.restore();
+      }
+    });
+
     // The page the request brings mounts with what it claimed.
     it("inserts the entries into the claim of a page request on its way", async () => {
       stubHandshakeResponse();
@@ -4566,7 +4632,7 @@ describe("Sse", () => {
         .returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
-      sinon.stub(Hologram, "loadingPageModule").value(loadingPageModule);
+      sinon.stub(PageTransition, "loadingPageModule").value(loadingPageModule);
 
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 

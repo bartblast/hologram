@@ -7,8 +7,9 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
   Always update all three together.
 
   The mirroring is not complete yet - this file covers only the dependent-generator,
-  position-sensitive-filter, bitstring generator, and reducer tests. See the TODO below
-  for the remaining JavaScript tests that still need Elixir mirrors.
+  position-sensitive-filter, bitstring generator, failing generator guard, option match,
+  and reducer tests.
+  See the TODO below for the remaining JavaScript tests that still need Elixir mirrors.
   """
   use Hologram.Test.BasicCase, async: true
 
@@ -22,7 +23,6 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
   # - guards: multiple guards
   # - guards: can access variables from comprehension outer scope
   # - guards: can access variables pattern matched in preceding guards
-  # - guards: errors raised inside generators are not caught
   # - filters: remove combinations that don't fullfill specified conditions
   # - filters: can access variables from comprehension outer scope
   # - unique: non-unique items are removed if 'uniq' option is set to true
@@ -233,6 +233,48 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
     end
   end
 
+  # A generator's guards don't follow the rule of clause guards: a raise or a non-boolean
+  # value reaches the caller instead of skipping the item.
+  describe "guards" do
+    test "errors raised inside generators are not caught" do
+      expected_msg = build_argument_error_msg(1, "not a nonempty list")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        for x when hd(x) === 1 <- wrap_term([[], [1]]), do: x
+      end
+    end
+
+    test "raises BadMapError when a guard reads a field of nil" do
+      assert_error BadMapError, build_bad_map_error_msg(nil), fn ->
+        for x when x.my_field === 1 <- wrap_term([nil]), do: x
+      end
+    end
+
+    test "raises CaseClauseError when a single guard is not a boolean" do
+      assert_error CaseClauseError, build_case_clause_error_msg(nil), fn ->
+        for x when x <- wrap_term([nil]), do: x
+      end
+    end
+
+    test "raises ArgumentError when a guard followed by another one is not a boolean" do
+      assert_error ArgumentError, "argument error: nil", fn ->
+        for x when x when is_atom(x) <- wrap_term([nil]), do: x
+      end
+    end
+
+    test "raises CaseClauseError when the last of multiple guards is not a boolean" do
+      assert_error CaseClauseError, build_case_clause_error_msg(nil), fn ->
+        for x when is_integer(x) when x <- wrap_term([nil]), do: x
+      end
+    end
+
+    test "doesn't evaluate the guards after one that holds" do
+      result = for x when is_atom(x) when hd(x) <- wrap_term([nil]), do: x
+
+      assert result == [nil]
+    end
+  end
+
   describe "filters" do
     test "placed between generators prunes the branch before the next generator runs" do
       result = for x <- [[1, 2], :nope, [3]], is_list(x), y <- x, do: y
@@ -259,6 +301,14 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
 
       assert result == [2, 4]
       assert y == 100
+    end
+  end
+
+  describe "mapper" do
+    test "can access variables bound in the into: option" do
+      result = for x <- [1, 2], into: y = [], do: {x, y}
+
+      assert result == [{1, []}, {2, []}]
     end
   end
 
@@ -366,6 +416,16 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
       assert result == 33
     end
 
+    test "moves on to the next clause when a guard raises" do
+      result =
+        for x <- [1, 2], reduce: wrap_term([]) do
+          acc when hd(acc) === 2 -> :first
+          acc -> [x | acc]
+        end
+
+      assert result == [2, 1]
+    end
+
     test "reducer clauses can access variables from comprehension outer scope" do
       a = 1
 
@@ -375,6 +435,15 @@ defmodule Hologram.ExJsConsistency.ComprehensionTest do
         end
 
       assert result == 32
+    end
+
+    test "reducer clauses can access variables bound in the reduce: option" do
+      result =
+        for x <- [1, 2], reduce: y = 0 do
+          acc -> acc + x + y
+        end
+
+      assert result == 3
     end
 
     test "raises CaseClauseError when no clause matches the accumulator" do

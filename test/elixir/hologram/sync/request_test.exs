@@ -104,6 +104,12 @@ defmodule Hologram.Sync.RequestTest do
       assert decode_args(encoded_args) == nil
     end
 
+    test "nil for ones that are an improper list" do
+      encoded_args = encode_args([4, %{"t" => "il", "d" => ["i1", "i2"]}])
+
+      assert decode_args(encoded_args) == nil
+    end
+
     test "nil for ones that aren't a term's spelling" do
       Enum.each([nil, "my_args", %{}, [], [4, ["a"]], [99, "sa"]], fn spelling ->
         encoded_args = encode_args(spelling)
@@ -196,6 +202,27 @@ defmodule Hologram.Sync.RequestTest do
       assert encode(1, Enum.to_list(1..101), []) == :error
       assert encode(1, nil, []) == :error
       assert encode(1, 2, []) == :error
+    end
+  end
+
+  describe "max_body_size/0" do
+    test "8 MB" do
+      assert max_body_size() == 8_000_000
+    end
+
+    # A control character is what takes the most characters of JSON for a byte.
+    test "fits the longest spelling of a request that isn't too big" do
+      request = %{"ops" => String.duplicate(<<1>>, 999_980)}
+
+      refute too_big?(request)
+
+      json_size =
+        request
+        |> Jason.encode!()
+        |> byte_size()
+
+      assert json_size > 5_900_000
+      assert json_size <= max_body_size()
     end
   end
 

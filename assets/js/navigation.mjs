@@ -10,6 +10,7 @@ import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import LiveReload from "./live_reload.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import Type from "./type.mjs";
 
@@ -146,8 +147,6 @@ export default class Navigation {
     // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
     // the previous identity too.
     if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
       return $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -157,10 +156,7 @@ export default class Navigation {
       );
     }
 
-    // The page it leads to is fetched with a claim of its own.
     if (payload.type === "redirect") {
-      $.releaseClaimOf(payload);
-
       return $.#followRedirect(payload, hopCount, historyEntryId, navigation);
     }
 
@@ -226,10 +222,13 @@ export default class Navigation {
     await Client.settleIdentity();
 
     if ($.isTakenOver(navigation)) {
+      $.releaseClaimOf(payload);
+
       return null;
     }
 
     return $.#fetchNextPage(
+      payload,
       payload.fetchedPage,
       pagePath,
       hopCount,
@@ -238,7 +237,10 @@ export default class Navigation {
     );
   }
 
+  // The request goes on with the navigation of the one that brought the payload, so it takes over its
+  // claim.
   static #fetchNextPage(
+    payload,
     toParam,
     pagePath,
     hopCount,
@@ -246,6 +248,8 @@ export default class Navigation {
     navigation,
   ) {
     if (hopCount >= $.#MAX_REDIRECT_HOPS) {
+      $.releaseClaimOf(payload);
+
       throw new HologramRuntimeError(
         `Too many redirects (over ${$.#MAX_REDIRECT_HOPS}), last one to: ${pagePath}`,
       );
@@ -266,7 +270,7 @@ export default class Navigation {
 
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
-      {isTakenOver},
+      {isTakenOver, previousClaim: payload.claimedSubReceipts ?? null},
     );
   }
 
@@ -280,6 +284,8 @@ export default class Navigation {
   // the page's frame (see loadNewPage).
   static #followRedirect(payload, hopCount, historyEntryId, navigation) {
     if (!payload.pageModule) {
+      $.releaseClaimOf(payload);
+
       return $.loadAfresh(navigation, payload.to, historyEntryId !== null);
     }
 
@@ -289,6 +295,7 @@ export default class Navigation {
     ]);
 
     return $.#fetchNextPage(
+      payload,
       toParam,
       payload.to,
       hopCount,
@@ -337,8 +344,6 @@ export default class Navigation {
 
     // The identity can have changed while the snapshot was saved or the frame was awaited.
     if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
       $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -360,6 +365,10 @@ export default class Navigation {
       BackForward.entryUrl() !== savedUrl
     ) {
       BackForward.savePageSnapshot();
+    } else if (historyEntryId === null) {
+      // Its actions went on running since it was saved too. When this write is lost, a Back from
+      // another document restores the earlier save, and an action that ran since runs again.
+      BackForward.savePageAgainIfActionsChanged();
     }
 
     // The entry's id is taken in the frame that shows the page. Until then the page being left
@@ -372,7 +381,7 @@ export default class Navigation {
     // focused element scrolled into view, as on a document load, rather than being scrolled
     // back off screen.
     window.scrollTo(0, 0);
-    Hologram.showNewPage(payload);
+    PageTransition.show(payload);
 
     $.#putInHistory(pagePath, historyEntryId);
   }

@@ -16,6 +16,8 @@ import Hologram from "../../assets/js/hologram.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
+import PendingActions from "../../assets/js/pending_actions.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -41,9 +43,9 @@ describe("ActionScheduler", () => {
       executeActionStub.restore();
     });
 
-    // The counterpart of the hold covered in "showing and mounting a page" in hologram_test.mjs:
-    // with no page swap in flight the page on screen is the page the registry answers for, so
-    // there is nothing to wait for.
+    // The counterpart of "holds an action the destination's script dispatches before the mount" in
+    // page_transition_test.mjs: with no page swap in flight the page on screen is the page the
+    // registry answers for, so there is nothing to wait for.
     it("dispatches an action right away when no page swap is in flight", () => {
       ActionScheduler.dispatch("my_action", "my_component_1", {a: 1});
 
@@ -136,7 +138,7 @@ describe("ActionScheduler", () => {
           epoch: 0,
           actorKeyChanges: 0,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
 
@@ -190,7 +192,7 @@ describe("ActionScheduler", () => {
           epoch: 3,
           actorKeyChanges: 0,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
       sinon.assert.notCalled(scheduleActionStub);
@@ -208,6 +210,127 @@ describe("ActionScheduler", () => {
         0,
       );
       assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+  });
+
+  describe("queuePendingActions()", () => {
+    let clock, executeActionStub, warnStub;
+
+    const actionNamed = (name, delay) =>
+      Type.actionStruct({
+        name: Type.atom(name),
+        params: Type.map(),
+        target: cid1,
+        delay: Type.integer(delay),
+      });
+
+    const action1 = actionNamed("action_1", 100);
+    const action2 = actionNamed("action_2", 200);
+
+    // Added to the list alone, with no timer of its own, as in a document that took over the list.
+    const addEntry = (action, delay, isPushed = false) =>
+      PendingActions.add(0, action, 0, delay, isPushed);
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({now: 1_000_000});
+      ActionQueue.entries = [];
+      executeActionStub = sinon.stub(ActionRunner, "execute");
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      ActionQueue.entries = [];
+      clock.restore();
+      sinon.restore();
+    });
+
+    it("queues the overdue actions in the order they were due, without running them", () => {
+      const entry2 = addEntry(action2, 200, true);
+      const entry1 = addEntry(action1, 100);
+      clock.tick(200);
+
+      ActionScheduler.queuePendingActions(0);
+
+      sinon.assert.notCalled(executeActionStub);
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {
+          action: action1,
+          epoch: 0,
+          actorKeyChanges: 0,
+          isPushed: false,
+          pendingEntry: entry1,
+        },
+        {
+          action: action2,
+          epoch: 0,
+          actorKeyChanges: 0,
+          isPushed: true,
+          pendingEntry: entry2,
+        },
+      ]);
+    });
+
+    it("queues an action any user may run after the logged-in user changed", () => {
+      const entry = PendingActions.add(0, action1, null, 100, true);
+      clock.tick(100);
+      sinon.stub(PageUser, "actorKeyChanges").returns(1);
+
+      ActionScheduler.queuePendingActions(0);
+
+      assert.deepStrictEqual(ActionQueue.entries, [
+        {
+          action: action1,
+          epoch: 0,
+          actorKeyChanges: null,
+          isPushed: true,
+          pendingEntry: entry,
+        },
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("runs an action whose delay hasn't run out after what is left of it", () => {
+      addEntry(action1, 100);
+      clock.tick(30);
+
+      ActionScheduler.queuePendingActions(0);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+
+      clock.tick(69);
+      sinon.assert.notCalled(executeActionStub);
+
+      clock.tick(1);
+      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    it("waits no longer than the action's own delay when the clock went back", () => {
+      addEntry(action1, 100);
+      clock.setSystemTime(500_000);
+
+      ActionScheduler.queuePendingActions(0);
+
+      clock.tick(100);
+      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+    });
+
+    it("drops an action of another count of changes of the user, even one the queue would accept", () => {
+      const isCurrentStub = sinon.stub(PageUser, "isCurrent").returns(true);
+      sinon.stub(PageUser, "actorKeyChanges").returns(1);
+      addEntry(action1, 0);
+
+      ActionScheduler.queuePendingActions(0);
+
+      sinon.assert.notCalled(isCurrentStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.deepStrictEqual(PendingActions.list(0), []);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        ":action_1",
+      );
     });
   });
 
@@ -250,7 +373,7 @@ describe("ActionScheduler", () => {
           epoch: 3,
           actorKeyChanges: 0,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: Type.actionStruct({
@@ -261,7 +384,7 @@ describe("ActionScheduler", () => {
           epoch: 3,
           actorKeyChanges: 0,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
 
@@ -307,14 +430,14 @@ describe("ActionScheduler", () => {
           epoch: PageEpochs.registryEpoch,
           actorKeyChanges: 0,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action2,
           epoch: PageEpochs.registryEpoch,
           actorKeyChanges: 0,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -345,7 +468,7 @@ describe("ActionScheduler", () => {
             epoch: PageEpochs.registryEpoch,
             actorKeyChanges: 0,
             isPushed: false,
-            onRun: null,
+            pendingEntry: null,
           },
         ]);
       } finally {
@@ -589,6 +712,67 @@ describe("ActionScheduler", () => {
       } finally {
         scheduleActionStub.restore();
       }
+    });
+  });
+
+  describe("refreshPendingActions()", () => {
+    const actionNamed = (name) =>
+      Type.actionStruct({name: Type.atom(name), target: cid1});
+
+    let changesStub, warnStub;
+
+    beforeEach(() => {
+      changesStub = sinon.stub(PageUser, "actorKeyChanges").returns(1);
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      PageUser.noteMountEpochStart(0);
+      changesStub.restore();
+      warnStub.restore();
+    });
+
+    it("drops the actions of an earlier user with a warning and keeps the others", () => {
+      PendingActions.add(3, actionNamed("action_1"), 0, 100, false);
+
+      const entry2 = PendingActions.add(
+        3,
+        actionNamed("action_2"),
+        1,
+        100,
+        false,
+      );
+
+      ActionScheduler.refreshPendingActions(3);
+
+      assert.deepStrictEqual(PendingActions.list(3), [entry2]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
+        ":action_1",
+      );
+    });
+
+    it("stamps an action the page's own mount changed the user after, unless the server pushed it", () => {
+      PageUser.noteMount(3, 0);
+
+      const entry1 = PendingActions.add(
+        3,
+        actionNamed("action_1"),
+        0,
+        100,
+        false,
+      );
+
+      PendingActions.add(3, actionNamed("action_2"), 0, 100, true);
+
+      ActionScheduler.refreshPendingActions(3);
+
+      assert.equal(PendingActions.list(3).length, 1);
+      assert.strictEqual(PendingActions.list(3)[0], entry1);
+      assert.equal(entry1.actorKeyChanges, 1);
+      sinon.assert.calledOnce(warnStub);
     });
   });
 
@@ -898,7 +1082,7 @@ describe("ActionScheduler", () => {
     });
 
     // A navigation while the chunk is fetched must leave the action stamped with the page it was
-    // sent to, so that the queue drops it as stale.
+    // sent to, so that the queue drops it when no snapshot can bring that page back.
     it("schedules the action once its chunks have loaded, stamped with the epoch it arrived in", async () => {
       ActionScheduler.schedulePushed(action, ["AAAAAAAA", "BBBBBBBB"]);
       PageEpochs.componentsEpoch = 4;
@@ -918,7 +1102,6 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
-        null,
       );
     });
 
@@ -934,7 +1117,6 @@ describe("ActionScheduler", () => {
         3,
         0,
         true,
-        null,
       );
     });
 

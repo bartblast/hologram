@@ -1731,6 +1731,77 @@ describe("Model", () => {
     });
   });
 
+  describe("inversesReversing()", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    const inverse = (overrides = {}) => ({
+      forward: "tags",
+      reference: false,
+      sort: [],
+      toMany: true,
+      type: POST,
+      ...overrides,
+    });
+
+    const declare = (inverses) => {
+      globalThis.Hologram.sync.model[POST] = {
+        attributes: {id: "id"},
+        relationships: {
+          author: {toMany: false, type: TAG},
+          strays: {toMany: true, type: "MyApp.Stray"},
+          tags: {toMany: true, type: TAG},
+        },
+        serverOnly: [],
+      };
+
+      globalThis.Hologram.sync.model[TAG] = {
+        attributes: {id: "id"},
+        inverses,
+        relationships: {},
+        serverOnly: [],
+      };
+
+      Model.reset();
+    };
+
+    it("returns the target type's inverses that reverse the to-many, and no other", () => {
+      declare({
+        authored: inverse({forward: "author", reference: true}),
+        others: inverse({forward: "others"}),
+        posts: inverse(),
+        strangers: inverse({type: TASK}),
+      });
+
+      assert.deepStrictEqual(Model.inversesReversing(POST, "tags"), [
+        {name: "posts", type: TAG},
+      ]);
+    });
+
+    it("returns none for a to-one, an unknown name or a type outside the model", () => {
+      declare({posts: inverse()});
+
+      assert.deepStrictEqual(Model.inversesReversing(POST, "author"), []);
+      assert.deepStrictEqual(Model.inversesReversing(POST, "constructor"), []);
+      assert.deepStrictEqual(Model.inversesReversing(POST, "strays"), []);
+      assert.deepStrictEqual(
+        Model.inversesReversing("MyApp.Stray", "tags"),
+        [],
+      );
+    });
+
+    it("follows a changed model once it's reset", () => {
+      declare({posts: inverse()});
+      Model.inversesReversing(POST, "tags");
+
+      declare({articles: inverse()});
+
+      assert.deepStrictEqual(Model.inversesReversing(POST, "tags"), [
+        {name: "articles", type: TAG},
+      ]);
+    });
+  });
+
   describe("jobActor()", () => {
     const USER_ID = "0aGJ5mNcXSwoOBqfO8DkYM";
 
@@ -2373,6 +2444,33 @@ describe("Model", () => {
           optional: true,
         },
       });
+    });
+
+    it("answers the inverses of a to-many the entries added", () => {
+      const inverse = (forward, reference) => ({
+        forward,
+        reference,
+        sort: [],
+        toMany: true,
+        type: TASK,
+      });
+
+      const entry = {
+        derived: {},
+        inverses: {
+          holders: inverse("docs", false),
+          kept_notes: inverse("doc", true),
+          other_notes: inverse("other_doc", true),
+        },
+        operations: [],
+        policy: {},
+      };
+
+      assert.deepStrictEqual(Model.replaceRules({[DOC]: entry}), [
+        {name: "holders", type: DOC},
+      ]);
+
+      assert.deepStrictEqual(Model.replaceRules({[DOC]: entry}), []);
     });
 
     it("answers from the replaced entries from then on", () => {

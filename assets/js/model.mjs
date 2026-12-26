@@ -70,6 +70,9 @@ export default class Model {
 
   static #entries = {};
 
+  // The inverses inversesReversing was asked for, by the type and the name of the to-many.
+  static #reversing = new Map();
+
   // Moves whenever the model's entries are read afresh, so what was worked out from them can tell
   // it is out of date.
   static #generation = 0;
@@ -287,6 +290,40 @@ export default class Model {
 
   static inverses(type) {
     return Model.entry(type).inverses;
+  }
+
+  // The inverses of a to-many that reverse the given relationship of the given type, each as the type
+  // of the row holding it, which is the relationship's target, and its name there. None for a to-one,
+  // or when this build carries only one of the two types.
+  static inversesReversing(type, relationship) {
+    if (!Model.isEntityType(type)) {
+      return [];
+    }
+
+    const target = Model.own(Model.relationships(type) ?? {}, relationship);
+
+    if (!target?.toMany || !Model.isEntityType(target.type)) {
+      return [];
+    }
+
+    const key = `${type} ${relationship}`;
+
+    let reversing = Model.#reversing.get(key);
+
+    if (reversing === undefined) {
+      reversing = Object.entries(Model.inverses(target.type))
+        .filter(
+          ([_name, inverse]) =>
+            !inverse.reference &&
+            inverse.forward === relationship &&
+            inverse.type === type,
+        )
+        .map(([name]) => ({name, type: target.type}));
+
+      Model.#reversing.set(key, reversing);
+    }
+
+    return reversing;
   }
 
   // Whether this build carries the given entity type - the client's answer to the server's
@@ -652,8 +689,22 @@ export default class Model {
   // serialized, since a frame carries JSON where the bundle spells their terms as JavaScript, and
   // are taken in as the bundle would have baked them. Every other part of a held entry stays the
   // bundle's - the model is the same, which is what the handshake checked before sending these.
+  //
+  // Answers the inverses of a to-many the entries added, each as the type of the row holding it and
+  // its name there. Held rows have no sets filed under them yet (see
+  // LocalDatabase.workOutAddedInverses).
   static replaceRules(entries) {
     const model = globalThis.Hologram.sync.model;
+
+    const added = Object.entries(entries).flatMap(([type, {inverses}]) =>
+      Object.entries(inverses ?? {})
+        .filter(
+          ([name, inverse]) =>
+            !inverse.reference &&
+            !Object.hasOwn(model[type]?.inverses ?? {}, name),
+        )
+        .map(([name]) => ({name, type})),
+    );
 
     for (const [type, held] of Object.entries(model)) {
       const entry = entries[type];
@@ -685,6 +736,8 @@ export default class Model {
     }
 
     Model.reset();
+
+    return added;
   }
 
   // How many times the model's entries have been read afresh: a value worked out from the model is
@@ -696,6 +749,7 @@ export default class Model {
   static reset() {
     Model.#entries = {};
     Model.#generation += 1;
+    Model.#reversing = new Map();
   }
 
   // The model entries this client holds, in the shape a server hands them over in (see

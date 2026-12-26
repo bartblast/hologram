@@ -101,6 +101,8 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module206
   alias Hologram.Test.Fixtures.Template.Renderer.Module207
   alias Hologram.Test.Fixtures.Template.Renderer.Module216
+  alias Hologram.Test.Fixtures.Template.Renderer.Module218
+  alias Hologram.WriteBatch.Record
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -130,9 +132,29 @@ defmodule Hologram.Template.RendererDerivedTest do
     replica_id: "test-replica-id",
     replica_token: "test-replica-token"
   ]
+  @replica_id "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f"
   @role_grant_type "Hologram.Auth.RoleGrant"
   @server %Server{}
   @sync_tokens_digest "0123456789abcdef0123456789abcdef"
+
+  # Applies a batch of the test replica, the way the server does when it confirms one.
+  defp apply_batch(seq) do
+    Connection.transaction(fn ->
+      Record.claim!(
+        @replica_id,
+        seq,
+        Entity.generate_id(),
+        nil,
+        "0123456789abcdef0123456789abcdef"
+      )
+
+      Record.complete!(@replica_id, seq, %{
+        "overridden_values" => %{},
+        "replacement_values" => %{},
+        "status" => "confirmed"
+      })
+    end)
+  end
 
   # The boot data block of a printed document, decoded.
   defp boot_data(html) do
@@ -1184,6 +1206,84 @@ defmodule Hologram.Template.RendererDerivedTest do
       html = render_page_html(Module173, %Server{user_id: user.id})
 
       assert carried_ids(html, PolicyParent) == []
+    end
+  end
+
+  describe "the applied batches a page names" do
+    setup do
+      setup_page_rendering([
+        {Module205, :dummy_module_205_digest},
+        {Module218, :dummy_module_218_digest}
+      ])
+    end
+
+    defp sync_applied(page_module, opts) do
+      render_page(page_module, %{}, %Server{}, opts ++ @page_opts).mount_data.sync_applied
+    end
+
+    test "names the highest batch confirmed for the replica the request names" do
+      apply_batch(1)
+      apply_batch(2)
+
+      assert sync_applied(Module205, client_replica_id: @replica_id) ==
+               %{replica_id: @replica_id, seq: 2}
+    end
+
+    test "doesn't count a refused batch" do
+      apply_batch(1)
+
+      answer = %{
+        "rejection_reason" => ~s'[4,"aentity_not_found"]',
+        "rejection_write_index" => 0,
+        "status" => "rejected"
+      }
+
+      writes = [%{"op" => "create"}]
+      batch_id = Entity.generate_id()
+      actor_id = Entity.generate_id()
+
+      Record.refuse!(
+        @replica_id,
+        2,
+        batch_id,
+        actor_id,
+        "0123456789abcdef0123456789abcdef",
+        writes,
+        answer
+      )
+
+      assert sync_applied(Module205, client_replica_id: @replica_id) ==
+               %{replica_id: @replica_id, seq: 1}
+    end
+
+    test "names none for a replica with no confirmed batch" do
+      assert sync_applied(Module205, client_replica_id: @replica_id) == nil
+    end
+
+    test "names none when the request names no replica" do
+      apply_batch(1)
+
+      assert sync_applied(Module205, client_replica_id: nil) == nil
+      assert sync_applied(Module205, []) == nil
+    end
+
+    # The page's init/3 confirms batch 2, which rows read before it would lack.
+    test "names the highest batch confirmed when the render started" do
+      apply_batch(1)
+
+      assert sync_applied(Module218, client_replica_id: @replica_id) ==
+               %{replica_id: @replica_id, seq: 1}
+
+      assert Record.highest_confirmed_seq(@replica_id) == 2
+    end
+
+    test "names none and renders the page when the number can't be read" do
+      apply_batch(1)
+
+      applied =
+        run_on_refusing_pool(fn -> sync_applied(Module205, client_replica_id: @replica_id) end)
+
+      assert applied == nil
     end
   end
 

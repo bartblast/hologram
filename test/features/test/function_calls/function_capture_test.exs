@@ -94,6 +94,13 @@ defmodule HologramFeatureTests.FunctionCalls.FunctionCaptureTest do
     |> assert_text(css("#result"), "{3, 4, {5, 1, 2}}")
   end
 
+  feature "passed next to a match", %{session: session} do
+    session
+    |> visit(FunctionCapturePage)
+    |> click(button("Passed next to a match"))
+    |> assert_text(css("#result"), "{[6, 7], [5, 6]}")
+  end
+
   feature "arity invalid, called with no args", %{session: session} do
     assert_client_error session,
                         BadArityError,

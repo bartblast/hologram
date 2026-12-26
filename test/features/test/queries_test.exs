@@ -25,6 +25,8 @@ defmodule HologramFeatureTests.QueriesTest do
   alias HologramFeatureTests.Queries.Page12
   alias HologramFeatureTests.Queries.Page13
   alias HologramFeatureTests.Queries.Page14
+  alias HologramFeatureTests.Queries.Page15
+  alias HologramFeatureTests.Queries.Page16
   alias HologramFeatureTests.Queries.Page3
   alias HologramFeatureTests.Queries.Page4
   alias HologramFeatureTests.Queries.Page5
@@ -420,6 +422,92 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # In the next three the server's build names the inverse differently from the bundle the tab runs,
+  # as after a deploy that renames it.
+  feature "adds a message to a label's inverse the server renamed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    rows.bye
+    |> add_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> assert_text(css("#label_messages"), ~r/^urgent: bye, hi, there$/)
+    |> await_renamed_label_messages("put_relationship")
+    |> assert_same_page_load()
+  end
+
+  feature "removes a message from a label's inverse the server renamed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    rows.there
+    |> delete_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi$/)
+    |> await_renamed_label_messages("unsync_relationship")
+    |> assert_same_page_load()
+  end
+
+  # Later is deleted and made again, so the tab gets it as a whole row, with its messages.
+  feature "reads the messages of a new label whose inverse the server renamed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    DB.transaction(fn ->
+      Enum.each([rows.bye, rows.hi], fn message ->
+        message
+        |> delete_relationship(:labels, rows.later.id)
+        |> DB.update!()
+      end)
+
+      DB.delete!(Label, rows.later.id)
+
+      later =
+        %{name: "later"}
+        |> Label.new()
+        |> DB.create!()
+
+      rows.hi
+      |> add_relationship(:labels, later.id)
+      |> DB.update!()
+
+      :ok
+    end)
+
+    session
+    |> await_renamed_label_messages("put_entity")
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; hi"
+    )
+    |> assert_same_page_load()
+  end
+
   # Chatty is general (there at 3), quiet is the empty channel, and early is later (bye at 2, hi
   # at 1) but not urgent (there at 3). The lists are read once the browser's rows have landed -
   # urgent and the other channels' messages arrive only with the fill - on the same page load, and
@@ -765,6 +853,77 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # The stream is held back, so what is on screen once the page has mounted is the browser's render
+  # over the rows the page came with. The filter reads general's draft, at 0, and the recent list
+  # leaves it out - without the draft among those rows the browser finds no message to show. The
+  # text is read once, since waiting for it would let the stream bring the draft.
+  feature "keeps the first render when a filter and an included derived field read different rows",
+          %{session: session} do
+    seed_busy_channels()
+
+    session
+    |> simulate_slow_sse_attach(5_000)
+    |> visit("/queries/15")
+    |> await_page_mount(Page15)
+    |> assert_script_result(
+      "return document.getElementById('messages').textContent;",
+      "hi=again/there;there=again/there;again=again/there"
+    )
+  end
+
+  # The filter reads only the live posts under the reply, and the include asks for all of them, so
+  # the deleted one has to come with the page too. It is read before the stream, like above.
+  feature "keeps the first render when a filter narrows the rows an include asks for", %{
+    session: session
+  } do
+    seed_post_thread()
+
+    session
+    |> simulate_slow_sse_attach(5_000)
+    |> visit("/queries/16")
+    |> await_page_mount(Page16)
+    |> assert_script_result(
+      "return document.getElementById('posts').textContent;",
+      "reply=gone/live"
+    )
+  end
+
+  # Waits until the server has told label messages under the new name with the given op, so a test
+  # can't pass because nothing was renamed.
+  defp await_renamed_label_messages(session, op) do
+    await_script(session, ~s|return globalThis.__renamedOps.has("#{op}");|)
+  end
+
+  # From here on, what the server tells this page of a label's messages comes under a name the
+  # page's bundle doesn't know, both as a set in the label's row and as edges.
+  defp rename_label_messages(session) do
+    execute_script(session, """
+    const originalParse = JSON.parse;
+    const renamedOps = new Set();
+
+    globalThis.__renamedOps = renamedOps;
+
+    JSON.parse = (...args) => {
+      const parsed = originalParse(...args);
+
+      for (const [op, byType] of Object.entries(parsed?.deltas ?? {})) {
+        for (const item of byType["#{inspect(Label)}"] ?? []) {
+          if (item.relationship === "messages") {
+            item.relationship = "renamed_messages";
+            renamedOps.add(op);
+          } else if (item.messages) {
+            item.renamed_messages = item.messages;
+            delete item.messages;
+            renamedOps.add(op);
+          }
+        }
+      }
+
+      return parsed;
+    };
+    """)
+  end
+
   # Two products so the parent's ordering picks a definite one to pass down, and reviews split
   # across both so a query filtering by the passed product reads fewer rows than one that does not.
   defp seed_products_and_reviews do
@@ -846,7 +1005,15 @@ defmodule HologramFeatureTests.QueriesTest do
       |> DB.update!()
     end)
 
-    %{bye: bye, general: general, hi: hi, random: random, there: there, urgent: urgent}
+    %{
+      bye: bye,
+      general: general,
+      hi: hi,
+      later: later,
+      random: random,
+      there: there,
+      urgent: urgent
+    }
   end
 
   # The channels, messages and labels the inverse features seed, a channel with no messages, and
@@ -901,6 +1068,29 @@ defmodule HologramFeatureTests.QueriesTest do
     end
 
     rows
+  end
+
+  # A starter with one reply, which has a live and a deleted reply of its own.
+  defp seed_post_thread do
+    starter =
+      %{body: "starter"}
+      |> Post.new()
+      |> DB.create!()
+
+    reply =
+      %{body: "reply", parent_id: starter.id}
+      |> Post.new()
+      |> DB.create!()
+
+    %{body: "live", parent_id: reply.id}
+    |> Post.new()
+    |> DB.create!()
+
+    %{body: "gone", deleted: true, parent_id: reply.id}
+    |> Post.new()
+    |> DB.create!()
+
+    :ok
   end
 
   # A deleted starter with a standing reply, and a standing post of its own.

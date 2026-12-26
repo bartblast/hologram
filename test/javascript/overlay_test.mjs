@@ -237,6 +237,10 @@ describe("Overlay", () => {
         },
       ],
       ["a write lands", (batch) => batch.syncedWriteIndexes.add(0)],
+      [
+        "a page's row includes a write",
+        (batch) => batch.includedWriteIndexes.add(0),
+      ],
     ]) {
       it(`differs once ${what}`, () => {
         const batch = pushed(createWrite());
@@ -1524,6 +1528,132 @@ describe("Overlay", () => {
       assert.equal(LocalDatabase.baseRow(TODO, "t1").votes, 5);
     });
 
+    describe("a write the page's row includes", () => {
+      const included = (write) => {
+        const batch = pushed(write);
+        batch.include(new Set([`${TODO} t1`]));
+
+        return batch;
+      };
+
+      const older = (overrides = {}) =>
+        base({title: "older", title$sort: "older", votes: 5, ...overrides});
+
+      it("moves its values over older ones and leaves its counters out", () => {
+        LocalDatabase.putRow(TODO, older());
+
+        const batch = included(
+          updateWrite({
+            attribute_ops: {votes: {increment: 2}},
+            new_data: {title: "Mine"},
+          }),
+        );
+
+        Overlay.promote(batch, {});
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseRow(TODO, "t1"),
+          older({
+            title: "Mine",
+            title$sort: "mine",
+            $revisions: {done: 10, project_id: 10, title: stamp, votes: 10},
+          }),
+        );
+      });
+
+      it("takes the value the server kept where its own lost", () => {
+        LocalDatabase.putRow(TODO, older());
+
+        const batch = included(updateWrite({new_data: {title: "Mine"}}));
+
+        Overlay.promote(
+          batch,
+          {0: {title: "Theirs", $revisions: {title: stamp + 1}}},
+          {overriddenValues: {0: {title: "Mine"}}},
+        );
+
+        assert.equal(LocalDatabase.baseRow(TODO, "t1").title, "Theirs");
+      });
+
+      // The patch's value is newer than the write and older than the one that won.
+      it("takes the value the server kept over one its own loses to", () => {
+        LocalDatabase.putRow(
+          TODO,
+          older({
+            $revisions: {
+              done: 10,
+              project_id: 10,
+              title: stamp + 1,
+              votes: 10,
+            },
+          }),
+        );
+
+        const batch = included(
+          updateWrite({
+            attribute_ops: {votes: {increment: 2}},
+            new_data: {title: "Mine"},
+          }),
+        );
+
+        Overlay.promote(
+          batch,
+          {0: {title: "Theirs", $revisions: {title: stamp + 2}}},
+          {overriddenValues: {0: {title: "Mine"}}},
+        );
+
+        const row = LocalDatabase.baseRow(TODO, "t1");
+
+        assert.equal(row.title, "Theirs");
+        assert.equal(row.votes, 5);
+      });
+
+      it("leaves the row alone when it has the value the server kept", () => {
+        const row = base({
+          title: "Theirs",
+          $revisions: {done: 10, project_id: 10, title: stamp + 1, votes: 10},
+        });
+
+        LocalDatabase.putRow(TODO, row);
+
+        Overlay.promote(
+          included(updateWrite({new_data: {title: "Mine"}})),
+          {0: {title: "Theirs", $revisions: {title: stamp + 1}}},
+          {overriddenValues: {0: {title: "Mine"}}},
+        );
+
+        assert.strictEqual(LocalDatabase.baseRow(TODO, "t1"), row);
+      });
+
+      for (const [what, write] of [
+        ["whose values the row has", updateWrite({new_data: {title: "Mine"}})],
+        [
+          "that only moves a counter",
+          updateWrite({attribute_ops: {votes: {increment: 2}}}),
+        ],
+        ["that deletes the row", {...updateWrite(), op: "delete"}],
+      ]) {
+        it(`leaves the row alone for one ${what}`, () => {
+          const row = base({
+            title: "Mine",
+            $revisions: {done: 10, project_id: 10, title: stamp, votes: 10},
+          });
+
+          LocalDatabase.putRow(TODO, row);
+
+          Overlay.promote(included(write), {});
+
+          assert.strictEqual(LocalDatabase.baseRow(TODO, "t1"), row);
+        });
+      }
+
+      it("files nothing for a row the base no longer holds", () => {
+        Overlay.promote(included(updateWrite({new_data: {title: "Mine"}})), {});
+
+        assert.isNull(LocalDatabase.baseRow(TODO, "t1"));
+      });
+    });
+
     it("leaves a column that lost with no value sent back as the base holds it", () => {
       LocalDatabase.putRow(TODO, base({title: "stored"}));
 
@@ -1844,6 +1974,15 @@ describe("Overlay", () => {
           LocalDatabase.baseTargetIds(LABEL, "todos", "l1"),
           new Set(["t2", "t1"]),
         );
+      });
+
+      it("keeps the target's log seq when the inverse holds the confirmed edge already", () => {
+        LocalDatabase.replaceFacts(LABEL, "todos", "l1", ["t1"]);
+        LocalDatabase.noteLogSeq(LABEL, "l1", 5);
+
+        Overlay.promote(pushed(labelEdge("add_relationship")), {});
+
+        assert.equal(LocalDatabase.logSeq(LABEL, "l1"), 5);
       });
 
       it("promotes a confirmed deleted edge out of the ids filed for the inverse", () => {

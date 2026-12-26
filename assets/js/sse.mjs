@@ -14,7 +14,9 @@ import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
@@ -482,7 +484,14 @@ export default class Sse {
 
       source.addEventListener("add_sub_receipts", (event) => {
         const receipts = Deserializer.deserialize(event.data);
-        App.subscriptionReceiptRegistry.mergeStreamed(receipts, Type.list());
+
+        // The event's id is the grant's id on the server.
+        App.subscriptionReceiptRegistry.mergeStreamed(
+          receipts,
+          Type.list(),
+          Number(event.lastEventId),
+          handshakeId,
+        );
       });
 
       source.addEventListener("broadcast", (event) => {
@@ -541,7 +550,7 @@ export default class Sse {
           JSON.parse(event.data),
           MountedPage.module(),
           MountedPage.requestedPageModule(),
-          Hologram.loadingPageModule,
+          PageTransition.loadingPageModule,
         );
       });
 
@@ -552,6 +561,10 @@ export default class Sse {
         }
 
         $.#limitRetired();
+
+        // Not before it opens: the server takes a request that names another stream than its own as
+        // sent before that one opened (see SubscriptionReceiptRegistry.lastGrant).
+        App.subscriptionReceiptRegistry.startStream(handshakeId);
 
         GlobalRegistry.set("sseConnected?", true);
         $.armHeartbeatWatchdog();
@@ -913,9 +926,10 @@ export default class Sse {
   }
 
   // Marks the broadcast as scheduled for the component, and returns the mark, or null when an
-  // earlier copy has run or still can. One scheduled on a page left before it ran never runs, nor
-  // does one scheduled for a user who changed before it ran, so its copy may. A component that wasn't
-  // mounted isn't marked, since nothing ran for it.
+  // earlier copy has run or still can on the page on screen. One scheduled on a page left before it
+  // ran waits for that page's restore (see PendingActions), and never runs on another page, so its
+  // copy may run there. Nor does one scheduled for a user who changed before it ran. A component that
+  // wasn't mounted isn't marked, since nothing ran for it.
   //
   // A copy is still refused when the earlier one never runs because its chunk failed to load. That
   // takes a failed download in the moment both streams deliver.
@@ -943,7 +957,10 @@ export default class Sse {
     if (
       earlierMark &&
       (earlierMark.hasRun ||
-        (!PageEpochs.isLeft(earlierMark.epoch) &&
+        (PendingActions.isSamePage(
+          earlierMark.epoch,
+          PageEpochs.componentsEpoch,
+        ) &&
           PageUser.isCurrent(
             earlierMark.epoch,
             earlierMark.actorKeyChanges,

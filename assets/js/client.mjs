@@ -38,7 +38,7 @@ export default class Client {
   // Starts at the current time, not at 0: a reloaded document can take its instance id from a
   // snapshot while the previous document's stream is still registered on the server, which would
   // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
-  // when the clock went back in between (see Hologram.restorePageState).
+  // when the clock went back in between (see PageMount.restorePageState).
   static switchNumber = Date.now();
 
   // The run that binds the mounted page's subscriptions on the server, if any (see
@@ -199,8 +199,16 @@ export default class Client {
   // build without a data model sends neither, having no rows to file.
   //
   // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
-  // Any other request carries the number of the switch it makes (see #nextSwitchNumber).
-  static buildPageRequestPayload(isPrefetch = false, switchNumber = null) {
+  // Any other request carries the number of the switch it makes (see #nextSwitchNumber), and the last
+  // grant the tab had heard of (see SubscriptionReceiptRegistry.lastGrant).
+  //
+  // The replica is named while writes of it are queued, so that the page says which of them its rows
+  // include (see DataLayer.queuedReplicaId).
+  static buildPageRequestPayload(
+    isPrefetch = false,
+    switchNumber = null,
+    lastGrant = null,
+  ) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -219,18 +227,25 @@ export default class Client {
       );
     }
 
+    // String keys from here on, since a server of an earlier release, which a rolling deploy can still
+    // be running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+    const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
+
+    if (replicaId !== null) {
+      entries.push([Type.bitstring("replica_id"), Type.bitstring(replicaId)]);
+    }
+
     if (isPrefetch) {
-      // A string key, since a server of an earlier release, which a rolling deploy can still be
-      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
       entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
     }
 
     if (switchNumber !== null) {
-      // A string key for the same reason.
       entries.push([
         Type.bitstring("switch_number"),
         Type.integer(switchNumber),
       ]);
+
+      entries.push(...$.#lastGrantEntries(lastGrant));
     }
 
     return Type.map(entries);
@@ -323,11 +338,14 @@ export default class Client {
   // doesn't wait. A navigation another one took over from during the wait, as isTakenOver tells,
   // isn't sent: its request would bind the tab to a page that is never shown. It ends in onNotPage,
   // where the caller lets go of what it holds for the page, as for any late answer.
+  //
+  // A request that goes on with the navigation of an earlier one gives the claim of that one, which
+  // is let go of here (see SubscriptionReceiptRegistry.claim).
   static async fetchPage(
     toParam,
     onSuccess,
     onNotPage,
-    {isPrefetch = false, isTakenOver = () => false} = {},
+    {isPrefetch = false, isTakenOver = () => false, previousClaim = null} = {},
   ) {
     let claimedSubReceipts, pageModule, queryString;
 
@@ -346,6 +364,7 @@ export default class Client {
       }
 
       if (isTakenOver()) {
+        App.subscriptionReceiptRegistry.releaseClaim(previousClaim);
         return onNotPage();
       }
     }
@@ -356,7 +375,7 @@ export default class Client {
 
       // The receipts the request claims, which the page's adds and drops are worked out from. Taken
       // together with the payload, so that the two hold the same entries.
-      claimedSubReceipts = App.subscriptionReceiptRegistry.claim();
+      claimedSubReceipts = App.subscriptionReceiptRegistry.claim(previousClaim);
 
       // Taken after the wait above, so a navigation that is never sent takes none. A prefetch
       // switches nothing.
@@ -366,7 +385,11 @@ export default class Client {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: Serializer.serialize(
-          $.buildPageRequestPayload(isPrefetch, switchNumber),
+          $.buildPageRequestPayload(
+            isPrefetch,
+            switchNumber,
+            App.subscriptionReceiptRegistry.lastGrantOf(claimedSubReceipts),
+          ),
           "server",
         ),
         redirect: "manual",
@@ -390,11 +413,11 @@ export default class Client {
         // A redirect doesn't name the page it answers for, and a stale one is asked for again.
         payload.fetchedPage = toParam;
 
-        // The mount starts the registry from these (see Hologram.#mountPage).
+        // The mount starts the registry from these (see PageMount.#mount).
         payload.claimedSubReceipts = claimedSubReceipts;
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
-        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // (see PageMount.#mount). A navigation's payload can get the mark later (see
         // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;
@@ -455,11 +478,12 @@ export default class Client {
     return {period, settling};
   }
 
-  // The epoch stamps the next action the reply carries: it is the page the command was sent from,
-  // so that a reply landing after a navigation is dropped as stale instead of running against the
-  // destination. A command the user triggered passes the displayed page's epoch, a command an
-  // action put passes that action's. The default reads the registry when the command is sent,
-  // never when the reply arrives. The reply's self echoes are not stamped with it: see below.
+  // The epoch stamps the next action the reply carries: it is the page the command was sent from, so
+  // that the action of a reply landing after a navigation waits for that page to be restored instead
+  // of running against the destination (see ActionScheduler.schedulePushed). A command the user
+  // triggered passes the displayed page's epoch, a command an action put passes that action's. The
+  // default reads the registry when the command is sent, never when the reply arrives. The reply's
+  // self echoes are not stamped with it: see below.
   //
   // A command the CSRF check refused because the browser moved to another session of the same user,
   // which another tab loading at the same time can cause, is sent once more after the tab takes the
@@ -477,10 +501,15 @@ export default class Client {
     const navigation = Navigation.count;
 
     // Serialized once: a command sent again goes as it went the first time, to the module it was
-    // sent to even when the user has navigated since.
-    const body = Serializer.serialize(
-      $.buildCommandPayload(command, sentIdentity),
-      "server",
+    // sent to even when the user has navigated since. Sent as bytes, since a browser adds a content
+    // type to a string and none to bytes. The host's Plug.Parsers leaves a body without one unread,
+    // whatever it is configured with, so the server's command endpoint reads it, with a limit of its
+    // own.
+    const body = new TextEncoder().encode(
+      Serializer.serialize(
+        $.buildCommandPayload(command, sentIdentity),
+        "server",
+      ),
     );
 
     const sentCommand = {command};
@@ -530,7 +559,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -541,16 +569,22 @@ export default class Client {
       headers["X-Hologram-User-Seal"] = sentSeal;
     }
 
-    const opts = {
-      method: "POST",
-      headers,
-      body: Utils.stringifyWellFormed({
+    // Sent as bytes, so that the browser adds no content type and the server's sync endpoint reads
+    // the body itself (see sendCommand).
+    const body = new TextEncoder().encode(
+      Utils.stringifyWellFormed({
         instance_id: App.instanceId,
         number,
         ops,
         replaces,
         token,
       }),
+    );
+
+    const opts = {
+      method: "POST",
+      headers,
+      body,
       signal: controller.signal,
     };
 
@@ -676,7 +710,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -718,6 +751,12 @@ export default class Client {
 
         if (refusal !== null && mayRecover) {
           return refusal;
+        }
+
+        // Set only when the server itself refused the command over one of its limits, which the body
+        // names. The body of a proxy's 413 can be anything, an HTML page say.
+        if (response.headers.get("hologram-command-too-large") === "true") {
+          $.#failCommand(await response.text());
         }
 
         // Middleware that ended the command with this status changed its subscriptions first, and
@@ -834,6 +873,19 @@ export default class Client {
     await $.#recovery;
   }
 
+  // The payload entries of the last grant the tab had heard of. Before its first stream opens they
+  // name no stream, which tells the server that the tab has heard of none. String keys, as for the
+  // switch number in buildPageRequestPayload.
+  static #lastGrantEntries(lastGrant) {
+    return [
+      [Type.bitstring("last_grant_id"), Type.integer(lastGrant?.id ?? 0)],
+      [
+        Type.bitstring("stream_handshake_id"),
+        Type.bitstring(lastGrant?.handshakeId ?? ""),
+      ],
+    ];
+  }
+
   // Numbers a request that switches the tab's subscriptions. The server can handle such requests out
   // of order, and refuses a switch with a lower number than the last one it applied. Always higher
   // than the number before, also when the clock stands still or goes back.
@@ -863,6 +915,7 @@ export default class Client {
         [Type.atom("receipts"), Type.list(receipts)],
         // A string key, as in buildPageRequestPayload.
         [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
+        ...$.#lastGrantEntries(App.subscriptionReceiptRegistry.lastGrant()),
       ]);
 
       const response = await fetch("/hologram/subscriptions", {
@@ -1003,8 +1056,9 @@ export default class Client {
     }
 
     // Past the identity check, so that a reply made for another identity changes no receipts
-    // either. A reply whose page has been left changes none: the registry answers for the page
-    // mounted since, whose subscriptions the left page's command knew nothing of.
+    // either. A reply whose page has been left changes none, also when the page has been restored
+    // since: the registry answers for the page mounted since, whose subscriptions the left page's
+    // command knew nothing of.
     if (!PageEpochs.isLeft(epoch)) {
       App.subscriptionReceiptRegistry.mergeReply(
         Deserializer.deserialize(serializedSubReceiptAdds),

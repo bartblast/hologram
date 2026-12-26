@@ -1,5 +1,6 @@
 "use strict";
 
+import Batches from "./batches.mjs";
 import Client from "./client.mjs";
 import Clock from "./clock.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -46,9 +47,10 @@ export default class LazyQueries {
   // times the characters of a spelling and has the page of rows beside it. A longer one goes alone.
   static MAX_LENGTH = 200_000;
 
-  // The longest query a tab asks for, as it is spelled. A server takes no body near it, whatever is
-  // in it: 1,000,000 bytes is the limit in its own format, and a spelling takes at most 6 characters
-  // a byte of that. One over the limit but not this long is sent, and refused by the server.
+  // The longest query a tab asks for, as it is spelled. The server takes no longer body (see
+  // Hologram.Sync.Request.max_body_size/0), and no body near it either: 1,000,000 bytes is the limit
+  // in its own format, and a spelling takes at most 6 characters a byte of that. One over that limit
+  // but not this long is sent, and refused by the server.
   static MAX_QUERY_LENGTH = 8_000_000;
 
   // The most failed POSTs the next one names. The ones that failed first are left out: they were made
@@ -258,8 +260,16 @@ export default class LazyQueries {
   // size}], and the rows its pages carried, as LocalDatabase.records gives them. A key it didn't
   // keep open before that the session answered already is answered from here, and any when the tab
   // asks anew. A row that the session keeps current already is handed back as it stands. The given
-  // rebuild seq is that of the place the tab held, 0 for none. Answers whether the tab is a new one.
-  static takeTab(tab, queries, records, anew = false, rebuildSeq = 0) {
+  // rebuild seq is that of the place the tab held, 0 for none, and `landed` are its marks on the rows
+  // (see Batches.landedOn). Answers whether the tab is a new one.
+  static takeTab(
+    tab,
+    queries,
+    records,
+    anew = false,
+    rebuildSeq = 0,
+    landed = [],
+  ) {
     const before = $.#others.get(tab);
     const after = new Map(queries);
 
@@ -277,7 +287,7 @@ export default class LazyQueries {
       }
     }
 
-    $.#takeRows(records, rebuildSeq);
+    $.#takeRows(records, rebuildSeq, landed);
     $.#closeLeft(before ?? new Map());
     $.#send();
 
@@ -285,8 +295,13 @@ export default class LazyQueries {
   }
 
   // Takes the rows the session found this client may read, as the tab leading the group holds them.
-  // A row the group kept current in this tab already stays as it is.
-  static takeHeldRecords(records) {
+  // A row the group kept current in this tab already stays as it is. `landed` are that tab's marks on
+  // the rows, taken once the marks of the copies replaced here are gone (see
+  // LocalDatabase.forgetPageCopy).
+  static takeHeldRecords(records, landed) {
+    const filed = [];
+    const taken = new Set();
+
     for (const record of records) {
       const {id, type} = record;
 
@@ -298,9 +313,14 @@ export default class LazyQueries {
         // Before it's filed, since its log seq is of a copy the session checked rather than a page's
         // (see LocalDatabase.noteLogSeq).
         LocalDatabase.unmarkCarried(type, id);
-        $.#fileRecord(record);
+        $.#fileRecord(record, true);
+        filed.push(record);
+        taken.add(`${type} ${id}`);
       }
     }
+
+    LocalDatabase.workOutHeldRecordInverses(filed);
+    Batches.takeLandedOn(taken, landed);
   }
 
   // Another tab of the group this tab leads closed, or left the group.
@@ -640,8 +660,10 @@ export default class LazyQueries {
     );
   }
 
-  // Files a row as another tab of the group holds it.
-  static #fileRecord({facts, id, logSeq, row, type, waiting}) {
+  // Files a row as another tab of the group holds it. `movesInverses` is for one the stream vouched for
+  // there (see LocalDatabase.replaceFacts), whose pairs also start the inverse set of a held row that has
+  // none, as the ones the stream tells do.
+  static #fileRecord({facts, id, logSeq, row, type, waiting}, movesInverses) {
     // Its revisions are seen, as a frame's are (see Deltas): the next stamp this tab hands out has to
     // be above them.
     for (const revision of Object.values(row["$revisions"] ?? {})) {
@@ -651,7 +673,13 @@ export default class LazyQueries {
     LocalDatabase.putStored(type, row, waiting);
 
     for (const [relationship, targetIds] of Object.entries(facts)) {
-      LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+      LocalDatabase.replaceFacts(type, relationship, id, targetIds, {
+        movesInverses,
+        startsInverseOf: movesInverses
+          ? (targetType, targetId) =>
+              LocalDatabase.baseRow(targetType, targetId) !== null
+          : null,
+      });
     }
 
     LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
@@ -987,8 +1015,10 @@ export default class LazyQueries {
   // A tab of an earlier rebuild than this one's (see LocalDatabase.rebuildSeqOf) can have sent them
   // before it heard of the rebuild, and with no place here the fill under way can be one. So they
   // are presented with no number, as the ones that tab marked refilled are.
-  static #takeRows(records, rebuildSeq) {
+  static #takeRows(records, rebuildSeq, landed) {
     const current = [];
+    const filed = [];
+    const taken = new Set();
 
     const isBehind =
       SyncStream.syncCursor === null ||
@@ -1004,8 +1034,10 @@ export default class LazyQueries {
       if (LocalDatabase.baseRow(type, id) === null) {
         // Without its log seq, since that tab can hold another digest of the sync tokens than this
         // one. The session's answer about the row brings one, or else the next frame that puts it.
-        $.#fileRecord(Object.assign({}, record, {logSeq: null}));
+        $.#fileRecord(Object.assign({}, record, {logSeq: null}), false);
         LocalDatabase.markCarried(type, id);
+        filed.push(record);
+        taken.add(`${type} ${id}`);
 
         if (record.refilled || isBehind) {
           LocalDatabase.markRefilled(type, id);
@@ -1028,10 +1060,14 @@ export default class LazyQueries {
       }
     }
 
+    LocalDatabase.workOutRecordInverses(filed);
+    Batches.takeLandedOn(taken, landed, {carried: true});
+
     if (current.length > 0) {
       Tabs.post({
         ids: {},
         kind: "held",
+        landed: Batches.landedOn(current),
         links: {},
         records: LocalDatabase.records(current),
       });
@@ -1066,6 +1102,10 @@ export default class LazyQueries {
   static #tellLeader(anew = false) {
     $.#carriedDue = false;
 
+    const rowKeys = LocalDatabase.carriedLazyRows().map(
+      ([type, id]) => `${type} ${id}`,
+    );
+
     Tabs.postShown(
       [...$.#shown, ...$.#recent]
         .filter(([_key, query]) => query.args !== null)
@@ -1073,13 +1113,12 @@ export default class LazyQueries {
           key,
           {args, field, module, size},
         ]),
-      LocalDatabase.records(
-        LocalDatabase.carriedLazyRows().map(([type, id]) => `${type} ${id}`),
-      ).map((record) => ({
+      LocalDatabase.records(rowKeys).map((record) => ({
         ...record,
         refilled: LocalDatabase.isRefilled(record.type, record.id),
       })),
       anew,
+      Batches.landedOn(rowKeys),
     );
   }
 

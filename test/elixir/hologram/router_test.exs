@@ -207,7 +207,29 @@ defmodule Hologram.RouterTest do
   end
 
   describe "/hologram/command" do
-    test "routes POST command request" do
+    test "routes POST command request whose body Plug.Parsers left unread" do
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      Code.ensure_loaded!(Module2)
+
+      body =
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance"],["amodule","a#{Module2}"],) <>
+          ~s(["aname","amy_command"],["aparams",{"t":"m","d":[]}],) <>
+          ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target"]]}])
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/command", body)
+        |> Plug.Test.init_test_session(%{CSRFProtection.session_key() => unmasked_csrf_token})
+        |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 200
+      assert %{"action" => [4, "anil"], "status" => 1} = Jason.decode!(conn.resp_body)
+    end
+
+    test "routes POST command request whose body Plug.Parsers parsed" do
       {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
 
       # A command reaches a component the server rendered, so its module, and the command name
@@ -495,7 +517,31 @@ defmodule Hologram.RouterTest do
   end
 
   describe "/hologram/sync" do
-    test "routes POST sync request" do
+    test "routes POST sync request whose body Plug.Parsers left unread" do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("my_instance_id")
+      )
+
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      body =
+        ~s({"instance_id":"my_instance_id","number":1,"ops":[["release","my_key"]],) <>
+          ~s("replaces":[],"token":"my_token"})
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/sync", body)
+        |> Plug.Test.init_test_session(%{CSRFProtection.session_key() => unmasked_csrf_token})
+        |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "routes POST sync request whose body Plug.Parsers parsed" do
       Phoenix.PubSub.subscribe(
         Hologram.PubSub,
         Realtime.instance_announce_topic("my_instance_id")

@@ -40,6 +40,7 @@ defmodule Hologram.Template.Renderer do
   alias Hologram.Template.HTMLNormalizer
   alias Hologram.Template.Nesting
   alias Hologram.Template.TrustedHTML
+  alias Hologram.WriteBatch.Record
 
   # https://html.spec.whatwg.org/multipage/syntax.html#void-elements
   @void_elems ~w(area base br col embed hr img input link meta param source track wbr)
@@ -532,6 +533,7 @@ defmodule Hologram.Template.Renderer do
           component_registry: %{"page" => %{module: MyPage, struct: %Component{}}},
           page_module: MyPage,
           page_params: %{param: "value"},
+          sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{},
           sync_counts: %{},
           sync_lazy_keys: %{},
@@ -558,6 +560,7 @@ defmodule Hologram.Template.Renderer do
               component_registry: %{String.t() => %{module: module, struct: Component.t()}},
               page_module: module,
               page_params: %{atom => any},
+              sync_applied: %{replica_id: String.t(), seq: non_neg_integer} | nil,
               sync_count_types: %{String.t() => [String.t()]},
               sync_counts: %{String.t() => integer},
               sync_lazy_keys: %{String.t() => [any] | nil},
@@ -637,6 +640,11 @@ defmodule Hologram.Template.Renderer do
     # render.
     policy_digest = read_policy_digest()
 
+    # Read before any row, so the rows include every batch at or below the number it names. They can
+    # include one confirmed during the render too, which the number doesn't say. Read after the rows,
+    # it could name a batch they lack, and the browser would hide that batch's writes.
+    applied = read_applied(opts[:client_replica_id])
+
     Carry.start()
 
     {page_component_struct, page_server_struct} =
@@ -654,6 +662,7 @@ defmodule Hologram.Template.Renderer do
         params,
         page_component_struct,
         page_server_struct,
+        applied,
         policy_digest,
         rebuild_seq,
         opts
@@ -1787,8 +1796,8 @@ defmodule Hologram.Template.Renderer do
   # state and once as the child's props, a derived field's rows once beside the rows the page
   # carries - for the client to immediately overwrite. The keys stay and hold an empty map: the
   # client reads the fields with :maps.get/2, which raises on a key that isn't there. What this
-  # relies on is that nothing runs a handler before that first render, which is why #mountPage
-  # (hologram.mjs) says so where it orders its drains.
+  # relies on is that nothing runs a handler before that first render, which is why PageMount
+  # (page_mount.mjs) says so where it orders its drains.
   defp hollow_struct(component_registry) do
     Map.new(component_registry, fn {cid, %{module: module, struct: struct}} ->
       {cid, %{module: module, struct: %{struct | derived: %{}, props: %{}}}}
@@ -2524,6 +2533,24 @@ defmodule Hologram.Template.Renderer do
         "Phoenix.HTML safe tuples aren't supported in Hologram templates, use trust_html/1 instead"
   end
 
+  # The highest batch number the named replica has had confirmed, nil when no replica is named, when it
+  # has had none confirmed, or when the number can't be read. That's no reason to fail the page: the
+  # browser takes one naming none for a page that says nothing of its batches.
+  defp read_applied(nil), do: nil
+
+  defp read_applied(replica_id) do
+    if Model.exists?() do
+      case Record.highest_confirmed_seq(replica_id) do
+        nil -> nil
+        seq -> %{replica_id: replica_id, seq: seq}
+      end
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
   # Read once the page's rows, their sets and their verdicts were, so nothing in them is past it.
   defp read_log_seq(sync_rows) when sync_rows == %{}, do: nil
 
@@ -2667,6 +2694,7 @@ defmodule Hologram.Template.Renderer do
          params,
          page_component_struct,
          page_server_struct,
+         applied,
          policy_digest,
          rebuild_seq,
          opts
@@ -2744,11 +2772,14 @@ defmodule Hologram.Template.Renderer do
     # them is at or below it. A page carrying no rows has nothing to say it of, and names none. It's
     # read apart from the digest of the sync tokens, so after a failover it can be of another log than
     # the digest says. The browser drops it then, with every other seq, once it's told the new digest.
+    # The applied batches are named by the replica the request named and the highest number it has had
+    # confirmed, so the browser can tell which of its queued batches the rows include.
     mount_data = %{
       actor_user_id: final_server_struct.user_id,
       component_registry: component_registry_for_client,
       page_module: page_module,
       page_params: params,
+      sync_applied: applied,
       sync_count_types: Carry.take_count_types(),
       sync_counts: Carry.take_counts(),
       sync_lazy_keys: Carry.take_lazy_keys(),

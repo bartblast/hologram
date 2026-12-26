@@ -4,10 +4,14 @@ defmodule Hologram.Runtime.DeserializerTest do
   import Hologram.Runtime.Deserializer
 
   alias Hologram.Entity.Metadata
+  alias Hologram.Runtime.RegexLimitError
   alias Hologram.Runtime.Serializer
   alias Hologram.Test.Fixtures.Policy.Module1
 
   @delimiter delimiter()
+
+  @regex_bytes_limit_message "the term holds more than the limit of 1000000 bytes of regexes"
+  @regex_limit_message "the term holds more than the limit of 500 regexes"
 
   # Far past anything a node's clock would answer.
   @stamp 4_000_000_000_000_000
@@ -18,6 +22,14 @@ defmodule Hologram.Runtime.DeserializerTest do
     |> Module1.new()
     |> put_attribute(:priority, 7)
     |> Map.update!(:__meta__, &%{&1 | claim: :trust, stamp: @stamp})
+  end
+
+  defp regex_list(count) do
+    %{"t" => "l", "d" => List.duplicate(regex_struct(), count)}
+  end
+
+  defp regex_struct(source \\ "ab") do
+    %{"t" => "m", "d" => regex_struct_entries("anil", "s#{source}", [])}
   end
 
   defp regex_struct_entries(client_re_pattern, source_hex, opts_data) do
@@ -44,22 +56,105 @@ defmodule Hologram.Runtime.DeserializerTest do
 
       assert_raise ArgumentError, fn -> deserialize(json) end
     end
+  end
 
-    test "refuses a capture of a function of a missing module" do
-      elixir_json =
-        ~s'[4,"c#{missing_name("DeserializerMissing")}#{@delimiter}run#{@delimiter}2"]'
+  describe "deserialize/1, number of regexes" do
+    test "takes as many as the limit" do
+      regexes = deserialize([4, regex_list(500)])
 
-      erlang_json =
-        ~s'[4,"c:#{missing_name("deserializer_missing_")}#{@delimiter}run#{@delimiter}2"]'
-
-      assert_raise ArgumentError, fn -> deserialize(elixir_json) end
-      assert_raise ArgumentError, fn -> deserialize(erlang_json) end
+      assert length(regexes) == 500
+      assert Enum.all?(regexes, &match?(%Regex{source: "ab"}, &1))
     end
 
-    test "refuses a capture of a missing function" do
-      json = ~s'[4,"c:lists#{@delimiter}#{missing_name("missing_")}#{@delimiter}1"]'
+    test "refuses one more" do
+      assert_error RegexLimitError, @regex_limit_message, fn ->
+        deserialize([4, regex_list(501)])
+      end
+    end
 
-      assert_raise ArgumentError, fn -> deserialize(json) end
+    test "counts the regexes nested in every kind of term together" do
+      map = %{"t" => "m", "d" => [["aa", regex_list(125)], [regex_struct(), "i1"]]}
+      tuple = %{"t" => "t", "d" => [regex_list(125), "i1"]}
+      improper_list = %{"t" => "il", "d" => [regex_list(125), regex_struct()]}
+
+      at_limit = %{"t" => "l", "d" => [map, tuple, improper_list, regex_list(123)]}
+      over_limit = %{"t" => "l", "d" => [map, tuple, improper_list, regex_list(124)]}
+
+      assert [%{a: _regexes}, {_more_regexes, 1}, _improper_list, _last_regexes] =
+               deserialize([4, at_limit])
+
+      assert_error RegexLimitError, @regex_limit_message, fn -> deserialize([4, over_limit]) end
+    end
+
+    test "refuses the regex over the limit before compiling it" do
+      # Compiling it would raise a MatchError.
+      invalid_regex = %{"t" => "m", "d" => regex_struct_entries("anil", "s(", [])}
+      data = %{"t" => "l", "d" => [regex_list(500), invalid_regex]}
+
+      assert_error RegexLimitError, @regex_limit_message, fn -> deserialize([4, data]) end
+    end
+
+    test "starts over on each call" do
+      json = Jason.encode!([4, regex_list(300)])
+
+      assert length(deserialize(json)) == 300
+      assert length(deserialize(json)) == 300
+    end
+  end
+
+  describe "deserialize/1, bytes of regexes" do
+    setup do
+      # 20,000 bytes, so 50 of them take exactly the limit.
+      [regex: regex_struct(String.duplicate("a", 20_000))]
+    end
+
+    test "takes as many as the limit", %{regex: regex} do
+      regexes = deserialize([4, %{"t" => "l", "d" => List.duplicate(regex, 50)}])
+
+      assert length(regexes) == 50
+      assert Enum.all?(regexes, &is_struct(&1, Regex))
+    end
+
+    test "refuses one more", %{regex: regex} do
+      longer_regex = regex_struct(String.duplicate("a", 20_001))
+      data = %{"t" => "l", "d" => [longer_regex | List.duplicate(regex, 49)]}
+
+      error = assert_raise RegexLimitError, fn -> deserialize([4, data]) end
+
+      assert error.message == @regex_bytes_limit_message
+      assert error.reason == :too_many_regex_bytes
+    end
+
+    test "counts the regexes nested in every kind of term together", %{regex: regex} do
+      list = %{"t" => "l", "d" => List.duplicate(regex, 12)}
+      map = %{"t" => "m", "d" => [["aa", list], [regex, "i1"]]}
+      tuple = %{"t" => "t", "d" => [list, "i1"]}
+      improper_list = %{"t" => "il", "d" => [list, regex]}
+
+      at_limit = %{"t" => "l", "d" => [map, tuple, improper_list, list]}
+      over_limit = %{"t" => "l", "d" => [map, tuple, improper_list, list, regex_struct("a")]}
+
+      assert [%{a: _regexes}, {_more_regexes, 1}, _improper_list, _last_regexes] =
+               deserialize([4, at_limit])
+
+      assert_error RegexLimitError, @regex_bytes_limit_message, fn ->
+        deserialize([4, over_limit])
+      end
+    end
+
+    test "refuses the regex over the limit before compiling it", %{regex: regex} do
+      # Compiling it would raise a MatchError.
+      regexes = %{"t" => "l", "d" => List.duplicate(regex, 50)}
+      data = %{"t" => "l", "d" => [regexes, regex_struct("(")]}
+
+      assert_error RegexLimitError, @regex_bytes_limit_message, fn -> deserialize([4, data]) end
+    end
+
+    test "starts over on each call", %{regex: regex} do
+      json = Jason.encode!([4, %{"t" => "l", "d" => List.duplicate(regex, 30)}])
+
+      assert length(deserialize(json)) == 30
+      assert length(deserialize(json)) == 30
     end
   end
 
@@ -150,6 +245,20 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert deserialize_stored(json) == {:regex, "@", [:caseless]}
     end
 
+    test "has no limit on the number of regexes" do
+      regex = %{"t" => "t", "d" => ["aregex", "s@", %{"t" => "l", "d" => []}]}
+      json = Jason.encode!([4, %{"t" => "l", "d" => List.duplicate(regex, 501)}])
+
+      assert deserialize_stored(json) == List.duplicate({:regex, "@", []}, 501)
+    end
+
+    test "has no limit on the bytes of regexes" do
+      source = String.duplicate("a", 1_000_001)
+      regex = %{"t" => "t", "d" => ["aregex", "s#{source}", %{"t" => "l", "d" => []}]}
+
+      assert deserialize_stored(Jason.encode!([4, regex])) == {:regex, source, []}
+    end
+
     # Rows hold this text for good, so it must never change, only get a sibling for a newer version.
     test "version 4, every kind of term" do
       items = [
@@ -211,6 +320,14 @@ defmodule Hologram.Runtime.DeserializerTest do
     end
   end
 
+  test "max_client_regex_bytes/0" do
+    assert max_client_regex_bytes() == 1_000_000
+  end
+
+  test "max_client_regexes/0" do
+    assert max_client_regexes() == 500
+  end
+
   describe "version 4" do
     test "top-level data, raw JSON" do
       assert deserialize(~s'[4,"axyz"]') == :xyz
@@ -258,12 +375,27 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
-      assert deserialize(4, data) == (&Calendar.ISO.parse_date/2)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(4, data) end
     end
 
     test "Erlang function capture" do
       data = "c:lists#{@delimiter}reverse#{@delimiter}1"
-      assert deserialize(4, data) == (&:lists.reverse/1)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(4, data) end
+    end
+
+    test "function capture inside another term" do
+      capture = "c:lists#{@delimiter}reverse#{@delimiter}1"
+      data = %{"t" => "m", "d" => [["aitems", %{"t" => "l", "d" => ["i1", capture]}]]}
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(4, data) end
     end
 
     test "integer" do
@@ -296,6 +428,17 @@ defmodule Hologram.Runtime.DeserializerTest do
     test "map" do
       data = %{"t" => "m", "d" => [["ax", "i1"], ["sy", "f2.34"]]}
       assert deserialize(4, data) == %{:x => 1, "y" => 2.34}
+    end
+
+    test "map, File.Stream struct" do
+      data = %{
+        "t" => "m",
+        "d" => [["a__struct__", "aElixir.File.Stream"], ["apath", "sa.txt"]]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> deserialize(4, data) end
     end
 
     test "map, Hologram.File struct" do
@@ -614,12 +757,18 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
-      assert deserialize(3, data) == (&Calendar.ISO.parse_date/2)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(3, data) end
     end
 
     test "Erlang function capture" do
       data = "c:lists#{@delimiter}reverse#{@delimiter}1"
-      assert deserialize(3, data) == (&:lists.reverse/1)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(3, data) end
     end
 
     test "integer" do
@@ -715,12 +864,18 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
-      assert deserialize(2, data) == (&Calendar.ISO.parse_date/2)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(2, data) end
     end
 
     test "Erlang function capture" do
       data = "c:lists#{@delimiter}reverse#{@delimiter}1"
-      assert deserialize(2, data) == (&:lists.reverse/1)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(2, data) end
     end
 
     test "integer" do
@@ -811,7 +966,9 @@ defmodule Hologram.Runtime.DeserializerTest do
         "arity" => 2
       }
 
-      assert deserialize(1, data) == (&Calendar.ISO.parse_date/2)
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(1, data) end
     end
 
     test "Erlang function capture" do
@@ -822,7 +979,9 @@ defmodule Hologram.Runtime.DeserializerTest do
         "arity" => 1
       }
 
-      assert deserialize(1, data) == (&:lists.reverse/1)
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(1, data) end
     end
 
     test "integer" do
@@ -848,6 +1007,20 @@ defmodule Hologram.Runtime.DeserializerTest do
       }
 
       assert deserialize(1, data) == %{:a => 1, "b" => 2.34}
+    end
+
+    test "map, File.Stream struct" do
+      data = %{
+        "type" => "map",
+        "data" => [
+          ["__atom__:__struct__", "__atom__:Elixir.File.Stream"],
+          ["__atom__:path", "__binary__:a.txt"]
+        ]
+      }
+
+      assert_error Hologram.MisuseError,
+                   "a %File.Stream{} can't be sent to the server - it names something only the server can read, so send the data itself instead",
+                   fn -> deserialize(1, data) end
     end
 
     test "map, Hologram.File struct" do

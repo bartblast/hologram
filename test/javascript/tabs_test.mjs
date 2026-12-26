@@ -2948,6 +2948,133 @@ describe("Tabs", () => {
         assert.isTrue(SyncStream.placeIsWhole);
       });
 
+      // A record of a tab of another build can hold the set under another name.
+      it("moves the inverse sets with the pairs of the store's rows", async () => {
+        const model = globalThis.Hologram.sync.model;
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {tasks: ["t-carried"]},
+                id: "g1",
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              {...record("t-carried", "stored"), facts: {tags: []}},
+              {...record("t1", "stored"), facts: {tags: ["g1"]}},
+            ],
+          });
+
+          LocalDatabase.replaceFacts("MyApp.Task", "tags", "t-carried", ["g1"]);
+
+          await follow();
+
+          Tabs.receive(state("place-3"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"),
+            new Set(["t1"]),
+          );
+        } finally {
+          globalThis.Hologram.sync.model = model;
+          Model.reset();
+        }
+      });
+
+      it("works out an inverse set the store's row names another way", async () => {
+        const model = globalThis.Hologram.sync.model;
+
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        try {
+          sinon.stub(Durability, "readBase").resolves({
+            cursor: "place-2",
+            records: [
+              {
+                facts: {holders: ["t1"]},
+                id: "g1",
+                row: {id: "g1"},
+                type: "MyApp.Tag",
+              },
+              // As stored while the set waited for the marker.
+              {facts: {}, id: "g2", row: {id: "g2"}, type: "MyApp.Tag"},
+              {...record("t-carried", "stored"), facts: {tags: []}},
+              {...record("t1", "stored"), facts: {tags: ["g1", "g2"]}},
+            ],
+          });
+
+          // As a page left it, with a member neither the source's old nor new set names.
+          LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t-carried"]);
+
+          await follow();
+
+          Tabs.receive(state("place-3"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"),
+            new Set(["t1"]),
+          );
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g2"),
+            new Set(["t1"]),
+          );
+        } finally {
+          globalThis.Hologram.sync.model = model;
+          Model.reset();
+        }
+      });
+
       it("takes up the store when the group's state names another place", async () => {
         const reading = sinon.stub(Durability, "readBase").resolves({
           cursor: "place-2",
@@ -5722,6 +5849,24 @@ describe("Tabs", () => {
         ]),
       );
 
+    // A pending batch numbered 7 moving the likes of the given task.
+    const moveOf = (id) => {
+      const batch = new Batch(null);
+
+      batch.append({
+        attribute_ops: {likes: {increment: 1}},
+        entity_id: id,
+        entity_type: TASK,
+        op: "update",
+        stamp: 1,
+      });
+
+      batch.seal(7);
+      Batches.pending = [batch];
+
+      return batch;
+    };
+
     // What the other tab hears of the given kinds.
     const listen = (channel, ...kinds) => {
       const heard = [];
@@ -5833,6 +5978,7 @@ describe("Tabs", () => {
     afterEach(async () => {
       await Tabs.leave();
 
+      Batches.reset();
       LazyQueries.reset();
       LocalDatabase.reset();
       Model.reset();
@@ -6242,6 +6388,32 @@ describe("Tabs", () => {
         ]);
 
         assert.isTrue(LocalDatabase.isCarried(TASK, "t1"));
+      });
+
+      it("takes the marks another tab hands over with its carried rows", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        const batch = moveOf("t1");
+
+        await say(channel, {
+          kind: "shown",
+          landed: [{indexes: [0], seq: 7}],
+          queries: [],
+          rows: [
+            {
+              facts: {},
+              id: "t1",
+              refilled: false,
+              row: {id: "t1"},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(batch.includedWriteIndexes, new Set([0]));
       });
 
       it("hands back a carried row the session keeps current", async () => {
@@ -6808,6 +6980,38 @@ describe("Tabs", () => {
         assert.isFalse(LocalDatabase.isCarried(TASK, "t1"));
         assert.equal(LocalDatabase.baseRow(TASK, "t2").title, "current");
         assert.equal(LocalDatabase.baseRow(TASK, "t3").title, "held");
+      });
+
+      it("takes the marks told with the rows the session found readable", async () => {
+        const {channel} = await follow();
+        const batch = moveOf("t1");
+
+        await say(channel, {
+          ids: {[TASK]: ["t1"]},
+          kind: "held",
+          landed: [{indexes: [0], seq: 7}],
+          links: {},
+          records: [
+            {facts: {}, id: "t1", row: {id: "t1"}, type: TASK, waiting: null},
+          ],
+        });
+
+        assert.deepStrictEqual(batch.syncedWriteIndexes, new Set([0]));
+      });
+
+      it("hands over its marks on the rows a page carried", async () => {
+        const {channel} = await follow();
+        const heard = listen(channel, "shown");
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markCarried(TASK, "t1");
+        moveOf("t1").include(new Set([`${TASK} t1`]));
+
+        LazyQueries.pageCarried([]);
+        LazyQueries.show(shown());
+        await settle();
+
+        assert.deepStrictEqual(heard[0].landed, [{indexes: [0], seq: 7}]);
       });
 
       it("takes the write the rows found readable went down with", async () => {

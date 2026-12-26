@@ -31,7 +31,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page31
   alias HologramFeatureTests.Realtime.Page32
   alias HologramFeatureTests.Realtime.Page33
-  alias HologramFeatureTests.Realtime.Page34
+  alias HologramFeatureTests.Realtime.Page35
+  alias HologramFeatureTests.Realtime.Page36
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
@@ -55,6 +56,10 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_36 {:room, 36}
   @channel_37 {:room, 37}
   @channel_38 {:room, 38}
+  @channel_39 {:room, 39}
+  @channel_40 {:room, 40}
+  @channel_41 {:room, 41}
+  @channel_42 {:room, 42}
   @channel_9 {:room, 9}
 
   # Counts the page requests that were answered, since a request is listed once its response is in.
@@ -105,8 +110,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   # Opens the page with a live stream, then holds each later stream for a second before it attaches.
   defp visit_with_slow_reconnects(session) do
     session
-    |> visit(Page34)
-    |> wait_for_own_subscription(@channel_37)
+    |> visit(Page36)
+    |> wait_for_own_subscription(@channel_41)
     |> await_script(@stream_open_script)
     |> set_cookie(SSE.attach_delay_cookie(), "1000")
   end
@@ -879,6 +884,70 @@ defmodule HologramFeatureTests.RealtimeTest do
 
       assert_text(session, css("#received"), "for the shown page")
     end
+
+    # The page's own subscription shows that the switch to its subscriptions is over.
+    feature "include one made from outside a handler while the page's request was under way",
+            %{session: session} do
+      session = visit(session, Page30)
+
+      session
+      |> current_instance_id()
+      |> wait_for_connection()
+
+      session
+      |> click(button("Put Page 35"))
+      |> assert_page(Page35)
+      |> wait_for_own_subscription(@channel_37)
+
+      Realtime.broadcast_action(@channel_40, :show, message: "for the subscribed tab")
+
+      assert_text(session, css("#received"), "for the subscribed tab")
+    end
+
+    feature "include one made from outside a handler while a page that redirects was asked for",
+            %{session: session} do
+      session = visit(session, Page30)
+
+      session
+      |> current_instance_id()
+      |> wait_for_connection()
+
+      session
+      |> click(button("Put Page 34"))
+      |> assert_page(Page32)
+      |> wait_for_own_subscription(@channel_35)
+
+      Realtime.broadcast_action(@channel_38, :show, message: "for the subscribed tab")
+
+      assert_text(session, css("#received"), "for the subscribed tab")
+    end
+
+    # The first broadcast shows that the browser has heard of the subscription before it leaves.
+    feature "don't include one made from outside a handler before the navigation",
+            %{session: session} do
+      session = visit(session, Page30)
+      instance_id = current_instance_id(session)
+
+      wait_for_connection(instance_id)
+      Realtime.subscribe({:instance, instance_id}, @channel_39, "page")
+      wait_for_own_subscription(session, @channel_39)
+
+      Realtime.broadcast_action(@channel_39, :show, message: "for the left page")
+
+      session
+      |> assert_text(css("#received"), "for the left page")
+      |> click(button("Put Page 32"))
+      |> assert_page(Page32)
+      |> wait_for_own_subscription(@channel_35)
+
+      Realtime.broadcast_action(@channel_39, :show, message: "for the left page")
+
+      refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
+
+      Realtime.broadcast_action(@channel_35, :show, message: "for the shown page")
+
+      assert_text(session, css("#received"), "for the shown page")
+    end
   end
 
   # Page 26 sends a slow command, the tab moves to Page 27 while it runs, and its reply lands
@@ -1272,14 +1341,14 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> click(button("Log in"))
       |> await_script(@stream_closed_script)
 
-      Realtime.broadcast_action(@channel_37, :count, message: "during")
+      Realtime.broadcast_action(@channel_41, :count, message: "during")
 
       session
       |> await_script(@stream_open_script)
       |> assert_text(css("#counts"), "[during: 1]")
 
       # A second copy of the first broadcast would have come before this one.
-      Realtime.broadcast_action(@channel_37, :count, message: "later")
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
 
       session
       |> assert_text(css("#counts"), "[later: 1]")
@@ -1293,14 +1362,14 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> click(button("Log out"))
       |> await_script(@stream_closed_script)
 
-      Realtime.broadcast_action(@channel_37, :count, message: "during")
+      Realtime.broadcast_action(@channel_41, :count, message: "during")
 
       session
       |> await_script(@stream_open_script)
       |> assert_text(css("#counts"), "[during: 1]")
 
       # A second copy of the first broadcast would have come before this one.
-      Realtime.broadcast_action(@channel_37, :count, message: "later")
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
 
       session
       |> assert_text(css("#counts"), "[later: 1]")
@@ -1313,21 +1382,21 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> visit_with_slow_reconnects()
       |> log_in_and_await_reconnect()
       |> click(button("Subscribe"))
-      |> wait_for_own_subscription(@channel_38)
+      |> wait_for_own_subscription(@channel_42)
 
-      Realtime.broadcast_action(@channel_38, :count, message: "before")
+      Realtime.broadcast_action(@channel_42, :count, message: "before")
 
       session
       |> assert_text(css("#counts"), "[before: 1]")
       |> click(button("Log out"))
       |> await_script(@stream_closed_script)
 
-      Realtime.broadcast_action(@channel_38, :count, message: "during")
+      Realtime.broadcast_action(@channel_42, :count, message: "during")
 
       await_script(session, @stream_open_script)
 
       # The page still gets broadcasts, so the earlier one would have shown by the time this does.
-      Realtime.broadcast_action(@channel_37, :count, message: "later")
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
 
       session
       |> assert_text(css("#counts"), "[later: 1]")

@@ -233,6 +233,12 @@ defmodule Hologram.Realtime do
   for the given `cid`. An explicit subscribe is a re-grant that supersedes any
   prior `unsubscribe`/`unsubscribe_all` for the same identity and channel.
 
+  A subscription made while a tab is moving to another page carries over to that
+  page, also through a redirect. One that had already reached the tab when it
+  started moving goes away with the page it was on, unless the next page declares
+  it too. The `"page"` cid means whichever page the tab shows, so the next page
+  needs an action for the channel's broadcasts.
+
   When no live connection matches the identity, the call has no effect on
   delivery. Returns `:ok`. Raises `ArgumentError` on an invalid channel.
   """
@@ -242,7 +248,7 @@ defmodule Hologram.Realtime do
   # the binding against its own node's registry (emitting a {:sub, channel}
   # zero-crossing), signs a receipt under the user_id it holds at delivery time (so
   # the authorization stamp tracks identity at issue time, per the elevation rule),
-  # and pushes {:add_sub_receipts, [{channel, cid, token}]} to the client. Then
+  # and pushes it to the client in an add_sub_receipts event. Then
   # gossips a cluster-wide tombstone auto-purge for both the binding-level key
   # {identity, channel, cid} and the channel-wide key {identity, channel} - the
   # re-grant supersedes any prior revocation. The purge fires regardless of whether

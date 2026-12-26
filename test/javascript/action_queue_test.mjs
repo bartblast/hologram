@@ -30,14 +30,14 @@ describe("ActionQueue", () => {
           epoch: 4,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action3,
           epoch: 5,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
 
@@ -47,21 +47,21 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action2,
           epoch: 4,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action3,
           epoch: 5,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -77,7 +77,7 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -94,14 +94,14 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action2,
           epoch: 4,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
 
@@ -124,7 +124,7 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -138,7 +138,7 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: true,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -153,14 +153,14 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action2,
           epoch: 4,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -177,7 +177,7 @@ describe("ActionQueue", () => {
         epoch: 4,
         actorKeyChanges: 1,
         isPushed: false,
-        onRun: null,
+        pendingEntry: null,
       });
 
       assert.deepStrictEqual(ActionQueue.entries, [
@@ -186,14 +186,14 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
         {
           action: action3,
           epoch: 5,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });
@@ -208,7 +208,7 @@ describe("ActionQueue", () => {
           epoch: 3,
           actorKeyChanges: 1,
           isPushed: false,
-          onRun: null,
+          pendingEntry: null,
         },
       ]);
     });

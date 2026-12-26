@@ -35,6 +35,7 @@ import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -75,9 +76,9 @@ describe("Navigation", () => {
   // A page a test shows is never mounted, so what its mount would have taken in is dropped here,
   // with the page's markup.
   afterEach(() => {
-    Hologram.isPageOnItsWay = false;
-    Hologram.isPageShown = false;
-    Hologram.loadingPageModule = null;
+    PageTransition.isPageOnItsWay = false;
+    PageTransition.isPageShown = false;
+    PageTransition.loadingPageModule = null;
 
     LiveReload.requestedPageDigests = new Map();
     MountData.drop();
@@ -777,6 +778,7 @@ describe("Navigation", () => {
         const carriedCounts = [["App.Page/total/", 42, ["App.Task"]]];
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => carriedCounts,
           saved: async () => null,
@@ -798,6 +800,7 @@ describe("Navigation", () => {
         const lazyAnswers = [["c1/App.Page/total", {count: 42, key: "{}"}]];
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => lazyAnswers,
           pageCounts: () => [],
           saved: async () => null,
@@ -1195,6 +1198,7 @@ describe("Navigation", () => {
         const stopped = sinon.stub().returns(false);
 
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: async () => null,
@@ -1214,6 +1218,7 @@ describe("Navigation", () => {
 
       it("is shown as usual in a tab the server serves", async () => {
         Hologram.dataLayer = {
+          actorKeyChanges: () => 0,
           pageAnswers: () => [],
           pageCounts: () => [],
           saved: async () => null,
@@ -1307,9 +1312,11 @@ describe("Navigation", () => {
           }),
         );
 
+        const claim = App.subscriptionReceiptRegistry.claim();
+
         const loading = Navigation.loadNewPage(
           "/target",
-          staleTo(payloadFor("stale-9")),
+          staleTo({...payloadFor("stale-9"), claimedSubReceipts: claim}),
         );
 
         Navigation.count += 1;
@@ -1318,6 +1325,7 @@ describe("Navigation", () => {
         await loading;
 
         sinon.assert.notCalled(fetchPageStub);
+        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
       });
 
       // The identity can change while the page being left is saved or the frame is awaited.
@@ -1558,7 +1566,8 @@ describe("Navigation", () => {
         }
       });
 
-      it("lets go of the claim of a redirect once its target is asked for", async () => {
+      // The request for the target takes it over (see Client.fetchPage).
+      it("gives the claim of a redirect to the request for its target", async () => {
         fetchPageStub.callsFake(() => null);
 
         const claim = App.subscriptionReceiptRegistry.claim();
@@ -1569,6 +1578,48 @@ describe("Navigation", () => {
             claimedSubReceipts: claim,
           });
 
+          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+
+          assert.strictEqual(previousClaim, claim);
+          assert.isTrue(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect out of the app", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Navigation.loadNewPage("/clicked", {
+            claimedSubReceipts: claim,
+            to: "/outside",
+            type: "redirect",
+          });
+
+          sinon.assert.notCalled(fetchPageStub);
+          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect past the hop limit", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+        let thrownError;
+
+        try {
+          await Navigation.loadNewPage(
+            "/clicked",
+            {...redirectTo("/target"), claimedSubReceipts: claim},
+            100,
+          );
+        } catch (error) {
+          thrownError = error;
+        }
+
+        try {
+          assert.match(thrownError?.message ?? "", /Too many redirects/);
           assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
         } finally {
           App.subscriptionReceiptRegistry.releaseClaims();
