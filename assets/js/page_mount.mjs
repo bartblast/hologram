@@ -5,6 +5,7 @@ import ActionRunner from "./action_runner.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
+import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -114,6 +115,7 @@ export default class PageMount {
   // The identity period is the one the restored state answers for, which the page keeps.
   static restorePageState(pageSnapshot, identityPeriod) {
     const {
+      awaitingActions,
       componentRegistryEntries,
       instanceId,
       pageModule,
@@ -143,6 +145,11 @@ export default class PageMount {
     }
 
     PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
+
+    // Empty when another document took the snapshot, which would be refused otherwise (see
+    // BackForward.#refusalOf). Taken over all the same, since the snapshot stays in memory and has to
+    // share the page's list, like the one above.
+    AwaitingActions.restore(PageEpochs.registryEpoch, awaitingActions ?? []);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
@@ -228,7 +235,8 @@ export default class PageMount {
     // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
     // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
     // is the last point at which all of it provably belongs to the page being left. Its scheduled
-    // actions are kept for when it is restored (see PendingActions).
+    // actions and the ones it still awaits are kept for when it is restored (see PendingActions and
+    // AwaitingActions).
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
     // registry answers for the mounted page from here. The epoch of what is displayed follows in

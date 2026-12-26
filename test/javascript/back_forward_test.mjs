@@ -152,6 +152,7 @@ describe("BackForward", () => {
 
     // Taken by another document, for the identity and with the code the tests start with.
     const snapshot = (fields = {}) => ({
+      awaitingActions: [],
       chunkDigests: ["CHECKED-CHUNK"],
       chunksDigest: "CHUNKS1",
       componentRegistryEntries: Type.map(),
@@ -344,6 +345,18 @@ describe("BackForward", () => {
             assertRefused();
           });
         }
+
+        it("passes over a snapshot of a page left during an asynchronous action, and asks for none of its chunks", async () => {
+          await restore(
+            snapshot({awaitingActions: [{actorKeyChanges: 0, target: "page"}]}),
+          );
+
+          await waitForEventLoop();
+
+          sinon.assert.notCalled(restorePageStateStub);
+          assert.deepStrictEqual(chunkScripts(), []);
+          assertRefused();
+        });
 
         for (const [changed, change, assertGivenWay] of [
           ["identity", changeIdentity, assertRefused],

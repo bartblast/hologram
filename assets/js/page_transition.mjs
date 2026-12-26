@@ -1,6 +1,5 @@
 "use strict";
 
-import ActionRunner from "./action_runner.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import Client from "./client.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -57,10 +56,6 @@ export default class PageTransition {
     Throttler.cancelAll();
     EventListenerRegistry.detachAll();
     ElementRefRegistry.clear();
-
-    // What was awaiting belongs to the page being left, and the destination may hold the same
-    // cids. Emptied here for the same reason the timers are cancelled here.
-    ActionRunner.forgetAwaiting();
 
     // A page left before it mounted never showed its exception.
     MountData.holdServerError(null);
