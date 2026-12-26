@@ -59,8 +59,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_session_SUITE",
        "tracer_SUITE"
      ]},
-    {"#2815, integers, floats and term sizes",
-     ["big_SUITE", "erts_debug_SUITE", "float_SUITE", "small_SUITE"]},
     {"#2816, general built-in functions",
      [
        "beam_SUITE",
