@@ -1,11 +1,42 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
-  # Stands for an entity type whose derived fields call the query builders of Module151. The
-  # definitions read the fields of an entity type that compiles.
+  # Stands for an entity type whose derived fields call the query builders of Module151 and
+  # Module154. The definitions read the fields of an entity type that compiles.
+
+  import Hologram.Query, only: [take: 2]
 
   alias Hologram.Entity.Derived
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module154
   alias Hologram.Test.Fixtures.Entity.Module36
+
+  def __derived_definition__(:bound_fns_on_one_line) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.bound_fns_on_one_line()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:called_twice) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.called_twice()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:capture_ending_after_one_round) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.capture_ending_after_one_round()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:capture_ending_after_three_rounds) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.capture_ending_after_three_rounds()
+    |> Derived.lower()
+  end
 
   def __derived_definition__(:captures_on_two_lines) do
     Module36
@@ -18,6 +49,181 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     Module36
     |> Derived.field([:channel, :messages])
     |> Module151.computed_module()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_across_processes) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_across_processes()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_across_processes_with_equal_functions) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_across_processes_with_equal_functions()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_capture) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_capture()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_doubling) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_doubling()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_fn) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_fn()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_in_another_process) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_in_another_process()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_rescued) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_rescued()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_capture_written_twice) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_capture_written_twice()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_counting_capture_written_twice) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_counting_capture_written_twice()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_helper) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_helper()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_kept_function) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_kept_function()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_kept_function_with_equal_one) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_kept_function_with_equal_one()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_three_helpers) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_three_helpers()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:endless_through_two_helpers) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.endless_through_two_helpers()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:equal_values) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.equal_values()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:fn_made_inside_fn) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.fn_made_inside_fn()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:fn_on_two_lines) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.fn_on_two_lines()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:fns_in_fn) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.fns_in_fn()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:fns_in_two_clauses) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.fns_in_two_clauses()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:fns_on_one_line) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.fns_on_one_line()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:keeping_function) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.keeping_function()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:kept_function) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.kept_function()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:local_capture_in_own_clause) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> count_captures(&same/1)
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:local_captures) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.local_captures()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:macro_captures) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.macro_captures()
     |> Derived.lower()
   end
 
@@ -35,6 +241,41 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:making_picker) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.making_picker()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:map_keys) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.map_keys()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:nested_helper) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.nested_helper()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:nested_same_fn) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.nested_same_fn()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:nested_same_fn_alone) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.nested_same_fn_alone()
+    |> Derived.lower()
+  end
+
   def __derived_definition__(:not_a_module) do
     Module36
     |> Derived.field([:channel, :messages])
@@ -49,6 +290,55 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:reentered_helper) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.reentered_helper()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:reentry_ending_after_one_round) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.reentry_ending_after_one_round()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:refusal_in_capture) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.refusal_in_capture()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:refusal_in_fn) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.refusal_in_fn()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:reused_from_two_places) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.reused_from_two_places()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:reused_in_its_argument) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.reused_in_its_argument()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:stage_captures) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module151.stage_captures()
+    |> Derived.lower()
+  end
+
   def __derived_definition__(:undefined) do
     Module36
     |> Derived.field([:channel, :messages])
@@ -56,15 +346,83 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 do
     |> Derived.lower()
   end
 
+  def __derived_definition__(:wrapped_forty_times) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.wrapped_forty_times()
+    |> Derived.lower()
+  end
+
+  def __derived_definition__(:wrapped_twice) do
+    Module36
+    |> Derived.field([:channel, :messages])
+    |> Module154.wrapped_twice()
+    |> Derived.lower()
+  end
+
   def __derived_locations__ do
     %{
-      captures_on_two_lines: {"lib/my_app/member.ex", 1},
-      computed_module: {"lib/my_app/member.ex", 2},
-      made_by_helper: {"lib/my_app/member.ex", 3},
-      made_in_own_clause: {"lib/my_app/member.ex", 4},
-      not_a_module: {"lib/my_app/member.ex", 5},
-      read_module: {"lib/my_app/member.ex", 6},
-      undefined: {"lib/my_app/member.ex", 7}
+      bound_fns_on_one_line: {"lib/my_app/member.ex", 1},
+      called_twice: {"lib/my_app/member.ex", 2},
+      capture_ending_after_one_round: {"lib/my_app/member.ex", 3},
+      capture_ending_after_three_rounds: {"lib/my_app/member.ex", 4},
+      captures_on_two_lines: {"lib/my_app/member.ex", 5},
+      computed_module: {"lib/my_app/member.ex", 6},
+      endless_across_processes: {"lib/my_app/member.ex", 7},
+      endless_across_processes_with_equal_functions: {"lib/my_app/member.ex", 8},
+      endless_capture: {"lib/my_app/member.ex", 9},
+      endless_doubling: {"lib/my_app/member.ex", 10},
+      endless_fn: {"lib/my_app/member.ex", 11},
+      endless_in_another_process: {"lib/my_app/member.ex", 12},
+      endless_rescued: {"lib/my_app/member.ex", 13},
+      endless_through_capture_written_twice: {"lib/my_app/member.ex", 14},
+      endless_through_counting_capture_written_twice: {"lib/my_app/member.ex", 15},
+      endless_through_helper: {"lib/my_app/member.ex", 16},
+      endless_through_kept_function: {"lib/my_app/member.ex", 17},
+      endless_through_kept_function_with_equal_one: {"lib/my_app/member.ex", 18},
+      endless_through_three_helpers: {"lib/my_app/member.ex", 19},
+      endless_through_two_helpers: {"lib/my_app/member.ex", 20},
+      equal_values: {"lib/my_app/member.ex", 21},
+      fn_made_inside_fn: {"lib/my_app/member.ex", 22},
+      fn_on_two_lines: {"lib/my_app/member.ex", 23},
+      fns_in_fn: {"lib/my_app/member.ex", 24},
+      fns_in_two_clauses: {"lib/my_app/member.ex", 25},
+      fns_on_one_line: {"lib/my_app/member.ex", 26},
+      keeping_function: {"lib/my_app/member.ex", 27},
+      kept_function: {"lib/my_app/member.ex", 28},
+      local_capture_in_own_clause: {"lib/my_app/member.ex", 29},
+      local_captures: {"lib/my_app/member.ex", 30},
+      macro_captures: {"lib/my_app/member.ex", 31},
+      made_by_helper: {"lib/my_app/member.ex", 32},
+      made_in_own_clause: {"lib/my_app/member.ex", 33},
+      making_picker: {"lib/my_app/member.ex", 34},
+      map_keys: {"lib/my_app/member.ex", 35},
+      nested_helper: {"lib/my_app/member.ex", 36},
+      nested_same_fn: {"lib/my_app/member.ex", 37},
+      nested_same_fn_alone: {"lib/my_app/member.ex", 38},
+      not_a_module: {"lib/my_app/member.ex", 39},
+      read_module: {"lib/my_app/member.ex", 40},
+      reentered_helper: {"lib/my_app/member.ex", 41},
+      reentry_ending_after_one_round: {"lib/my_app/member.ex", 42},
+      refusal_in_capture: {"lib/my_app/member.ex", 43},
+      refusal_in_fn: {"lib/my_app/member.ex", 44},
+      reused_from_two_places: {"lib/my_app/member.ex", 45},
+      reused_in_its_argument: {"lib/my_app/member.ex", 46},
+      stage_captures: {"lib/my_app/member.ex", 47},
+      undefined: {"lib/my_app/member.ex", 48},
+      wrapped_forty_times: {"lib/my_app/member.ex", 49},
+      wrapped_twice: {"lib/my_app/member.ex", 50}
     }
   end
+
+  def count_captures(messages, function) do
+    count =
+      [function, &same/1]
+      |> Enum.uniq()
+      |> length()
+
+    take(messages, ^count)
+  end
+
+  defp same(value), do: value
 end

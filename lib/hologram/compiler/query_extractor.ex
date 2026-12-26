@@ -32,6 +32,16 @@ defmodule Hologram.Compiler.QueryExtractor do
   # code, which can rescue the refusal and carry on with a value the walk never decided.
   @derived_refusal_key {__MODULE__, :derived_refusal}
 
+  # The helpers that were running where each anonymous function was made, by the function's id and the
+  # values it captured, with the flag of the walk they belong to. Kept here, since a function holding
+  # them would differ from an equal one made elsewhere (see outer_helpers/3).
+  @outer_helpers_key {__MODULE__, :outer_helpers}
+
+  # The stack of the native call running right now, with the anonymous functions running on it, the
+  # innermost first, each as its id and the values it captured. A closure a call runs takes both
+  # from here, since a stack it held would tell it from an equal one made elsewhere.
+  @running_call_key {__MODULE__, :running_call}
+
   @doc """
   Resolves the definition of the given derived field of the given entity type by walking the
   field's clause of the type's `__derived_definition__/1` over its IR - the way a body calling a
@@ -69,19 +79,30 @@ defmodule Hologram.Compiler.QueryExtractor do
       },
       ir_plt: ir_plt,
       line: line,
+      # How many frames at the bottom of the stack are outside the anonymous function the walk is in,
+      # and the helpers that were running where that function was made: the ones that count for it (see
+      # active_helpers/1), and the ones running at any place it was made (see outer_helpers/3).
+      outer_frame_count: 0,
+      outer_helpers: MapSet.new(),
+      outer_helpers_at_any_place: MapSet.new(),
+      # The anonymous functions the walk is inside, the innermost first, each as its id and the
+      # values it captured.
+      running_functions: [],
       stack: [{entity_type, :__derived_definition__, 1, [file: file, line: line]}],
       subject: "derived field #{inspect(name)} in #{inspect(entity_type)}"
     }
 
     clause = derived_clause!(entity_type, name, ir_plt)
+    body = identify_functions(clause.body, {entity_type, :__derived_definition__, 1, name})
 
     Process.put(@derived_reads_key, MapSet.new())
+    Process.put(@outer_helpers_key, {context.derived.other_process_run, %{}})
     Process.put(@row_expressions_key, MapSet.new())
 
     try do
       # Every branch of a derived field's walk is decided or refused, so the walk builds one
       # definition.
-      {definition, _state} = evaluate!(clause.body, %{env: %{}, funs_cache: %{}}, context)
+      {definition, _state} = evaluate!(body, %{env: %{}, funs_cache: %{}}, context)
 
       read_modules =
         @derived_reads_key
@@ -93,24 +114,35 @@ defmodule Hologram.Compiler.QueryExtractor do
       Process.delete(@derived_reads_key)
       Process.delete(@row_expressions_key)
       Process.delete(@derived_refusal_key)
+      Process.delete(@running_call_key)
+      Process.delete(@outer_helpers_key)
     end
   end
 
-  defp anonymous_closure!(1, clause, closure_env, context) do
-    fn arg_1 -> interpret_anonymous!(clause, [arg_1], closure_env, context) end
+  # The helpers a call can't enter again, as the walk could then follow it forever. Inside an anonymous
+  # function they're the ones entered since it started, for a fn also the function it's written in,
+  # and the ones that were running where it was made. Any other running helper can be called again, as
+  # in map_each(rows, fn row -> map_each(row, fun) end).
+  defp active_helpers(context) do
+    context
+    |> entered_helpers()
+    |> MapSet.union(context.outer_helpers)
   end
 
-  defp anonymous_closure!(2, clause, closure_env, context) do
-    fn arg_1, arg_2 -> interpret_anonymous!(clause, [arg_1, arg_2], closure_env, context) end
+  # The closure captures one term, so that native code compares two of them by it alone.
+  defp anonymous_closure!(1, held, _context) do
+    fn arg_1 -> interpret_anonymous!(held, [arg_1]) end
   end
 
-  defp anonymous_closure!(3, clause, closure_env, context) do
-    fn arg_1, arg_2, arg_3 ->
-      interpret_anonymous!(clause, [arg_1, arg_2, arg_3], closure_env, context)
-    end
+  defp anonymous_closure!(2, held, _context) do
+    fn arg_1, arg_2 -> interpret_anonymous!(held, [arg_1, arg_2]) end
   end
 
-  defp anonymous_closure!(arity, _clause, _closure_env, context) do
+  defp anonymous_closure!(3, held, _context) do
+    fn arg_1, arg_2, arg_3 -> interpret_anonymous!(held, [arg_1, arg_2, arg_3]) end
+  end
+
+  defp anonymous_closure!(arity, _held, context) do
     compile_error!(
       "#{context.subject} uses an anonymous function of arity #{arity} - only arities 1-3 can be resolved at build time yet",
       context
@@ -235,7 +267,10 @@ defmodule Hologram.Compiler.QueryExtractor do
   # A remote capture is the function itself, as in Elixir, so it compares and sorts right against any
   # other. Only native code calls it, with values the build knows. A capture of a query stage or of
   # Hologram.Entity.Derived stays a closure, since the walk handles those calls itself.
-  defp capture!(module, function, arity, clause, state, context) do
+  defp capture!(module, call, clause, context) do
+    function = call.function
+    arity = length(call.args)
+
     if not is_atom(module) do
       compile_error!(
         "#{context.subject} captures #{function}/#{arity} of #{inspect(module)}, which is not a module",
@@ -252,12 +287,52 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
 
     if module in [Derived, Query, Stage] do
-      closure!(arity, clause, state, context)
+      call = %{call | line: nil, module: %IR.AtomType{value: module}}
+
+      capture_closure!({:remote_capture, module, function, arity}, call, clause, context)
     else
       record_derived_read(module)
 
       Function.capture(module, function, arity)
     end
+  end
+
+  # The call a capture stands for, local or remote, or nil for a fn.
+  defp capture_call(%IR.AnonymousFunctionType{
+         captured_function: function,
+         clauses: [
+           %IR.FunctionClause{body: %IR.Block{expressions: [%IR.LocalFunctionCall{} = call]}}
+         ]
+       })
+       when function != nil,
+       do: call
+
+  defp capture_call(ir), do: remote_capture_call(ir)
+
+  # Every capture of one function is equal, wherever it's made, so the closure holds nothing of the
+  # place: no line, and no word on whether it's the derived field's own clause.
+  defp capture_closure!({_kind, module, _function, arity} = id, call, clause, context) do
+    capture_clause = %{
+      clause
+      | body: %IR.Block{expressions: [call]},
+        line: nil
+    }
+
+    capture_context = %{
+      context
+      | current_module: module,
+        derived: %{context.derived | at_field?: false},
+        line: nil,
+        outer_frame_count: 0,
+        outer_helpers: MapSet.new(),
+        outer_helpers_at_any_place: MapSet.new(),
+        running_functions: [],
+        stack: [List.last(context.stack)]
+    }
+
+    remember_outer_helpers({id, %{}}, context)
+
+    anonymous_closure!(arity, {id, %{}, capture_clause, capture_context}, context)
   end
 
   defp case_clause_env!(
@@ -337,11 +412,34 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   # A closure keeps only the variables its clause names, as an Elixir function captures them - so
-  # what it holds tells whether it depends on the row (see stand_in?/1).
-  defp closure!(arity, clause, state, context) do
+  # what it holds tells whether it depends on the row (see stand_in?/1). Two closures are equal when
+  # they come from the same fn and hold equal values, as in Elixir: the rest of what they hold is the
+  # same for every closure one walk makes of the fn. That's why the stack is cut to the derived
+  # field's own frame.
+  #
+  # Known limits, where the compiled code differs in a way the IR doesn't show:
+  #
+  #   * a variable the fn names but never uses isn't captured in compiled code, so two functions that
+  #     differ only in its value are equal there and different here
+  #   * a fn in a function inlined with @compile {:inline, ...} becomes a fn of its own at each call,
+  #     so two equal functions here are different there
+  #   * a captured macro expanding to var.fun(args), and the pipe form &(&1 |> var.fun()), read as a
+  #     remote capture (see remote_capture_call/1), so two of them are equal here and different there
+  defp closure!(id, arity, clause, state, context) do
     closure_env = Map.take(state.env, ir_variables(clause))
 
-    anonymous_closure!(arity, clause, closure_env, context)
+    closure_context = %{
+      with_line(context, clause.line)
+      | outer_frame_count: 0,
+        outer_helpers: MapSet.new(),
+        outer_helpers_at_any_place: MapSet.new(),
+        running_functions: [],
+        stack: [List.last(context.stack)]
+    }
+
+    remember_outer_helpers({id, closure_env}, context)
+
+    anonymous_closure!(arity, {id, closure_env, clause, closure_context}, context)
   end
 
   # Every refusal here is raised while sweeping modules that are ALREADY COMPILED, so the BEAM
@@ -398,26 +496,12 @@ defmodule Hologram.Compiler.QueryExtractor do
   # Whether the walk stands in the derived field's own clause, where a builder is called from.
   defp derived_level?(context), do: context.derived.at_field?
 
-  defp evaluate!(%IR.AnonymousFunctionType{arity: arity, clauses: [clause]} = ir, state, context) do
-    case remote_capture_call(ir) do
-      %IR.RemoteFunctionCall{module: module_ir, function: function, line: line} ->
-        context = with_line(context, line)
-
-        {module, state_after_module} = evaluate!(module_ir, state, context)
-
-        {capture!(module, function, arity, clause, state_after_module, context),
-         state_after_module}
-
-      nil ->
-        {closure!(arity, clause, state, context), state}
-    end
-  end
-
-  defp evaluate!(%IR.AnonymousFunctionType{}, _state, context) do
-    compile_error!(
-      "#{context.subject} uses a multi-clause anonymous function - not resolvable at build time yet",
-      context
-    )
+  # The helpers entered since the anonymous function the walk is in started. Outside any function,
+  # that's every running helper.
+  defp entered_helpers(context) do
+    context.stack
+    |> Enum.drop(-context.outer_frame_count)
+    |> stack_helpers()
   end
 
   defp evaluate!(%IR.AtomType{value: value}, state, _context), do: {value, state}
@@ -644,6 +728,49 @@ defmodule Hologram.Compiler.QueryExtractor do
     {Map.fetch!(state.env, {name, version}), state}
   end
 
+  defp evaluate!(
+         {:captured_local_call, module, %IR.LocalFunctionCall{function: function, args: args}},
+         state,
+         context
+       ) do
+    {arg_values, state_after_args} = evaluate_enum!(args, state, context)
+
+    interpret_call!(module, function, arg_values, state_after_args, context)
+  end
+
+  defp evaluate!(
+         {:identified_function, id, %IR.AnonymousFunctionType{clauses: [clause]} = ir},
+         state,
+         context
+       ) do
+    case capture_call(ir) do
+      %IR.RemoteFunctionCall{module: module_ir, line: line} = call ->
+        context = with_line(context, line)
+
+        {module, state_after_module} = evaluate!(module_ir, state, context)
+
+        {capture!(module, call, clause, context), state_after_module}
+
+      %IR.LocalFunctionCall{function: function} = call ->
+        capture_id = {:local_capture, context.current_module, function, ir.arity}
+
+        # Names its module, since the closure runs in the context of whatever calls it.
+        module_call = {:captured_local_call, context.current_module, %{call | line: nil}}
+
+        {capture_closure!(capture_id, module_call, clause, context), state}
+
+      nil ->
+        {closure!(id, ir.arity, clause, state, context), state}
+    end
+  end
+
+  defp evaluate!({:identified_function, _id, _ir}, _state, context) do
+    compile_error!(
+      "#{context.subject} uses a multi-clause anonymous function - not resolvable at build time yet",
+      context
+    )
+  end
+
   defp evaluate!(ir, _state, context) do
     compile_error!(
       "#{context.subject} uses #{inspect(ir.__struct__)} - the construct is not resolvable at build time yet",
@@ -838,8 +965,59 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
   end
 
-  defp interpret_anonymous!(clause, arg_values, closure_env, context) do
+  # Tells every anonymous function of a function clause from the others, as the compiler does: by the
+  # clause and by its number there, nested functions included. Each is wrapped with its id rather than
+  # given one in the IR, which the PLT stores and the encoder reads. The clause is the given one: a
+  # function's clause by its index, a derived field's own by the field's name.
+  defp identify_functions(ir, clause_id) do
+    {identified_ir, _count} = identify_functions(ir, clause_id, 0)
+
+    identified_ir
+  end
+
+  defp identify_functions(%IR.AnonymousFunctionType{} = ir, clause_id, count) do
+    {module, function, arity, clause} = clause_id
+    {clauses, new_count} = identify_functions(ir.clauses, clause_id, count + 1)
+
+    {{:identified_function, {module, function, arity, clause, count}, %{ir | clauses: clauses}},
+     new_count}
+  end
+
+  defp identify_functions([head | tail], clause_id, count) do
+    {identified_head, count_after_head} = identify_functions(head, clause_id, count)
+    {identified_tail, new_count} = identify_functions(tail, clause_id, count_after_head)
+
+    {[identified_head | identified_tail], new_count}
+  end
+
+  defp identify_functions(tuple, clause_id, count) when is_tuple(tuple) do
+    {identified_list, new_count} =
+      tuple
+      |> Tuple.to_list()
+      |> identify_functions(clause_id, count)
+
+    {List.to_tuple(identified_list), new_count}
+  end
+
+  defp identify_functions(map, clause_id, count) when is_map(map) do
+    {identified_pairs, new_count} =
+      map
+      |> Map.to_list()
+      |> identify_functions(clause_id, count)
+
+    {Map.new(identified_pairs), new_count}
+  end
+
+  defp identify_functions(term, _clause_id, count), do: {term, count}
+
+  defp interpret_anonymous!({id, closure_env, clause, closure_context}, arg_values) do
+    context = running_context(id, closure_env, closure_context)
+
     flag_other_process(context)
+
+    # Project code that rescues a refusal can go on to call more functions. The build is refused
+    # already, and walking them could take forever when each one leads to the same refusal.
+    reraise_recorded_refusal!()
 
     # The head decides as a named function's does, with a guard free to read what the closure holds.
     candidates =
@@ -890,9 +1068,7 @@ defmodule Hologram.Compiler.QueryExtractor do
 
     # The MFA alone, never the whole frame: a frame carries the line the walk last reached inside
     # that function, so one helper called from two lines would otherwise read as two functions.
-    if mfa in Enum.map(context.stack, fn {frame_module, frame_function, frame_arity, _location} ->
-         {frame_module, frame_function, frame_arity}
-       end) do
+    if mfa in active_helpers(context) do
       compile_error!(
         "#{context.subject} recursively calls #{inspect(module)}.#{function}/#{arity} - recursive helpers can't be resolved at build time",
         context
@@ -919,7 +1095,9 @@ defmodule Hologram.Compiler.QueryExtractor do
 
     no_match = no_clause_message(context.subject, module, function, arg_values)
 
-    clause = Enum.at(clauses, choose_clause!(candidates, no_match, context))
+    clause_index = choose_clause!(candidates, no_match, context)
+    clause = Enum.at(clauses, clause_index)
+    body = identify_functions(clause.body, {module, function, arity, clause_index})
     call_env = call_env!(clause.params, arg_values, %{}, context)
     # The line starts unknown in the function being entered - the caller's line belongs to the
     # caller's frame, and pairing it with the callee's file would name a line in the wrong module.
@@ -933,7 +1111,7 @@ defmodule Hologram.Compiler.QueryExtractor do
     }
 
     {value, state_after_body} =
-      evaluate!(clause.body, %{state_after_funs | env: call_env}, new_context)
+      evaluate!(body, %{state_after_funs | env: call_env}, new_context)
 
     {value, %{state_after_body | env: state_after_funs.env}}
   end
@@ -971,7 +1149,7 @@ defmodule Hologram.Compiler.QueryExtractor do
   # A call the build runs for real. Only the function it was asked to call is reported as missing:
   # one that exists and fails on a call of its own raises what it raises.
   defp known_call!(module, function, args, context) do
-    value = apply(module, function, args)
+    value = with_running_call(context, fn -> apply(module, function, args) end)
 
     raise_recorded_refusal!(context)
 
@@ -1042,6 +1220,41 @@ defmodule Hologram.Compiler.QueryExtractor do
     "#{context.subject} runs a function in another process - the build follows a query builder in one process"
   end
 
+  # The helpers that were running where the function starting now was made: the ones that count for it,
+  # and the ones running at any place it was made. Equal functions made at several places can't be told
+  # apart, so only the helpers running at all of them count, or a call no loop makes would be refused.
+  # Once a function of the same fn runs further down, whatever values it captured, the ones running at
+  # any of them count, since a loop can make its function at another place, or with other values, each
+  # round.
+  #
+  # Nothing is remembered for a function an earlier walk made, or once a function ran in another
+  # process (see remembered_outer_helpers/1). Every running helper counts for it once a function of the
+  # same fn runs further down, or a loop through it would never end.
+  #
+  # Known limits: a function can be refused without a loop, when it runs inside another one of its fn
+  # and calls a helper that ran where an equal one was made, or where a function that made an equal one
+  # was. When nothing is remembered for the function, calling any running helper is enough. A loop
+  # through a remembered function made only outside the loop isn't seen, as in run(call, call) with
+  # call = fn function -> run(function, function) end.
+  defp outer_helpers({id, _closure_env} = function, {stack, running_functions}, context) do
+    inside_same_fn? = Enum.any?(running_functions, fn {running_id, _env} -> running_id == id end)
+
+    case remembered_outer_helpers(context) do
+      %{^function => {_at_all_places, at_any_place}} when inside_same_fn? ->
+        {at_any_place, at_any_place}
+
+      %{^function => at_all_and_any_place} ->
+        at_all_and_any_place
+
+      _not_remembered when inside_same_fn? ->
+        running_helpers = stack_helpers(stack)
+        {running_helpers, running_helpers}
+
+      _not_remembered ->
+        {MapSet.new(), MapSet.new()}
+    end
+  end
+
   # Whether a clause head's pattern matches a value: always for a name or _, by the literal's equality
   # for a literal - unknown when the build does not know the value - with the bindings it makes.
   defp pattern_outcome(%IR.Variable{name: name, version: version}, value, _binder),
@@ -1073,17 +1286,13 @@ defmodule Hologram.Compiler.QueryExtractor do
   end
 
   defp raise_recorded_refusal!(context) do
-    case Process.get(@derived_refusal_key) do
-      {error, stacktrace} ->
-        reraise error, stacktrace
+    reraise_recorded_refusal!()
 
-      nil ->
-        if walk_process?(context) and :atomics.get(context.derived.other_process_run, 1) == 1 do
-          compile_error!(other_process_message(context), context)
-        end
-
-        :ok
+    if walk_process?(context) and :atomics.get(context.derived.other_process_run, 1) == 1 do
+      compile_error!(other_process_message(context), context)
     end
+
+    :ok
   end
 
   # A project module whose function a derived field's walk follows, runs or captures is one whose edit
@@ -1120,6 +1329,48 @@ defmodule Hologram.Compiler.QueryExtractor do
       "#{context.subject} branches on a field of the row - a derived field's definition is one query, built before any row is read",
       context
     )
+  end
+
+  # What ran at any place the running function was made is passed on to the functions it makes, as the
+  # ones that don't count for it can still be a part of a loop that goes through them.
+  defp remember_outer_helpers(function, context) do
+    remembered = remembered_outer_helpers(context)
+
+    if remembered != nil do
+      at_this_place = active_helpers(context)
+
+      at_any_place =
+        context
+        |> entered_helpers()
+        |> MapSet.union(context.outer_helpers_at_any_place)
+
+      add_place = fn {earlier_all, earlier_any} ->
+        {MapSet.intersection(earlier_all, at_this_place), MapSet.union(earlier_any, at_any_place)}
+      end
+
+      new_remembered =
+        Map.update(remembered, function, {at_this_place, at_any_place}, add_place)
+
+      Process.put(@outer_helpers_key, {context.derived.other_process_run, new_remembered})
+    end
+
+    :ok
+  end
+
+  # The helpers remembered by the walk the context belongs to, or nil when they can't be relied on: in
+  # another process, in a function an earlier walk made, or once a function ran in another process. An
+  # equal function made here would stand for the one that runs, though it was made at another place. The
+  # build is refused anyway once a function ran in another process.
+  defp remembered_outer_helpers(context) do
+    walk_flag = context.derived.other_process_run
+
+    case Process.get(@outer_helpers_key) do
+      {^walk_flag, remembered} ->
+        if :atomics.get(walk_flag, 1) == 0, do: remembered
+
+      _none_or_other_walk ->
+        nil
+    end
   end
 
   # The call a remote capture stands for, or nil for any other function. One naming its module is
@@ -1167,6 +1418,13 @@ defmodule Hologram.Compiler.QueryExtractor do
     if Path.basename(path) == "nofile", do: nil, else: path
   end
 
+  defp reraise_recorded_refusal! do
+    case Process.get(@derived_refusal_key) do
+      {error, stacktrace} -> reraise error, stacktrace
+      nil -> :ok
+    end
+  end
+
   # Empty outside the walk: a function a helper kept can be called after the walk ended.
   defp row_expressions, do: Process.get(@row_expressions_key, MapSet.new())
 
@@ -1186,6 +1444,65 @@ defmodule Hologram.Compiler.QueryExtractor do
 
   defp row_value?(value), do: MapSet.member?(row_expressions(), value)
 
+  # The stack of the native call running a closure and the anonymous functions running on it.
+  # Outside any native call of the walk, in another process or after the walk, the closure's own stack
+  # stands.
+  defp running_call(context), do: Process.get(@running_call_key, {context.stack, []})
+
+  # The context a closure runs in: the one it holds, on the stack of the native call running it. A
+  # capture has no place of its own, so it's located where that call is.
+  defp running_context({_kind, _module, _function, _arity} = id, closure_env, context) do
+    function_key = {id, closure_env}
+    {stack, running_functions} = running_call = running_call(context)
+
+    {outer_helpers, outer_helpers_at_any_place} =
+      outer_helpers(function_key, running_call, context)
+
+    [{module, _function_name, _caller_arity, location} | _rest] = stack
+
+    %{
+      context
+      | current_module: module,
+        line: location[:line],
+        outer_frame_count: length(stack),
+        outer_helpers: outer_helpers,
+        outer_helpers_at_any_place: outer_helpers_at_any_place,
+        running_functions: [function_key | running_functions],
+        stack: stack
+    }
+  end
+
+  # The function the fn is in goes on top, as the code of the fn is what runs.
+  defp running_context({module, function, arity, _clause, _number} = id, closure_env, context) do
+    own_frame =
+      if derived_level?(context) do
+        hd(context.stack)
+      else
+        frame(module, function, arity, context.line)
+      end
+
+    function_key = {id, closure_env}
+    {stack, running_functions} = running_call = running_call(context)
+
+    {outer_helpers, outer_helpers_at_any_place} =
+      outer_helpers(function_key, running_call, context)
+
+    outer_frames =
+      case stack do
+        [{^module, ^function, ^arity, _location} | rest_frames] -> rest_frames
+        frames -> frames
+      end
+
+    %{
+      context
+      | outer_frame_count: length(outer_frames),
+        outer_helpers: outer_helpers,
+        outer_helpers_at_any_place: outer_helpers_at_any_place,
+        running_functions: [function_key | running_functions],
+        stack: [own_frame | outer_frames]
+    }
+  end
+
   # A dot on a set reads further through its rows, as a derived field's body reads a chain through a
   # set - only before a stage narrowed it, since the longer path is a set of its own.
   defp sourced_field!(term, owner, chain, field, context) do
@@ -1197,6 +1514,10 @@ defmodule Hologram.Compiler.QueryExtractor do
     end
 
     apply_derived!(:field, [owner, List.insert_at(chain, -1, field)], context)
+  end
+
+  defp stack_helpers(stack) do
+    MapSet.new(stack, fn {module, function, arity, _location} -> {module, function, arity} end)
   end
 
   # Whether a value holds a stand-in for a field of the row a derived field is computed for - the
@@ -1262,6 +1583,21 @@ defmodule Hologram.Compiler.QueryExtractor do
   # There is always one: the derived field's own frame opens the stack before its body is walked.
   defp relocated_stack([{module, function, arity, _location} | rest_frames], line) do
     [frame(module, function, arity, line) | rest_frames]
+  end
+
+  defp with_running_call(context, fun) do
+    previous_call =
+      Process.put(@running_call_key, {context.stack, context.running_functions})
+
+    try do
+      fun.()
+    after
+      if previous_call do
+        Process.put(@running_call_key, previous_call)
+      else
+        Process.delete(@running_call_key)
+      end
+    end
   end
 
   # Only a raw :undef is normalized: normalizing any other raw error runs the formatter it names,
