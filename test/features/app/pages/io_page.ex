@@ -5,10 +5,11 @@ defmodule HologramFeatureTests.IOPage do
 
   layout HologramFeatureTests.Components.DefaultLayout
 
+  state :click_count, :integer
   state :result, :any
 
   def init(_params, component, _server) do
-    put_state(component, :result, nil)
+    put_state(component, click_count: 0, result: nil)
   end
 
   # A button is clicked by a label the browser driver matches as a substring, so no label here may
@@ -209,6 +210,8 @@ defmodule HologramFeatureTests.IOPage do
 
   # Shows how many clicks were handled, since a click that prints nothing leaves no other trace.
   defp count_click(component) do
-    put_state(component, :result, (component.state.result || 0) + 1)
+    click_count = component.state.click_count + 1
+
+    put_state(component, click_count: click_count, result: click_count)
   end
 end
