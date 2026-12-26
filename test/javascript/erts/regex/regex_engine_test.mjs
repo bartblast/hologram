@@ -1061,6 +1061,53 @@ describe("RegexEngine", () => {
     });
   }
 
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    describe(`\\R at a CRLF on the ${route} route`, () => {
+      const spans = (source, subject, opts = {}) =>
+        RegexEngine.matchGlobal(
+          RegexCompiler.compile(source, opts),
+          subject,
+          runOpts,
+        ).map((result) => [result.start, result.end]);
+
+      for (const opts of [{}, {bsr_anycrlf: true}, {unicode: true}]) {
+        const suffix = `with ${JSON.stringify(opts)}`;
+
+        it(`never gives back the LF ${suffix}`, () => {
+          assert.deepEqual(spans("\\R\\n", "\r\n", opts), []);
+          assert.deepEqual(spans("\\R+\\n", "\r\n\r\n", opts), []);
+          assert.deepEqual(spans("\\R+?\\n", "\r\n\r\n", opts), []);
+          assert.deepEqual(spans("\\R{2}", "\r\n", opts), []);
+          assert.deepEqual(spans("(\\R)\\n", "\r\n", opts), []);
+        });
+
+        it(`gives back a whole pair ${suffix}`, () => {
+          assert.deepEqual(spans("\\R+\\r", "\r\n\r\n", opts), [[0, 3]]);
+        });
+
+        it(`matches a pair, a lone CR and a lone LF ${suffix}`, () => {
+          assert.deepEqual(spans("\\R", "\r\r\n\n", opts), [
+            [0, 1],
+            [1, 3],
+            [3, 4],
+          ]);
+
+          assert.deepEqual(spans("\\R\\n", "\r\n\n", opts), [[0, 3]]);
+        });
+
+        it(`doesn't split the pair in a lookbehind ${suffix}`, () => {
+          assert.deepEqual(spans("(?<=\\R)", "\r\na", opts), [[2, 2]]);
+          assert.deepEqual(spans("(?<=\\R\\n)a", "\r\na", opts), []);
+          assert.deepEqual(spans("(?<=\\r\\R)a", "\r\na", opts), [[2, 3]]);
+        });
+      }
+    });
+  }
+
   describe("matchGlobal()", () => {
     const matchGlobal = (source, subject, opts = {}, runOpts = {}) =>
       RegexEngine.matchGlobal(

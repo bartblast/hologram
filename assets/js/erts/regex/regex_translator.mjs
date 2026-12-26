@@ -354,11 +354,15 @@ export default class RegexTranslator {
       }
 
       // \R matches CRLF as a pair or a single vertical whitespace char,
-      // restricted to CR and LF with the bsr_anycrlf option
-      case "newlineSequence":
-        return context.bsrAnycrlf
-          ? "(?:\\r\\n|[\\r\\n])"
-          : `(?:\\r\\n|[${$.#rangesToClassContent(SHORTHAND_SETS.v)}])`;
+      // restricted to CR and LF with the bsr_anycrlf option. PCRE2 never gives
+      // back the LF of a pair, so the single char can't be a CR before an LF.
+      case "newlineSequence": {
+        const singles = context.bsrAnycrlf
+          ? "\\r\\n"
+          : $.#rangesToClassContent(SHORTHAND_SETS.v);
+
+        return `(?:\\r\\n|(?!\\r\\n)[${singles}])`;
+      }
 
       case "nonCapturingGroup":
         return `(?:${$.#translateNode(node.content, context)})`;

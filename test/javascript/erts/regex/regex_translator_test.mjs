@@ -339,7 +339,7 @@ describe("RegexTranslator", () => {
 
       it("rewrites \\R to the newline sequence alternation", () => {
         assert.deepEqual(translate("\\R"), {
-          source: "(?:\\r\\n|[\\x0a-\\x0d\u0085\u2028-\u2029])",
+          source: "(?:\\r\\n|(?!\\r\\n)[\\x0a-\\x0d\u0085\u2028-\u2029])",
           flags: "",
         });
       });
@@ -479,7 +479,7 @@ describe("RegexTranslator", () => {
 
       it("restricts \\R with bsr_anycrlf", () => {
         assert.deepEqual(translate("\\R", {bsr_anycrlf: true}), {
-          source: "(?:\\r\\n|[\\r\\n])",
+          source: "(?:\\r\\n|(?!\\r\\n)[\\r\\n])",
           flags: "",
         });
       });
@@ -493,7 +493,7 @@ describe("RegexTranslator", () => {
 
       it("applies bsr start verb", () => {
         assert.deepEqual(translate("(*BSR_ANYCRLF)\\R"), {
-          source: "(?:\\r\\n|[\\r\\n])",
+          source: "(?:\\r\\n|(?!\\r\\n)[\\r\\n])",
           flags: "",
         });
       });

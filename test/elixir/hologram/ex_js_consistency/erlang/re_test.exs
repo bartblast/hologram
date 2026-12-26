@@ -1370,6 +1370,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{0, 2}]}
     end
 
+    test "\\R never gives back the LF of a CRLF" do
+      assert :re.run("\r\n", "\\R\\n") == :nomatch
+    end
+
+    test "\\R never gives back the LF of a CRLF when interpreted" do
+      assert :re.run("\r\n", "(*LIMIT_MATCH=1000)\\R\\n") == :nomatch
+    end
+
     test "notempty backtracks to a non-empty match" do
       assert :re.run("a", "|a", [:notempty]) == {:match, [{0, 1}]}
     end

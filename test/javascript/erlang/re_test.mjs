@@ -3155,6 +3155,21 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[0, 2]]);
     });
 
+    it("\\R never gives back the LF of a CRLF", () => {
+      const result = run(Type.bitstring("\r\n"), Type.bitstring("\\R\\n"));
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("\\R never gives back the LF of a CRLF when interpreted", () => {
+      const result = run(
+        Type.bitstring("\r\n"),
+        Type.bitstring("(*LIMIT_MATCH=1000)\\R\\n"),
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
     it("notempty backtracks to a non-empty match", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("|a"), [
         Type.atom("notempty"),
