@@ -389,7 +389,6 @@ defmodule Hologram.Realtime.TombstoneTest do
         {{:user, 7}, :notifications},
         {{:session, "session-1"}, :notifications, "c1"},
         {{:session, "session-1"}, :notifications},
-        revoked_key({{:instance, "instance-1"}, :notifications, "c1"}),
         {{:instance, "instance-1"}, :notifications}
       ]
 
@@ -402,6 +401,41 @@ defmodule Hologram.Realtime.TombstoneTest do
 
         :ets.delete(ets_table_name(), key)
       end
+    end
+
+    test "returns true for a removal of the instance's binding at or after the given time" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+
+      assert revoked?(@sub_key, @identities, @timestamp - 1)
+      assert revoked?(@sub_key, @identities, @timestamp)
+      refute revoked?(@sub_key, @identities, @timestamp + 1)
+    end
+
+    test "goes by the time of the instance's removal when the plain tombstone is newer" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp + 5)
+
+      assert revoked?(@sub_key, @identities, @timestamp)
+      refute revoked?(@sub_key, @identities, @timestamp + 1)
+    end
+
+    # A node on an earlier release leaves it behind when the subscription is made again.
+    test "ignores the tombstone of the instance's removal when the plain one is gone" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+      assert revoked?(@sub_key, @identities, @timestamp)
+
+      send(Tombstone, {:purge, key, @timestamp})
+      :sys.get_state(Tombstone)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
     end
 
     test "doesn't count an own removal, but counts a later one under the same key" do
@@ -428,9 +462,11 @@ defmodule Hologram.Realtime.TombstoneTest do
       own_removals = %{key => @timestamp}
 
       insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
       refute revoked?(@sub_key, @identities, @timestamp, own_removals)
 
       insert(revoked_key(key), @timestamp + 1)
+      insert(key, @timestamp + 1)
       assert revoked?(@sub_key, @identities, @timestamp, own_removals)
     end
 

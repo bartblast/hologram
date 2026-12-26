@@ -58,6 +58,8 @@ defmodule Hologram.Realtime.Handshake do
   The time is worked out from the entry's `expires_at`, so that the entry and its
   gossip message keep the shape of earlier releases. The entry can come from a node
   on another release, so changing the TTL would shift the time during a rolling deploy.
+  For an entry stashed by a v0.13.4 node it's a moment after the check, since that node
+  reads the clock later.
   """
   @spec redeem(String.t(), pos_integer) ::
           {:ok, [{{any, String.t()}, term | nil}], {String.t() | nil, term | nil, term | nil},

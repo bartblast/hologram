@@ -251,9 +251,9 @@ defmodule Hologram.Realtime do
   # the authorization stamp tracks identity at issue time, per the elevation rule),
   # and pushes it to the client in an add_sub_receipts event. Then
   # gossips a cluster-wide tombstone auto-purge for both the binding-level key
-  # {identity, channel, cid} and the channel-wide key {identity, channel} - the
-  # re-grant supersedes any prior revocation. The purge fires regardless of whether
-  # any connection is listening.
+  # {identity, channel, cid} and the channel-wide key {identity, channel}, and for an
+  # instance also the key made by Tombstone.revoked_key/1 - the re-grant supersedes any
+  # prior revocation. The purge fires regardless of whether any connection is listening.
   @spec subscribe(
           {:instance, String.t()} | {:session, term} | {:user, term},
           atom | tuple,
