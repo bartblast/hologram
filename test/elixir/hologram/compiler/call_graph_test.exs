@@ -6171,7 +6171,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {8, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {11, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -6187,7 +6187,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {8, %{modules: modules}} =
+      {11, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6202,7 +6202,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> start()
       |> dump(dump_path)
 
-      {8, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
+      {11, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6217,7 +6217,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {8, %{erlang_infos: erlang_infos}} =
+      {11, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6237,7 +6237,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {8, _state} =
+      assert {11, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -10473,7 +10473,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "does not load a dump with no BEAM-built Elixir modules written", %{dump_path: dump_path} do
       state = %{erlang_infos: %{}, graph: Digraph.new(), modules: MapSet.new(), reach: nil}
-      File.write!(dump_path, SerializationUtils.serialize({8, state}))
+      File.write!(dump_path, SerializationUtils.serialize({11, state}))
 
       assert load(start(), dump_path) == :error
     end

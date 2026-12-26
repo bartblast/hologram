@@ -178,7 +178,7 @@ defmodule Hologram.Compiler.CallGraph do
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
   # nothing printed meaning 0).
-  @dump_version 8
+  @dump_version 11
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
