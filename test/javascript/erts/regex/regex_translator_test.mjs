@@ -425,9 +425,9 @@ describe("RegexTranslator", () => {
         });
       });
 
-      it("excludes nothing from dot under crlf", () => {
+      it("excludes only a CR before an LF from dot under crlf", () => {
         assert.deepEqual(translate(".", {newline: "crlf"}), {
-          source: "[\\s\\S]",
+          source: "(?:(?!\\r\\n)[\\s\\S])",
           flags: "",
         });
       });
@@ -448,7 +448,7 @@ describe("RegexTranslator", () => {
 
       it("applies the convention to \\N regardless of dotall", () => {
         assert.deepEqual(translate("\\N", {dotall: true, newline: "crlf"}), {
-          source: "[\\s\\S]",
+          source: "(?:(?!\\r\\n)[\\s\\S])",
           flags: "",
         });
       });

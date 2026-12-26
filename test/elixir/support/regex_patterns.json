@@ -1607,5 +1607,22 @@
   ["(?<=(^|\\s))#\\w+", [], ["#ab", " #ab", "\n#ab"]],
   ["(?<=(^|\\s))#\\w+", ["multiline"], ["#ab", " #ab", "\n#ab"]],
   ["(?<!^|b)(?!$|b)", ["unicode"], ["b😀", "b😀😀b"]],
-  ["\\b\\B|\\B(?!^)", ["unicode"], ["a😀b", "a😀😀b"]]
+  ["\\b\\B|\\B(?!^)", ["unicode"], ["a😀b", "a😀😀b"]],
+  ["a.*", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a\\N+", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a.*", ["newline:crlf", "unicode"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a\\N+", ["newline:crlf", "unicode"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["(*CRLF)a.*", [], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["(*LIMIT_MATCH=1000)a.*", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["(*LIMIT_MATCH=1000)a\\N+", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a.*", ["dotall", "newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a\\N*", ["dotall", "newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a.*?$", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["(?<=.)\\n", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  [".*\\R", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["\\N{0,2}\\R", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["(*LIMIT_MATCH=1000).*\\R", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["(*LIMIT_MATCH=1000)\\N{0,2}\\R", ["newline:crlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a.*", ["newline:anycrlf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]],
+  ["a.*", ["newline:lf"], ["ab\r\nc", "a\r\n", "\r\n", "a\rb", "a\nb", "a\r"]]
 ]

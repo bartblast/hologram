@@ -12,11 +12,12 @@ const CLASS_METACHARS = new Set([..."\\]^-"]);
 // Chars that must be escaped outside character classes.
 const METACHARS = new Set([..."$()*+.?[\\]^{|}"]);
 
-// Newline-convention-dependent translations. The dot exclusion sets contain
-// only chars that alone form a complete newline, so the crlf set is empty.
-// The lineStart sources are what multiline ^ matches after. Under the anycrlf
-// and any conventions both ^ and $ match between the CR and LF of a CRLF pair,
-// but a match can't always start there, see putCrlfStarts().
+// Newline-convention-dependent translations. The dot excludes the chars that
+// alone form a complete newline. There are none under crlf, where the dot
+// matches a CR unless an LF comes after it. The lineStart sources are what
+// multiline ^ matches after. Under the anycrlf and any conventions both ^ and $
+// match between the CR and LF of a CRLF pair, but a match can't always start
+// there, see putCrlfStarts().
 const NEWLINE_VARIANTS = {
   any: {
     dot: "[^\\x0a-\\x0d\\u0085\\u2028-\\u2029]",
@@ -37,7 +38,7 @@ const NEWLINE_VARIANTS = {
     lineStart: "\\r",
   },
   crlf: {
-    dot: "[\\s\\S]",
+    dot: "(?:(?!\\r\\n)[\\s\\S])",
     endBeforeFinal: "(?=(?:\\r\\n)?$)",
     lineEndMultiline: "(?=\\r\\n|$)",
     lineStart: "\\r\\n",

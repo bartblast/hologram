@@ -3119,6 +3119,42 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[2, 2]]);
     });
 
+    it(". stops before CRLF under the crlf convention", () => {
+      const result = run(Type.bitstring("ab\r\nc"), Type.bitstring("a.*"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it(". stops before CRLF under the crlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("ab\r\nc"),
+        Type.bitstring("(*LIMIT_MATCH=1000)a.*"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it("\\N stops before CRLF under the crlf convention", () => {
+      const result = run(Type.bitstring("ab\r\nc"), Type.bitstring("a\\N+"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
+    it("\\N stops before CRLF under the crlf convention when interpreted", () => {
+      const result = run(
+        Type.bitstring("ab\r\nc"),
+        Type.bitstring("(*LIMIT_MATCH=1000)a\\N+"),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[0, 2]]);
+    });
+
     it("notempty backtracks to a non-empty match", () => {
       const result = run(Type.bitstring("a"), Type.bitstring("|a"), [
         Type.atom("notempty"),

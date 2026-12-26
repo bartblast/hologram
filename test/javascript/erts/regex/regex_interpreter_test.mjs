@@ -1215,11 +1215,33 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match(".", "\n", {dotall: true}), {start: 0, end: 1});
       });
 
-      it("matches CR with dot under the crlf convention", () => {
-        assert.deepEqual(match(".", "\r", {newline: "crlf"}), {
+      it("matches a lone CR or LF with dot under the crlf convention", () => {
+        const opts = {newline: "crlf"};
+
+        assert.deepEqual(match(".", "\r", opts), {start: 0, end: 1});
+        assert.deepEqual(match(".*", "\ra\n", opts), {start: 0, end: 3});
+      });
+
+      it("excludes a CR before an LF from dot under the crlf convention", () => {
+        const opts = {newline: "crlf"};
+
+        assert.deepEqual(match("a.*", "ab\r\nc", opts), {start: 0, end: 2});
+
+        assert.deepEqual(match("a.*", "ab\r\nc", {...opts, dotall: true}), {
           start: 0,
-          end: 1,
+          end: 5,
         });
+      });
+
+      it("excludes a CR before an LF from \\N under the crlf convention", () => {
+        assert.deepEqual(
+          match("a\\N+", "ab\r\nc", {dotall: true, newline: "crlf"}),
+          {start: 0, end: 2},
+        );
+      });
+
+      it("matches a CR before an LF with dot under the lf convention", () => {
+        assert.deepEqual(match("a.*", "ab\r\nc"), {start: 0, end: 3});
       });
 
       it("excludes the convention newline from \\N regardless of dotall", () => {

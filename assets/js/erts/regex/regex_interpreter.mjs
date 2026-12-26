@@ -381,8 +381,7 @@ export default class RegexInterpreter {
         break;
 
       case "dot":
-        matches =
-          state.dotall || !NEWLINE_SINGLES[state.newline].includes(codePoint);
+        matches = state.dotall || !$.#isAtNewline(state, position);
         break;
 
       // \X matches one extended grapheme cluster, in byte mode too,
@@ -415,7 +414,7 @@ export default class RegexInterpreter {
 
       // \N follows the newline convention like dot, but ignores dotall
       case "notNewline":
-        matches = !NEWLINE_SINGLES[state.newline].includes(codePoint);
+        matches = !$.#isAtNewline(state, position);
         break;
 
       case "shorthand":

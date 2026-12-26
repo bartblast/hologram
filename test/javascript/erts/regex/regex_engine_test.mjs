@@ -1017,6 +1017,50 @@ describe("RegexEngine", () => {
     });
   }
 
+  // A match limit forces the interpreter
+  for (const [route, runOpts] of [
+    ["native", {}],
+    ["interpreted", {matchLimit: 1000}],
+  ]) {
+    describe(`. and \\N under the crlf newline on the ${route} route`, () => {
+      const spans = (source, subject, opts = {newline: "crlf"}) =>
+        RegexEngine.matchGlobal(
+          RegexCompiler.compile(source, opts),
+          subject,
+          runOpts,
+        ).map((result) => [result.start, result.end]);
+
+      it("don't match a CR before an LF", () => {
+        assert.deepEqual(spans("a.*", "ab\r\nc"), [[0, 2]]);
+        assert.deepEqual(spans("a\\N+", "ab\r\nc"), [[0, 2]]);
+        assert.deepEqual(spans("(*CRLF)a.*", "ab\r\nc", {}), [[0, 2]]);
+      });
+
+      it("match a lone CR or LF", () => {
+        assert.deepEqual(spans(".+", "a\rb\n"), [[0, 4]]);
+        assert.deepEqual(spans("\\N+", "a\n\r"), [[0, 3]]);
+      });
+
+      it("only \\N stops before CRLF with dotall", () => {
+        const opts = {dotall: true, newline: "crlf"};
+
+        assert.deepEqual(spans("a.*", "ab\r\nc", opts), [[0, 5]]);
+        assert.deepEqual(spans("a\\N*", "ab\r\nc", opts), [[0, 2]]);
+      });
+
+      it("don't match a CR before an LF in a lookbehind", () => {
+        assert.deepEqual(spans("(?<=.)\\n", "a\r\n\n"), [[3, 4]]);
+      });
+
+      it("leave the CRLF to a following \\R", () => {
+        for (const source of [".*\\R", "\\N{0,2}\\R"]) {
+          assert.deepEqual(spans(source, "a\r\n"), [[0, 3]]);
+          assert.deepEqual(spans(source, "\r\n"), [[0, 2]]);
+        }
+      });
+    });
+  }
+
   describe("matchGlobal()", () => {
     const matchGlobal = (source, subject, opts = {}, runOpts = {}) =>
       RegexEngine.matchGlobal(

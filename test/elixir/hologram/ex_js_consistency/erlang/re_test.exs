@@ -1352,6 +1352,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{2, 2}]}
     end
 
+    test ". stops before CRLF under the crlf convention" do
+      assert :re.run("ab\r\nc", "a.*", [{:newline, :crlf}]) == {:match, [{0, 2}]}
+    end
+
+    test ". stops before CRLF under the crlf convention when interpreted" do
+      assert :re.run("ab\r\nc", "(*LIMIT_MATCH=1000)a.*", [{:newline, :crlf}]) ==
+               {:match, [{0, 2}]}
+    end
+
+    test "\\N stops before CRLF under the crlf convention" do
+      assert :re.run("ab\r\nc", "a\\N+", [{:newline, :crlf}]) == {:match, [{0, 2}]}
+    end
+
+    test "\\N stops before CRLF under the crlf convention when interpreted" do
+      assert :re.run("ab\r\nc", "(*LIMIT_MATCH=1000)a\\N+", [{:newline, :crlf}]) ==
+               {:match, [{0, 2}]}
+    end
+
     test "notempty backtracks to a non-empty match" do
       assert :re.run("a", "|a", [:notempty]) == {:match, [{0, 1}]}
     end
