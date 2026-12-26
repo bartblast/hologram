@@ -783,7 +783,7 @@ defmodule Hologram.WriteBatch do
   # rewriting read from the oplog can be behind that. A settled value can be one no rule lets the sender set,
   # or too long, and one of another row's deleted field can name a row gone for good, be taken in a unique
   # field or be one an access rule denies. A row it names that was deleted after the writer's copy comes back
-  # instead (see `restore_targets/2`). The ways come in the order `Translation.translate/8` tries them in.
+  # instead (see `restore_targets/2`). The ways come in the order `Translation.translate/7` tries them in.
   defp fallback(attempt, info) do
     attempt = %{attempt | unchanged: info.unchanged}
 
@@ -1864,7 +1864,7 @@ defmodule Hologram.WriteBatch do
   defp native_answer(%{"status" => "confirmed"} = answer, raw, actor_id) do
     rejudged = current_answer(answer, [], actor_id)
 
-    case retranslate_taking(raw, %{}, actor_id, fn -> :unknown end, {%{}, false}) do
+    case retranslate_taking(raw, %{}, actor_id, fn -> :unknown end, logs_elsewhere?: false) do
       {translated, writes, positions} ->
         info = %{
           filled: %{},
@@ -1916,15 +1916,15 @@ defmodule Hologram.WriteBatch do
   defp retranslate(raw, %{positions: positions, unchanged: unchanged} = info, actor_id) do
     points = if info.superseded, do: points(raw), else: fn -> :unknown end
 
-    ways = {settled_fields(info), info.logs_elsewhere?}
+    opts = [as_filled: settled_fields(info), logs_elsewhere?: info.logs_elsewhere?]
 
-    case retranslate_taking(raw, unchanged, actor_id, points, ways) do
+    case retranslate_taking(raw, unchanged, actor_id, points, opts) do
       {translated, writes, ^positions} -> {translated, writes}
       _rewritten_otherwise -> nil
     end
   end
 
-  defp retranslate_taking(raw, unchanged, actor_id, points, {as_filled, logs_elsewhere?}) do
+  defp retranslate_taking(raw, unchanged, actor_id, points, opts) do
     with {:ok, steps} <- History.steps_since(raw["data_model_digest"]),
          {:ok, translated, %{positions: positions}} <-
            Translation.translate(
@@ -1934,8 +1934,7 @@ defmodule Hologram.WriteBatch do
              unchanged,
              earlier_steps(raw),
              points,
-             as_filled,
-             logs_elsewhere?
+             opts
            ),
          {:ok, envelope} <- Envelope.parse(translated) do
       {translated, envelope.writes, positions}
@@ -2270,8 +2269,8 @@ defmodule Hologram.WriteBatch do
           attempt.unchanged,
           earlier_steps(raw),
           points(raw),
-          if(attempt.settles?, do: %{}),
-          attempt.logs_elsewhere?
+          as_filled: if(attempt.settles?, do: %{}),
+          logs_elsewhere?: attempt.logs_elsewhere?
         )
         |> apply_rewriting(raw, server_struct, clock_allowance_ms, attempt)
 

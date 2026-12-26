@@ -147,11 +147,12 @@ defmodule Hologram.WriteBatch.Translation do
   merge keeps the others. One that only nils are filled of is filled then too when the update sends
   another value the fill reads. That takes the oplog to say of each value the batch has for the fill that no
   newer edit replaced it. The settled fields of an earlier translation of the batch, by the
-  index of the update as it arrived, can be given, and count as such whatever changed since. With nil in
-  their place, no field settles, and an update is filled as if it held no such value.
+  index of the update as it arrived, can be given as the `as_filled` option, and count as such whatever
+  changed since. With nil in their place, no field settles, and an update is filled as if it held no such
+  value.
 
-  With false given for `logs_elsewhere?`, no fill reads a deleted field of another row from the oplog, unless
-  it settles the field it fills.
+  With the `logs_elsewhere?` option set to false, no fill reads a deleted field of another row from the
+  oplog, unless it settles the field it fills.
 
   A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
   since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
@@ -270,8 +271,8 @@ defmodule Hologram.WriteBatch.Translation do
           (-> :current
               | :unknown
               | {:ok, %{earlier: list(String.t()), points: list(History.point())}}),
-          %{String.t() => list(String.t())} | nil,
-          boolean
+          as_filled: %{String.t() => list(String.t())} | nil,
+          logs_elsewhere?: boolean
         ) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
@@ -283,20 +284,24 @@ defmodule Hologram.WriteBatch.Translation do
         unchanged \\ nil,
         earlier_steps \\ fn -> [] end,
         points \\ fn -> :unknown end,
-        as_filled \\ %{},
-        logs_elsewhere? \\ true
+        opts \\ []
       ) do
+    valid_opts = Keyword.validate!(opts, as_filled: %{}, logs_elsewhere?: true)
+
     case Map.get(raw, "writes") do
       sent when is_list(sent) ->
         unchanged = unchanged || Unchanged.find(raw, actor_id)
         entries = take_unchanged(sent, unchanged)
         call_starts = call_starts(entries)
-        logs_elsewhere? = logs_elsewhere? and fills_from_deleted?(entries, steps)
+
+        logs_elsewhere? =
+          valid_opts[:logs_elsewhere?] and fills_from_deleted?(entries, steps)
+
         sets_deleted? = sets_deleted?(entries, steps)
 
         walked = %{
           actor_id: actor_id,
-          as_filled: as_filled,
+          as_filled: valid_opts[:as_filled],
           batch_id: raw["batch_id"],
           chunk: nil,
           chunk_start: nil,

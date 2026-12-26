@@ -9152,7 +9152,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     translate = fn as_filled ->
       {:ok, translated, info} =
-        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled)
+        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled: as_filled)
 
       {translated["writes"], info.positions}
     end
@@ -9719,7 +9719,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     translate = fn as_filled ->
       {:ok, %{"writes" => writes}, _info} =
-        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled)
+        Translation.translate(batch, steps, nil, nil, fn -> [] end, points, as_filled: as_filled)
 
       writes
     end
@@ -10252,8 +10252,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
           nil,
           fn -> [] end,
           points,
-          %{},
-          logs_elsewhere?
+          logs_elsewhere?: logs_elsewhere?
         )
 
       titles = for %{"op" => "update"} = write <- translated, do: write["new_data"]
