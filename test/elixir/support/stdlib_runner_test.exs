@@ -453,6 +453,30 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert details =~ ~s'left:  "ABC"\nright: "abc"'
     end
+
+    test "leaves out a case by its name in every module, or in the module it's given with",
+         %{tmp_dir: tmp_dir} do
+      tmp_dir
+      |> Path.join("page.html")
+      |> write_page(%{})
+
+      suite = %StdlibSuite{
+        beam_dir: tmp_dir,
+        cases: [
+          %{module: MyModule1, name: :a, groups: []},
+          %{module: MyModule1, name: :b, groups: []},
+          %{module: MyModule2, name: :a, groups: []},
+          %{module: MyModule2, name: :b, groups: []}
+        ],
+        kind: :elixir,
+        modules: [MyModule1, MyModule2],
+        callbacks: []
+      }
+
+      results = run(suite, "page.html", tmp_dir, not_run: [{MyModule1, :a}, :b])
+
+      assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [{MyModule2, :a, :passed}]
+    end
   end
 
   @doc false

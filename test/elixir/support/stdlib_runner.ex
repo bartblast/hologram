@@ -43,6 +43,10 @@ defmodule Hologram.Test.StdlibRunner do
   # y2k_SUITE fails there on the server too.
   @timezone "Europe/Warsaw"
 
+  # A case, by its name, which covers the cases of that name in all the modules of the suite, or by
+  # its module and name.
+  @type case_entry :: atom | {module, atom}
+
   # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
   @type failure :: String.t() | {:timeout, integer}
 
@@ -81,14 +85,14 @@ defmodule Hologram.Test.StdlibRunner do
       defaults to #{@default_case_timeout}. Has to stay well below the 60 s after which Wallaby
       sends a request again
     * `:log_dir` - the dir of `hangs.txt`, defaults to the one of this run's ChromeDriver logs
-    * `:not_run` - the names of the cases to leave out, which get no result in any of
-      their groups
+    * `:not_run` - the cases to leave out, each as its name or as `{module, name}`, which get no
+      result in any of their groups
   """
   @spec run(StdlibSuite.t(), String.t(), Path.t(), keyword) :: [result]
   def run(suite, page, static_dir, opts \\ []) do
     case_timeout = Keyword.get(opts, :case_timeout, @default_case_timeout)
     not_run = Keyword.get(opts, :not_run, [])
-    cases = Enum.reject(suite.cases, &(&1.name in not_run))
+    cases = Enum.reject(suite.cases, &(&1.name in not_run or {&1.module, &1.name} in not_run))
 
     ensure_wallaby_started()
 
@@ -156,13 +160,14 @@ defmodule Hologram.Test.StdlibRunner do
   def group_names(suite_case), do: Enum.map(suite_case.groups, & &1.name)
 
   @doc """
-  Returns the text that names a case or a callback in the given groups, like `:a in :outer > :inner`.
+  Returns the text that names a case or a callback in the given places, outermost first, like
+  `:a in :outer > :inner`. A place is a group, or the module around the groups.
   """
   @spec label(atom, [atom]) :: String.t()
   def label(name, []), do: inspect(name)
 
-  def label(name, groups),
-    do: "#{inspect(name)} in #{Enum.map_join(groups, " > ", &inspect/1)}"
+  def label(name, places),
+    do: "#{inspect(name)} in #{Enum.map_join(places, " > ", &inspect/1)}"
 
   @impl Plug
   def init(static_dir), do: Plug.Static.init(at: "/", from: static_dir)
