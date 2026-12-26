@@ -375,7 +375,7 @@ export default class HologramBoxedError extends Error {
   // Carried as the message rather than written when the error is reported,
   // because a browser can read the message when the error is thrown - WebKit
   // does - which is before any handler of ours runs. That only became
-  // affordable once rendering a stacktrace stopped being a run of interpreted
+  // affordable once rendering a stacktrace stopped being a run of transpiled
   // Elixir: it is a few string joins over frames already in hand.
   static #report(error) {
     try {

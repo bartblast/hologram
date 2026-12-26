@@ -1029,12 +1029,6 @@ defmodule Hologram.Compiler.CallGraph do
     ]
   ]
 
-  # MFAs called by the code Elixir compiles regex literals to.
-  @mfas_used_by_regex_literals [
-    # Imports the pattern, which the compiler exported.
-    {:re, :import, 1}
-  ]
-
   # The module flags under which build_beam_module/4 gives a module's own vertex edges (to its
   # template, its struct functions and the like); a module's body holds nothing else that adds edges
   # from its vertex. A module named only as a value, whose vertex the walk of build_reach/3 reaches,
@@ -2084,7 +2078,7 @@ defmodule Hologram.Compiler.CallGraph do
   @spec list_runtime_entry_mfas :: [mfa]
   def list_runtime_entry_mfas do
     @mfas_used_by_client_runtime
-    |> Enum.reduce(@mfas_used_by_all_pages_and_components ++ @mfas_used_by_regex_literals, fn
+    |> Enum.reduce(@mfas_used_by_all_pages_and_components, fn
       {_key, mfas}, acc -> mfas ++ acc
     end)
     |> Enum.uniq()

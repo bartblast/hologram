@@ -3179,8 +3179,7 @@ const Erlang = {
   },
   // End async apply/2
 
-  // :erlang.apply/3 calls are encoded as Interpreter.callNamedFuntion() calls.
-  // See: https://github.com/bartblast/hologram/blob/4e832c722af7b0c1a0cca1c8c08287b999ecae78/lib/hologram/compiler/encoder.ex#L559
+  // Compiled code calls it through Interpreter.applySync(), or Interpreter.asyncApply() when it waits.
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);

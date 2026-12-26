@@ -10760,7 +10760,7 @@ describe("Interpreter", () => {
 
     describe("bitstring segment decoding, signed modifier", () => {
       // <<value::signed>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
-      // The test would be the same as "integer type modifier", because the encoder always specifies the segment's type.
+      // The test would be the same as "integer type modifier", because the compiler always specifies the segment's type.
       // it("no type modifier")
 
       // <<value::binary-signed>> won't compile
@@ -10904,7 +10904,7 @@ describe("Interpreter", () => {
 
     describe("bitstring segment decoding, unsigned modifier", () => {
       // <<value::unsigned>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
-      // The test would be the same as "integer type modifier", because the encoder always specifies the segment's type.
+      // The test would be the same as "integer type modifier", because the compiler always specifies the segment's type.
       // it("no type modifier")
 
       // <<value::binary-unsigned>> won't compile
@@ -15831,90 +15831,6 @@ describe("Interpreter", () => {
           arityOrArgs: Type.list(args),
           file: "lib/my_module.ex",
           line: 11,
-          errorInfo: null,
-        },
-      ]);
-    });
-
-    it("keeps a frame of the calling function under the raising frame", () => {
-      const callerFrame = {
-        module: "MyModule",
-        function: "my_fun",
-        arityOrArgs: 1,
-        file: "lib/my_module.ex",
-        line: 11,
-        errorInfo: null,
-      };
-
-      const ownFrame = {
-        module: "MyPort",
-        function: "my_port_fun",
-        arityOrArgs: 1,
-        file: null,
-        line: null,
-        errorInfo: null,
-      };
-
-      CallStack.push(callerFrame);
-      CallStack.push(ownFrame);
-
-      const args = [Type.atom("a")];
-
-      let caught;
-
-      try {
-        Interpreter.raiseFunctionClauseError(
-          "MyPort",
-          "my_raising_fun",
-          1,
-          args,
-          {function: "my_helper", arityOrArgs: 2},
-        );
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {
-          module: "MyPort",
-          function: "my_raising_fun",
-          arityOrArgs: Type.list(args),
-          file: null,
-          line: null,
-          errorInfo: null,
-        },
-        {...ownFrame, function: "my_helper", arityOrArgs: 2},
-        callerFrame,
-      ]);
-
-      // The frame on the live call stack stays as it was.
-      assert.equal(ownFrame.function, "my_port_fun");
-    });
-
-    it("the raising frame stands alone when the calling function is given and frame tracking is disabled", () => {
-      const args = [Type.atom("a")];
-
-      let caught;
-
-      try {
-        Interpreter.raiseFunctionClauseError(
-          "MyPort",
-          "my_raising_fun",
-          1,
-          args,
-          {function: "my_helper", arityOrArgs: 2},
-        );
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {
-          module: "MyPort",
-          function: "my_raising_fun",
-          arityOrArgs: Type.list(args),
-          file: null,
-          line: null,
           errorInfo: null,
         },
       ]);

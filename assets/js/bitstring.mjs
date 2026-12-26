@@ -119,7 +119,7 @@ export default class Bitstring {
   //
   // The BEAM checks the segments in three passes and raises on the first failed check: the sizes,
   // whole binaries' types and utf8 and utf32 code points first, then the append segment, then the
-  // rest. The causes and their order differ from the old compiler's validateSegment().
+  // rest.
   static build(segments) {
     for (const segment of segments) {
       if (segment[0] !== "append") {

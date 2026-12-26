@@ -16,12 +16,12 @@ defmodule HologramPagesBenchmark.RawPage do
   # the work can be dropped. Only scenarios/raw.exs measures this page, so it's not in the nav:
   # a link would change what every other page loads and renders.
   #
-  # Every loop runs in chunks of @chunk steps, a chunk being one recursion. Code compiled from
-  # Elixir source, rather than from bytecode, uses the browser's stack for every step, tail calls
-  # included, and overflows it on a much longer recursion.
+  # Every loop runs in chunks of @chunk steps, a chunk being one recursion. A ref from
+  # before Hologram compiled bytecode uses the browser's stack for every step, tail calls included,
+  # and overflows it on a much longer recursion.
   #
-  # The sizes make an action take at least about 1 ms with the faster of the two compilers, since
-  # the browser's clock moves in steps of 0.1 ms.
+  # The sizes make an action take at least about 1 ms with the faster of the two refs, since the
+  # browser's clock moves in steps of 0.1 ms.
   @chunk 250
 
   # As long as a chunk, since walking it takes one step per byte.
@@ -182,8 +182,8 @@ defmodule HologramPagesBenchmark.RawPage do
     raising_guard_loop(n - 1, terms, acc + safe_size_kind(list) + safe_head_kind(map))
   end
 
-  # Code compiled from Elixir source lets the error out of the guard, so it's rescued here to the
-  # result of the clause that should have matched. There this action times the raise and
+  # A ref from before Hologram compiled bytecode lets the error out of the guard, so it's rescued
+  # here to the result of the clause that should have matched. There this action times the raise and
   # the rescue. Code compiled from bytecode never gets to the rescue.
   defp safe_size_kind(term) do
     size_kind(term)

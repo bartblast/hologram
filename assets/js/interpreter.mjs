@@ -1812,15 +1812,8 @@ export default class Interpreter {
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
-  // and the clause heads registered under its identity. The caller is the one
-  // of #raiseInPlaceOfOwnFrame().
-  static raiseFunctionClauseError(
-    module,
-    functionName,
-    arity,
-    args = null,
-    caller = null,
-  ) {
+  // and the clause heads registered under its identity.
+  static raiseFunctionClauseError(module, functionName, arity, args = null) {
     const error = HologramBoxedError.underived(Type.atom("function_clause"));
     const ownFrame = error.stacktrace[0];
 
@@ -1839,7 +1832,7 @@ export default class Interpreter {
       errorInfo: null,
     };
 
-    Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
+    Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame);
   }
 
   // For the port of erlang:hibernate/3, as a process can't sleep in code that can't pause.

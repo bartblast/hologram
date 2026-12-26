@@ -428,7 +428,6 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
         params: [%IR.Variable{name: :x}],
         guards: [guard_ir],
         body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
-        line: 3,
         blame: %{params: ["x"], guards: [{:or, {:leaf, "x === :a"}, {:leaf, "x === :b"}}]}
       }
 
@@ -607,7 +606,6 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
           }
         ],
         body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
-        line: 3,
         blame: %{params: ["x"], guards: [{:leaf, "is_integer(x)"}]}
       }
 
