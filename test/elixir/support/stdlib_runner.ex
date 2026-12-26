@@ -32,6 +32,8 @@ defmodule Hologram.Test.StdlibRunner do
     "--no-sandbox"
   ]
 
+  # ExUnit's timeout tag has no effect here, whether a test, a describe or a module sets it. A suite
+  # with slow tests has to raise the :case_timeout option instead, which applies to all its cases.
   @default_case_timeout 10_000
 
   # How much longer than the script timeout the runner waits, for ChromeDriver to report it.

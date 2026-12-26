@@ -9932,8 +9932,15 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "does not load a dump with no BEAM-built Elixir modules written", %{dump_path: dump_path} do
-      state = %{erlang_infos: %{}, graph: Digraph.new(), modules: MapSet.new(), reach: nil}
-      File.write!(dump_path, SerializationUtils.serialize({8, state}))
+      state = %{
+        erlang_infos: %{},
+        graph: Digraph.new(),
+        modules: MapSet.new(),
+        pausable_execution?: false,
+        reach: nil
+      }
+
+      File.write!(dump_path, SerializationUtils.serialize({12, state}))
 
       assert load(start(), dump_path) == :error
     end
