@@ -4,7 +4,9 @@ import {
   assert,
   assertBoxedError,
   assertBoxedTrue,
+  contextFixture,
   defineRuntimeGlobals,
+  nativeRecordFixture,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -3474,6 +3476,194 @@ describe("Erlang_Erts_Internal", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("term_type/1", () => {
+    const assertTermType = (term, expected) =>
+      assert.deepStrictEqual(
+        Erlang_Erts_Internal["term_type/1"](term),
+        Type.atom(expected),
+      );
+
+    const buildMap = (size) =>
+      Type.map(
+        Array.from({length: size}, (_item, i) => [
+          Type.integer(i),
+          Type.integer(i),
+        ]),
+      );
+
+    it("atom", () => {
+      assertTermType(Type.atom("abc"), "atom");
+    });
+
+    it("small integer", () => {
+      assertTermType(Type.integer(42), "fixnum");
+    });
+
+    it("highest small integer", () => {
+      assertTermType(Type.integer(2n ** 59n - 1n), "fixnum");
+    });
+
+    it("lowest small integer", () => {
+      assertTermType(Type.integer(-(2n ** 59n)), "fixnum");
+    });
+
+    it("lowest positive big integer", () => {
+      assertTermType(Type.integer(2n ** 59n), "bignum");
+    });
+
+    it("highest negative big integer", () => {
+      assertTermType(Type.integer(-(2n ** 59n) - 1n), "bignum");
+    });
+
+    it("float", () => {
+      assertTermType(Type.float(1.5), "hfloat");
+    });
+
+    it("empty list", () => {
+      assertTermType(Type.list(), "nil");
+    });
+
+    it("list", () => {
+      assertTermType(Type.list([Type.integer(1)]), "list");
+    });
+
+    it("improper list", () => {
+      assertTermType(
+        Type.improperList([Type.integer(1), Type.integer(2)]),
+        "list",
+      );
+    });
+
+    it("empty tuple", () => {
+      assertTermType(Type.tuple(), "tuple");
+    });
+
+    it("tuple", () => {
+      assertTermType(Type.tuple([Type.integer(1)]), "tuple");
+    });
+
+    it("empty map", () => {
+      assertTermType(Type.map(), "flatmap");
+    });
+
+    it("map of 32 keys", () => {
+      assertTermType(buildMap(32), "flatmap");
+    });
+
+    it("map of 33 keys", () => {
+      assertTermType(buildMap(33), "hashmap");
+    });
+
+    it("fun", () => {
+      assertTermType(Type.anonymousFunction(0, [], contextFixture()), "fun");
+    });
+
+    it("external fun", () => {
+      assertTermType(
+        Type.functionCapture(":lists", "map", 2, [], contextFixture()),
+        "export",
+      );
+    });
+
+    it("empty binary", () => {
+      assertTermType(Type.bitstring(""), "heap_binary");
+    });
+
+    it("bitstring that isn't a binary", () => {
+      assertTermType(Type.bitstring([1, 0, 1]), "heap_binary");
+    });
+
+    it("bitstring of 512 bits", () => {
+      assertTermType(Type.bitstring("a".repeat(64)), "heap_binary");
+    });
+
+    it("bitstring of 513 bits", () => {
+      assertTermType(Type.bitstring(new Array(513).fill(0)), "sub_binary");
+    });
+
+    it("local pid", () => {
+      assertTermType(
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          0,
+          ERTS.nodeTable.clientCreation,
+        ]),
+        "pid",
+      );
+    });
+
+    it("pid of another node", () => {
+      assertTermType(Type.pid("a@host", [5, 0, 7]), "external_pid");
+    });
+
+    it("pid of the client's node name and another creation", () => {
+      assertTermType(
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          0,
+          ERTS.nodeTable.clientCreation + 1,
+        ]),
+        "external_pid",
+      );
+    });
+
+    it("local port", () => {
+      assertTermType(closedPort, "port");
+    });
+
+    it("port of another node", () => {
+      assertTermType(remotePort, "external_port");
+    });
+
+    it("port of the client's node name and another creation", () => {
+      assertTermType(
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          ERTS.nodeTable.clientCreation + 1,
+        ]),
+        "external_port",
+      );
+    });
+
+    it("local reference", () => {
+      assertTermType(
+        Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 2, 1],
+        ),
+        "reference",
+      );
+    });
+
+    it("reference of another node", () => {
+      assertTermType(
+        Type.reference("a@host", 7, [3, 2, 1]),
+        "external_reference",
+      );
+    });
+
+    it("reference of the client's node name and another creation", () => {
+      assertTermType(
+        Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation + 1,
+          [3, 2, 1],
+        ),
+        "external_reference",
+      );
+    });
+
+    // Client-only
+    it("throws for a native record", () => {
+      assert.throw(
+        () => Erlang_Erts_Internal["term_type/1"](nativeRecordFixture()),
+        HologramInterpreterError,
+        ":erts_internal.term_type/1 doesn't support native records",
+      );
     });
   });
 
