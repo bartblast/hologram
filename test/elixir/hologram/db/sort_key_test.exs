@@ -31,15 +31,18 @@ defmodule Hologram.DB.SortKeyTest do
       assert compute("Apple") == "apple"
     end
 
+    # The letter was added in Unicode 17, which not every supported browser knows.
+    test "downcases a recently added letter" do
+      assert compute("\u{16EA0}") == "\u{16EBB}"
+    end
+
     test "folds non-decomposable letters" do
       assert compute("straße") == "strasse"
       assert compute("Łukasz") == "lukasz"
       assert compute("Œuvre") == "oeuvre"
     end
 
-    # One letter with two lowercase spellings, so a dictionary puts them together - and the two
-    # tiers spell it differently on the way in, since only JavaScript applies Unicode's
-    # Final_Sigma mapping. Folding answers both at once.
+    # One letter with two lowercase spellings, so a dictionary puts them together.
     test "folds the two spellings of greek lowercase sigma together" do
       assert compute("ΑΘΗΝΑΣ") == "αθηνασ"
       assert compute("αθηνας") == "αθηνασ"

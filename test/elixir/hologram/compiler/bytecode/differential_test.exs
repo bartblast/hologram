@@ -298,11 +298,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":binary", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(:binary, tmp_dir,
       args: binary_args(),
-      other_modules: [:lists],
-      skipped: [
-        # every call that doesn't raise reaches erlang:binary_to_list/3, which the client lacks
-        bin_to_list: 3
-      ]
+      other_modules: [:lists]
     )
   end
 
@@ -667,11 +663,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test "string case modes", %{tmp_dir: tmp_dir} do
     source = """
     -module(string_case_modes).
-    -export([capitalize/2, characters/3, contexts/2, downcase/2, upcase/2]).
+    -export([capitalize/2, characters/3, contexts/2, downcase/1, downcase/2, upcase/1, upcase/2]).
 
     capitalize(String, Mode) -> 'Elixir.String':capitalize(String, Mode).
 
+    downcase(String) -> 'Elixir.String':downcase(String).
+
     downcase(String, Mode) -> 'Elixir.String':downcase(String, Mode).
+
+    upcase(String) -> 'Elixir.String':upcase(String).
 
     upcase(String, Mode) -> 'Elixir.String':upcase(String, Mode).
 
@@ -721,9 +721,12 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {function, [string, mode]}
       end
 
+    default_mode_calls =
+      for function <- [:downcase, :upcase], string <- strings, do: {function, [string]}
+
     calls =
       [{:contexts, [last, :default]}, {:contexts, [last, :greek]}] ++
-        character_calls ++ string_calls
+        character_calls ++ string_calls ++ default_mode_calls
 
     other_modules =
       Enum.map(

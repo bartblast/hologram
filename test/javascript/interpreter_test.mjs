@@ -9432,6 +9432,7 @@ describe("Interpreter", () => {
             line: null,
             errorInfo: null,
             hidden: false,
+            site: 0,
           },
         ]);
 
@@ -9918,6 +9919,7 @@ describe("Interpreter", () => {
         file: null,
         line: null,
         errorInfo: null,
+        site: 0,
       };
 
       // The frame as the wrapper pushes it, still live on the call stack.
@@ -10464,6 +10466,7 @@ describe("Interpreter", () => {
             line: 12,
             errorInfo: null,
             hidden: false,
+            site: 0,
           },
         ]);
 
@@ -10595,6 +10598,7 @@ describe("Interpreter", () => {
             line: null,
             errorInfo: null,
             hidden: false,
+            site: 0,
           },
         ]);
 
@@ -10627,6 +10631,7 @@ describe("Interpreter", () => {
             line: null,
             errorInfo: null,
             hidden: false,
+            site: 0,
           },
         ]);
 
@@ -10935,6 +10940,7 @@ describe("Interpreter", () => {
             line: null,
             errorInfo: null,
             hidden: false,
+            site: 0,
           },
         ]);
 
@@ -11150,6 +11156,7 @@ describe("Interpreter", () => {
             line: null,
             errorInfo: null,
             hidden: false,
+            site: 0,
           },
         ]);
 
@@ -11441,6 +11448,7 @@ describe("Interpreter", () => {
       line: null,
       errorInfo: null,
       hidden: false,
+      site: 0,
     };
 
     afterEach(() => {
@@ -14828,13 +14836,40 @@ describe("Interpreter", () => {
         file: "my_module.erl",
         line: 22,
         hidden: true,
+        site: 0,
       });
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
     });
 
-    it("only hides the frame when no location is given", () => {
+    it("records the site of the tail call, which is 0 when none is given", () => {
+      const frame = buildFrame();
+      CallStack.push(frame);
+
+      Interpreter.markTailCall("my_module.erl", 22, 3);
+      assert.equal(frame.site, 3);
+
+      Interpreter.markTailCall("my_module.erl", 22);
+      assert.equal(frame.site, 0);
+    });
+
+    it("clears the file and line for a tail call without a line", () => {
       const frame = {...buildFrame(), file: "my_module.erl", line: 7};
+      CallStack.push(frame);
+
+      Interpreter.markTailCall(null, null, 3);
+
+      assert.deepStrictEqual(frame, {...buildFrame(), hidden: true, site: 3});
+    });
+
+    it("only hides the frame when no location is given", () => {
+      const frame = {
+        ...buildFrame(),
+        file: "my_module.erl",
+        line: 7,
+        site: 3,
+      };
+
       CallStack.push(frame);
 
       Interpreter.markTailCall();
@@ -14844,6 +14879,7 @@ describe("Interpreter", () => {
         file: "my_module.erl",
         line: 7,
         hidden: true,
+        site: 3,
       });
     });
 
@@ -20672,7 +20708,8 @@ describe("Interpreter", () => {
 
     frame.line = 12;
 
-    assert.deepStrictEqual(caught.stacktrace, [{...frame, line: 11}]);
+    // The site is one that no live frame has.
+    assert.deepStrictEqual(caught.stacktrace, [{...frame, line: 11, site: -1}]);
   });
 
   it("raiseBadMapError()", () => {
@@ -23412,6 +23449,23 @@ describe("Interpreter", () => {
       assert.equal(CallStack.peek().line, 22);
     });
 
+    it("clears the site that a failed apply left on the frame", () => {
+      const frame = {
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        line: 11,
+        site: 0,
+      };
+
+      CallStack.push(frame);
+      CallStack.revealApplyCaller(true);
+      assert.equal(frame.site, -1);
+
+      Interpreter.setFrameLine(22);
+      assert.equal(frame.site, 0);
+    });
+
     it("records nothing when no frame is being tracked", () => {
       Interpreter.setFrameLine(22);
 
@@ -23444,6 +23498,34 @@ describe("Interpreter", () => {
 
       assert.equal(frame.file, "my_header.hrl");
       assert.equal(frame.line, 22);
+    });
+
+    it("records the site of the call, which is 0 when none is given", () => {
+      const frame = {module: "my_module", function: "my_fun", arityOrArgs: 1};
+      CallStack.push(frame);
+
+      Interpreter.setFrameLocation("my_module.erl", 22, 3);
+      assert.equal(frame.site, 3);
+
+      Interpreter.setFrameLocation("my_module.erl", 22);
+      assert.equal(frame.site, 0);
+    });
+
+    it("clears the file and line for a call without a line", () => {
+      const frame = {
+        module: "my_module",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "my_module.erl",
+        line: 22,
+      };
+
+      CallStack.push(frame);
+
+      Interpreter.setFrameLocation(null, null);
+
+      assert.isNull(frame.file);
+      assert.isNull(frame.line);
     });
 
     it("records nothing when no frame is being tracked", () => {

@@ -59,20 +59,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_session_SUITE",
        "tracer_SUITE"
      ]},
-    {"#2813, bit syntax and binaries",
-     [
-       "binary_SUITE",
-       "bs_bincomp_SUITE",
-       "bs_bit_binaries_SUITE",
-       "bs_construct_SUITE",
-       "bs_match_bin_SUITE",
-       "bs_match_int_SUITE",
-       "bs_match_misc_SUITE",
-       "bs_match_tail_SUITE",
-       "bs_utf_SUITE",
-       "iovec_SUITE"
-     ]},
-    {"#2814, maps and hashing", ["hash_SUITE", "hash_property_test_SUITE", "map_SUITE"]},
     {"#2815, integers, floats and term sizes",
      ["big_SUITE", "erts_debug_SUITE", "float_SUITE", "small_SUITE"]},
     {"#2816, general built-in functions",
@@ -118,7 +104,8 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "signal_SUITE",
        "statistics_SUITE",
        "system_info_SUITE"
-     ]}
+     ]},
+    {"#2842, property tests", ["hash_property_test_SUITE"]}
   ]
 
   # The suites of @to_add that OTP has since release 29.

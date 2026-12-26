@@ -277,11 +277,12 @@ export default class Type {
   // A fun made by bytecode-compiled code (the BEAM's make_fun3). module is the module atom, name
   // the name of the function the fun runs (the lambda), arity the fun's arity, index and oldUniq
   // the BEAM's identity of the fun within its module, env the captured values and lambda the JS
-  // function, called with the fun's args followed by env. env is never mutated. newUniq is the
-  // module's MD5 as a binary term, or null when it isn't known (a fun built by hand). oldIndex is
-  // the old index a decoded fun was encoded with, which fun_info reports as its index, and null on
-  // any other fun, whose index serves as both. asyncLambda is the lambda's waiting copy, called the
-  // same way by waiting code, or null when the fun was made outside waiting code or its function
+  // function, called with the fun's args followed by env. env is never mutated. newUniq is the MD5
+  // of the module version the lambda is of, as a binary term (see
+  // Interpreter.defineCompiledLambda()), or null when it isn't known (a fun built by hand). oldIndex
+  // is the old index a decoded fun was encoded with, which fun_info reports as its index, and null
+  // on any other fun, whose index serves as both. asyncLambda is the lambda's waiting copy, called
+  // the same way by waiting code, or null when the fun was made outside waiting code or its function
   // has no waiting copy.
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.

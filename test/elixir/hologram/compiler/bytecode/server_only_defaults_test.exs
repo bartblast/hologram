@@ -444,6 +444,145 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
     """
   end
 
+  describe "hidden_match?/3" do
+    @hidden [{Module1, @defaults}, {Module2, %{count: 7}}]
+
+    test "matches equal terms" do
+      for term <- [5, nil, "abc", [a: 1], {1, [2 | 3]}, %{a: 1}, sentinel(:count), %ServerOnly{}] do
+        assert hidden_match?(term, term, [])
+      end
+    end
+
+    test "doesn't match terms that differ in a value that isn't hidden" do
+      refute hidden_match?(1, 2, @hidden)
+      refute hidden_match?(1, 1.0, @hidden)
+      refute hidden_match?(0.0, -0.0, @hidden)
+      refute hidden_match?([1, 2], [1], @hidden)
+      refute hidden_match?([1], [1, 2], @hidden)
+      refute hidden_match?({1, 2}, {1, 2, 3}, @hidden)
+      refute hidden_match?({1, 2}, [1, 2], @hidden)
+      refute hidden_match?(%{a: 1}, %{b: 1}, @hidden)
+      refute hidden_match?(%{a: 1}, %{a: 1, b: 2}, @hidden)
+      refute hidden_match?(%{1 => :a}, %{1.0 => :a}, @hidden)
+    end
+
+    test "matches a struct with the default of a server-only field hidden" do
+      original = %{__struct__: Module1, count: 4242, label: "x", note: nil}
+      rewritten = %{original | count: sentinel(:count), note: sentinel(:note)}
+
+      assert hidden_match?(original, rewritten, @hidden)
+      refute hidden_match?(original, %{rewritten | label: "y"}, @hidden)
+    end
+
+    test "matches a field's placeholder with the default any of the types has for it" do
+      assert hidden_match?(4242, sentinel(:count), @hidden)
+      assert hidden_match?(7, sentinel(:count), @hidden)
+      assert hidden_match?(nil, sentinel(:note), @hidden)
+      assert hidden_match?(~D[2031-02-03], sentinel(:expires_on), @hidden)
+    end
+
+    test "doesn't match a field's placeholder with another value" do
+      refute hidden_match?(4243, sentinel(:count), @hidden)
+      refute hidden_match?(4242.0, sentinel(:count), @hidden)
+      refute hidden_match?(-0.0, sentinel(:ratio), @hidden)
+      refute hidden_match?(4242, sentinel(:token), @hidden)
+      refute hidden_match?(nil, sentinel(:label), @hidden)
+      refute hidden_match?(4242, sentinel(:count), [])
+      refute hidden_match?(sentinel(:count), 4242, @hidden)
+    end
+
+    test "doesn't match a value that isn't the default in a server-only field" do
+      original = %{__struct__: Module1, count: 1}
+
+      refute hidden_match?(original, %{original | count: sentinel(:count)}, @hidden)
+    end
+
+    test "matches options hidden in a list and in a map" do
+      original = [default: 5, max: 9, server_only: true, values: [1]]
+      rewritten = [default: %ServerOnly{}, server_only: true, values: [1]]
+
+      assert hidden_match?(original, rewritten, [])
+      assert hidden_match?(Map.new(original), Map.new(rewritten), [])
+    end
+
+    test "matches options hidden in an attribute's tuple, which its placeholder names" do
+      original = {:code, :string, [default: "a", max_length: 9, server_only: true]}
+
+      assert hidden_match?(
+               original,
+               {:code, :string, [default: sentinel(:code), server_only: true]},
+               []
+             )
+
+      refute hidden_match?(
+               original,
+               {:code, :string, [default: sentinel(:other), server_only: true]},
+               []
+             )
+
+      refute hidden_match?(
+               original,
+               {:code, :string, [default: %ServerOnly{}, server_only: true]},
+               []
+             )
+    end
+
+    test "doesn't match options with another value changed" do
+      original = [default: 5, max: 9, server_only: true, values: [1]]
+
+      refute hidden_match?(
+               original,
+               [default: %ServerOnly{}, server_only: true, values: [2]],
+               []
+             )
+
+      refute hidden_match?(original, [default: %ServerOnly{}, server_only: true], [])
+      refute hidden_match?(original, [default: 6, max: 9, server_only: true, values: [1]], [])
+    end
+
+    test "doesn't match options without server_only: true" do
+      refute hidden_match?([default: 5], [default: %ServerOnly{}], [])
+      refute hidden_match?([max: 9, server_only: false], [server_only: false], [])
+    end
+
+    test "doesn't match an option's placeholder outside of options" do
+      refute hidden_match?(5, %ServerOnly{}, @hidden)
+      refute hidden_match?(4242, %ServerOnly{}, @hidden)
+    end
+
+    test "matches hidden values nested in other terms" do
+      original =
+        {:ok, [%{a: {%{__struct__: Module1, count: 4242}, [default: 5, server_only: true]}}, 1]}
+
+      rewritten =
+        {:ok,
+         [
+           %{
+             a:
+               {%{__struct__: Module1, count: sentinel(:count)},
+                [default: %ServerOnly{}, server_only: true]}
+           },
+           1
+         ]}
+
+      assert hidden_match?(original, rewritten, @hidden)
+      refute hidden_match?(original, put_elem(rewritten, 0, :error), @hidden)
+    end
+
+    test "matches hidden values in an improper list" do
+      assert hidden_match?([1, 4242 | 7], [1, sentinel(:count) | sentinel(:count)], @hidden)
+
+      assert hidden_match?(
+               [1 | %{default: 5, server_only: true}],
+               [1 | %{default: %ServerOnly{}, server_only: true}],
+               @hidden
+             )
+
+      refute hidden_match?([1, 2 | 3], [1, 2 | 4], @hidden)
+      refute hidden_match?([1, 2 | 3], [1, 2], @hidden)
+    end
+  end
+
   describe "hide/1" do
     test "puts the sentinel in each server-only attribute of an entity type's own struct" do
       type = unique_module("Type")
@@ -979,6 +1118,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       end
     end
 
+    test "raises when the binary is an entity type and the loaded module isn't" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+      compile_modules("defmodule #{inspect(type)} do\n  defstruct [:token]\nend")
+
+      assert_raise UndefinedFunctionError, ~r/#{inspect(type)}\.__attributes__\/0/, fn ->
+        hide(beams[type])
+      end
+    end
+
     test "raises when the rewritten forms fail to compile" do
       type = unique_module("Type")
       beams = compile_modules(entity_source(type))
@@ -1354,6 +1503,169 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
         """)
 
       assert list_hidden(binary) == []
+    end
+  end
+
+  describe "list_hidden_of_types/1" do
+    test "lists the entity types with their server-only attributes, sorted" do
+      base = random_module()
+      type_a = unique_module("A", base)
+      type_b = unique_module("B", base)
+
+      compile_modules("""
+      #{entity_source(type_a)}
+
+      defmodule #{inspect(type_b)} do
+        use Hologram.Entity
+        attribute :secret, :string, server_only: true
+      end
+      """)
+
+      assert list_hidden_of_types([type_b, type_a]) == [
+               {type_a, @defaults},
+               {type_b, %{secret: nil}}
+             ]
+    end
+
+    test "leaves out a type that isn't an entity type or has no server-only attribute" do
+      missing = unique_module("Missing")
+      no_server_only = unique_module("NoServerOnly")
+      plain = unique_module("Plain")
+
+      compile_modules("""
+      defmodule #{inspect(no_server_only)} do
+        use Hologram.Entity
+        attribute :name, :string, default: "x"
+      end
+
+      defmodule #{inspect(plain)} do
+        defstruct token: "token-default"
+      end
+      """)
+
+      assert list_hidden_of_types([missing, no_server_only, plain]) == []
+    end
+
+    test "leaves out the grant type without reading the data model" do
+      on_exit(&Model.release/0)
+
+      # A read of the data model under a hold refuses.
+      Model.hold()
+
+      assert list_hidden_of_types([RoleGrant]) == []
+    end
+  end
+
+  describe "list_named_types/1" do
+    test "lists the types of struct literals in an expression, a guard and a pattern" do
+      type = unique_module("Type")
+      expression_user = unique_module("ExpressionUser")
+      guard_user = unique_module("GuardUser")
+      pattern_user = unique_module("PatternUser")
+
+      code = """
+      defmodule #{inspect(type)} do
+        defstruct [:token]
+      end
+
+      defmodule #{inspect(expression_user)} do
+        def lit(x), do: {x, [%#{inspect(type)}{token: x}]}
+      end
+
+      defmodule #{inspect(guard_user)} do
+        @blank %#{inspect(type)}{}
+        def guard(x) when x == @blank, do: :blank
+      end
+
+      defmodule #{inspect(pattern_user)} do
+        def partial(%#{inspect(type)}{token: t}), do: t
+      end
+      """
+
+      beams = compile_modules(code)
+
+      for user <- [expression_user, guard_user, pattern_user] do
+        assert list_named_types(beams[user]) == [type]
+      end
+    end
+
+    test "lists each type once, sorted, also one that isn't an entity type" do
+      base = random_module()
+      entity_type = unique_module("B", base)
+      plain = unique_module("A", base)
+      user = unique_module("User")
+
+      code = """
+      #{entity_source(entity_type)}
+
+      defmodule #{inspect(plain)} do
+        defstruct [:x]
+      end
+
+      defmodule #{inspect(user)} do
+        def lit, do: {%#{inspect(plain)}{x: 1}, %#{inspect(plain)}{x: 2}}
+        def partial(%#{inspect(entity_type)}{token: t}), do: t
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert list_named_types(beams[user]) == [plain, entity_type]
+    end
+
+    test "lists an entity type itself, with the types of the structs in its defaults" do
+      type = unique_module("Type")
+      beams = compile_modules(entity_source(type))
+
+      assert list_named_types(beams[type]) == Enum.sort([Date, Entity.Metadata, type])
+    end
+
+    test "lists the target of an Inspect implementation" do
+      type = unique_module("Type")
+
+      code = """
+      defmodule #{inspect(type)} do
+        defstruct [:x]
+      end
+
+      defimpl Inspect, for: #{inspect(type)} do
+        def inspect(_struct, _opts), do: "x"
+      end
+      """
+
+      beams = compile_modules(code)
+
+      assert list_named_types(beams[Module.safe_concat(Inspect, type)]) == [type]
+    end
+
+    test "returns [] for an Erlang module" do
+      binary =
+        compile_erlang(
+          """
+          -module(server_only_defaults_test_erlang_named).
+          -export([lit/0]).
+          lit() -> \#{'__struct__' => 'Elixir.Date'}.
+          """,
+          [:debug_info]
+        )
+
+      assert list_named_types(binary) == []
+    end
+
+    test "returns [] for the grant type" do
+      {:module, RoleGrant} = Code.ensure_loaded(RoleGrant)
+      {_module, grant_beam, _path} = :code.get_object_code(RoleGrant)
+
+      assert list_named_types(grant_beam) == []
+    end
+
+    test "raises for an Elixir module without debug info" do
+      user = unique_module("User")
+      beams = compile_modules("defmodule #{inspect(user)} do\nend", false)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(user)} has no debug info/, fn ->
+        list_named_types(beams[user])
+      end
     end
   end
 

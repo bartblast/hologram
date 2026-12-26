@@ -380,7 +380,8 @@ describe("Erlang_Zlib", () => {
         );
 
         for (const stream of streams) {
-          assert.equal(Buffer.compare(inflate(stream, bytes.length), bytes), 0);
+          const {output} = inflate(stream, bytes.length);
+          assert.equal(Buffer.compare(output, bytes), 0);
         }
       });
     });
@@ -515,11 +516,11 @@ describe("Erlang_Zlib", () => {
     };
 
     const assertInflates = (stream, expected) => {
-      const result = inflate(stream, expected.length);
+      const {output} = inflate(stream, expected.length);
 
-      assert.instanceOf(result, Uint8Array);
-      assert.equal(result.length, expected.length);
-      assert.equal(Buffer.compare(result, expected), 0);
+      assert.instanceOf(output, Uint8Array);
+      assert.equal(output.length, expected.length);
+      assert.equal(Buffer.compare(output, expected), 0);
     };
 
     const assertFails = (stream, size, reason) => {
@@ -692,6 +693,42 @@ describe("Erlang_Zlib", () => {
       ]);
 
       assertInflates(stream, bytes);
+    });
+
+    describe("bytesRead", () => {
+      const bytes = textBytes("hello".repeat(100));
+
+      // Stored, fixed and dynamic blocks end at different places within a byte
+      const streams = [
+        nodeZlib.deflateSync(bytes, {level: 0}),
+        nodeZlib.deflateSync(bytes, {strategy: nodeZlib.constants.Z_FIXED}),
+        nodeZlib.deflateSync(textBytes("abcdefgh".repeat(500)), {level: 9}),
+        nodeZlib.deflateSync(randomBytes(5_000)),
+      ];
+
+      const sizes = [500, 500, 4_000, 5_000];
+
+      it("is the length of the stream", () => {
+        streams.forEach((stream, i) => {
+          assert.equal(inflate(stream, sizes[i]).bytesRead, stream.length);
+        });
+      });
+
+      it("doesn't count the bytes after the stream", () => {
+        streams.forEach((stream, i) => {
+          for (const count of [1, 2, 20]) {
+            const longer = Buffer.concat([stream, new Uint8Array(count)]);
+
+            assert.equal(inflate(longer, sizes[i]).bytesRead, stream.length);
+          }
+        });
+      });
+
+      it("is the length of the shortest stream", () => {
+        const stream = nodeZlib.deflateSync(new Uint8Array());
+
+        assert.equal(inflate(stream, 0).bytesRead, 8);
+      });
     });
 
     it("reads a view into a longer buffer", () => {

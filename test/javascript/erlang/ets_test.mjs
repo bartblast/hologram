@@ -16,6 +16,7 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import EtsTable from "../../../assets/js/erts/ets_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -50,6 +51,8 @@ describe("Erlang_Ets", () => {
   const ets_rename = Erlang_Ets["rename/2"];
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
   const ets_select = Erlang_Ets["select/2"];
+  const ets_select_count = Erlang_Ets["select_count/2"];
+  const ets_select_reverse = Erlang_Ets["select_reverse/2"];
   const ets_setopts = Erlang_Ets["setopts/2"];
   const ets_slot = Erlang_Ets["slot/2"];
   const ets_take = Erlang_Ets["take/2"];
@@ -3734,7 +3737,7 @@ describe("Erlang_Ets", () => {
     });
   });
 
-  describe("select/2", () => {
+  describe("select/2, select_count/2 and select_reverse/2", () => {
     const any = atom("_");
     const exit = atom("EXIT");
     const one = integer(1);
@@ -3761,13 +3764,39 @@ describe("Erlang_Ets", () => {
       return table;
     }
 
+    // Checks select_count/2 and select_reverse/2 against the result of select/2.
+    function assertCountAndReverse(type, table, spec, result) {
+      const results = Type.listToArray(result);
+
+      assert.deepStrictEqual(
+        ets_select_count(table, spec),
+        integer(results.filter((term) => term === isTrue).length),
+      );
+
+      assert.deepStrictEqual(
+        ets_select_reverse(table, spec),
+        type === "ordered_set" ? Type.list(results.toReversed()) : result,
+      );
+    }
+
+    // Checks the count in each type of table.
+    function assertCounted(stored, clauses, expected) {
+      for (const type of TABLE_TYPES) {
+        assert.deepStrictEqual(
+          ets_select_count(newTableWith(type, stored), Type.list(clauses)),
+          integer(expected),
+        );
+      }
+    }
+
     // Checks the results in each type of table. They're in key order only in an ordered set.
     function assertSelected(stored, clauses, expected, options = []) {
       const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
 
       for (const type of TABLE_TYPES) {
         const table = newTableWith(type, stored, options);
-        const result = ets_select(table, Type.list(clauses));
+        const spec = Type.list(clauses);
+        const result = ets_select(table, spec);
 
         assert.isTrue(Type.isProperList(result));
 
@@ -3779,6 +3808,8 @@ describe("Erlang_Ets", () => {
             sort(expected),
           );
         }
+
+        assertCountAndReverse(type, table, spec, result);
       }
     }
 
@@ -3906,6 +3937,72 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("keys given in part", () => {
+      const two = integer(2);
+      const [item, team, user, zone] = ["item", "team", "user", "zone"].map(
+        (name) => atom(name),
+      );
+
+      const item1 = tuple([item, one]);
+      const item2 = tuple([item, two]);
+      const user1 = tuple([user, one]);
+      const user2 = tuple([user, two]);
+      const zone1 = tuple([zone, one]);
+      const nestedItem = tuple([item1, one]);
+      const nestedUser1 = tuple([user1, one]);
+      const nestedUser2 = tuple([user2, two]);
+      const nestedZone = tuple([zone1, one]);
+      const listItem = Type.list([item, one]);
+      const listUser1 = Type.list([user, one]);
+      const listUser2 = Type.list([user, two, one]);
+      const listZone = Type.list([zone, one]);
+
+      const stored = [
+        listUser2,
+        nestedZone,
+        user2,
+        tuple([user, one, one]),
+        zone1,
+        listItem,
+        item1,
+        nestedUser1,
+        tuple([user]),
+        listZone,
+        user1,
+        nestedItem,
+        listUser1,
+        item2,
+        nestedUser2,
+      ].map((key) => tuple([key, a]));
+
+      for (const [keys, expected] of [
+        [[tuple([user, any])], [user1, user2]],
+        [[tuple([tuple([user, any]), any])], [nestedUser1, nestedUser2]],
+        [[Type.improperList([user, any])], [listUser1, listUser2]],
+        [[Type.improperList([user, one, any])], [listUser1]],
+        [
+          [tuple([any, one])],
+          [item1, user1, zone1, nestedItem, nestedUser1, nestedZone],
+        ],
+        // The keys with user are between the two groups.
+        [
+          [tuple([zone, any]), tuple([item, any])],
+          [item1, item2, zone1],
+        ],
+        [
+          [tuple([user, any]), item1],
+          [item1, user1, user2],
+        ],
+        [[tuple([team, any])], []],
+      ]) {
+        assertSelected(
+          stored,
+          keys.map((key) => clause(tuple([key, any]))),
+          expected.map((key) => tuple([key, a])),
+        );
+      }
+    });
+
     it("a key that is equal but not strictly equal", () => {
       const object = tuple([float(1.0), a]);
       const integerClause = clause(tuple([one, any]));
@@ -3946,26 +4043,75 @@ describe("Erlang_Ets", () => {
       ]) {
         const clauses = [key1, key2].map((key) => clause(tuple([key, any])));
 
+        const countClauses = [key1, key2].map((key) =>
+          clause(tuple([key, any]), isTrue),
+        );
+
         for (const type of TABLE_TYPES) {
           const isOrdered = type === "ordered_set";
 
-          for (const [spec, foundKeys] of [
-            [clauses, isOrdered ? expected : storedKeys],
-            [clauses.toReversed(), isOrdered ? expectedReversed : storedKeys],
+          for (const [specClauses, countSpecClauses, foundKeys] of [
+            [clauses, countClauses, isOrdered ? expected : storedKeys],
+            [
+              clauses.toReversed(),
+              countClauses.toReversed(),
+              isOrdered ? expectedReversed : storedKeys,
+            ],
           ]) {
             const table = newTableWith(
               type,
               storedKeys.map((key) => tuple([key, a])),
             );
 
-            const result = Type.listToArray(ets_select(table, Type.list(spec)));
+            const spec = Type.list(specClauses);
+            const result = ets_select(table, spec);
 
             assert.sameDeepMembers(
-              result,
+              Type.listToArray(result),
               foundKeys.map((key) => tuple([key, a])),
+            );
+
+            assertCountAndReverse(type, table, spec, result);
+
+            assert.deepStrictEqual(
+              ets_select_count(table, Type.list(countSpecClauses)),
+              integer(foundKeys.length),
             );
           }
         }
+      }
+    });
+
+    // Client-only: the server can miss some of these objects, depending on the order of the inserts.
+    // The client always keeps them all.
+    it("a stored key with a wildcard as a list tail", () => {
+      const key = (tail, number) =>
+        tuple([Type.improperList([a, tail]), integer(number)]);
+
+      const low = key(atom("A"), 5);
+      const high = key(b, 5);
+
+      // The keys are in key order. The searches for the two ends of the range land on a key with a
+      // wildcard that is below the lower end in the first table, and above the upper end in the second.
+      for (const [storedKeys, expected] of [
+        [
+          [low, key(any, 3), key(any, 5), key(any, 7), high],
+          [low, key(any, 5), high],
+        ],
+        [
+          [low, key(any, 6), key(any, 7), high, key(b, 6)],
+          [low, high],
+        ],
+      ]) {
+        const table = newTableWith(
+          "ordered_set",
+          storedKeys.map((storedKey) => tuple([storedKey, a])),
+        );
+
+        assert.deepStrictEqual(
+          ets_select(table, Type.list([clause(tuple([key(any, 5), any]))])),
+          Type.list(expected.map((storedKey) => tuple([storedKey, a]))),
+        );
       }
     });
 
@@ -3987,29 +4133,80 @@ describe("Erlang_Ets", () => {
       const record = (name) =>
         nativeRecordFixture([atom(name)], {fieldNames: ["x"]});
 
-      const recordClause = clause(tuple([record("$30"), atom("$30")]), one);
-      const otherClause = clause(tuple([one, any]), one);
+      const recordClause = clause(tuple([record("$30"), atom("$30")]), isTrue);
+      const otherClause = clause(tuple([one, any]), isTrue);
 
       for (const type of TABLE_TYPES) {
         const table = newTableWith(type, [tuple([record("$0"), one])]);
-        const inRange = type === "ordered_set" ? [one] : [];
+        const inRange = type === "ordered_set" ? [isTrue] : [];
 
         for (const [clauses, expected] of [
           [[recordClause], []],
           [[recordClause, otherClause], inRange],
         ]) {
-          assert.deepStrictEqual(
-            ets_select(table, Type.list(clauses)),
-            Type.list(expected),
-          );
+          const spec = Type.list(clauses);
+          const result = ets_select(table, spec);
+
+          assert.deepStrictEqual(result, Type.list(expected));
+          assertCountAndReverse(type, table, spec, result);
         }
+      }
+    });
+
+    it("select_count/2 counts only the objects whose body gives true", () => {
+      const isAboveOne = tuple([atom(">"), var2, one]);
+
+      assertCounted(objects, [], 0);
+      assertCounted(objects, [clause(any, isTrue)], 3);
+      assertCounted(objects, [clause(any, one)], 0);
+      assertCounted(objects, [clause(tuple([any, var2]), isAboveOne)], 2);
+      assertCounted(objects, [clause(tuple([any, var2]), failingCall)], 0);
+    });
+
+    it("select_count/2 with bound keys", () => {
+      assertCounted(
+        objects,
+        [
+          clause(tuple([atom("c"), any]), isTrue),
+          clause(tuple([a, any]), isTrue),
+        ],
+        2,
+      );
+    });
+
+    it("select_count/2 with a repeated object", () => {
+      for (const [type, expected] of [
+        ["bag", 2],
+        ["duplicate_bag", 3],
+      ]) {
+        const table = newTableWith(type, [objectA, objectB, objectA]);
+
+        assert.deepStrictEqual(
+          ets_select_count(table, Type.list([clause(any, isTrue)])),
+          integer(expected),
+        );
+      }
+    });
+
+    it("select_reverse/2 gives reverse key order in an ordered set", () => {
+      const table = newTableWith("ordered_set", objects);
+
+      const boundClauses = [atom("c"), a, b].map((key) =>
+        clause(tuple([key, any])),
+      );
+
+      for (const clauses of [[clause(any)], boundClauses]) {
+        assert.deepStrictEqual(
+          ets_select_reverse(table, Type.list(clauses)),
+          Type.list([objectC, objectB, objectA]),
+        );
       }
     });
 
     it("raises for a bad match spec, also when the table is empty", () => {
       let deep = Type.list();
 
-      for (let i = 0; i < 100_000; ++i) {
+      for (let i = 0; i < 20_000; ++i) {
         deep = Type.list([deep]);
       }
 
@@ -4088,51 +4285,150 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("select_count/2 and select_reverse/2 raise the errors of select/2", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 20_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const table = newTableWith("set", objects);
+      const specMessage = buildArgumentErrorMsg(
+        2,
+        "not a valid match specification",
+      );
+
+      for (const fun of [ets_select_count, ets_select_reverse]) {
+        assertBoxedError(() => fun(table, a), "ArgumentError", specMessage);
+
+        assertBoxedError(
+          () => fun(table, Type.list([clause(any, deep)])),
+          "SystemLimitError",
+          `a system limit has been reached due to ${specMessage.replace("were found ", "")}`,
+        );
+
+        assertBoxedError(
+          () => fun(tableName, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier does not refer to an existing ETS table",
+          ),
+        );
+      }
+    });
+
     // Client-only
     it("goes through all objects only when a key isn't bound", () => {
       for (const type of TABLE_TYPES) {
-        const table = newTableWith(type, objects);
-        const etsTable = ERTS.etsTables.find(table, "read");
-        let scanCount = 0;
+        for (const select of [
+          ets_select,
+          ets_select_count,
+          ets_select_reverse,
+        ]) {
+          const table = newTableWith(type, objects);
+          const etsTable = ERTS.etsTables.find(table, "read");
+          let scanCount = 0;
 
-        etsTable.allObjects = () => {
-          ++scanCount;
-          return [];
-        };
+          etsTable.allObjects = () => {
+            ++scanCount;
+            return [];
+          };
 
-        ets_select(
-          table,
-          Type.list([clause(tuple([a, any])), clause(tuple([]))]),
-        );
+          select(
+            table,
+            Type.list([clause(tuple([a, any])), clause(tuple([]))]),
+          );
 
-        assert.strictEqual(scanCount, 0);
+          assert.strictEqual(scanCount, 0);
 
-        // The variable's number makes the BEAM renumber the variables, which doesn't change the keys.
-        for (const key of [a, nativeRecordFixture([a], {fieldNames: ["x"]})]) {
-          ets_select(table, Type.list([clause(tuple([key, atom("$30")]))]));
+          // The variable's number makes the BEAM renumber the variables, which doesn't change the keys.
+          for (const key of [
+            a,
+            nativeRecordFixture([a], {fieldNames: ["x"]}),
+          ]) {
+            select(table, Type.list([clause(tuple([key, atom("$30")]))]));
+          }
+
+          assert.strictEqual(scanCount, 0);
+
+          select(
+            table,
+            Type.list([clause(tuple([a, any])), clause(tuple([var1, any]))]),
+          );
+
+          assert.strictEqual(scanCount, 1);
         }
+      }
+    });
 
-        assert.strictEqual(scanCount, 0);
-
-        ets_select(
-          table,
-          Type.list([clause(tuple([a, any])), clause(tuple([var1, any]))]),
+    // Client-only
+    it("reads only the range of a key given in part in an ordered set", () => {
+      const groupOf = (name, count) =>
+        Array.from({length: count}, (_item, i) =>
+          tuple([tuple([atom(name), integer(i)]), a]),
         );
 
-        assert.strictEqual(scanCount, 1);
+      const users = groupOf("user", 10);
+
+      const stored = [
+        ...groupOf("item", 2 * EtsTable.MAX_CHUNK_SIZE),
+        ...users,
+        ...groupOf("zone", 10),
+      ];
+
+      const spec = Type.list([
+        clause(tuple([tuple([atom("user"), any]), any])),
+      ]);
+
+      for (const type of TABLE_TYPES) {
+        for (const select of [
+          ets_select,
+          ets_select_count,
+          ets_select_reverse,
+        ]) {
+          const table = newTableWith(type, stored);
+          const etsTable = ERTS.etsTables.find(table, "read");
+          const ranges = [];
+          let scanCount = 0;
+
+          etsTable.allObjects = () => {
+            ++scanCount;
+            return [];
+          };
+
+          etsTable.objectsInRange = (...args) => {
+            const range = EtsTable.prototype.objectsInRange.apply(
+              etsTable,
+              args,
+            );
+
+            ranges.push(range);
+            return range;
+          };
+
+          select(table, spec);
+
+          const isOrdered = type === "ordered_set";
+
+          assert.deepStrictEqual(ranges, isOrdered ? [users] : []);
+          assert.strictEqual(scanCount, isOrdered ? 0 : 1);
+        }
       }
     });
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace(
-        "ets",
-        Erlang_Ets,
-        "select",
-        [tableName, Type.list()],
-        "_select",
-        2,
-      );
+      for (const name of ["select", "select_count", "select_reverse"]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          name,
+          [tableName, Type.list()],
+          "_select",
+          2,
+        );
+      }
     });
   });
 

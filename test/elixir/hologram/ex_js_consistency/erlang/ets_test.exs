@@ -2867,8 +2867,25 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
-  describe "select/2" do
+  describe "select/2, select_count/2 and select_reverse/2" do
     @objects [{:b, 2}, {:c, 3}, {:a, 1}]
+
+    # Checks select_count/2 and select_reverse/2 against the result of select/2.
+    defp assert_count_and_reverse(type, table, spec, result) do
+      reversed = if type == :ordered_set, do: Enum.reverse(result), else: result
+
+      assert :ets.select_count(table, spec) === Enum.count(result, &(&1 == true))
+      assert :ets.select_reverse(table, spec) === reversed
+    end
+
+    # Checks the count in each type of table.
+    defp assert_counted(objects, spec, expected) do
+      for type <- @table_types do
+        table = new_table_with(type, objects)
+
+        assert :ets.select_count(table, spec) === expected
+      end
+    end
 
     # Checks the results in each type of table. They're in key order only in an ordered set.
     defp assert_selected(objects, spec, expected, options \\ []) do
@@ -2881,6 +2898,8 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         else
           assert Enum.sort(result) === Enum.sort(expected)
         end
+
+        assert_count_and_reverse(type, table, spec, result)
       end
     end
 
@@ -2970,6 +2989,52 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
 
+    test "keys given in part" do
+      stored_keys = [
+        [:user, 2, 1],
+        {{:zone, 1}, 1},
+        {:user, 2},
+        {:user, 1, 1},
+        {:zone, 1},
+        [:item, 1],
+        {:item, 1},
+        {{:user, 1}, 1},
+        {:user},
+        [:zone, 1],
+        {:user, 1},
+        {{:item, 1}, 1},
+        [:user, 1],
+        {:item, 2},
+        {{:user, 2}, 2}
+      ]
+
+      objects = for key <- stored_keys, do: {key, :a}
+
+      for {keys, expected} <- [
+            {[{:user, :_}], [{:user, 1}, {:user, 2}]},
+            {[{{:user, :_}, :_}], [{{:user, 1}, 1}, {{:user, 2}, 2}]},
+            {[[:user | :_]], [[:user, 1], [:user, 2, 1]]},
+            {[[:user, 1 | :_]], [[:user, 1]]},
+            {[{:_, 1}],
+             [
+               {:item, 1},
+               {:user, 1},
+               {:zone, 1},
+               {{:item, 1}, 1},
+               {{:user, 1}, 1},
+               {{:zone, 1}, 1}
+             ]},
+            # The keys with :user are between the two groups.
+            {[{:zone, :_}, {:item, :_}], [{:item, 1}, {:item, 2}, {:zone, 1}]},
+            {[{:user, :_}, {:item, 1}], [{:item, 1}, {:user, 1}, {:user, 2}]},
+            {[{:team, :_}], []}
+          ] do
+        spec = for key <- keys, do: {{key, :_}, [], [:"$_"]}
+
+        assert_selected(objects, spec, for(key <- expected, do: {key, :a}))
+      end
+    end
+
     test "a key that is equal but not strictly equal" do
       object = {1.0, :a}
       integer_clause = {{1, :_}, [], [:"$_"]}
@@ -2994,16 +3059,19 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
           type <- @table_types do
         table = new_table_with(type, for(key <- stored_keys, do: {key, :a}))
         spec = for key <- [key1, key2], do: {{key, :_}, [], [:"$_"]}
+        count_spec = for key <- [key1, key2], do: {{key, :_}, [], [true]}
 
-        for {clauses, ordered_keys} <- [
-              {spec, expected},
-              {Enum.reverse(spec), expected_reversed}
+        for {clauses, count_clauses, ordered_keys} <- [
+              {spec, count_spec, expected},
+              {Enum.reverse(spec), Enum.reverse(count_spec), expected_reversed}
             ] do
           found_keys = if type == :ordered_set, do: ordered_keys, else: stored_keys
           expected_objects = for key <- found_keys, do: {key, :a}
           result = :ets.select(table, clauses)
 
           assert Enum.sort(result) === Enum.sort(expected_objects)
+          assert_count_and_reverse(type, table, clauses, result)
+          assert :ets.select_count(table, count_clauses) === length(found_keys)
         end
       end
     end
@@ -3023,20 +3091,57 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       # The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
       test "a native record key whose variables are renumbered" do
         record = &Hologram.NativeRecord.from_parts(:nr, :point, true, x: &1)
-        record_clause = {{record.(:"$30"), :"$30"}, [], [1]}
+        record_clause = {{record.(:"$30"), :"$30"}, [], [true]}
+        other_clause = {{1, :_}, [], [true]}
 
         for type <- @table_types do
           table = new_table_with(type, [{record.(:"$0"), 1}])
-          in_range = if type == :ordered_set, do: [1], else: []
+          in_range = if type == :ordered_set, do: [true], else: []
 
-          assert :ets.select(table, [record_clause]) == []
-          assert :ets.select(table, [record_clause, {{1, :_}, [], [1]}]) == in_range
+          for {spec, expected} <- [
+                {[record_clause], []},
+                {[record_clause, other_clause], in_range}
+              ] do
+            result = :ets.select(table, spec)
+
+            assert result == expected
+            assert_count_and_reverse(type, table, spec, result)
+          end
         end
       end
     end
 
+    test "select_count/2 counts only the objects whose body gives true" do
+      assert_counted(@objects, [], 0)
+      assert_counted(@objects, [{:_, [], [true]}], 3)
+      assert_counted(@objects, [{:_, [], [1]}], 0)
+      assert_counted(@objects, [{{:_, :"$2"}, [], [{:>, :"$2", 1}]}], 2)
+      assert_counted(@objects, [{{:_, :"$2"}, [], [{:hd, :"$2"}]}], 0)
+    end
+
+    test "select_count/2 with bound keys" do
+      assert_counted(@objects, [{{:c, :_}, [], [true]}, {{:a, :_}, [], [true]}], 2)
+    end
+
+    test "select_count/2 with a repeated object" do
+      for {type, expected} <- [bag: 2, duplicate_bag: 3] do
+        table = new_table_with(type, [{:a, 1}, {:b, 2}, {:a, 1}])
+
+        assert :ets.select_count(table, [{:_, [], [true]}]) === expected
+      end
+    end
+
+    test "select_reverse/2 gives reverse key order in an ordered set" do
+      table = new_table_with(:ordered_set, @objects)
+      bound_spec = for key <- [:c, :a, :b], do: {{key, :_}, [], [:"$_"]}
+
+      for spec <- [[{:_, [], [:"$_"]}], bound_spec] do
+        assert :ets.select_reverse(table, spec) === [{:c, 3}, {:b, 2}, {:a, 1}]
+      end
+    end
+
     test "raises for a bad match spec, also when the table is empty" do
-      deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
 
       message = build_argument_error_msg(2, "not a valid match specification")
 
@@ -3084,6 +3189,32 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :select, [table, :a]}
+      end
+    end
+
+    test "select_count/2 and select_reverse/2 raise the errors of select/2" do
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
+      table = new_table_with(:set, @objects)
+      spec_message = build_argument_error_msg(2, "not a valid match specification")
+
+      limit_message =
+        "a system limit has been reached due to " <>
+          String.replace(spec_message, "were found ", "")
+
+      table_message =
+        build_argument_error_msg(
+          1,
+          "the table identifier does not refer to an existing ETS table"
+        )
+
+      for fun <- [:select_count, :select_reverse] do
+        assert_error ArgumentError, spec_message, {:ets, fun, [table, :a]}
+
+        assert_error SystemLimitError,
+                     limit_message,
+                     {:ets, fun, [table, [{:_, [], [deep]}]]}
+
+        assert_error ArgumentError, table_message, {:ets, fun, [@table_name, :a]}
       end
     end
   end

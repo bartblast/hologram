@@ -5288,6 +5288,14 @@ end
 
 Only a create takes `%ServerOnly{}`, and only in a server-only attribute. An update that names a server-only attribute with it raises a `Hologram.MisuseError`, and so does a create or an update that writes it to any other attribute or to a relationship's `_id` field. Updating another field of an entity that holds it is fine.
 
+A function the server sends, like one `init/3` puts in the state, finds `%ServerOnly{}` in place of a default too once it runs in the browser. This one returns the title as it is on the server, but adds the `!` in the browser, since `%ServerOnly{}` isn't `false`:
+
+```elixir
+fn title -> if(%Task{}.flagged, do: "! " <> title, else: title) end
+```
+
+Such a function can also raise an `UndefinedFunctionError` when the browser calls it. That happens when the default decides what code the function compiles to, as it can when you match on it, like in `case %Task{} do %{flagged: false} -> ... end`. If the browser may know the result, work it out on the server and send that instead of the function.
+
 To tell the struct from a value, call `server_only?/1`, which pages and components import. It works on the server and in the browser. In a template:
 
 ```elixir

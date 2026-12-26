@@ -1354,8 +1354,9 @@ const Erlang_Ets = {
 
     // Puts the pairs of parts of two tuples of the same size, or of two list cells, on the stack, the
     // first pair on top. Returns false for any other two terms, which are compared as a whole. The
-    // BEAM takes two tails that are the same wildcard as equal, before it looks for wildcards.
-    const pushPartPairs = (term1, term2, stack) => {
+    // BEAM takes two tails that are the same wildcard as equal, before it looks for wildcards, so
+    // their pair is left out, unless skipsSameTails is false.
+    const pushPartPairs = (term1, term2, stack, skipsSameTails = true) => {
       if (Type.isTuple(term1) && Type.isTuple(term2)) {
         const size = Type.tupleSize(term1);
 
@@ -1374,7 +1375,11 @@ const Erlang_Ets = {
         const tail1 = Type.listTail(term1);
         const tail2 = Type.listTail(term2);
 
-        if (!isWildcard(tail1) || !Interpreter.isStrictlyEqual(tail1, tail2)) {
+        if (
+          !skipsSameTails ||
+          !isWildcard(tail1) ||
+          !Interpreter.isStrictlyEqual(tail1, tail2)
+        ) {
           stack.push([tail1, tail2]);
         }
 
@@ -1429,8 +1434,10 @@ const Erlang_Ets = {
     };
 
     // Compares an end of the key range with the key of an object, up to the first wildcard in the
-    // end. Mirrors cmp_partly_bound().
-    const compareRangeEnd = (end, objectKey) => {
+    // end. Mirrors cmp_partly_bound(), which goes on past a wildcard that is a list tail when the
+    // object's key has the same one there. Then the result can change direction along the sorted keys,
+    // so a binary search must turn that off with skipsSameTails.
+    const compareRangeEnd = (end, objectKey, skipsSameTails = true) => {
       const stack = [[end, objectKey]];
 
       while (stack.length > 0) {
@@ -1440,7 +1447,7 @@ const Erlang_Ets = {
           return 0;
         }
 
-        if (!pushPartPairs(term1, term2, stack)) {
+        if (!pushPartPairs(term1, term2, stack, skipsSameTails)) {
           const order = Interpreter.compareTerms(term1, term2);
 
           if (order !== 0) {
@@ -1454,8 +1461,9 @@ const Erlang_Ets = {
 
     // Returns a JS array of the objects of the table to run the program on, in key order for an
     // ordered set. When each head that can match names one exact key, only the objects with those
-    // keys are read. An object given here can still not match, and each clause must be tried on it, so
-    // it goes through run().
+    // keys are looked up. Otherwise all objects are read, but an ordered set reads only the range of
+    // the keys when each of them is known at least in part and has no map in it. An object given here
+    // can still not match, and each clause must be tried on it, so it goes through run().
     const candidates = (table) => {
       const keys = [];
       let areKeysBound = true;
@@ -1499,21 +1507,20 @@ const Erlang_Ets = {
             !Interpreter.isStrictlyEqual(key, renameVariables(key, renamed)),
         );
 
-      const objects =
-        areKeysBound && !needsRange
-          ? table.lookupAll(keys)
-          : table.allObjects();
+      const isLookup = areKeysBound && !needsRange;
 
       if (!isOrdered || keys.length === 0) {
-        return objects;
+        return isLookup ? table.lookupAll(keys) : table.allObjects();
       }
 
-      // TODO: drop the range once OTP fixes this bug (see: https://github.com/erlang/otp/issues/12489).
       // In an ordered set the BEAM only visits the keys between the lowest and the highest key of
-      // the heads. In OTP 29 analyze_pattern() picks the wrong ends when two keys have an equal
-      // integer and float, or nested tuples of different sizes, in the same place, so a select can
-      // miss objects that match. The client copies that on purpose, but not the misses that depend
-      // on how the BEAM shares terms in memory or on the shape of its tree.
+      // the heads, and so does the client, which keeps it from reading the whole table. In OTP 29
+      // analyze_pattern() picks the wrong ends when two keys have an equal integer and float, or
+      // nested tuples of different sizes, in the same place, so a select can miss objects that match.
+      // The client copies that on purpose, but not the misses that depend on how the BEAM shares terms
+      // in memory or on the shape of its tree.
+      // TODO: drop the copied wrong ends (isSettled in replacesRangeEnd), but not the range, once OTP
+      // fixes this bug (see: https://github.com/erlang/otp/issues/12489).
       let least = keys[0];
       let most = keys[0];
 
@@ -1527,6 +1534,15 @@ const Erlang_Ets = {
         }
       }
 
+      const objects = isLookup
+        ? table.lookupAll(keys)
+        : table.objectsInRange(
+            (key) => compareRangeEnd(least, key, false) > 0,
+            (key) => compareRangeEnd(most, key, false) < 0,
+          );
+
+      // The lookup doesn't go by the range, and the search stops at the first wildcard in an end, so
+      // both can give objects that the BEAM doesn't visit.
       return objects.filter((object) => {
         const key = table.keyOf(object);
 
@@ -3033,6 +3049,31 @@ const Erlang_Ets = {
   "select/2": (tableId, spec) =>
     Type.list(Erlang_Ets["_select/2"]("select", [tableId, spec]).results),
   // End select/2
+  // Deps: [:ets._select/2]
+
+  // Start select_count/2
+  "select_count/2": (tableId, spec) => {
+    const {results} = Erlang_Ets["_select/2"]("select_count", [tableId, spec]);
+
+    return Type.integer(results.filter((result) => Type.isTrue(result)).length);
+  },
+  // End select_count/2
+  // Deps: [:ets._select/2]
+
+  // Start select_reverse/2
+  "select_reverse/2": (tableId, spec) => {
+    const {table, results} = Erlang_Ets["_select/2"]("select_reverse", [
+      tableId,
+      spec,
+    ]);
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const isOrdered = table.type === "ordered_set";
+
+    // Only an ordered set has an order to reverse. The other types give what select/2 does.
+    return Type.list(isOrdered ? results.reverse() : results);
+  },
+  // End select_reverse/2
   // Deps: [:ets._select/2]
 
   // Start setopts/2

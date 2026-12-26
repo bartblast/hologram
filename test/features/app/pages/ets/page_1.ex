@@ -193,11 +193,17 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
     table = :ets.new(:my_table, [:set])
 
-    result = [
-      select_message(table, [{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]),
-      select_message(table, [{{:a, :"$1"}, [], [deep_body]}]),
-      select_message(:missing_table, [{{:a, :"$1"}, [], [:"$1"]}])
-    ]
+    # Captures, so that the compiler can see which functions the page needs.
+    funs = [&:ets.select/2, &:ets.select_reverse/2, &:ets.select_count/2]
+
+    result =
+      Enum.map(funs, fn fun ->
+        [
+          select_message(fun, table, [{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]),
+          select_message(fun, table, [{{:a, :"$1"}, [], [deep_body]}]),
+          select_message(fun, :missing_table, [{{:a, :"$1"}, [], [:"$1"]}])
+        ]
+      end)
 
     :ets.delete(table)
 
@@ -264,8 +270,8 @@ defmodule HologramFeatureTests.Ets.Page1 do
     end
   end
 
-  defp select_message(table, match_spec) do
-    :ets.select(table, match_spec)
+  defp select_message(fun, table, match_spec) do
+    fun.(table, match_spec)
   rescue
     error -> Exception.message(error)
   end
@@ -299,10 +305,24 @@ defmodule HologramFeatureTests.Ets.Page1 do
       # A body that fails for one of the objects
       [{{:_, :_, :"$1"}, [], [{:+, :"$1", 1}]}],
       # No match
-      [{{{:comment, :_}, :_, :_}, [], [:"$_"]}]
+      [{{{:comment, :_}, :_, :_}, [], [:"$_"]}],
+      # A body that gives true for some objects and false for others
+      [{{:_, :_, :"$1"}, [], [{:>, :"$1", 30}]}],
+      # Whole keys and a true body
+      [
+        {{{:user, 3}, :_, :_}, [], [true]},
+        {{{:user, 1}, :_, :_}, [], [true]}
+      ]
     ]
 
-    results = Enum.map(match_specs, &maybe_sort(:ets.select(table, &1), type))
+    results =
+      Enum.map(match_specs, fn match_spec ->
+        {
+          maybe_sort(:ets.select(table, match_spec), type),
+          maybe_sort(:ets.select_reverse(table, match_spec), type),
+          :ets.select_count(table, match_spec)
+        }
+      end)
 
     :ets.delete(table)
 

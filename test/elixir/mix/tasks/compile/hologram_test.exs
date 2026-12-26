@@ -10,6 +10,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Cache
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -644,6 +645,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  # How many times a page's code is walked while the given function runs, whatever the walk lists. The
+  # walks of what a page holds through rows are left out (see CallGraph.list_page_impl_mfas/5).
+  defp count_page_walks(fun) do
+    count_calls(
+      [
+        {CallGraph, :list_page_mfas, 5},
+        {CallGraph, :list_page_reach, 5}
+      ],
+      fun
+    )
+  end
+
   defp count_resolutions(fun) do
     count_calls({Compiler, :resolve_derived_definitions, 2}, fun)
   end
@@ -814,7 +827,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     run(opts)
     Cache.put_data_layer(nil)
 
-    assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) >= @num_pages
+    assert count_page_walks(fn -> run(opts) end) >= @num_pages
     assert cache_state().data_layer.pages == pages
   end
 
@@ -3767,19 +3780,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
       fake_edit(@unreached_module)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_page_walks(fn -> run(opts) end) == 0
     end
 
-    # Twice for the data layer, on the runtime's copy and on the unsplit graph, and once for the
-    # page's bundle.
-    test "an edit of a page lists its reach three times", %{opts: opts} do
+    # Once for the data layer and once for the page's bundle.
+    test "an edit of a page walks it twice", %{opts: opts} do
       run(opts)
 
       assert count_pages_holding(Module1) == 1
 
       fake_edit(Module1)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3
+      assert count_page_walks(fn -> run(opts) end) == 2
+    end
+
+    # The page holds no type through rows, so nothing walks its implementations a second time.
+    test "an edit of a page lists its implementations in the walk of its code", %{opts: opts} do
+      run(opts)
+      fake_edit(Module1)
+
+      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
     end
 
     test "an edit of a component lists the reach of the pages holding it", %{opts: opts} do
@@ -3789,7 +3809,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_edit(LayoutFixture)
 
       assert num_pages > 1
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3 * num_pages
+      assert count_page_walks(fn -> run(opts) end) == 2 * num_pages
     end
 
     test "the kept page reach after an edit is the one a cold compile lists", %{opts: opts} do
@@ -3800,9 +3820,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert_data_layer_pages_match_cold(opts)
     end
 
-    # Three times per page holding the module: twice for the data layer, on the runtime's copy and on
-    # the unsplit graph, and once to check the page's reflection functions. A struct's implementation
-    # is in no page's bundle, so no bundle is rebuilt for it.
+    # Twice per page holding the module: once for the data layer and once to check the page's
+    # reflection functions. A struct's implementation is in no page's bundle, so no bundle is rebuilt
+    # for it.
     test "an edit of an implementation lists the pages that can dispatch to it", %{opts: opts} do
       run(opts)
       impl = Module.safe_concat(ImplProtocol, ImplStruct1)
@@ -3811,7 +3831,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(impl)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3
+      assert count_page_walks(fn -> run(opts) end) == 2
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -3824,7 +3844,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(ImplHelper)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3
+      assert count_page_walks(fn -> run(opts) end) == 2
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -4137,9 +4157,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(PageModule18)
 
-      # Twice per page for the data layer, and once for the bundle of the edited page.
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) ==
-               2 * @num_pages + 1
+      # Once per page for the data layer, and once for the bundle of the edited page.
+      assert count_page_walks(fn -> run(opts) end) == @num_pages + 1
     end
 
     test "a change of what the implementation walks start with lists every page", %{opts: opts} do
@@ -4151,9 +4170,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(PageModule18)
 
-      # Twice per page for the data layer, and once for the bundle of the edited page.
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) ==
-               2 * @num_pages + 1
+      # Once per page for the data layer, and once for the bundle of the edited page.
+      assert count_page_walks(fn -> run(opts) end) == @num_pages + 1
     end
 
     test "a removed page is forgotten from the kept page reach", %{opts: opts} do
@@ -5337,7 +5355,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       Code.ensure_loaded!(CompiledErlang)
 
-      assert count_calls({CompiledErlang, :info, 2}, fn -> run(opts) end) == 0
+      # The edited page's own info is the one built.
+      assert count_calls({CompiledErlang, :info, 3}, fn -> run(opts) end) == 1
       assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
     end
 
@@ -6367,11 +6386,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_page_bundles(fresh_build_dir_opts)
     end
 
-    test "lists a page's MFAs when its batch is built", %{opts: opts} do
+    test "lists what a page reaches when its batch is built", %{opts: opts} do
       run(opts)
       put_pending_kept_pages(3)
 
-      mfa = {CallGraph, :list_page_mfas, 5}
+      mfa = {CallGraph, :list_page_reach, 5}
       {record_count, recorded_counts} = record_calls()
 
       # The pages listed so far, read as each batch is asked for.
@@ -6393,6 +6412,38 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_page_bundles(opts)
     end
 
+    # The page with no state is listed before the batches, the other one with its batch.
+    test "a batch of a page with no state and one with a state lists each page once", %{
+      opts: opts
+    } do
+      run(opts)
+      page_digests = load_page_digest_items(opts)
+
+      [unrecorded_page, _recorded_page] =
+        2
+        |> put_pending_kept_pages()
+        |> Enum.sort()
+
+      PLT.delete(cache_state().pages_plt, unrecorded_page)
+
+      {record_count, recorded_counts} = record_calls()
+
+      # The pages listed before the batch, read as it is asked for.
+      next_batch = fn remaining_pages, _links ->
+        {:call_count, count} = :erlang.trace_info({CallGraph, :list_page_reach, 5}, :call_count)
+        record_count.(count)
+        MapSet.to_list(remaining_pages)
+      end
+
+      count =
+        count_page_walks(fn -> run(Keyword.put(opts, :next_batch, next_batch)) end)
+
+      assert recorded_counts.() == [1]
+      assert count == 2
+      assert load_page_digest_items(opts) == page_digests
+      test_page_bundles(opts)
+    end
+
     test "stopping lists no MFAs of the pages left pending", %{opts: opts} do
       run(opts)
       affected_pages = put_pending_kept_pages(3)
@@ -6402,9 +6453,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
 
       count =
-        count_calls({CallGraph, :list_page_mfas, 5}, fn ->
-          run(Keyword.put(opts, :next_batch, next_batch))
-        end)
+        count_page_walks(fn -> run(Keyword.put(opts, :next_batch, next_batch)) end)
 
       assert count == 1
     end
@@ -6416,7 +6465,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       next_batch = fn remaining_pages, _links -> [Enum.min(remaining_pages)] end
 
       count =
-        count_calls({CallGraph, :with_shared_graph, 2}, fn ->
+        count_calls({CallGraph, :with_shared_graph, 3}, fn ->
           run(Keyword.put(opts, :next_batch, next_batch))
         end)
 
@@ -6426,16 +6475,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a run with nothing to rebuild shares no graph", %{opts: opts} do
       run(opts)
 
-      assert count_calls({CallGraph, :with_shared_graph, 2}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :with_shared_graph, 3}, fn -> run(opts) end) == 0
     end
 
-    # Once for its bundle, beside the data layer's two listings of every page's reach, which no
-    # compile has kept.
-    test "a run with no page states lists each page once for its bundle", %{opts: opts} do
+    # Four steps before the batches share a graph once each: the data layer's reach of the pages, its
+    # held implementations, the chunks' MFAs and the bundle reach of the pages. Sharing it with the
+    # batches would make it five.
+    test "a run with no page states shares no graph with the batches", %{opts: opts} do
       run(opts)
       start_cold(opts)
 
-      assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) == 3 * @num_pages
+      assert count_calls({CallGraph, :with_shared_graph, 3}, fn -> run(opts) end) == 4
+      test_page_bundles(opts)
+    end
+
+    # Beside the data layer's walk of every page, whose reach no compile has kept.
+    test "a run with no page states walks each page once for its bundle", %{opts: opts} do
+      run(opts)
+      start_cold(opts)
+
+      assert count_page_walks(fn -> run(opts) end) == 2 * @num_pages
       test_page_bundles(opts)
     end
 
@@ -6725,6 +6784,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       mfas = [
         {CallGraph, :clone, 2},
         {CallGraph, :list_page_mfas, 5},
+        {CallGraph, :list_page_reach, 5},
         {CallGraph, :runtime_analysis, 1}
       ]
 
@@ -6734,6 +6794,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         run(opts)
 
         assert Enum.map(mfas, &:erlang.trace_info(&1, :call_count)) == [
+                 {:call_count, 0},
                  {:call_count, 0},
                  {:call_count, 0},
                  {:call_count, 0}
@@ -7097,7 +7158,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # A private function, so it's there only as compiled code, never as a hand port.
       assert {:maps, :fold_1, 4} in runtime.mfas
 
-      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
+      server_modules = [:gen, :gen_event, :gen_server, :hologram_kernel, :logger, :supervisor]
 
       # Module23 is the page that starts a server.
       other_mfas_by_page = Map.delete(mfas_by_page, Module23)
@@ -7107,6 +7168,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
 
         assert {bundle, server_mfas} == {bundle, []}
+
+        # Not in the list, since the module's other functions need no server.
+        refute {:elixir_config, :handle_call, 3} in mfas
       end
     end
 
@@ -8844,6 +8908,63 @@ defmodule Mix.Tasks.Compile.HologramTest do
       redefine_token_default("other-default")
 
       assert count_built_bundles(fn -> run(opts) end) == num_pages + num_chunks
+    end
+
+    test "a new VM rebuilds the pages reaching a module when an entity type it names gets another default",
+         %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+
+      # The type's own code changes too, as in the test above.
+      num_pages = count_pages_reaching(Module1) + count_pages_reaching(Module12)
+      num_chunks = 1
+
+      write_struct_builder_beam(Module12)
+      run(opts)
+
+      Cache.reset()
+      redefine_token_default("other-default")
+
+      assert count_built_bundles(fn -> assert run(opts) == :ok end) == num_pages + num_chunks
+    end
+
+    test "builds the info of the edited module only", %{opts: opts} do
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run(X) -> lists:reverse(X).")
+      run(opts)
+
+      erlang_info_plt = cache_state().call_graph.erlang_info_plt
+      digest = PLT.get!(erlang_info_plt, @erlang_module).digest
+
+      write_erlang_beam("run(X) -> erlang:hd(X).")
+      Code.ensure_loaded!(CompiledErlang)
+
+      assert count_calls({CompiledErlang, :info, 3}, fn -> run(opts) end) == 1
+
+      # The one info built was the edited module's.
+      new_erlang_info_plt = cache_state().call_graph.erlang_info_plt
+      assert PLT.get!(new_erlang_info_plt, @erlang_module).digest != digest
+    end
+
+    test "searches a module for the types it names only when its info is built", %{opts: opts} do
+      list_named_types = {ServerOnlyDefaults, :list_named_types, 1}
+
+      # Each of them searches the module's debug info.
+      searches = [list_named_types, {ServerOnlyDefaults, :list_hidden, 1}]
+
+      Code.ensure_loaded!(ServerOnlyDefaults)
+
+      assert count_calls(searches, fn -> assert run(opts) == :ok end) == 0
+
+      Cache.reset()
+      assert count_calls(searches, fn -> assert run(opts) == :noop end) == 0
+
+      # A new VM that compiles takes the types from the call graph dump.
+      Cache.reset()
+      fake_recompile()
+      assert count_calls(searches, fn -> assert run(opts) == :ok end) == 0
+
+      fake_erlang_edit(cache_state().call_graph, :lists)
+      assert count_calls(list_named_types, fn -> assert run(opts) == :ok end) > 0
     end
 
     test "puts the compiled functions of a module in the pages that reach it", %{opts: opts} do
