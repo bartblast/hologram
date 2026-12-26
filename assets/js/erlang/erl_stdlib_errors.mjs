@@ -1012,6 +1012,14 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     if (
+      funName === "match_spec_compile" &&
+      args?.length === 1 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return ["bad_matchspec"];
+    }
+
+    if (
       funName === "new" &&
       args?.length === 2 &&
       Type.isProperList(argsOrArity)

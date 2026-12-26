@@ -8,12 +8,15 @@ import {
   assertPortOnceInTrace,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
+  collectGarbage,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  raiseWithFrames,
 } from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
@@ -42,11 +45,16 @@ describe("Erlang_Ets", () => {
   const ets_insert_new = Erlang_Ets["insert_new/2"];
   const ets_internal_delete_all = Erlang_Ets["internal_delete_all/2"];
   const ets_internal_select_delete = Erlang_Ets["internal_select_delete/2"];
+  const ets_is_compiled_ms = Erlang_Ets["is_compiled_ms/1"];
   const ets_last = Erlang_Ets["last/1"];
   const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_lookup_element_3 = Erlang_Ets["lookup_element/3"];
   const ets_lookup_element_4 = Erlang_Ets["lookup_element/4"];
+  const ets_match = Erlang_Ets["match/2"];
+  const ets_match_object = Erlang_Ets["match_object/2"];
+  const ets_match_spec_compile = Erlang_Ets["match_spec_compile/1"];
+  const ets_match_spec_run_r = Erlang_Ets["match_spec_run_r/3"];
   const ets_member = Erlang_Ets["member/2"];
   const ets_new = Erlang_Ets["new/2"];
   const ets_next = Erlang_Ets["next/2"];
@@ -2512,8 +2520,46 @@ describe("Erlang_Ets", () => {
         "internal_select_delete",
         [tableName, Type.list()],
         "_select",
-        3,
+        4,
       );
+    });
+  });
+
+  describe("is_compiled_ms/1", () => {
+    const spec = Type.list([
+      tuple([atom("$1"), Type.list(), Type.list([atom("$1")])]),
+    ]);
+
+    it("is true for a compiled match spec", () => {
+      assertBoxedTrue(ets_is_compiled_ms(ets_match_spec_compile(spec)));
+    });
+
+    it("is true for a copy of a compiled match spec", () => {
+      const compiled = ets_match_spec_compile(spec);
+
+      const copy = Erlang["binary_to_term/1"](
+        Erlang["term_to_binary/1"](compiled),
+      );
+
+      assertBoxedTrue(ets_is_compiled_ms(copy));
+      assertBoxedTrue(ets_is_compiled_ms(compiled));
+    });
+
+    it("is false for any other term", () => {
+      const compiledPattern = Erlang_Binary["compile_pattern/1"](
+        Type.bitstring("a"),
+      );
+
+      for (const term of [
+        Erlang["make_ref/0"](),
+        Type.tupleGet(compiledPattern, 1),
+        newTable(),
+        spec,
+        Type.list(),
+        a,
+      ]) {
+        assertBoxedFalse(ets_is_compiled_ms(term));
+      }
     });
   });
 
@@ -3069,6 +3115,455 @@ describe("Erlang_Ets", () => {
           args,
           "_lookup_element",
           1,
+        );
+      }
+    });
+  });
+
+  describe("match/2 and match_object/2", () => {
+    const any = atom("_");
+    const c = atom("c");
+    const one = integer(1);
+    const two = integer(2);
+    const var1 = atom("$1");
+    const var2 = atom("$2");
+
+    const objectA = tuple([a, one]);
+    const objectB = tuple([b, two]);
+    const objectC = tuple([c, integer(3)]);
+    const objects = [objectB, objectC, objectA];
+
+    // Checks the variables match/2 gives and the objects match_object/2 gives in each type of table.
+    // They're in key order only in an ordered set.
+    function assertMatched(stored, pattern, expectedVars, expectedObjects) {
+      const sort = (terms) => terms.toSorted(Interpreter.compareTerms);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, stored);
+
+        for (const [fun, expected] of [
+          [ets_match, expectedVars.map((vars) => Type.list(vars))],
+          [ets_match_object, expectedObjects],
+        ]) {
+          const result = fun(table, pattern);
+          assert.isTrue(Type.isProperList(result));
+
+          const results = Type.listToArray(result);
+
+          if (type === "ordered_set") {
+            assert.deepStrictEqual(results, expected);
+          } else {
+            assert.deepStrictEqual(sort(results), sort(expected));
+          }
+        }
+      }
+    }
+
+    it("variables out of order and a wildcard", () => {
+      const object1 = tuple([a, one, two, b]);
+      const object2 = tuple([c, integer(3), integer(4), b]);
+
+      assertMatched(
+        [object2, objectB, object1],
+        tuple([atom("$3"), any, var1, var2]),
+        [
+          [two, b, a],
+          [integer(4), b, c],
+        ],
+        [object1, object2],
+      );
+    });
+
+    it("a wildcard alone", () => {
+      assertMatched(objects, any, [[], [], []], [objectA, objectB, objectC]);
+    });
+
+    it("a repeated variable", () => {
+      const same1 = tuple([a, a]);
+      const same2 = tuple([one, one]);
+
+      assertMatched(
+        [same1, objectB, same2],
+        tuple([var1, var1]),
+        [[one], [a]],
+        [same2, same1],
+      );
+    });
+
+    it("a bound key", () => {
+      assertMatched(objects, tuple([b, var1]), [[two]], [objectB]);
+    });
+
+    it("several objects with the bound key", () => {
+      for (const [type, numbers] of [
+        ["bag", [3, 1]],
+        ["duplicate_bag", [3, 1, 3]],
+      ]) {
+        const table = newTableWith(type, [
+          objectB,
+          ...[3, 1, 3].map((number) => tuple([a, integer(number)])),
+        ]);
+
+        assert.deepStrictEqual(
+          ets_match(table, tuple([a, var1])),
+          Type.list(numbers.map((number) => Type.list([integer(number)]))),
+        );
+
+        assert.deepStrictEqual(
+          ets_match_object(table, tuple([a, any])),
+          Type.list(numbers.map((number) => tuple([a, integer(number)]))),
+        );
+      }
+    });
+
+    it("nothing matches", () => {
+      for (const pattern of [
+        tuple([any, integer(4)]),
+        tuple([a, two]),
+        tuple([any]),
+        tuple([]),
+        Type.list(),
+        a,
+        atom("$$"),
+        atom("$_"),
+      ]) {
+        assertMatched(objects, pattern, [], []);
+      }
+    });
+
+    it("empty table", () => {
+      assertMatched([], any, [], []);
+      assertMatched([], tuple([a, var1]), [], []);
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() =>
+          newTableWith("set", [objectA], [atom(protection)]),
+        );
+
+        assert.deepStrictEqual(
+          ets_match(table, tuple([var1, var2])),
+          Type.list([Type.list([a, one])]),
+        );
+
+        assert.deepStrictEqual(
+          ets_match_object(table, any),
+          Type.list([objectA]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a map key in the pattern is a variable", () => {
+      const pattern = tuple([any, Type.map([[var1, one]])]);
+
+      for (const type of TABLE_TYPES) {
+        for (const stored of [[], objects]) {
+          const table = newTableWith(type, stored);
+
+          for (const fun of [ets_match, ets_match_object]) {
+            assertBoxedError(
+              () => fun(table, pattern),
+              "ArgumentError",
+              "argument error",
+            );
+          }
+        }
+      }
+    });
+
+    // The pattern is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const pattern = tuple([any, Type.map([[var1, one]])]);
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [one, "not an atom or a table identifier"],
+      ]) {
+        for (const fun of [ets_match, ets_match_object]) {
+          assertBoxedError(
+            () => fun(table, pattern),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      for (const name of ["match", "match_object"]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          name,
+          [tableName, any],
+          "_select",
+          4,
+        );
+      }
+    });
+  });
+
+  describe("match_spec_compile/1", () => {
+    const any = atom("_");
+    const one = integer(1);
+
+    const bodySpec = (...body) =>
+      Type.list([tuple([any, Type.list(), Type.list(body)])]);
+
+    it("gives a new reference each time", () => {
+      const ref1 = ets_match_spec_compile(bodySpec(one));
+      const ref2 = ets_match_spec_compile(bodySpec(one));
+
+      assert.isTrue(Type.isReference(ref1));
+      assert.isTrue(Type.isReference(ref2));
+      assert.isFalse(Interpreter.isStrictlyEqual(ref1, ref2));
+    });
+
+    it("raises ArgumentError if the match spec is not valid", () => {
+      const validClause = Type.listHead(bodySpec(one));
+
+      for (const spec of [
+        Type.list(),
+        a,
+        Type.improperList([validClause, a]),
+        Type.list([tuple([any, Type.list()])]),
+        bodySpec(tuple([one])),
+        ets_match_spec_compile(bodySpec(one)),
+      ]) {
+        assertBoxedError(
+          () => ets_match_spec_compile(spec),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a valid match specification"),
+        );
+      }
+    });
+
+    it("raises SystemLimitError if the match spec is nested too deep", () => {
+      let deep = Type.list();
+
+      for (let i = 0; i < 20_000; ++i) {
+        deep = Type.list([deep]);
+      }
+
+      const message = buildArgumentErrorMsg(
+        1,
+        "not a valid match specification",
+      ).replace("were found ", "");
+
+      assertBoxedError(
+        () => ets_match_spec_compile(bodySpec(deep)),
+        "SystemLimitError",
+        `a system limit has been reached due to ${message}`,
+      );
+    });
+
+    // Client-only
+    it("releases the compiled match specs that are no longer in memory", async () => {
+      ERTS.matchSpecRegistry.clear();
+      const held = ets_match_spec_compile(bodySpec(one));
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          ets_match_spec_compile(bodySpec(one));
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.matchSpecRegistry.size, 1);
+      assertBoxedTrue(ets_is_compiled_ms(held));
+    });
+  });
+
+  describe("match_spec_run_r/3", () => {
+    const [c, d, x] = ["c", "d", "x"].map((name) => atom(name));
+    const [one, two, three] = [1, 2, 3].map((value) => integer(value));
+    const var1 = atom("$1");
+
+    const compile = (head, guards, result) =>
+      ets_match_spec_compile(
+        Type.list([tuple([head, Type.list(guards), Type.list([result])])]),
+      );
+
+    // Gives the second element of the pairs whose first element is above 1.
+    const compilePairs = () =>
+      compile(
+        tuple([var1, atom("$2")]),
+        [tuple([atom(">"), var1, one])],
+        atom("$2"),
+      );
+
+    const pairs = Type.list([
+      tuple([two, a]),
+      tuple([one, b]),
+      tuple([three, c]),
+    ]);
+
+    it("puts the results in front of the accumulator in reverse order, without the elements that don't match", () => {
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(pairs, compilePairs(), Type.list([d])),
+        Type.list([c, a, d]),
+      );
+    });
+
+    it("gives the accumulator if no element matches", () => {
+      const acc = Type.list([d]);
+      const noMatches = Type.list([tuple([one, b]), tuple([two]), x]);
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(noMatches, compilePairs(), acc),
+        acc,
+      );
+    });
+
+    it("gives the accumulator for an empty list", () => {
+      for (const acc of [Type.list(), Type.list([d]), d]) {
+        assert.deepStrictEqual(
+          ets_match_spec_run_r(Type.list(), compilePairs(), acc),
+          acc,
+        );
+      }
+    });
+
+    it("runs on elements that aren't tuples", () => {
+      const terms = [
+        a,
+        one,
+        Type.list([b]),
+        Type.bitstring("c"),
+        Type.map([[d, one]]),
+      ];
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(
+          Type.list(terms),
+          compile(var1, [], var1),
+          Type.list(),
+        ),
+        Type.list([...terms].reverse()),
+      );
+    });
+
+    it("keeps a result that is false", () => {
+      const compiled = compile(var1, [], tuple([atom("is_atom"), var1]));
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(Type.list([a, one]), compiled, Type.list()),
+        Type.list([Type.boolean(false), Type.boolean(true)]),
+      );
+    });
+
+    it("gives an improper list if the accumulator isn't a list", () => {
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(pairs, compilePairs(), d),
+        Type.improperList([c, a, d]),
+      );
+    });
+
+    it("runs the same compiled match spec more than once", () => {
+      const compiled = compilePairs();
+
+      for (let i = 0; i < 2; ++i) {
+        assert.deepStrictEqual(
+          ets_match_spec_run_r(pairs, compiled, Type.list()),
+          Type.list([c, a]),
+        );
+      }
+    });
+
+    it("runs a copy of a compiled match spec", () => {
+      const compiled = compilePairs();
+
+      const copy = Erlang["binary_to_term/1"](
+        Erlang["term_to_binary/1"](compiled),
+      );
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(pairs, copy, Type.list()),
+        Type.list([c, a]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a proper list", () => {
+      const improperList = Type.improperList([tuple([two, a]), x]);
+
+      for (const list of [x, tuple([two, a]), improperList]) {
+        assertBoxedError(
+          () => ets_match_spec_run_r(list, compilePairs(), Type.list()),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises ArgumentError if the second argument is not a compiled match spec", () => {
+      const spec = Type.list([tuple([var1, Type.list(), Type.list([var1])])]);
+
+      for (const notCompiled of [
+        Erlang["make_ref/0"](),
+        spec,
+        Type.list(),
+        x,
+      ]) {
+        for (const list of [pairs, Type.list()]) {
+          assertBoxedError(
+            () => ets_match_spec_run_r(list, notCompiled, Type.list()),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("is on top of the trace with its args when it raises", () => {
+      // Wrapped the way a bundle registers it, so it pushes a frame of its own.
+      const wrappedPort = Interpreter.defineErlangFunction(
+        "ets",
+        "match_spec_run_r",
+        3,
+        ets_match_spec_run_r,
+        false,
+      );
+
+      const improperList = Type.improperList([tuple([two, a]), x]);
+      const acc = Type.list([d]);
+
+      for (const args of [
+        [improperList, compilePairs(), acc],
+        [pairs, Erlang["make_ref/0"](), acc],
+      ]) {
+        const error = raiseWithFrames(() => wrappedPort(...args));
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => [frame.module, frame.function]),
+          [["ets", "match_spec_run_r"]],
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace[0].arityOrArgs,
+          Type.list(args),
         );
       }
     });
@@ -4629,6 +5124,7 @@ describe("Erlang_Ets", () => {
 
           for (const [spec, errorType, errorMessage] of [
             badargCase(a),
+            badargCase(ets_match_spec_compile(Type.list([clause(any)]))),
             badargCase(Type.improperList([clause(any), a])),
             badargCase(Type.list([tuple([any, Type.list()])])),
             badargCase(Type.list([clause(any, one, [badExpression])])),
@@ -4821,7 +5317,7 @@ describe("Erlang_Ets", () => {
           name,
           [tableName, Type.list()],
           "_select",
-          3,
+          4,
         );
       }
     });
@@ -5587,7 +6083,7 @@ describe("Erlang_Ets", () => {
         "select_replace",
         [newTable(), Type.list([clause(any, wholeObject, [badGuard])])],
         "_select",
-        3,
+        4,
       );
     });
   });

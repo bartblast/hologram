@@ -1875,6 +1875,41 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "is_compiled_ms/1" do
+    test "is true for a compiled match spec" do
+      compiled = :ets.match_spec_compile([{:"$1", [], [:"$1"]}])
+
+      assert :ets.is_compiled_ms(compiled) === true
+    end
+
+    test "is true for a copy of a compiled match spec" do
+      compiled = :ets.match_spec_compile([{:"$1", [], [:"$1"]}])
+
+      copy =
+        compiled
+        |> :erlang.term_to_binary()
+        |> :erlang.binary_to_term()
+
+      assert :ets.is_compiled_ms(copy) === true
+      assert :ets.is_compiled_ms(compiled) === true
+    end
+
+    test "is false for any other term" do
+      {:bm, pattern_ref} = :binary.compile_pattern("a")
+
+      for term <- [
+            make_ref(),
+            pattern_ref,
+            new_table(),
+            [{:"$1", [], [:"$1"]}],
+            [],
+            :a
+          ] do
+        assert :ets.is_compiled_ms(term) === false
+      end
+    end
+  end
+
   describe "last/1" do
     test "empty table" do
       for type <- @table_types do
@@ -2268,6 +2303,231 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_multi_argument_error_msg([{1, message}, {3, "out of range"}]),
                      {:ets, :lookup_element, [table, :a, 0 | rest]}
+      end
+    end
+  end
+
+  describe "match/2 and match_object/2" do
+    # The client-only test has no counterpart here:
+    # "is in the trace once, above its caller"
+
+    # Checks the variables match/2 gives and the objects match_object/2 gives in each type of table.
+    # They're in key order only in an ordered set.
+    defp assert_matched(objects, pattern, expected_vars, expected_objects) do
+      for type <- @table_types,
+          {fun, expected} <- [match: expected_vars, match_object: expected_objects] do
+        table = new_table_with(type, objects)
+        result = apply(:ets, fun, [table, pattern])
+
+        if type == :ordered_set do
+          assert result === expected
+        else
+          assert Enum.sort(result) === Enum.sort(expected)
+        end
+      end
+    end
+
+    test "variables out of order and a wildcard" do
+      assert_matched(
+        [{:c, 3, 4, :b}, {:b, 2}, {:a, 1, 2, :b}],
+        {:"$3", :_, :"$1", :"$2"},
+        [[2, :b, :a], [4, :b, :c]],
+        [{:a, 1, 2, :b}, {:c, 3, 4, :b}]
+      )
+    end
+
+    test "a wildcard alone" do
+      assert_matched(@objects, :_, [[], [], []], [{:a, 1}, {:b, 2}, {:c, 3}])
+    end
+
+    test "a repeated variable" do
+      assert_matched(
+        [{:a, :a}, {:b, 2}, {1, 1}],
+        {:"$1", :"$1"},
+        [[1], [:a]],
+        [{1, 1}, {:a, :a}]
+      )
+    end
+
+    test "a bound key" do
+      assert_matched(@objects, {:b, :"$1"}, [[2]], [{:b, 2}])
+    end
+
+    test "several objects with the bound key" do
+      for {type, numbers} <- [bag: [3, 1], duplicate_bag: [3, 1, 3]] do
+        table = new_table_with(type, [{:b, 2}, {:a, 3}, {:a, 1}, {:a, 3}])
+
+        assert :ets.match(table, {:a, :"$1"}) === Enum.map(numbers, &[&1])
+        assert :ets.match_object(table, {:a, :_}) === Enum.map(numbers, &{:a, &1})
+      end
+    end
+
+    test "nothing matches" do
+      for pattern <- [{:_, 4}, {:a, 2}, {:_}, {}, [], :a, :"$$", :"$_"] do
+        assert_matched(@objects, pattern, [], [])
+      end
+    end
+
+    test "empty table" do
+      assert_matched([], :_, [], [])
+      assert_matched([], {:a, :"$1"}, [], [])
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} = run_in_process(fn -> new_table_with(:set, [{:a, 1}], [protection]) end)
+
+        assert :ets.match(table, {:"$1", :"$2"}) == [[:a, 1]]
+        assert :ets.match_object(table, :_) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError if a map key in the pattern is a variable" do
+      for type <- @table_types, objects <- [[], @objects], fun <- [:match, :match_object] do
+        table = new_table_with(type, objects)
+
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, fun, [table, {:_, %{:"$1" => 1}}]}
+      end
+    end
+
+    # The pattern is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          fun <- [:match, :match_object] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, fun, [table, {:_, %{:"$1" => 1}}]}
+      end
+    end
+  end
+
+  describe "match_spec_compile/1" do
+    # The client-only test has no counterpart here:
+    # "releases the compiled match specs that are no longer in memory"
+
+    test "gives a new reference each time" do
+      ref_1 = :ets.match_spec_compile([{:_, [], [1]}])
+      ref_2 = :ets.match_spec_compile([{:_, [], [1]}])
+
+      assert is_reference(ref_1)
+      assert is_reference(ref_2)
+      assert ref_1 !== ref_2
+    end
+
+    test "raises ArgumentError if the match spec is not valid" do
+      for spec <- [
+            [],
+            :a,
+            [{:_, [], [1]} | :a],
+            [{:_, []}],
+            [{:_, [], [{1}]}],
+            :ets.match_spec_compile([{:_, [], [1]}])
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a valid match specification"),
+                     {:ets, :match_spec_compile, [spec]}
+      end
+    end
+
+    test "raises SystemLimitError if the match spec is nested too deep" do
+      deep = Enum.reduce(1..20_000, [], fn _index, list -> [list] end)
+      message = build_argument_error_msg(1, "not a valid match specification")
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached due to " <>
+                     String.replace(message, "were found ", ""),
+                   {:ets, :match_spec_compile, [[{:_, [], [deep]}]]}
+    end
+  end
+
+  describe "match_spec_run_r/3" do
+    setup do
+      # Gives the second element of the pairs whose first element is above 1.
+      compiled = :ets.match_spec_compile([{{:"$1", :"$2"}, [{:>, :"$1", 1}], [:"$2"]}])
+
+      [compiled: compiled, pairs: [{2, :a}, {1, :b}, {3, :c}]]
+    end
+
+    test "puts the results in front of the accumulator in reverse order, without the elements that don't match",
+         %{compiled: compiled, pairs: pairs} do
+      assert :ets.match_spec_run_r(pairs, compiled, [:d]) === [:c, :a, :d]
+    end
+
+    test "gives the accumulator if no element matches", %{compiled: compiled} do
+      assert :ets.match_spec_run_r([{1, :b}, {2}, :x], compiled, [:d]) === [:d]
+    end
+
+    test "gives the accumulator for an empty list", %{compiled: compiled} do
+      for acc <- [[], [:d], :d] do
+        assert :ets.match_spec_run_r([], compiled, acc) === acc
+      end
+    end
+
+    test "runs on elements that aren't tuples" do
+      terms = [:a, 1, [:b], "c", %{d: 1}]
+      compiled = :ets.match_spec_compile([{:"$1", [], [:"$1"]}])
+
+      assert :ets.match_spec_run_r(terms, compiled, []) === Enum.reverse(terms)
+    end
+
+    test "keeps a result that is false" do
+      compiled = :ets.match_spec_compile([{:"$1", [], [{:is_atom, :"$1"}]}])
+
+      assert :ets.match_spec_run_r([:a, 1], compiled, []) === [false, true]
+    end
+
+    test "gives an improper list if the accumulator isn't a list", %{
+      compiled: compiled,
+      pairs: pairs
+    } do
+      assert :ets.match_spec_run_r(pairs, compiled, :d) === [:c, :a | :d]
+    end
+
+    test "runs the same compiled match spec more than once", %{compiled: compiled, pairs: pairs} do
+      for _index <- 1..2 do
+        assert :ets.match_spec_run_r(pairs, compiled, []) === [:c, :a]
+      end
+    end
+
+    test "runs a copy of a compiled match spec", %{compiled: compiled, pairs: pairs} do
+      copy =
+        compiled
+        |> :erlang.term_to_binary()
+        |> :erlang.binary_to_term()
+
+      assert :ets.match_spec_run_r(pairs, copy, []) === [:c, :a]
+    end
+
+    test "raises ArgumentError if the first argument is not a proper list", %{compiled: compiled} do
+      for list <- [:x, {2, :a}, [{2, :a} | :x]] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, :match_spec_run_r, [list, compiled, []]}
+      end
+    end
+
+    test "raises ArgumentError if the second argument is not a compiled match spec", %{
+      pairs: pairs
+    } do
+      for not_compiled <- [make_ref(), [{:"$1", [], [:"$1"]}], [], :x],
+          list <- [pairs, []] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, :match_spec_run_r, [list, not_compiled, []]}
       end
     end
   end
@@ -3391,6 +3651,7 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
         for spec <- [
               :a,
+              :ets.match_spec_compile([{:_, [], [:"$_"]}]),
               [{:_, [], [:"$_"]} | :a],
               [{:_, []}],
               [{:_, [{1}], [1]}],
