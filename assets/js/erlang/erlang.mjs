@@ -3876,7 +3876,7 @@ const Erlang = {
       kind,
       items: [],
       itemsLeft: itemCount,
-      map: kind === "map" ? Type.map() : null,
+      map: kind === "map" ? Type.emptyMapFor(itemCount / 2) : null,
       // A record's definition, set by the record decoder
       definition: null,
       // A fun's fields other than its free vars, set by the fun decoder

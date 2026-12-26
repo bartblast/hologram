@@ -123,4 +123,29 @@ defmodule Hologram.ExJsConsistency.PersistentMapTest do
 
     assert length(expected) == 32
   end
+
+  test "replaces the value and keeps the key when putting a reference with more zero ID words" do
+    # NEWER_REFERENCE_EXT (90) of node a@host, Creation=1, ID words [5] and [5, 0]
+    binary_1 = <<131, 90, 1::16, 119, 6, "a@host", 1::32, 5::32>>
+    binary_2 = <<131, 90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+    ref_1 = :erlang.binary_to_term(binary_1)
+    ref_2 = :erlang.binary_to_term(binary_2)
+
+    map =
+      %{}
+      |> Map.put(ref_1, 1)
+      |> Map.put(ref_2, 2)
+
+    assert map_size(map) == 1
+
+    # The two references are equal, so their bytes tell which one the map holds.
+    [key] = Map.keys(map)
+    assert :erlang.term_to_binary(key) == binary_1
+
+    for ref <- [ref_1, ref_2] do
+      assert Map.get(map, ref) == 2
+      assert Map.has_key?(map, ref)
+      assert Map.delete(map, ref) == %{}
+    end
+  end
 end

@@ -245,9 +245,11 @@ export default class KeyOrder {
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
-  // values in that key order. A map never holds two keys that key order calls
+  // values in that key order. A map doesn't hold two keys that key order calls
   // equal, as it is keyed by KeyOrder itself, so sorting by key alone gives one
-  // order whatever the map's iteration order.
+  // order whatever the map's iteration order. The one exception is a map that
+  // holds equal references with different numbers of ID words, big or shrunk
+  // from a big one (see KeyHash.#feedReference).
   static #compareMaps(map1, map2, depth) {
     const entries1 = Type.mapEntries(map1);
     const entries2 = Type.mapEntries(map2);
@@ -350,7 +352,10 @@ export default class KeyOrder {
     return (
       StringOrder.compare(ref1.node, ref2.node) ||
       KeyOrder.#compareValues(ref1.creation, ref2.creation) ||
-      KeyOrder.#compareArraysFromLast(ref1.idWords, ref2.idWords)
+      KeyOrder.#compareArraysFromLast(
+        Type.significantIdWords(ref1),
+        Type.significantIdWords(ref2),
+      )
     );
   }
 

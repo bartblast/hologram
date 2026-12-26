@@ -19,6 +19,7 @@ import HologramInterpreterError from "../../assets/js/errors/interpreter_error.m
 import Interpreter from "../../assets/js/interpreter.mjs";
 import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -894,6 +895,73 @@ describe("Type", () => {
   });
 
   // TODO: refactor test names - use the same pattern as for reference type
+  describe("emptyMapFor()", () => {
+    it("returns an empty map that merges references differing only by trailing zero ID words for 32 pairs", () => {
+      const map = Type.emptyMapFor(32);
+      assert.deepStrictEqual(map, Type.map());
+
+      const mapWithBoth = Type.mapPut(
+        Type.mapPut(map, Type.reference("a@host", 1, [5]), Type.integer(1)),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.integer(2),
+      );
+
+      assert.equal(Type.mapSize(mapWithBoth), 1);
+    });
+
+    it("returns an empty map that keeps such references apart for 33 pairs", () => {
+      const map = Type.emptyMapFor(33);
+      assert.equal(Type.mapSize(map), 0);
+
+      const mapWithBoth = Type.mapPut(
+        Type.mapPut(map, Type.reference("a@host", 1, [5]), Type.integer(1)),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.integer(2),
+      );
+
+      assert.equal(Type.mapSize(mapWithBoth), 2);
+    });
+  });
+
+  describe("encodeHashedKey()", () => {
+    const refWithWords = (idWords) =>
+      Type.reference("my_node@my_host", 1, idWords);
+
+    it("adds the term's hash to the encoded map key", () => {
+      const term = Type.tuple([Type.integer(1), Type.atom("b")]);
+
+      assert.equal(
+        Type.encodeHashedKey(term),
+        `tuple(integer(1),a1:b)#${KeyHash.hash(term)}`,
+      );
+    });
+
+    it("encodes equal terms built separately as the same key", () => {
+      const build = () =>
+        Type.map([
+          [Type.bitstring("a"), refWithWords([5, 0])],
+          [Type.float(1.5), Type.list([Type.integer(1)])],
+        ]);
+
+      assert.equal(
+        Type.encodeHashedKey(build()),
+        Type.encodeHashedKey(build()),
+      );
+    });
+
+    it("encodes references with different numbers of trailing zero ID words as different keys", () => {
+      const ref1 = refWithWords([5]);
+      const ref2 = refWithWords([5, 0]);
+
+      assert.notEqual(Type.encodeHashedKey(ref1), Type.encodeHashedKey(ref2));
+
+      assert.notEqual(
+        Type.encodeHashedKey(Type.tuple([ref1])),
+        Type.encodeHashedKey(Type.tuple([ref2])),
+      );
+    });
+  });
+
   describe("encodeMapKey()", () => {
     it("encodes boxed anonymous function value as map key", () => {
       ERTS.funSequence.reset();
@@ -1270,6 +1338,16 @@ describe("Type", () => {
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
+    });
+
+    it("encodes references that differ only by trailing zero ID words as the same map key", () => {
+      const encode = (idWords) =>
+        Type.encodeMapKey(Type.reference("my_node@my_host", 1, idWords));
+
+      assert.equal(encode([5, 0]), encode([5]));
+      assert.equal(encode([5, 0, 0, 0, 0]), encode([5]));
+      assert.equal(encode([0, 0]), encode([0]));
+      assert.notEqual(encode([0, 5]), encode([5]));
     });
 
     it("encodes empty boxed tuple value as map key", () => {
@@ -4079,6 +4157,51 @@ describe("Type", () => {
       ]);
     });
 
+    describe("references that differ only by trailing zero ID words, given first", () => {
+      const ref1 = Type.reference("a@host", 1, [5]);
+      const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+      const pairsWithBoth = (count) => [
+        [ref1, Type.atom("v1")],
+        [ref2, Type.atom("v2")],
+        ...Array.from({length: count - 2}, (_item, i) => [
+          Type.integer(i),
+          Type.integer(i),
+        ]),
+      ];
+
+      it("are two keys among more than 32 pairs", () => {
+        const map = Type.map(pairsWithBoth(34));
+
+        assert.equal(Type.mapSize(map), 34);
+        assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v1"));
+        assert.strictEqual(Type.mapGet(map, ref2), Type.atom("v2"));
+      });
+
+      it("are one key among 32 pairs", () => {
+        const map = Type.map(pairsWithBoth(32));
+
+        assert.equal(Type.mapSize(map), 31);
+        assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v2"));
+      });
+    });
+
+    it("more than 32 pairs with 32 distinct keys or fewer give the same map as the distinct pairs", () => {
+      const pairs = Array.from({length: 34}, (_item, i) => [
+        Type.integer(i % 3),
+        Type.integer(i),
+      ]);
+
+      assert.deepStrictEqual(
+        Type.map(pairs),
+        Type.map([
+          [Type.integer(0), Type.integer(33)],
+          [Type.integer(1), Type.integer(31)],
+          [Type.integer(2), Type.integer(32)],
+        ]),
+      );
+    });
+
     it("keeps keys apart whose strings would join the same way", () => {
       const key1 = Type.list([Type.bitstring("yes,sir")]);
       const key2 = Type.list([Type.bitstring("yes"), Type.bitstring("ir")]);
@@ -4964,6 +5087,43 @@ describe("Type", () => {
         Type.sharedNativeRecordDefinition(module, name, true, []),
         Type.nativeRecordDefinition(module, name, true, []),
       );
+    });
+  });
+
+  describe("significantIdWords()", () => {
+    const refWithWords = (idWords) =>
+      Type.reference("my_node@my_host", 1, idWords);
+
+    it("returns the reference's own array when the last word isn't zero", () => {
+      for (const idWords of [[5], [0, 5], [5, 0, 1]]) {
+        const ref = refWithWords(idWords);
+
+        assert.strictEqual(Type.significantIdWords(ref), ref.idWords);
+      }
+    });
+
+    it("cuts the zeros at the end", () => {
+      assert.deepStrictEqual(
+        Type.significantIdWords(refWithWords([5, 0])),
+        [5],
+      );
+
+      assert.deepStrictEqual(
+        Type.significantIdWords(refWithWords([0, 5, 0, 0])),
+        [0, 5],
+      );
+    });
+
+    it("returns no words when all of them are zero", () => {
+      assert.deepStrictEqual(Type.significantIdWords(refWithWords([0])), []);
+      assert.deepStrictEqual(Type.significantIdWords(refWithWords([0, 0])), []);
+    });
+
+    it("doesn't change the reference", () => {
+      const ref = refWithWords([5, 0, 0]);
+      Type.significantIdWords(ref);
+
+      assert.deepStrictEqual(ref.idWords, [5, 0, 0]);
     });
   });
 

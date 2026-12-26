@@ -754,6 +754,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.--(left, right) == [fun_2, %{a: 2}, {1, 2.0}, "abd"]
     end
 
+    test "long lists, references that differ only by trailing zero ID words" do
+      left = [build_ref(:a@host, 1, [5]), build_ref(:a@host, 1, [0, 5]) | Enum.to_list(1..9)]
+      right = [build_ref(:a@host, 1, [5, 0]) | Enum.to_list(1..9)]
+
+      assert :erlang.--(left, right) == [build_ref(:a@host, 1, [0, 5])]
+    end
+
     test "second list is empty" do
       assert :erlang.--([1, 2], []) == [1, 2]
     end
@@ -1624,6 +1631,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=:="(%{}, %{a: 1}) == false
     end
 
+    test "references that differ only by trailing zero ID words" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [5, 0])
+      ref_3 = build_ref(:a@host, 1, [5, 0, 0, 0, 0])
+
+      assert :erlang."=:="(ref_1, ref_2) == true
+      assert :erlang."=:="(ref_3, ref_1) == true
+    end
+
+    test "references that differ by a non-zero ID word" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [0, 5])
+      ref_3 = build_ref(:a@host, 1, [5, 1])
+
+      assert :erlang."=:="(ref_1, ref_2) == false
+      assert :erlang."=:="(ref_3, ref_1) == false
+    end
+
     # TODO: reference, function, port, list, bitstring
   end
 
@@ -2008,6 +2033,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "map keys that are an integer and a float of the same value" do
       assert :erlang.==(%{1 => :x}, %{1.0 => :x}) == false
+    end
+
+    test "references that differ only by trailing zero ID words" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [5, 0])
+      ref_3 = build_ref(:a@host, 1, [5, 0, 0, 0, 0])
+
+      assert :erlang.==(ref_1, ref_2) == true
+      assert :erlang.==(ref_3, ref_1) == true
+    end
+
+    test "references that differ by a non-zero ID word" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [0, 5])
+      ref_3 = build_ref(:a@host, 1, [5, 1])
+
+      assert :erlang.==(ref_1, ref_2) == false
+      assert :erlang.==(ref_3, ref_1) == false
     end
 
     # TODO: reference, function, port, bitstring
@@ -4514,6 +4557,46 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "raises ArgumentError for MAP_EXT with duplicate keys" do
       # MAP_EXT (116) arity=2, key1=:a value=1, key2=:a value=2 (duplicate).
       binary = <<131, 116, 0, 0, 0, 2, 100, 0, 1, ?a, 97, 1, 100, 0, 1, ?a, 97, 2>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for MAP_EXT with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=2, the keys are NEWER_REFERENCE_EXT (90) of node a@host, Creation=1,
+      # ID words [5] and [5, 0]
+      binary =
+        <<131, 116, 2::32, 90, 1::16, 119, 6, "a@host", 1::32, 5::32, 97, 1, 90, 2::16, 119, 6,
+          "a@host", 1::32, 5::32, 0::32, 97, 2>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "decodes a map of more than 32 pairs with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=34, the first two keys are NEWER_REFERENCE_EXT (90) of node a@host,
+      # Creation=1, ID words [5] and [5, 0], the other ones the integers from 0 to 31
+      ref_bytes_1 = <<90, 1::16, 119, 6, "a@host", 1::32, 5::32>>
+      ref_bytes_2 = <<90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+      integer_pairs = for i <- 0..31, into: <<>>, do: <<97, i, 97, i>>
+
+      binary =
+        <<131, 116, 34::32, ref_bytes_1::binary, 97, 1, ref_bytes_2::binary, 97, 2,
+          integer_pairs::binary>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert map_size(result) == 34
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_1::binary>>)] == 1
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_2::binary>>)] == 2
+    end
+
+    test "raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys" do
+      # MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
+      pairs = for i <- 0..33, into: <<>>, do: <<97, rem(i, 33), 97, i>>
+      binary = <<131, 116, 34::32, pairs::binary>>
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),
@@ -21478,6 +21561,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.term_to_binary(term) == binary
       assert_term_to_binary_round_trip(term)
+    end
+
+    test "references that differ only by trailing zero ID words" do
+      for binary <- [
+            <<131, 90, 1::16, 119, 6, "a@host", 1::32, 5::32>>,
+            <<131, 90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+          ] do
+        ref = :erlang.binary_to_term(binary)
+
+        assert :erlang.term_to_binary(ref) == binary
+      end
     end
 
     test "own reference" do

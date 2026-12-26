@@ -861,6 +861,32 @@ describe("Deserializer", () => {
         it("nested", () => {
           testNestedDeserialization(term);
         });
+
+        it("of more than 32 pairs, with reference keys that differ only by trailing zero ID words", () => {
+          const ref1 = Type.reference("a@host", 1, [5]);
+          const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+          const pairs = [
+            [ref1, Type.atom("v1")],
+            [ref2, Type.atom("v2")],
+            ...Array.from({length: 32}, (_item, i) => [
+              Type.integer(i),
+              Type.integer(i),
+            ]),
+          ];
+
+          // Serialized by hand to give the two references first, as a map would put them in its own
+          // order.
+          const pairsJson = pairs.map((pair) =>
+            pair.map((term) => JSON.parse(serialize(term, "client"))[1]),
+          );
+
+          const map = deserialize(JSON.stringify([4, {t: "m", d: pairsJson}]));
+
+          assert.equal(Type.mapSize(map), 34);
+          assert.strictEqual(Type.mapGet(map, ref1), Type.atom("v1"));
+          assert.strictEqual(Type.mapGet(map, ref2), Type.atom("v2"));
+        });
       });
 
       describe("native record", () => {
