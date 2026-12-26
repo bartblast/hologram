@@ -25,8 +25,9 @@ const ENTERED_GROUP_KINDS = new Set(["atomic", "capture", "plain"]);
 const MAX_COMPARISONS = 1000;
 
 // PCRE2 rejects a pattern that compiles to more code units than this, and each
-// step takes one at least, apart from the two steps of (?!). It keeps repeated groups, which are written out once for
-// each repetition, from growing without end in a pattern the server rejects.
+// step takes one at least, apart from the two steps of (?!). It keeps repeated
+// groups, which are written out once for each repetition, from growing without end
+// in a pattern the server rejects.
 const MAX_STEPS = 65536;
 
 const MAX_CODE_POINT = 0x10ffff;
@@ -44,6 +45,8 @@ const SPECIAL_PROPERTIES = {
 // The categories checked against each special property: two general ones that
 // hold its characters, then a general and a particular one that share some with it.
 // The last is Po for the word characters, as in PCRE2, though the underscore is Pc.
+// So PCRE2 makes the repeat in \p{Xwd}*\p{Pc} possessive, and "a_" doesn't match.
+// That's a PCRE2 bug, copied on purpose to match the server.
 const SPECIAL_PROPERTY_CATEGORIES = {
   alphanumeric: ["L", "N", "N", "Nl"],
   space: ["Z", "Z", "C", "Cc"],
@@ -120,6 +123,11 @@ const firstsOfScripts = new Map();
 //     repeat in \R*\s possessive, which then takes both newlines of "\n\n" and
 //     leaves none for \s, so nothing matches. That's a PCRE2 bug, copied on purpose
 //     to match the server.
+//   - PCRE2 forgets that it entered a group when it checks a branch of it that isn't
+//     the last, or what follows an optional group. At the end of an atomic group it
+//     then takes the repeat for one inside the group, with nothing after it. It
+//     makes a* in a*(?>b?|c)a possessive, though the group can match nothing and an
+//     a follows, so "aa" doesn't match. That's a PCRE2 bug, copied on purpose too.
 //   - With a subroutine call the match can go on elsewhere from what PCRE2 takes for
 //     the end of the pattern. It makes a* in c(?R)a|a* possessive, though the call
 //     goes on with an a. Copied on purpose too.
@@ -378,11 +386,11 @@ export function autoPossessify(ast, opts) {
   }
 
   let comparisonCount = 0;
-  let hasMisjudgedPair = false;
+  let hasMisjudgment = false;
 
   // Returns true when no way to go on from the given step can match a character of
   // the repeated item
-  function isFollowedByOthers(base, index) {
+  function isFollowedByOthers(base, baseIndex, index) {
     if (++comparisonCount >= MAX_COMPARISONS) return false;
 
     let hasEnteredGroup = false;
@@ -401,6 +409,8 @@ export function autoPossessify(ast, opts) {
         switch (group.kind) {
           case "atomic":
           case "lookahead":
+            // The check started before the group, but PCRE2 forgot that it entered it
+            hasMisjudgment ||= !hasEnteredGroup && group.starts[0] > baseIndex;
             return !hasEnteredGroup;
 
           // A subroutine call can go on elsewhere from the end of the group
@@ -422,12 +432,15 @@ export function autoPossessify(ast, opts) {
           return false;
         }
 
-        if (group.isOptional && !isFollowedByOthers(base, group.end + 1)) {
+        if (
+          group.isOptional &&
+          !isFollowedByOthers(base, baseIndex, group.end + 1)
+        ) {
           return false;
         }
 
         for (const start of group.starts.slice(0, -1)) {
-          if (!isFollowedByOthers(base, start)) return false;
+          if (!isFollowedByOthers(base, baseIndex, start)) return false;
         }
 
         hasEnteredGroup = true;
@@ -435,7 +448,7 @@ export function autoPossessify(ast, opts) {
       } else {
         if (!areDisjoint(base, step)) return false;
 
-        hasMisjudgedPair ||= isMisjudged(base, step, opts.newlineType);
+        hasMisjudgment ||= isMisjudged(base, step, opts.newlineType);
         if (!step.isOptional) return true;
 
         index++;
@@ -460,15 +473,15 @@ export function autoPossessify(ast, opts) {
 
   steps.forEach((step, index) => {
     if (step.node !== undefined) {
-      hasMisjudgedPair = false;
+      hasMisjudgment = false;
 
       verdicts.set(
         step.node,
-        isFollowedByOthers(step, index + 1) &&
+        isFollowedByOthers(step, index, index + 1) &&
           (verdicts.get(step.node) ?? true),
       );
 
-      if (canAnyDiffer || hasMisjudgedPair) differingNodes.add(step.node);
+      if (canAnyDiffer || hasMisjudgment) differingNodes.add(step.node);
     } else if (step.isCheckedAlone) {
       // PCRE2 writes \d{1,3}+ or a caseless k{1,3}+ as (?>\d\d{0,2}), where the
       // check of the second repeat ends at once

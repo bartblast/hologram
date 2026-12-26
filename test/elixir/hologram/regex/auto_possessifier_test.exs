@@ -127,6 +127,21 @@ defmodule Hologram.Regex.AutoPossessifierTest do
       ])
     end
 
+    test "changes a repeat before an atomic group that PCRE2 forgets it entered" do
+      assert_modes([
+        {"a*(?>b?|c)a", ["possessive", "greedy"]},
+        {"a*(?:b?|c)?+a", ["possessive", "possessive", "greedy"]},
+        {"a*(?:b?|c){1,2}+a", ["possessive", "possessive", "greedy"]},
+        {"\\w*(?>-?|$)\\w", ["possessive", "greedy"]},
+        {"a*(?>b)?+a", ["possessive", "possessive"]},
+        {"a*(?>(?:b?|c)|d)a", ["possessive", "greedy"]},
+        {"a*(?>c|b?)a", ["greedy", "greedy"]},
+        {"a*(?>b|c)d", ["greedy"]},
+        {"a*?(?>b?|c)a", ["lazy", "greedy"]},
+        {"(?>a*|c)a", ["greedy"]}
+      ])
+    end
+
     test "changes a repeat that a subroutine call can go on from" do
       assert_modes([
         {"c(?R)a|a*", ["possessive"]},

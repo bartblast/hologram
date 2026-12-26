@@ -2358,6 +2358,62 @@ describe("Erlang_Re", () => {
       ]);
     });
 
+    it("matches a subroutine call with the options where the group is written", () => {
+      const result = run(
+        Type.bitstring("aaa-Aaa"),
+        Type.bitstring("(\\w+)-(?U:(?1))"),
+        [],
+      );
+
+      assertMatchResult(result, [
+        [0, 7],
+        [0, 3],
+      ]);
+    });
+
+    it("matches a subroutine call in a case-sensitive group to a caseless one", () => {
+      const result = run(
+        Type.bitstring("AA"),
+        Type.bitstring("(a)(?-i:(?1))"),
+        [Type.atom("caseless")],
+      );
+
+      assertMatchResult(result, [
+        [0, 2],
+        [0, 1],
+      ]);
+    });
+
+    it("matches recursion with the options of the whole pattern", () => {
+      const result = run(
+        Type.bitstring("aA"),
+        Type.bitstring("a(?i:(?R)?)"),
+        [],
+      );
+
+      assertMatchResult(result, [[0, 1]]);
+    });
+
+    it("doesn't give back to a repeat before an atomic group that PCRE2 forgets it entered", () => {
+      const result = run(
+        Type.bitstring("aa"),
+        Type.bitstring("a*(?>b?|c)a"),
+        [],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("doesn't give back to a repeat before a possessive group that PCRE2 forgets it entered", () => {
+      const result = run(
+        Type.bitstring("aa"),
+        Type.bitstring("a*(?:b?|c)?+a"),
+        [],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
     it("matches with a long fixed-length lookbehind", () => {
       const result = run(
         Type.bitstring("x".repeat(300) + "y"),
@@ -4151,6 +4207,27 @@ describe("Erlang_Re", () => {
       ]);
 
       assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("returns nomatch instead of a limit on a group that calls itself at the same position", () => {
+      const result = run(
+        Type.bitstring("aaaa"),
+        Type.bitstring("(.|(?1)a*)[xy]"),
+        [Type.atom("report_errors"), limitOption("match_limit", 500)],
+      );
+
+      assert.deepEqual(result, Type.atom("nomatch"));
+    });
+
+    it("matches a group that calls itself at the same position but looks further ahead each time", () => {
+      const result = run(Type.bitstring("acc"), Type.bitstring("^(a|(?1)c)$"), [
+        Type.atom("report_errors"),
+      ]);
+
+      assertMatchResult(result, [
+        [0, 3],
+        [0, 3],
+      ]);
     });
 
     it("matches with report_errors", () => {

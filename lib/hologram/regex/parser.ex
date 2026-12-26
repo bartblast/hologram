@@ -24,6 +24,7 @@ defmodule Hologram.Regex.Parser do
     defstruct extended: false,
               extended_more: false,
               group_count: 0,
+              has_atomic_group: false,
               lookbehind_count: 0,
               newline: :lf,
               no_auto_capture: false,
@@ -34,6 +35,7 @@ defmodule Hologram.Regex.Parser do
             extended: boolean,
             extended_more: boolean,
             group_count: non_neg_integer,
+            has_atomic_group: boolean,
             lookbehind_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
@@ -100,7 +102,8 @@ defmodule Hologram.Regex.Parser do
   # What a pattern has to contain, without ucp and the NUL newline, for the repeats that PCRE2 makes
   # possessive on its own to change a match: a \C, \R, \S, a Unicode property, a subroutine call or a
   # character above U+00FF, as itself (its first UTF-8 byte is C4 or higher) or as an escape like
-  # \x{100} or \400. Most patterns have none and skip the check.
+  # \x{100} or \400. An atomic group counts too, also one that PCRE2 makes of a possessive repeat of a
+  # group, but the parser notes those itself in the state. Most patterns have none and skip the check.
   @auto_possessified_source_pattern "\\\\[CNPRSgopx0-7]|\\(\\?(?:[&R\\d]|[+-]\\d|P>)|[\\xC4-\\xFF]"
 
   # Newline conventions with a two-char CR LF sequence.
@@ -218,7 +221,7 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp auto_possessified?(source, state) do
-    state.ucp or state.newline == :nul or
+    state.ucp or state.newline == :nul or state.has_atomic_group or
       :re.run(source, @auto_possessified_source_pattern, [{:capture, :none}]) == :match
   end
 
@@ -273,7 +276,11 @@ defmodule Hologram.Regex.Parser do
         parse_lookaround(chars, state, direction, negated?, atomic?)
 
       node ->
-        {content, rest, state} = parse_delimited_content(chars, state)
+        atomic? = state.has_atomic_group or node == {:atomic_group}
+
+        {content, rest, state} =
+          parse_delimited_content(chars, %{state | has_atomic_group: atomic?})
+
         {Tuple.insert_at(node, tuple_size(node), content), rest, state}
     end
   end
@@ -611,6 +618,9 @@ defmodule Hologram.Regex.Parser do
         unsupported()
 
       {{min, max, mode, rest}, [last_item | items]} ->
+        atomic? = state.has_atomic_group or (mode == "possessive" and group?(last_item))
+        state = %{state | has_atomic_group: atomic?}
+
         parse_concatenation(rest, state, [{:quantifier, min, max, mode, last_item} | items])
     end
   end
@@ -747,7 +757,7 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_group_extension([?> | rest], state) do
-    {content, rest, state} = parse_delimited_content(rest, state)
+    {content, rest, state} = parse_delimited_content(rest, %{state | has_atomic_group: true})
     {{:atomic_group, content}, rest, state}
   end
 
@@ -1418,6 +1428,18 @@ defmodule Hologram.Regex.Parser do
   defp alphanumeric?(char), do: char in ?a..?z or char in ?A..?Z or digit?(char)
 
   defp digit?(char), do: char in ?0..?9
+
+  defp group?(item) do
+    elem(item, 0) in [
+      :atomic_group,
+      :branch_reset_group,
+      :group,
+      :lookaround,
+      :non_capturing_group,
+      :option_group,
+      :script_run
+    ]
+  end
 
   defp hex_digit?(char), do: digit?(char) or char in ?a..?f or char in ?A..?F
 

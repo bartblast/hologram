@@ -705,7 +705,10 @@ export default class RegexEngine {
   // What the interpreter needs to know about the whole pattern, built on first
   // use, as patterns on the native route rarely reach the interpreter.
   static #patternData(compiled) {
-    compiled.patternData ??= RegexInterpreter.buildPatternData(compiled.ast);
+    compiled.patternData ??= RegexInterpreter.buildPatternData(
+      compiled.ast,
+      compiled.opts,
+    );
 
     return compiled.patternData;
   }

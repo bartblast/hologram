@@ -62,7 +62,8 @@ const ALPHA_ASSERTIONS = {
 // What a pattern has to contain, without ucp and the NUL newline, for the repeats that
 // PCRE2 makes possessive on its own to change a match: a \C, \R, \S, a Unicode
 // property, a subroutine call or a character above U+00FF, as itself or as an escape
-// like \x{100} or \400. Most patterns have none and skip the check.
+// like \x{100} or \400. An atomic group counts too, but the parser notes that one
+// itself (see #hasAtomicGroup). Most patterns have none and skip the check.
 const AUTO_POSSESSIFIED_SOURCE =
   /\\[CNPRSgopx0-7]|\(\?(?:[&R\d]|[+-]\d|P>)|[\u0100-\uffff]/;
 
@@ -294,6 +295,8 @@ export default class RegexParser {
   #groupCount = 0;
   #groupNames = new Set();
   #groups = new Map();
+  // Also true with a possessive repeat of a group, which PCRE2 makes atomic
+  #hasAtomicGroup = false;
   #hasBranchReset = false;
   #kViolationPosition = null;
   #lookaroundDepth = 0;
@@ -379,6 +382,7 @@ export default class RegexParser {
     if (
       !this.#ucp &&
       this.#newlineType !== "nul" &&
+      !this.#hasAtomicGroup &&
       !AUTO_POSSESSIFIED_SOURCE.test(this.#source)
     ) {
       return;
@@ -861,6 +865,8 @@ export default class RegexParser {
       );
     }
 
+    this.#hasAtomicGroup ||= assertion.type === "atomicGroup";
+
     return {...assertion, content: this.#parseDelimitedContent()};
   }
 
@@ -1300,11 +1306,16 @@ export default class RegexParser {
         );
       }
 
+      const mode = this.#parseQuantifierMode();
+
+      this.#hasAtomicGroup ||=
+        mode === "possessive" && lastItem.content !== undefined;
+
       items[items.length - 1] = {
         type: "quantifier",
         min: bounds.min,
         max: bounds.max,
-        mode: this.#parseQuantifierMode(),
+        mode: mode,
         // PCRE2 wraps a quantified (*ACCEPT) in a non-capturing group
         item:
           lastItem.type === "verb"
@@ -1694,6 +1705,7 @@ export default class RegexParser {
 
     if (char === ">") {
       this.#position++;
+      this.#hasAtomicGroup = true;
 
       const content = this.#parseDelimitedContent();
 

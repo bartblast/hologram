@@ -1754,6 +1754,87 @@ describe("RegexInterpreter", () => {
         });
       });
 
+      describe("loops", () => {
+        // Without the loop check these run into the limit
+        for (const [description, source, subject] of [
+          ["a group that calls itself", "(.|(?1)a*)[xy]", "aaaa"],
+          ["a named group that calls itself", "(?<n>.|(?&n)a*)[xy]", "aaaa"],
+          ["the whole pattern", "(?:.|(?R)a*)[xy]", "aaaa"],
+          [
+            "two groups that call each other",
+            "(?:(.|(?2)a*)|(b|(?1)a*))[xy]",
+            "aaaa",
+          ],
+          ["a group with a (*THEN)", "(a|(?1)(*THEN)c|(?1)a*)[xy]", "aaaaaaaa"],
+          ["a lookahead", "(?=(.|(?1)a*)[xy])a", "aaaa"],
+          ["a negative lookahead", "(?!(.|(?1)a*)[xy])a", "aaaa"],
+        ]) {
+          it(`reports no match on a loop in ${description}`, () => {
+            const opts = {matchLimit: 500, reportErrors: true};
+
+            assert.isNull(matchFull(source, subject, opts));
+          });
+        }
+
+        it("tries no later start position after a loop", () => {
+          assert.isNull(match("a|(?R)c", "ba"));
+          assert.isNull(match("(a|(?1)c)(?<=x)|c", "ac"));
+        });
+
+        // The server stops these at a loop that depends on how far the match has
+        // looked in the text
+        for (const [source, subject, opts] of [
+          ["(|.|(?1)\\na)(?1)$", "\na"],
+          ["^((?=.*)|(?1)a)b", "aab"],
+          ["((?<=b?a?)|(?1)b)$", "bb"],
+          ["^(|b\\1|(?1)(b)?\\1?)$", "bb"],
+          ["^(|é|(?1)[^é])$", "èa", {unicode: true}],
+          ["(|é|(?1).)(?1)$", "a", {unicode: true}],
+          ["(|s|(?1)[^a])$", "Kbb1k", {caseless: true, ucp: true}],
+          ["(|.{3}|(?1).{2})(?1)$", "baaa", {dotall: true}],
+        ]) {
+          it(`reports no match for ${source}`, () => {
+            assert.isNull(match(source, subject, opts));
+          });
+        }
+
+        // Each call looks further ahead in the text than the one before
+        for (const [source, subject, opts] of [
+          ["^(a|(?1)c)$", "acccc"],
+          ["^(?<n>a|(?&n)c)$", "acccc"],
+          ["(|(?1).)$", "ca"],
+          ["(|(?1)\\w)(a|(?1)b)$", "bbb", {caseless: true, unicode: true}],
+          ["(\n|b||(?1)(?:\\N\\B|b+?))$", "cbb\n"],
+          ["(\\D+||(?1)\\d)$", "11"],
+          ["(é+||(?1)[^é])$", "aaè", {unicode: true}],
+          ["(|[s]+|(?1)[1])b$", "11b", {caseless: true}],
+          ["([^k]+?|(?1)[^a])$", "a1kb", {caseless: true}],
+          ["(|(?1).)(?<=ab)", "abba"],
+          ["(|(?<!ab)|(?1).)(?<=ab)", "cbabc"],
+          ["^(a*|(?1)(c|(*ACCEPT))(?1)a)$", "cb"],
+        ]) {
+          it(`matches ${JSON.stringify(source)}`, () => {
+            assert.equal(match(source, subject, opts).start, 0);
+          });
+        }
+
+        it("counts an empty round of an optional call as looked at", () => {
+          assert.deepEqual(match("(|(?1)(*PRUNE)a(?1)?b)$", "aab"), {
+            start: 1,
+            end: 3,
+          });
+        });
+
+        it("compares a literal with a character byte by byte in unicode mode", () => {
+          assert.deepEqual(
+            match("(\\w|(c|a*?)|\\b|(?1).a*?)(b|(?1)c)", "aécbb", {
+              unicode: true,
+            }),
+            {start: 0, end: 3},
+          );
+        });
+      });
+
       it("matches named call", () => {
         assert.deepEqual(match("(?<x>a)(?&x)", "aa"), {start: 0, end: 2});
       });
@@ -1768,6 +1849,59 @@ describe("RegexInterpreter", () => {
           end: 3,
           captures: [null, {start: 0, end: 1}, {start: 0, end: 1}],
         });
+      });
+    });
+
+    describe("options in a subroutine call", () => {
+      const assertMatches = (cases) => {
+        for (const [source, subject, expected, opts] of cases) {
+          assert.deepEqual(match(source, subject, opts), expected, source);
+        }
+      };
+
+      it("matches with the options at the group, not at the call", () => {
+        assertMatches([
+          ["(\\w+)-(?U:(?1))", "aaa-Aaa", {start: 0, end: 7}],
+          ["(a)(?!)|(?i:(?1))", "A\na\na", {start: 2, end: 3}],
+          ["(a.)(?!)|(?s:(?1))", "A\na\na", null],
+          ["(^a)(?!)|\\n(?m:(?1))", "A\na\na", null],
+          ["(?i)(a)(?-i:(?1))", "AA", {start: 0, end: 2}],
+        ]);
+      });
+
+      it("applies to every form of a call", () => {
+        assertMatches([
+          ["(?<n>a)(?i:(?&n))", "aA", null],
+          ["(a)(?i:(?-1))", "aA", null],
+          ["(?i:(?+1))(a)", "Aa", null],
+          ["(?i:(?1))(a)", "Aa", null],
+          ["a(?i:(?R)?)", "aA", {start: 0, end: 1}],
+        ]);
+      });
+
+      it("starts from the compile options", () => {
+        assertMatches([
+          ["(a)(?-i:(?1))", "AA", {start: 0, end: 2}, {caseless: true}],
+          ["(?-i:(a))(?1)", "aA", null, {caseless: true}],
+          ["a(?-i)(?:b(?R))?", "abA", {start: 0, end: 3}, {caseless: true}],
+        ]);
+      });
+
+      it("follows option settings to the end of their group", () => {
+        assertMatches([
+          ["(?:(?i)x|(a))(?-i:(?1))", "aA", {start: 0, end: 2}],
+          ["(?:(?i)x)?(a)(?i:(?1))", "aA", null],
+          ["(x)?(?(1)(?i)y|(a))(?-i:(?2))", "aA", {start: 0, end: 2}],
+          ["(?(?=(?i)a)(a)|b)(?i:(?1))", "aA", null],
+          ["(?|(a)|(?i)(b))(?i:(?1))", "aA", null],
+        ]);
+      });
+
+      it("goes on with the options at the call after it", () => {
+        assertMatches([
+          ["(a)(?i:(?1)A)", "aaa", {start: 0, end: 3}],
+          ["((?i)a)(?1)a", "AAA", null],
+        ]);
       });
     });
 

@@ -1010,6 +1010,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [{0, 3}, {0, 2}]}
     end
 
+    test "matches a subroutine call with the options where the group is written" do
+      assert :re.run("aaa-Aaa", "(\\w+)-(?U:(?1))", []) == {:match, [{0, 7}, {0, 3}]}
+    end
+
+    test "matches a subroutine call in a case-sensitive group to a caseless one" do
+      assert :re.run("AA", "(a)(?-i:(?1))", [:caseless]) == {:match, [{0, 2}, {0, 1}]}
+    end
+
+    test "matches recursion with the options of the whole pattern" do
+      assert :re.run("aA", "a(?i:(?R)?)", []) == {:match, [{0, 1}]}
+    end
+
+    test "doesn't give back to a repeat before an atomic group that PCRE2 forgets it entered" do
+      assert :re.run("aa", "a*(?>b?|c)a", []) == :nomatch
+    end
+
+    test "doesn't give back to a repeat before a possessive group that PCRE2 forgets it entered" do
+      assert :re.run("aa", "a*(?:b?|c)?+a", []) == :nomatch
+    end
+
     test "matches with a long fixed-length lookbehind" do
       subject = String.duplicate("x", 300) <> "y"
 
@@ -1810,6 +1830,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "returns nomatch on runaway recursion with report_errors" do
       assert :re.run("a", "a?(?R)", [:report_errors]) == :nomatch
+    end
+
+    test "returns nomatch instead of a limit on a group that calls itself at the same position" do
+      assert :re.run("aaaa", "(.|(?1)a*)[xy]", [:report_errors, {:match_limit, 500}]) == :nomatch
+    end
+
+    test "matches a group that calls itself at the same position but looks further ahead each time" do
+      assert :re.run("acc", "^(a|(?1)c)$", [:report_errors]) == {:match, [{0, 3}, {0, 3}]}
     end
 
     test "matches with report_errors" do

@@ -10,6 +10,12 @@ defmodule Hologram.Regex.AutoPossessifier do
       possessive, which then takes both newlines of `"\\n\\n"` and leaves none for `\\s`, so nothing
       matches. That's a PCRE2 bug, copied on purpose to match the server.
 
+    * PCRE2 forgets that it entered a group when it checks a branch of it that isn't the last, or
+      what follows an optional group. At the end of an atomic group it then takes the repeat for one
+      inside the group, with nothing after it. It makes `a*` in `a*(?>b?|c)a` possessive, though the
+      group can match nothing and an `a` follows, so `"aa"` doesn't match. That's a PCRE2 bug, copied
+      on purpose too.
+
     * With a subroutine call the match can go on elsewhere from what PCRE2 takes for the end of the
       pattern. It makes `a*` in `c(?R)a|a*` possessive, though the call goes on with an `a`. Copied on
       purpose too.
@@ -98,7 +104,9 @@ defmodule Hologram.Regex.AutoPossessifier do
 
   # The categories checked against each special property: two general ones that hold its characters,
   # then a general and a particular one that share some with it. The last is Po for the word
-  # characters, as in PCRE2, though the underscore is Pc.
+  # characters, as in PCRE2, though the underscore is Pc. So PCRE2 makes the repeat in
+  # \p{Xwd}*\p{Pc} possessive, and "a_" doesn't match. That's a PCRE2 bug, copied on purpose to match
+  # the server.
   @special_property_categories %{
     alphanumeric: {"L", "N", "N", "Nl"},
     space: {"Z", "Z", "C", "Cc"},
@@ -313,7 +321,11 @@ defmodule Hologram.Regex.AutoPossessifier do
       |> Enum.reduce({%{}, 0}, fn
         {{:item, %{path: path} = item}, next_index}, {verdicts, count} when is_list(path) ->
           tally = %{count: count, misjudged?: any_can_differ?}
-          {verdict, new_tally} = followed_by_others(item, next_index, false, context, tally)
+
+          {verdict, new_tally} =
+            item
+            |> Map.put(:next_index, next_index)
+            |> followed_by_others(next_index, false, context, tally)
 
           {Map.update(
              verdicts,
@@ -701,9 +713,10 @@ defmodule Hologram.Regex.AutoPossessifier do
   # ---- Check of what follows a repeat ----
 
   # Returns true when no way to go on from the given step can match a character of the repeated item,
-  # with the tally: the number of comparisons made so far, and whether this check passed two items
-  # that PCRE2 wrongly takes for disjoint. A check in one of a group's branches is a comparison of its
-  # own, with the entered group forgotten, matching PCRE2 behavior.
+  # with the tally: the number of comparisons made so far, and whether this check went wrong as PCRE2
+  # does: it passed two items that PCRE2 wrongly takes for disjoint, or ended at an atomic group that
+  # PCRE2 forgot it entered. A check in one of a group's branches is a comparison of its own, with the
+  # entered group forgotten, matching PCRE2 behavior.
   defp followed_by_others(base, index, entered?, context, tally) do
     new_tally = %{tally | count: tally.count + 1}
 
@@ -726,8 +739,11 @@ defmodule Hologram.Regex.AutoPossessifier do
 
       {:close, group_id} ->
         case leave_group(context.groups[group_id], base, entered?, context) do
-          :next -> follow(base, index + 1, entered?, context, tally)
-          verdict -> {verdict, tally}
+          :next ->
+            follow(base, index + 1, entered?, context, tally)
+
+          verdict ->
+            {verdict, note_forgotten_group(context.groups[group_id], base, entered?, tally)}
         end
 
       {:open, group_id} ->
@@ -771,6 +787,14 @@ defmodule Hologram.Regex.AutoPossessifier do
   defp leave_group(%{kind: :script_run}, _base, _entered?, _context), do: false
 
   defp leave_group(_group, _base, _entered?, _context), do: :next
+
+  # The check started before the group, but PCRE2 forgot that it entered it
+  defp note_forgotten_group(%{kind: :atomic, starts: [start | _starts]}, base, false, tally)
+       when start >= base.next_index do
+    %{tally | misjudged?: true}
+  end
+
+  defp note_forgotten_group(_group, _base, _entered?, tally), do: tally
 
   defp follow_into_group(%{closed?: true}, _base, _context, tally), do: {false, tally}
 

@@ -232,6 +232,21 @@ defmodule Hologram.Regex.ParserTest do
       assert mode("(*UTF)(*UCP)\\C\\W*é", []) == "possessive"
     end
 
+    test "an atomic group and a possessive repeat of a group" do
+      for source <- [
+            "a*(?>b?|c)a",
+            "a*(*atomic:b?|c)a",
+            "a*(?:b?|c)?+a",
+            "a*(?i:b?|c)?+a",
+            "a*(b)?+a"
+          ] do
+        assert {source, mode(source, [])} == {source, "possessive"}
+      end
+
+      assert mode("a*(?:b)? + a", [:extended]) == "possessive"
+      assert mode("a*(?>c|b?)a", []) == "greedy"
+    end
+
     test "the check's items and calls in the source" do
       for source <- [
             ".*\\R",

@@ -397,6 +397,22 @@ describe("RegexParser", () => {
         assert.equal(mode("(*NO_AUTO_POSSESS)\\R*\\s"), "greedy");
       });
 
+      it("runs the check for an atomic group and a possessive repeat of a group", () => {
+        const mode = (source, opts) =>
+          RegexParser.parse(source, opts).items.find(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            ({type}) => type === "quantifier",
+          ).mode;
+
+        assert.equal(mode("a*(?>b?|c)a"), "possessive");
+        assert.equal(mode("a*(*atomic:b?|c)a"), "possessive");
+        assert.equal(mode("a*(?:b?|c)?+a"), "possessive");
+        assert.equal(mode("a*(?i:b?|c)?+a"), "possessive");
+        assert.equal(mode("a*(b)?+a"), "possessive");
+        assert.equal(mode("a*(?:b)? + a", {extended: true}), "possessive");
+        assert.equal(mode("a*(?>c|b?)a"), "greedy");
+      });
+
       it("reads the check's items and calls in the source", () => {
         for (const source of [
           ".*\\R",
