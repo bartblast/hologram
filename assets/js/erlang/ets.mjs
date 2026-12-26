@@ -214,10 +214,12 @@ const Erlang_Ets = {
     // db_match_compile() in erl_db_util.c do. Returns {errors, reason}, each error text as an array
     // of bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
     // the first clause that matches the term, or undefined when none does, and whose
-    // candidates(table) gives the objects of the table to run it on. The spec is checked and
-    // compiled once, so running the program only matches against what's compiled here: a head
-    // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
-    // both run in a loop, so neither compiling nor running recurses.
+    // candidates(table) gives the objects of the table to run it on. For a walk that reads the
+    // objects one by one, the program also has the two functions candidates() is built on:
+    // keyBounds(table) and compareRangeEnd(end, objectKey). The spec is checked and compiled once,
+    // so running the program only matches against what's compiled here: a head becomes a flat list
+    // of steps, and a guard or body expression a flat list of instructions, both run in a loop, so
+    // neither compiling nor running recurses.
     // The reason is what ets:select/2 and the other functions that compile a spec raise with. It goes
     // by the first error: "system_limit" when it's the one for excessive nesting, "badarg" when it's
     // any other.
@@ -1459,12 +1461,14 @@ const Erlang_Ets = {
       return 0;
     };
 
-    // Returns a JS array of the objects of the table to run the program on, in key order for an
-    // ordered set. When each head that can match names one exact key, only the objects with those
-    // keys are looked up. Otherwise all objects are read, but an ordered set reads only the range of
-    // the keys when each of them is known at least in part and has no map in it. An object given here
-    // can still not match, and each clause must be tried on it, so it goes through run().
-    const candidates = (table) => {
+    // Returns what the heads tell about the keys of the objects that can match, or null when all
+    // objects of the table must be read. Otherwise it's {keys, isLookup, least, most}:
+    // - keys: a JS array of the keys of the heads that can match, empty when none can.
+    // - isLookup: whether the objects are looked up by the keys, since each of them is an exact one.
+    //   It's false only in an ordered set, which then reads the range of the keys.
+    // - least, most: the ends of that range, for compareRangeEnd(). Set only for an ordered set with
+    //   keys, also for a lookup.
+    const keyBounds = (table) => {
       const keys = [];
       let areKeysBound = true;
 
@@ -1474,7 +1478,7 @@ const Erlang_Ets = {
         // The BEAM also scans for an atom whose number wraps to a negative one other than -1, which
         // isn't a variable.
         if (isAtomNamed(head, "_") || variableNumber(head) !== -1) {
-          return table.allObjects();
+          return null;
         }
 
         // A head that no object of the table can match names no key.
@@ -1486,7 +1490,7 @@ const Erlang_Ets = {
 
         // A map matches any map with its entries, so a key with one in it can match many keys.
         if (isWildcard(key) || holdsTerm(key, Type.isMap)) {
-          return table.allObjects();
+          return null;
         }
 
         areKeysBound &&= !holdsTerm(key, isWildcard);
@@ -1510,7 +1514,7 @@ const Erlang_Ets = {
       const isLookup = areKeysBound && !needsRange;
 
       if (!isOrdered || keys.length === 0) {
-        return isLookup ? table.lookupAll(keys) : table.allObjects();
+        return isLookup ? {keys, isLookup} : null;
       }
 
       // In an ordered set the BEAM only visits the keys between the lowest and the highest key of
@@ -1536,12 +1540,33 @@ const Erlang_Ets = {
         }
       }
 
+      return {keys, isLookup, least, most};
+    };
+
+    // Returns a JS array of the objects of the table to run the program on, in key order for an
+    // ordered set. When each head that can match names one exact key, only the objects with those
+    // keys are looked up. Otherwise all objects are read, but an ordered set reads only the range of
+    // the keys when each of them is known at least in part and has no map in it. An object given here
+    // can still not match, and each clause must be tried on it, so it goes through run().
+    const candidates = (table) => {
+      const bounds = keyBounds(table);
+
+      if (bounds === null) {
+        return table.allObjects();
+      }
+
+      const {keys, isLookup, least, most} = bounds;
+
       const objects = isLookup
         ? table.lookupAll(keys)
         : table.objectsInRange(
             (key) => compareRangeEnd(least, key, false) > 0,
             (key) => compareRangeEnd(most, key, false) < 0,
           );
+
+      if (least === undefined) {
+        return objects;
+      }
 
       // The lookup doesn't go by the range, and the search stops at the first wildcard in an end, so
       // both can give objects that the BEAM doesn't visit.
@@ -1554,7 +1579,7 @@ const Erlang_Ets = {
       });
     };
 
-    return {program: {run, candidates}};
+    return {program: {run, candidates, keyBounds, compareRangeEnd}};
   },
   // End _ms_compile/1
   // Deps: [:erlang.*/2, :erlang.+/1, :erlang.+/2, :erlang.-/1, :erlang.-/2, :erlang.//2, :erlang./=/2, :erlang.</2, :erlang.=/=/2, :erlang.=:=/2, :erlang.=</2, :erlang.==/2, :erlang.>/2, :erlang.>=/2, :erlang.abs/1, :erlang.band/2, :erlang.binary_part/2, :erlang.binary_part/3, :erlang.bit_size/1, :erlang.bnot/1, :erlang.bor/2, :erlang.bsl/2, :erlang.bsr/2, :erlang.bxor/2, :erlang.byte_size/1, :erlang.ceil/1, :erlang.div/2, :erlang.element/2, :erlang.float/1, :erlang.floor/1, :erlang.hd/1, :erlang.is_atom/1, :erlang.is_binary/1, :erlang.is_bitstring/1, :erlang.is_boolean/1, :erlang.is_float/1, :erlang.is_function/1, :erlang.is_function/2, :erlang.is_integer/1, :erlang.is_integer/3, :erlang.is_list/1, :erlang.is_map/1, :erlang.is_map_key/2, :erlang.is_number/1, :erlang.is_pid/1, :erlang.is_port/1, :erlang.is_record/3, :erlang.is_reference/1, :erlang.is_tuple/1, :erlang.length/1, :erlang.map_get/2, :erlang.map_size/1, :erlang.max/2, :erlang.min/2, :erlang.node/0, :erlang.node/1, :erlang.not/1, :erlang.rem/2, :erlang.round/1, :erlang.self/0, :erlang.size/1, :erlang.tl/1, :erlang.trunc/1, :erlang.tuple_size/1, :erlang.xor/2, :ets._ms_print_term/3]
