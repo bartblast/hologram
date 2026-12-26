@@ -1179,7 +1179,7 @@ describe("Sse", () => {
       sinon.assert.notCalled(scheduleStub);
     });
 
-    it("goes on delivering actions and receipts", async () => {
+    it("goes on delivering actions, and receipts added and dropped", async () => {
       Sse.reconnect();
       await clock.tickAsync(0);
 
@@ -1204,15 +1204,29 @@ describe("Sse", () => {
         data: serializedText(Type.list([bindingB])),
       });
 
-      const freshReceiptA = receipt(Type.atom("room_a"), "page", "fresh-a");
+      assert.deepStrictEqual(
+        [...SubscriptionReceiptRegistry.entries],
+        [[encodedBindingA, receiptA]],
+      );
+    });
 
-      listeners.refresh_sub_receipts({
-        data: serializedText(Type.list([freshReceiptA])),
+    it("ignores the receipts it refreshes", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      streams[1].listeners.add_sub_receipts({
+        data: serializedText(Type.list([receiptA])),
+      });
+
+      const staleReceiptA = receipt(Type.atom("room_a"), "page", "stale-a");
+
+      streams[0].listeners.refresh_sub_receipts({
+        data: serializedText(Type.list([staleReceiptA])),
       });
 
       assert.deepStrictEqual(
         [...SubscriptionReceiptRegistry.entries],
-        [[encodedBindingA, freshReceiptA]],
+        [[encodedBindingA, receiptA]],
       );
     });
 

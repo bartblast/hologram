@@ -448,9 +448,11 @@ export default class Sse {
       const source = new EventSource(`${$.SSE_PATH}?${params}`);
       $.eventSource = source;
 
-      // A retired stream goes on delivering actions, broadcasts and receipts. The rest is only for
-      // the current one: the data layer has left the retired one's sync session, its heartbeat says
-      // nothing of the current one, and a live reload event reaches both.
+      // A retired stream goes on delivering actions, broadcasts, and receipts added and dropped. The
+      // rest is only for the current one: the data layer has left the retired one's sync session, its
+      // heartbeat says nothing of the current one, and a live reload event reaches both. A receipt it
+      // refreshes can be the previous user's, and would replace the one the new user got for the same
+      // subscription.
       const currentOnly = {
         addEventListener: (type, listener) =>
           source.addEventListener(type, (event) => {
@@ -527,7 +529,7 @@ export default class Sse {
         Hologram.dataLayer?.streamBeat();
       });
 
-      source.addEventListener("refresh_sub_receipts", (event) => {
+      currentOnly.addEventListener("refresh_sub_receipts", (event) => {
         const refreshed = Deserializer.deserialize(event.data);
         App.subscriptionReceiptRegistry.refreshStreamed(refreshed);
       });
