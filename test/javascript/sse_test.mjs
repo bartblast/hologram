@@ -927,6 +927,23 @@ describe("Sse", () => {
       sinon.assert.calledOnce(scheduleStub);
     });
 
+    it("runs a broadcast once, however many came before its second copy", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+      openStream(streams[1]);
+
+      deliver(streams[1], {id: "before-many"});
+
+      for (let i = 0; i < Sse.MAX_REMEMBERED_BROADCASTS; i++) {
+        deliver(streams[1]);
+      }
+
+      scheduleStub.resetHistory();
+      deliver(streams[0], {id: "before-many"});
+
+      sinon.assert.notCalled(scheduleStub);
+    });
+
     it("isn't kept once it is closed", async () => {
       streams[0].close();
 

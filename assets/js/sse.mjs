@@ -927,7 +927,11 @@ export default class Sse {
       $.#ranBroadcasts.set(id, ranCids);
 
       // Counts broadcasts, not components, so one sent to many components can't push itself out.
-      if ($.#ranBroadcasts.size > $.MAX_REMEMBERED_BROADCASTS) {
+      // None is forgotten while a retired stream can still deliver a second copy.
+      while (
+        $.#retiring.size === 0 &&
+        $.#ranBroadcasts.size > $.MAX_REMEMBERED_BROADCASTS
+      ) {
         $.#ranBroadcasts.delete($.#ranBroadcasts.keys().next().value);
       }
     }
