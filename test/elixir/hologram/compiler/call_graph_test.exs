@@ -266,6 +266,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     }
   end
 
+  # An empty call graph whose reach has the given vertices as the ones server code reached.
+  defp narrow_diff_server_call_graph(module_info_plt, server_vertices) do
+    start(
+      module_info_plt: module_info_plt,
+      reach: %{
+        pending_gated_calls: MapSet.new(),
+        pending_impl_candidates: [],
+        reached_vertices: MapSet.new(),
+        server_vertices: MapSet.new(server_vertices),
+        templatables: MapSet.new(),
+        types: MapSet.new()
+      }
+    )
+  end
+
   defp page_entry_mfas(page_module, layout_module) do
     [
       {page_module, :__derived__, 0},
@@ -447,6 +462,75 @@ defmodule Hologram.Compiler.CallGraphTest do
         {%{page?: true, layout_module: ReachTest.Layout}, [{:template, 0, [ReachTest.GenServer]}]},
       ReachTest.ServerHelper => {%{}, [{:fun, 0, []}]}
     })
+  end
+
+  # reach_modules/0 with a component that has a function, whose client code and server code call a
+  # helper each.
+  defp reach_modules_with_component(server_callees) do
+    server_callees
+    |> reach_modules_with_server_calls()
+    |> Map.merge(%{
+      ReachTest.Named =>
+        {%{component?: true},
+         [
+           {:fun, 0, []},
+           {:init, 3, [{ReachTest.Late, :fun, 0}]},
+           {:template, 0, [{ReachTest.NamedHelper, :fun, 0}]}
+         ]}
+    })
+  end
+
+  # reach_modules/0 where what the page's init/3 calls has the given callees, and the page's template
+  # the given ones.
+  defp reach_modules_with_server_calls(server_callees, template_callees \\ []) do
+    Map.merge(reach_modules(), %{
+      ReachTest.Page =>
+        {%{page?: true, layout_module: ReachTest.Layout},
+         [
+           {:init, 3, [{ReachTest.Server, :load, 0}]},
+           {:template, 0, template_callees}
+         ]},
+      ReachTest.Server => {%{}, [{:load, 0, server_callees}]}
+    })
+  end
+
+  # Grows the call graph for an edit of the given modules, whose new definitions are among the given
+  # ones, the way the compile task does. Returns the modules the walk built.
+  defp reach_edit(call_graph, modules, edited_modules) do
+    ir_plt = PLT.start()
+
+    for module <- edited_modules do
+      {info, _functions} = modules[module]
+      PLT.put(call_graph.module_info_plt, module, info)
+      PLT.put(ir_plt, module, reach_ir(modules, module))
+    end
+
+    diff = narrow_diff(call_graph, narrow_diff_fixture([], edited_modules, []))
+    patch(call_graph, ir_plt, diff)
+
+    build_reach(call_graph, diff, &reach_build(call_graph, modules, &1))
+  end
+
+  # Asserts that the grown call graph holds and reached what a cold walk of the given modules does, and
+  # lists the same MFAs for the page.
+  defp assert_reach_covers_cold(call_graph, modules, pausable_execution? \\ false) do
+    {cold_call_graph, _built_modules} =
+      reach_cold(modules, [ReachTest.Page, ReachTest.Caller], pausable_execution?)
+
+    reach = reach_state(call_graph)
+    cold_reach = reach_state(cold_call_graph)
+
+    cold_modules = modules(cold_call_graph)
+    assert MapSet.subset?(cold_modules, modules(call_graph))
+    assert MapSet.subset?(cold_reach.reached_vertices, reach.reached_vertices)
+
+    # The walk of server code stops at OTP vertices, so whether it finds one of a module that client
+    # code gets built depends on the round, and nothing reads it.
+    cold_server_vertices = MapSet.reject(cold_reach.server_vertices, &otp_vertex?/1)
+    assert MapSet.subset?(cold_server_vertices, reach.server_vertices)
+
+    assert list_page_mfas_with_analysis(call_graph, ReachTest.Page) ==
+             list_page_mfas_with_analysis(cold_call_graph, ReachTest.Page)
   end
 
   # The graph every module of the given ones builds, which the walk's graph must answer every
@@ -3775,6 +3859,34 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
+    test "walks the server code of a component a chunk reaches apart from its client code" do
+      modules =
+        Map.merge(reach_modules_with_chunk_only_protocol(), %{
+          ReachTest.Component =>
+            {%{component?: true},
+             [
+               {:init, 3, [{ReachTest.Late, :fun, 0}, {ReachTest.Proto2, :fun, 1}]},
+               {:template, 0, [{ReachTest.NamedHelper, :fun, 0}]}
+             ]},
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [ReachTest.Component])
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert ReachTest.Component in result.built_modules
+      assert ReachTest.Late in result.built_modules
+      refute ReachTest.Proto2 in result.built_modules
+      refute ReachTest.Proto2.TypeC in result.built_modules
+    end
+
     test "builds the module of a gated function that only a chunk's code can need" do
       modules =
         [@light_format]
@@ -3993,6 +4105,56 @@ defmodule Hologram.Compiler.CallGraphTest do
                {ReachTest.TypeA, :__struct__, 0},
                {ReachTest.TypeA, :__struct__, 1}
              ]
+    end
+
+    test "counts a protocol the template of a component only server code names calls among the client protocols" do
+      modules =
+        Map.put(
+          reach_modules_with_chunk_only_protocol(),
+          ReachTest.Named,
+          {%{component?: true}, [{:template, 0, [{ReachTest.Proto2, :fun, 1}]}]}
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      result =
+        build_chunk_reach(
+          call_graph,
+          [ReachTest.Page],
+          [ReachTest.Layout, ReachTest.Named],
+          &reach_build(call_graph, modules, &1)
+        )
+
+      assert result.client_protocols == MapSet.new([ReachTest.Proto, ReachTest.Proto2])
+    end
+
+    # The first walk builds the component, whose template calls a protocol, so the second one finds
+    # that call in the graph.
+    test "returns the same client protocols and entries once a component only a chunk reaches is built" do
+      modules =
+        Map.merge(reach_modules_with_chunk_only_protocol(), %{
+          ReachTest.Component =>
+            {%{component?: true}, [{:template, 0, [{ReachTest.Proto2, :fun, 1}]}]},
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [ReachTest.Component])
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      [first_result, second_result] =
+        for _walk <- 1..2 do
+          build_chunk_reach(
+            call_graph,
+            [ReachTest.Page],
+            [ReachTest.Component, ReachTest.Layout, ReachTest.Named],
+            &reach_build(call_graph, modules, &1)
+          )
+        end
+
+      assert ReachTest.Component in first_result.built_modules
+      assert ReachTest.Proto2.TypeC in first_result.built_modules
+      assert first_result.client_protocols == MapSet.new([ReachTest.Proto])
+
+      assert second_result == %{first_result | built_modules: []}
     end
 
     test "leaves the reach of build_reach/3 as it is" do
@@ -5007,6 +5169,235 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
                [ReachTest.ServerHelper]
+    end
+
+    test "builds an implementation of a protocol only when client code calls the protocol" do
+      callees = [{ReachTest.Proto, :fun, 1}, {ReachTest.TypeA, :__struct__, 0}]
+
+      {server_call_graph, _built_modules} =
+        callees
+        |> reach_modules_with_server_calls()
+        |> reach_cold([ReachTest.Page])
+
+      assert {ReachTest.Proto, :fun, 1} in reach_state(server_call_graph).server_vertices
+      refute ReachTest.Proto in modules(server_call_graph)
+      refute ReachTest.Proto.TypeA in modules(server_call_graph)
+      refute ReachTest.ImplHelper in modules(server_call_graph)
+
+      {client_call_graph, _built_modules} =
+        []
+        |> reach_modules_with_server_calls(callees)
+        |> reach_cold([ReachTest.Page])
+
+      assert ReachTest.Proto in modules(client_call_graph)
+      assert ReachTest.Proto.TypeA in modules(client_call_graph)
+      assert ReachTest.ImplHelper in modules(client_call_graph)
+    end
+
+    test "builds a module with OTP callbacks named only as a value only when client code names it" do
+      build_modules = fn server_callees, template_callees ->
+        modules =
+          Map.merge(
+            reach_modules_with_server(),
+            server_callees
+            |> reach_modules_with_server_calls(template_callees)
+            |> Map.take([ReachTest.Page, ReachTest.Server])
+          )
+
+        {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+        modules(call_graph)
+      end
+
+      server_modules = build_modules.([ReachTest.GenServer], [])
+      refute ReachTest.GenServer in server_modules
+      refute ReachTest.ServerHelper in server_modules
+
+      client_modules = build_modules.([], [ReachTest.GenServer])
+      assert ReachTest.GenServer in client_modules
+      assert ReachTest.ServerHelper in client_modules
+    end
+
+    test "builds a component only server code names with what its client and server code call" do
+      {call_graph, _built_modules} =
+        [ReachTest.Named]
+        |> reach_modules_with_component()
+        |> reach_cold([ReachTest.Page])
+
+      assert ReachTest.NamedHelper in modules(call_graph)
+      assert ReachTest.Late in modules(call_graph)
+
+      reach = reach_state(call_graph)
+      assert {ReachTest.NamedHelper, :fun, 0} in reach.reached_vertices
+      assert {ReachTest.Late, :fun, 0} in reach.server_vertices
+      refute {ReachTest.Late, :fun, 0} in reach.reached_vertices
+    end
+
+    test "builds a component only server code calls a function of with what its client and server code call" do
+      {call_graph, _built_modules} =
+        [{ReachTest.Named, :fun, 0}]
+        |> reach_modules_with_component()
+        |> reach_cold([ReachTest.Page])
+
+      reach = reach_state(call_graph)
+      assert {ReachTest.NamedHelper, :fun, 0} in reach.reached_vertices
+      assert {ReachTest.Late, :fun, 0} in reach.server_vertices
+
+      assert ReachTest.NamedHelper in modules(call_graph)
+      assert ReachTest.Late in modules(call_graph)
+    end
+
+    test "builds the implementation client code can dispatch to for a struct type only server code builds" do
+      modules =
+        reach_modules_with_server_calls(
+          [{ReachTest.TypeA, :__struct__, 0}],
+          [{ReachTest.Proto, :fun, 1}]
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert ReachTest.Proto.TypeA in modules(call_graph)
+      assert {ReachTest.ImplHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+      refute ReachTest.Proto.TypeB in modules(call_graph)
+    end
+
+    test "walks the broadcast callers as server code" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules(), [ReachTest.Page, ReachTest.Caller])
+
+      reach = reach_state(call_graph)
+
+      assert ReachTest.CallerHelper in modules(call_graph)
+
+      for vertex <- [{ReachTest.Caller, :notify, 0}, {ReachTest.CallerHelper, :fun, 0}] do
+        assert vertex in reach.server_vertices
+        refute vertex in reach.reached_vertices
+      end
+    end
+
+    test "an edit that makes client code call what only server code reached builds what a cold walk does" do
+      server_callees = [
+        ReachTest.GenServer,
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.TypeA, :__struct__, 0},
+        {ReachTest.Plain, :fun, 0}
+      ]
+
+      template_callees = [
+        ReachTest.GenServer,
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.Plain, :fun, 0}
+      ]
+
+      server_module =
+        Map.take(reach_modules_with_server(), [ReachTest.GenServer, ReachTest.ServerHelper])
+
+      modules =
+        server_callees
+        |> reach_modules_with_server_calls()
+        |> Map.merge(server_module)
+
+      edited_modules =
+        server_callees
+        |> reach_modules_with_server_calls(template_callees)
+        |> Map.merge(server_module)
+
+      {call_graph, _built_modules} =
+        reach_cold(modules, [ReachTest.Page, ReachTest.Caller], true)
+
+      refute {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      built_modules = reach_edit(call_graph, edited_modules, [ReachTest.Page])
+
+      assert Enum.sort(built_modules) == [
+               ReachTest.GenServer,
+               ReachTest.ImplHelper,
+               ReachTest.Proto,
+               ReachTest.Proto.TypeA,
+               ReachTest.ServerHelper
+             ]
+
+      assert {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).reached_vertices
+      assert_reach_covers_cold(call_graph, edited_modules, true)
+    end
+
+    test "an edit that makes server code reach what only client code reached builds what a cold walk does" do
+      template_callees = [
+        ReachTest.Named,
+        {ReachTest.Plain, :fun, 0},
+        {ReachTest.Proto, :fun, 1}
+      ]
+
+      modules = reach_modules_with_server_calls([], template_callees)
+
+      edited_modules =
+        reach_modules_with_server_calls(
+          [{ReachTest.TypeA, :__struct__, 0} | template_callees],
+          template_callees
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).server_vertices
+
+      built_modules = reach_edit(call_graph, edited_modules, [ReachTest.Server])
+
+      assert Enum.sort(built_modules) == [
+               ReachTest.ImplHelper,
+               ReachTest.Proto.TypeA,
+               ReachTest.TypeA
+             ]
+
+      assert {ReachTest.Unreached, :fun, 0} in reach_state(call_graph).server_vertices
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "an edit that leaves only server code calling a protocol lists what a cold walk does" do
+      callees = [
+        ReachTest.Named,
+        {ReachTest.Plain, :fun, 0},
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.TypeA, :__struct__, 0}
+      ]
+
+      modules = reach_modules_with_server_calls(callees, callees)
+      edited_modules = reach_modules_with_server_calls(callees)
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert {ReachTest.Proto, :fun, 1} in list_page_mfas_with_analysis(
+               call_graph,
+               ReachTest.Page
+             )
+
+      assert reach_edit(call_graph, edited_modules, [ReachTest.Page]) == []
+
+      refute {ReachTest.Proto, :fun, 1} in list_page_mfas_with_analysis(
+               call_graph,
+               ReachTest.Page
+             )
+
+      assert_reach_covers_cold(call_graph, edited_modules)
+    end
+
+    test "a protocol only server code calls that becomes a plain module is built" do
+      modules = reach_modules_with_server_calls([{ReachTest.Proto2, :fun, 1}])
+
+      modules_before =
+        Map.put(
+          modules,
+          ReachTest.Proto2,
+          {%{protocol?: true, protocol_functions: [fun: 1]}, [{:fun, 1, []}]}
+        )
+
+      edited_modules =
+        Map.put(modules, ReachTest.Proto2, {%{}, [{:fun, 1, [{ReachTest.Late, :fun, 0}]}]})
+
+      {call_graph, _built_modules} =
+        reach_cold(modules_before, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Proto2 in modules(call_graph)
+
+      assert reach_edit(call_graph, edited_modules, [ReachTest.Proto2]) == [ReachTest.Late]
+      assert_reach_covers_cold(call_graph, edited_modules)
     end
 
     test "builds nothing on a walk with an empty diff" do
@@ -10195,6 +10586,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           reach: %{
             pending_impl_candidates: [],
             reached_vertices: reached_vertices,
+            server_vertices: MapSet.new(),
             templatables: MapSet.new(),
             types: MapSet.new()
           }
@@ -10204,6 +10596,49 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
                narrow_diff_fixture([], [NarrowDiff.Child], [])
+    end
+
+    test "keeps an edited module the graph does not hold that only server code named and that is now a component",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, NarrowDiff.Component, %{component?: true})
+      PLT.put(module_info_plt, NarrowDiff.Server, %{otp_callbacks: [init: 1]})
+
+      call_graph =
+        narrow_diff_server_call_graph(module_info_plt, [
+          NarrowDiff.Component,
+          NarrowDiff.Other,
+          NarrowDiff.Server,
+          otp_vertex(NarrowDiff.Server)
+        ])
+
+      diff =
+        narrow_diff_fixture(
+          [],
+          [NarrowDiff.Component, NarrowDiff.Other, NarrowDiff.Server],
+          []
+        )
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Component], [])
+    end
+
+    test "keeps an edited module the graph does not hold whose function server code calls and is no protocol's any more",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, NarrowDiff.OtherProtocol, %{
+        protocol?: true,
+        protocol_functions: [fun: 1]
+      })
+
+      call_graph =
+        narrow_diff_server_call_graph(module_info_plt, [
+          {NarrowDiff.Other, :fun, 1},
+          {NarrowDiff.OtherProtocol, :fun, 1}
+        ])
+
+      diff = narrow_diff_fixture([], [NarrowDiff.Other, NarrowDiff.OtherProtocol], [])
+
+      assert narrow_diff(call_graph, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Other], [])
     end
 
     test "keeps an added struct nothing names", %{call_graph: call_graph} do

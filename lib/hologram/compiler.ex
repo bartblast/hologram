@@ -505,10 +505,11 @@ defmodule Hologram.Compiler do
   @doc """
   Returns every place the build spells an entity operation at, sorted by the calling function:
   each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
-  its callers, with the line of the call and the operation it names - a literal atom, a literal
-  `{name, role}` tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or
-  `{:dynamic}` when the operation is computed and the build cannot read it - a tuple rather than an
-  atom, so a name an allow line carries, `:dynamic` included, is never mistaken for it.
+  its callers, which are only the ones in modules the graph holds (see `CallGraph.build_reach/3`),
+  with the line of the call and the operation it names - a literal atom, a literal `{name, role}`
+  tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or `{:dynamic}` when
+  the operation is computed and the build cannot read it - a tuple rather than an atom, so a name an
+  allow line carries, `:dynamic` included, is never mistaken for it.
 
   Takes the UNSPLIT call graph - `can?/3` and `can?/4` are hand-ported, so the runtime graph no longer holds the
   vertices whose callers this reads. The IR of a caller whose module the call graph's module info
@@ -3782,7 +3783,8 @@ defmodule Hologram.Compiler do
   def validate_operations!(entity_types, call_graph, ir_plt, opts \\ []) do
     # Seeded with the framework's own rather than left to the types to carry: every type's
     # operations include them, but an app with NO entity type contributes nothing at all, and the
-    # framework's own asks (Diff.carried/2 asks :read) are in every build's call graph.
+    # framework's own asks (Diff.carried/2 asks :read) are judged whenever the call graph holds the
+    # modules that make them.
     vocabulary =
       entity_types
       |> Enum.flat_map(&Policy.operations/1)

@@ -771,9 +771,9 @@ defmodule Hologram.CompilerTest do
     Map.drop(entry, ["constraints", "defaults"])
   end
 
-  # The vertices the walk that grows the graph reached.
+  # The vertices the walk that grows the graph reached, in client code and in server code.
   defp reached_vertices(call_graph) do
-    Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+    Agent.get(call_graph.pid, &MapSet.union(&1.reach.reached_vertices, &1.reach.server_vertices))
   end
 
   defp update_page_state(pages_plt, page_module, changes) do

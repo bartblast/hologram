@@ -3356,11 +3356,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A check spells the entity operation it asks about, and a name no allow line on any entity type
-  # declares is a typo or a rename - refused here rather than answered no forever. Judged on every
-  # compile whose diff is not empty, whether or not the data layer is kept: an edit of a module no
-  # page uses can add an ask. And on every compile that keeps no data layer, since no compile judged
-  # the asks for it. Asked of the UNSPLIT graph: the ask functions are hand-ported, so the runtime
-  # graph no longer holds the vertices whose callers this reads.
+  # declares is a typo or a rename - refused here rather than answered no forever. Only the asks in
+  # modules the call graph holds are judged, the others when they run (see
+  # Hologram.Policy.validate_operation!/2). Judged on every compile whose diff is not empty, whether
+  # or not the data layer is kept: an edit of any module the graph holds can add an ask, server code
+  # included. And on every compile that keeps no data layer, since no compile judged the asks for it.
+  # Asked of the UNSPLIT graph: the ask functions are hand-ported, so the runtime graph no longer
+  # holds the vertices whose callers this reads.
   defp maybe_validate_operations!(entity_types, call_graph, ir_plt, inputs) do
     %{
       data_model_changed?: data_model_changed?,
