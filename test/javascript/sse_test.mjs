@@ -1229,6 +1229,32 @@ describe("Sse", () => {
       );
     });
 
+    it("doesn't replace a receipt there is with one it adds", async () => {
+      Sse.reconnect();
+      await clock.tickAsync(0);
+
+      SubscriptionReceiptRegistry.merge(Type.list([receiptA]), Type.list());
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      const staleReceiptA = receipt(Type.atom("room_a"), "page", "stale-a");
+
+      streams[0].listeners.add_sub_receipts({
+        data: serializedText(Type.list([staleReceiptA, receiptB])),
+      });
+
+      const expected = [
+        [encodedBindingA, receiptA],
+        [Type.encodeMapKey(bindingB), receiptB],
+      ];
+
+      assert.deepStrictEqual(
+        [...SubscriptionReceiptRegistry.entries],
+        expected,
+      );
+
+      assert.deepStrictEqual([...claim], expected);
+    });
+
     it("ignores the receipts it refreshes", async () => {
       Sse.reconnect();
       await clock.tickAsync(0);

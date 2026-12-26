@@ -491,6 +491,7 @@ export default class Sse {
           Type.list(),
           Number(event.lastEventId),
           handshakeId,
+          source !== $.eventSource,
         );
       });
 

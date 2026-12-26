@@ -123,23 +123,33 @@ export default class SubscriptionReceiptRegistry {
   // subscriptions granted from outside a handler, and come with the id of the grant and the handshake
   // id of the stream that told of it. A stream being replaced can still tell of one once the new
   // stream has opened, and its receipts are kept, but the server no longer knows the grant (see
-  // `startStream/1`).
+  // `startStream/1`). With `isRetired` the adds come from a stream being replaced, which can sign
+  // them for the previous user, so they don't replace a receipt there is.
   static mergeStreamed(
     adds,
     drops,
     grantId = null,
     handshakeId = $.streamHandshakeId,
+    isRetired = false,
   ) {
     const isCurrentStream = handshakeId === $.streamHandshakeId;
 
-    $.merge(adds, drops);
+    const mergeInto = (entries) => {
+      const mergedAdds = isRetired
+        ? adds.data.filter((triple) => !entries.has($.#encodeKey(triple)))
+        : adds.data;
+
+      $.#mergeInto(entries, Type.list(mergedAdds), drops);
+    };
+
+    mergeInto($.entries);
 
     if (isCurrentStream && grantId !== null) {
       $.lastGrantId = grantId;
     }
 
     for (const claim of $.claims) {
-      $.#mergeInto(claim, adds, drops);
+      mergeInto(claim);
       $.#forgetGrants(claim, drops);
 
       if (!isCurrentStream) continue;
