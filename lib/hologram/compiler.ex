@@ -5546,8 +5546,7 @@ defmodule Hologram.Compiler do
   #
   # The Erlang compiler makes funs of anonymous functions, comprehensions and some with and try
   # expressions, and numbers them within a function. Dropping an option that holds one would rename the
-  # other funs of the function on bytecode, where they are matched with the server's by name, and both
-  # compilers have to hide the same options.
+  # other funs of the function on bytecode, where they are matched with the server's by name.
   defp literal?(%IR.AnonymousFunctionType{captured_function: name}), do: name != nil
 
   defp literal?(%struct{})

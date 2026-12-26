@@ -21,7 +21,6 @@ ruleTester.run("no-term-field-access", rule, {
     "x.segments",
     "x.origin",
     "x.arity",
-    "x.clauses",
     "x.context",
     "const {node} = pid",
 

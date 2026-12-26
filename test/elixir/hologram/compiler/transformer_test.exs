@@ -251,8 +251,7 @@ defmodule Hologram.Compiler.TransformerTest do
 
       assert transform(ast, %Context{}) == %IR.AnonymousFunctionCall{
                function: %IR.Variable{name: :my_fun},
-               args: [],
-               line: 1
+               args: []
              }
     end
 
@@ -260,8 +259,7 @@ defmodule Hologram.Compiler.TransformerTest do
       assert transform_module_and_fetch_expr(Module9) ==
                %IR.AnonymousFunctionCall{
                  function: %IR.Variable{name: :my_fun, version: 0},
-                 args: [],
-                 line: 4
+                 args: []
                }
     end
 
@@ -273,8 +271,7 @@ defmodule Hologram.Compiler.TransformerTest do
                args: [
                  %IR.IntegerType{value: 1},
                  %IR.IntegerType{value: 2}
-               ],
-               line: 1
+               ]
              }
     end
 
@@ -284,8 +281,7 @@ defmodule Hologram.Compiler.TransformerTest do
                args: [
                  %IR.IntegerType{value: 1},
                  %IR.IntegerType{value: 2}
-               ],
-               line: 4
+               ]
              }
     end
   end
@@ -862,7 +858,7 @@ defmodule Hologram.Compiler.TransformerTest do
     test "empty" do
       ast = ast("<<>>")
 
-      assert transform(ast, %Context{}) == %IR.BitstringType{segments: [], line: 1}
+      assert transform(ast, %Context{}) == %IR.BitstringType{segments: []}
     end
 
     test "single segment" do
@@ -5204,8 +5200,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ],
-                 line: 1
+                 ]
                },
                function: :remote_fun,
                args: [],
@@ -5220,8 +5215,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ],
-                 line: 4
+                 ]
                },
                function: :remote_fun,
                args: [],
@@ -5238,8 +5232,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ],
-                 line: 1
+                 ]
                },
                function: :remote_fun,
                args: [
@@ -5257,8 +5250,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  args: [
                    %IR.IntegerType{value: 1},
                    %IR.IntegerType{value: 2}
-                 ],
-                 line: 4
+                 ]
                },
                function: :remote_fun,
                args: [
@@ -7368,8 +7360,7 @@ defmodule Hologram.Compiler.TransformerTest do
       assert transform(ast, %Context{}) == %IR.With{
                clauses: [],
                else_clauses: [],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -7377,8 +7368,7 @@ defmodule Hologram.Compiler.TransformerTest do
       assert transform_module_and_fetch_expr(Module174) == %IR.With{
                clauses: [],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -7398,8 +7388,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -7413,8 +7402,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -7439,8 +7427,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.Variable{name: :x}]},
-               line: 1
+               body: %IR.Block{expressions: [%IR.Variable{name: :x}]}
              }
     end
 
@@ -7461,8 +7448,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.Variable{name: :x, version: 0}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.Variable{name: :x, version: 0}]}
              }
     end
 
@@ -7501,8 +7487,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 1
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -7539,8 +7524,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -7579,8 +7563,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]},
-               line: 1
+               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]}
              }
     end
 
@@ -7613,8 +7596,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]}
              }
     end
 
@@ -7637,8 +7619,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.Variable{name: :a}]},
-               line: 1
+               body: %IR.Block{expressions: [%IR.Variable{name: :a}]}
              }
     end
 
@@ -7654,8 +7635,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.Variable{name: :a, version: 0}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.Variable{name: :a, version: 0}]}
              }
     end
 
@@ -7692,8 +7672,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      data: [%IR.Variable{name: :a}, %IR.Variable{name: :b}]
                    }
                  ]
-               },
-               line: 1
+               }
              }
     end
 
@@ -7725,8 +7704,7 @@ defmodule Hologram.Compiler.TransformerTest do
                      ]
                    }
                  ]
-               },
-               line: 5
+               }
              }
     end
 
@@ -7751,8 +7729,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -7771,8 +7748,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -7793,8 +7769,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]},
-               line: 1
+               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]}
              }
     end
 
@@ -7808,8 +7783,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.AtomType{value: :ok}]}
              }
     end
 
@@ -7840,8 +7814,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    },
                    %IR.Variable{name: :a}
                  ]
-               },
-               line: 1
+               }
              }
     end
 
@@ -7864,8 +7837,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    },
                    %IR.Variable{name: :a, version: 2}
                  ]
-               },
-               line: 4
+               }
              }
     end
 
@@ -7893,8 +7865,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.IntegerType{value: 0}]}
                  }
                ],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -7914,8 +7885,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.IntegerType{value: 0}]}
                  }
                ],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -7949,8 +7919,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.IntegerType{value: 1}]}
                  }
                ],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -7975,8 +7944,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.IntegerType{value: 1}]}
                  }
                ],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8010,8 +7978,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.Variable{name: :msg}]}
                  }
                ],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -8038,8 +8005,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.Variable{name: :msg, version: 1}]}
                  }
                ],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8091,8 +8057,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.Variable{name: :msg}]}
                  }
                ],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -8140,8 +8105,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.Variable{name: :msg, version: 1}]}
                  }
                ],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8199,8 +8163,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.Variable{name: :code}]}
                  }
                ],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -8248,8 +8211,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.Variable{name: :code, version: 3}]}
                  }
                ],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 5
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8269,8 +8231,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: []},
-               line: 1
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -8284,8 +8245,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 4
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8309,8 +8269,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: []},
-               line: 3
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -8330,8 +8289,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 6
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8363,8 +8321,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.AtomType{value: :error}]}
                  }
                ],
-               body: %IR.Block{expressions: []},
-               line: 3
+               body: %IR.Block{expressions: []}
              }
     end
 
@@ -8390,8 +8347,7 @@ defmodule Hologram.Compiler.TransformerTest do
                    body: %IR.Block{expressions: [%IR.AtomType{value: :error}]}
                  }
                ],
-               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]},
-               line: 7
+               body: %IR.Block{expressions: [%IR.AtomType{value: nil}]}
              }
     end
 
@@ -8424,8 +8380,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.Variable{name: :x}]},
-               line: 1
+               body: %IR.Block{expressions: [%IR.Variable{name: :x}]}
              }
     end
 
@@ -8450,8 +8405,7 @@ defmodule Hologram.Compiler.TransformerTest do
                  }
                ],
                else_clauses: [],
-               body: %IR.Block{expressions: [%IR.Variable{name: :x, version: 0}]},
-               line: 6
+               body: %IR.Block{expressions: [%IR.Variable{name: :x, version: 0}]}
              }
     end
   end

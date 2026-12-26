@@ -592,7 +592,7 @@ export function componentRegistryEntryFixture(data = {}) {
 }
 
 export function contextFixture(data = {}) {
-  let {module, stacktrace, vars} = data;
+  let {module, vars} = data;
 
   if (typeof module === "undefined") {
     module = "MyModule";
@@ -604,7 +604,6 @@ export function contextFixture(data = {}) {
 
   return Interpreter.buildContext({
     module: module,
-    stacktrace: stacktrace,
     vars: vars,
   });
 }

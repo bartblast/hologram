@@ -266,7 +266,7 @@ export default class Type {
       arity: arity,
       capturedFunction: null,
       capturedModule: null,
-      context: {module: module, stacktrace: null, vars: {}},
+      context: {module: module, vars: {}},
       name: name,
       asyncLambda: asyncLambda,
       env: env,

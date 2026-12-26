@@ -437,15 +437,11 @@ export default class Interpreter {
   }
 
   static buildContext(data = {}) {
-    const {module, stacktrace, vars} = data;
-    const context = {module: null, stacktrace: null, vars: {}};
+    const {module, vars} = data;
+    const context = {module: null, vars: {}};
 
     if (module) {
       context.module = Type.isAlias(module) ? module : Type.alias(module);
-    }
-
-    if (stacktrace) {
-      context.stacktrace = stacktrace;
     }
 
     if (vars) {

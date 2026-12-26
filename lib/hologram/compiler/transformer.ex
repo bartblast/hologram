@@ -32,11 +32,10 @@ defmodule Hologram.Compiler.Transformer do
   @spec transform(AST.t(), Context.t()) :: IR.t()
   def transform(ast, context)
 
-  def transform({{:., _meta_2, [function]}, meta_1, args}, context) do
+  def transform({{:., _meta_2, [function]}, _meta_1, args}, context) do
     %IR.AnonymousFunctionCall{
       function: transform(function, context),
-      args: transform_list(args, context),
-      line: meta_1[:line]
+      args: transform_list(args, context)
     }
   end
 
@@ -139,14 +138,14 @@ defmodule Hologram.Compiler.Transformer do
     %IR.AtomType{value: value}
   end
 
-  def transform({:<<>>, meta, segments}, context) do
+  def transform({:<<>>, _meta, segments}, context) do
     segments_ir =
       segments
       |> Enum.map(&transform_bitstring_segment(&1, context))
       |> flatten_bitstring_segments()
       |> filter_out_empty_bitstring_segments()
 
-    %IR.BitstringType{segments: segments_ir, line: meta[:line]}
+    %IR.BitstringType{segments: segments_ir}
   end
 
   def transform({:__block__, _meta, exprs}, context) do
@@ -194,7 +193,7 @@ defmodule Hologram.Compiler.Transformer do
     }
   end
 
-  def transform({:for, meta, parts}, context) when is_list(parts) do
+  def transform({:for, _meta, parts}, context) when is_list(parts) do
     initial_acc = %{
       qualifiers: [],
       collectable: %IR.ListType{data: []},
@@ -221,8 +220,7 @@ defmodule Hologram.Compiler.Transformer do
       collectable: collectable,
       unique: unique,
       mapper: mapper,
-      reducer: reducer,
-      line: meta[:line]
+      reducer: reducer
     }
   end
 
@@ -394,7 +392,7 @@ defmodule Hologram.Compiler.Transformer do
     }
   end
 
-  def transform({:try, meta, [opts]}, context) do
+  def transform({:try, _meta, [opts]}, context) do
     initial_acc = %{
       body: nil,
       rescue_clauses: [],
@@ -421,19 +419,17 @@ defmodule Hologram.Compiler.Transformer do
       rescue_clauses: rescue_clauses,
       catch_clauses: catch_clauses,
       else_clauses: else_clauses,
-      after_block: after_block,
-      line: meta[:line]
+      after_block: after_block
     }
   end
 
-  def transform({:with, meta, parts}, context) when is_list(parts) do
+  def transform({:with, _meta, parts}, context) when is_list(parts) do
     {clauses_ast, [[{:do, do_part}, {:else, else_clauses}]]} = Enum.split(parts, -1)
 
     %IR.With{
       clauses: Enum.map(clauses_ast, &transform_with_clause(&1, context)),
       else_clauses: Enum.map(else_clauses, &transform_with_else_clause(&1, context)),
-      body: transform(do_part, context),
-      line: meta[:line]
+      body: transform(do_part, context)
     }
   end
 

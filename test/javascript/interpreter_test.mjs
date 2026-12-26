@@ -1417,7 +1417,7 @@ describe("Interpreter", () => {
   describe("buildContext()", () => {
     it("module undefined, vars undefined", () => {
       const result = Interpreter.buildContext();
-      const expected = {module: null, stacktrace: null, vars: {}};
+      const expected = {module: null, vars: {}};
 
       assert.deepStrictEqual(result, expected);
     });
@@ -1427,7 +1427,6 @@ describe("Interpreter", () => {
 
       const expected = {
         module: Type.atom("Elixir.MyModule"),
-        stacktrace: null,
         vars: {},
       };
 
@@ -1439,7 +1438,6 @@ describe("Interpreter", () => {
 
       const expected = {
         module: Type.atom("Elixir.MyModule"),
-        stacktrace: null,
         vars: {},
       };
 
@@ -1448,28 +1446,7 @@ describe("Interpreter", () => {
 
     it("module defined, null", () => {
       const result = Interpreter.buildContext({module: null});
-      const expected = {module: null, stacktrace: null, vars: {}};
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("stacktrace defined", () => {
-      const stacktrace = Type.list([
-        Type.tuple([
-          Type.alias("MyModule"),
-          Type.atom("my_fun"),
-          Type.integer(2),
-          Type.list(),
-        ]),
-      ]);
-
-      const result = Interpreter.buildContext({stacktrace});
-
-      const expected = {
-        module: null,
-        stacktrace,
-        vars: {},
-      };
+      const expected = {module: null, vars: {}};
 
       assert.deepStrictEqual(result, expected);
     });
@@ -1481,7 +1458,6 @@ describe("Interpreter", () => {
 
       const expected = {
         module: null,
-        stacktrace: null,
         vars: {a: Type.integer(1), b: Type.integer(2)},
       };
 

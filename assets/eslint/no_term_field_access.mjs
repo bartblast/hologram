@@ -51,14 +51,12 @@ const TERM_FIELDS = new Set([
   "arity",
   "capturedFunction",
   "capturedModule",
-  "clauses",
   "context",
   "creation",
   "idWords",
   "node",
   "origin",
   "segments",
-  "uniq",
 ]);
 
 TERM_FIELDS.delete("type");

@@ -58,12 +58,9 @@ defmodule Hologram.Compiler.IR do
   defmodule AnonymousFunctionCall do
     @moduledoc false
 
-    # line is the call's line in the module's source file, or nil when the AST
-    # metadata carries none. A stacktrace frame reports the line of the call
-    # being made, which is how the BEAM records it.
-    defstruct [:function, :args, :line]
+    defstruct [:function, :args]
 
-    @type t :: %__MODULE__{function: IR.t(), args: list(IR.t()), line: integer | nil}
+    @type t :: %__MODULE__{function: IR.t(), args: list(IR.t())}
   end
 
   defmodule AnonymousFunctionType do
@@ -105,10 +102,9 @@ defmodule Hologram.Compiler.IR do
   defmodule BitstringType do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
-    defstruct [:segments, :line]
+    defstruct [:segments]
 
-    @type t :: %__MODULE__{segments: list(IR.BitstringSegment.t()), line: integer | nil}
+    @type t :: %__MODULE__{segments: list(IR.BitstringSegment.t())}
   end
 
   defmodule Block do
@@ -122,7 +118,8 @@ defmodule Hologram.Compiler.IR do
   defmodule Case do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
+    # line is the expression's line in the module's source file, or nil when the
+    # AST metadata carries none. The query extractor's errors point at it.
     defstruct [:condition, :clauses, :line]
 
     @type t :: %__MODULE__{
@@ -143,8 +140,7 @@ defmodule Hologram.Compiler.IR do
   defmodule Comprehension do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
-    defstruct [:qualifiers, :collectable, :unique, :mapper, :reducer, :line]
+    defstruct [:qualifiers, :collectable, :unique, :mapper, :reducer]
 
     @type t :: %__MODULE__{
             qualifiers:
@@ -161,8 +157,7 @@ defmodule Hologram.Compiler.IR do
                 initial_value: IR.t(),
                 clauses: list(IR.Clause.t())
               }
-              | nil,
-            line: integer | nil
+              | nil
           }
   end
 
@@ -187,7 +182,7 @@ defmodule Hologram.Compiler.IR do
 
     # line is the last clause's line, which is where the BEAM reports a cond
     # that matched none of them - cond expands into nested cases, and the raise
-    # ends up in the innermost one. See IR.AnonymousFunctionCall about line.
+    # ends up in the innermost one. See IR.Case about line.
     defstruct [:clauses, :line]
 
     @type t :: %__MODULE__{clauses: list(IR.CondClause.t()), line: integer | nil}
@@ -212,7 +207,7 @@ defmodule Hologram.Compiler.IR do
   defmodule DotOperator do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
+    # See IR.Case about line.
     defstruct [:left, :right, :line]
 
     @type t :: %__MODULE__{left: IR.t(), right: IR.t(), line: integer | nil}
@@ -281,7 +276,7 @@ defmodule Hologram.Compiler.IR do
   defmodule LocalFunctionCall do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
+    # See IR.Case about line.
     defstruct [:function, :args, :line]
 
     @type t :: %__MODULE__{function: atom, args: list(IR.t()), line: integer | nil}
@@ -299,7 +294,7 @@ defmodule Hologram.Compiler.IR do
     @moduledoc false
 
     # data keeps source order, which is evaluation order.
-    # See IR.AnonymousFunctionCall about line.
+    # See IR.Case about line.
     defstruct [:map, :data, :line]
 
     @type t :: %__MODULE__{map: IR.t(), data: list({IR.t(), IR.t()}), line: integer | nil}
@@ -308,7 +303,7 @@ defmodule Hologram.Compiler.IR do
   defmodule MatchOperator do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
+    # See IR.Case about line.
     defstruct [:left, :right, :line]
 
     @type t :: %__MODULE__{left: IR.t(), right: IR.t(), line: integer | nil}
@@ -373,7 +368,7 @@ defmodule Hologram.Compiler.IR do
   defmodule RemoteFunctionCall do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
+    # See IR.Case about line.
     defstruct [:module, :function, :args, :line]
 
     @type t :: %__MODULE__{
@@ -403,16 +398,14 @@ defmodule Hologram.Compiler.IR do
   defmodule Try do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
-    defstruct [:body, :rescue_clauses, :catch_clauses, :else_clauses, :after_block, :line]
+    defstruct [:body, :rescue_clauses, :catch_clauses, :else_clauses, :after_block]
 
     @type t :: %__MODULE__{
             body: IR.Block.t(),
             rescue_clauses: list(IR.TryRescueClause.t()),
             catch_clauses: list(IR.TryCatchClause.t()),
             else_clauses: list(IR.Clause.t()),
-            after_block: IR.Block.t(),
-            line: integer | nil
+            after_block: IR.Block.t()
           }
   end
 
@@ -456,14 +449,12 @@ defmodule Hologram.Compiler.IR do
   defmodule With do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
-    defstruct [:clauses, :body, :else_clauses, :line]
+    defstruct [:clauses, :body, :else_clauses]
 
     @type t :: %__MODULE__{
             clauses: list(IR.WithBareClause.t() | IR.WithMatchClause.t()),
             body: IR.Block.t(),
-            else_clauses: list(IR.Clause.t()),
-            line: integer | nil
+            else_clauses: list(IR.Clause.t())
           }
   end
 

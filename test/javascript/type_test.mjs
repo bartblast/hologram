@@ -444,7 +444,7 @@ describe("Type", () => {
         arity: 1,
         capturedFunction: null,
         capturedModule: null,
-        context: {module: module, stacktrace: null, vars: {}},
+        context: {module: module, vars: {}},
         name: "-my_fun/1-fun-0-",
         asyncLambda: null,
         env: env,
