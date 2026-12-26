@@ -129,9 +129,17 @@ defmodule Hologram.Compiler.CompileInputsTest do
   end
 
   describe "dump/2 and load/1" do
-    test "a record of another version is not loaded" do
+    # The entries of a version 2 record have no MD5 and no stamp of the BEAM file.
+    test "a record of another version is not loaded", %{opts: opts} do
       path = Path.join(@test_dir, "other_version.bin")
-      File.write!(path, SerializationUtils.serialize({0, %{}}))
+
+      record =
+        opts
+        |> build()
+        |> Map.put(:erlang_digests, %{lists: %{digest: "my_digest", named_types: []}})
+        |> Map.put(:js_inputs, [])
+
+      File.write!(path, SerializationUtils.serialize({2, record}))
 
       assert load(path) == nil
     end

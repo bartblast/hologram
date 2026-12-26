@@ -26,10 +26,11 @@ defmodule Hologram.Compiler.CompileInputs do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
-  # Bumped when the record's shape changes: a dump of another version is not loaded. An upgrade of
-  # Hologram needs no bump, since it rewrites the :hologram application's manifest, which the record
-  # holds.
-  @dump_version 2
+  # Bumped when the record's shape changes, the shape of its Erlang entries included: a dump of another
+  # version is not loaded. The :hologram application's manifest, which the record holds, doesn't cover
+  # an upgrade of Hologram: a VM still running the old code can compile after the new code was built,
+  # and then records the new manifest with entries of the old shape.
+  @dump_version 3
 
   @type t :: %{
           bundle_inputs: map,

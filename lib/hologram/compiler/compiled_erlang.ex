@@ -661,8 +661,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   # That's why the stamp is kept only when the file's times are older than the clock, which is taken
   # before the stat, and the stat before the read: a write after the stat then gets a later ctime. One
   # second isn't enough for that: the clock that file times are taken from can be behind the system
-  # clock, by a few milliseconds on Linux and by more on a container's mount. On Windows the ctime is
-  # the creation time and the inode is 0, so no stamp can be kept.
+  # clock, by a few milliseconds on Linux and by more on a container's mount. A mount whose clock is
+  # behind by more than @stamp_min_age_s isn't covered. On Windows the ctime is the creation time and
+  # the inode is 0, so no stamp can be kept.
   defp trusted_stamp(stat, clock) do
     if not match?({:win32, _name}, :os.type()) and
          max(stat.ctime, stat.mtime) <= clock - @stamp_min_age_s do
