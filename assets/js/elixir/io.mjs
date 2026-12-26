@@ -90,13 +90,20 @@ const Elixir_IO = {
     ]);
   },
 
-  // TODO: provide a more complete implementation.
-  // Simplified temporary implementation - evaluates the message function and delegates to warn/2.
   // Deps: [IO.warn/2]
-  "warn_once/3": (_key, messageFun, _stacktraceDropLevels) => {
+  "warn_once/3": (key, messageFun, stacktraceDropLevels) => {
+    const stacktrace = dropStacktraceLevels(
+      currentStacktrace(),
+      stacktraceDropLevels,
+    );
+
+    if (!isFirstWarning(key, stacktrace)) {
+      return Type.atom("ok");
+    }
+
     return Elixir_IO["warn/2"](
       Interpreter.callAnonymousFunctionSync(messageFun, [], "IO.warn_once/3"),
-      Type.list(),
+      stacktrace,
     );
   },
 };
@@ -138,6 +145,25 @@ function currentStacktrace() {
     processInfoFrame,
     ...ERTS.callStack.snapshot(),
   ]);
+}
+
+// Based on: Enum.drop/2
+function dropStacktraceLevels(stacktrace, levels) {
+  if (!Type.isInteger(levels)) {
+    Interpreter.raiseFunctionClauseError(
+      "Enum",
+      "drop",
+      2,
+      [stacktrace, levels],
+      null,
+      {module: "IO", function: "warn_once", arityOrArgs: 3},
+    );
+  }
+
+  const count = Type.integerToNumber(levels);
+  const entries = Type.listToArray(stacktrace);
+
+  return Type.list(count < 0 ? entries.slice(0, count) : entries.slice(count));
 }
 
 // Based on: :elixir_errors.emit_diagnostic/6
@@ -217,6 +243,48 @@ function isEnv(term) {
     Type.mapHas(term, Type.atom("line")) &&
     Type.mapHas(term, Type.atom("file"))
   );
+}
+
+// Based on: :elixir_config.warn/2
+// Whether the function that the stacktrace starts at gives a warning with this key for the first time.
+// The count is kept where Elixir keeps it. With no entries left Elixir doesn't count. With client
+// stacktraces off there's no function to tell apart, so the key alone counts, under nil names that no
+// entry has.
+function isFirstWarning(key, stacktrace) {
+  let mfa;
+
+  if (!globalThis.Hologram.config.stacktraces) {
+    mfa = [Type.nil(), Type.nil(), Type.integer(0)];
+  } else if (Type.isEmptyList(stacktrace)) {
+    return true;
+  } else {
+    mfa = Type.tupleToArray(Type.listHead(stacktrace)).slice(0, 3);
+  }
+
+  const tableName = Type.atom("elixir_config");
+  const counterKey = Type.tuple([Type.atom("warn"), key, ...mfa]);
+  const table = ERTS.etsTables.find(tableName, "write");
+
+  // The app deleted the table, or put one that this process can't write to under its name.
+  if (typeof table === "string") {
+    const updateOp = Type.tuple([2, 1, 1, 1].map((n) => Type.integer(n)));
+    const defaultObject = Type.tuple([counterKey, Type.integer(-1)]);
+
+    Interpreter.raiseBifError(
+      "badarg",
+      "ets",
+      "update_counter",
+      [tableName, counterKey, updateOp, defaultObject],
+      undefined,
+      table,
+      {function: "warn_once", arityOrArgs: 3},
+    );
+  }
+
+  const isFirst = !table.has(counterKey);
+  table.insert(Type.tuple([counterKey, Type.integer(isFirst ? 0 : 1)]));
+
+  return isFirst;
 }
 
 // Based on: Macro.Env.stacktrace/1

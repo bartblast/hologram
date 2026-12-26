@@ -204,11 +204,18 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
 
       assert String.ends_with?(entries, "\n\n")
 
-      assert [{:put_chars, :unicode, "warning: my warning\n" <> _rest}] =
-               standard_error_requests(fn ->
-                 key = :standard_devices_test_warn_once
-                 assert IO.warn_once(key, fn -> "my warning" end, 0) == :ok
-               end)
+      # The key stays in the VM's table, so a second run in the same VM needs another one.
+      key = {__MODULE__, make_ref()}
+
+      warn_once = fn ->
+        assert IO.warn_once(key, fn -> "my warning" end, 2) == :ok
+      end
+
+      assert [{:put_chars, :unicode, "warning: my warning\n  " <> once_entries}] =
+               standard_error_requests(fn -> for _i <- 1..2, do: warn_once.() end)
+
+      assert once_entries =~
+               ~r/^\S+standard_devices_test\.exs:\d+: anonymous fn\/1 in #{inspect(__MODULE__)}\./
     end
 
     test "with nobody or the caller itself under the name", %{tmp_dir: tmp_dir} do

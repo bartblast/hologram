@@ -87,6 +87,37 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
     [warn_from_recursive(3)]
   end
 
+  defp warn_once(key, levels) do
+    [IO.warn_once(key, &warn_once_message/0, levels)]
+  end
+
+  defp warn_once_message do
+    send(self(), :message_called)
+    "my warning"
+  end
+
+  @warn_once_line __ENV__.line + 2
+  defp warn_once_from_inner(key, levels) do
+    [IO.warn_once(key, &warn_once_message/0, levels)]
+  end
+
+  @warn_once_outer_line __ENV__.line + 2
+  defp warn_once_from_outer(key, levels) do
+    [warn_once_from_inner(key, levels)]
+  end
+
+  # The keys stay in the VM's table, so each test has its own.
+  defp warn_once_key, do: {__MODULE__, make_ref()}
+
+  # The entries of the stacktrace that warn_once_from_outer/2 prints with the given levels.
+  defp warn_once_entries(levels) do
+    output = capture_io(:stderr, fn -> warn_once_from_outer(warn_once_key(), levels) end)
+    [_prefix, rest] = String.split(output, "my warning\n", parts: 2)
+    [entries | _rest] = String.split(rest, "\n\n", parts: 2)
+
+    String.split(entries, "\n")
+  end
+
   describe "inspect/1" do
     # The client-only test has no counterpart here:
     # "goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader"
@@ -494,17 +525,106 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn_once/3" do
-    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # This client-only test has no counterpart here, but standard_devices_test.exs in
     # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
     # "goes to :io.put_chars/2 once another process has the name standard_error"
+    #
+    # These have none either:
+    # "raises ArgumentError when the app deleted elixir_config" (it's the test VM's own table)
+    # "prints once per key with client stacktraces off"
+    # "raises when the message function waits"
 
-    test "evaluates message function and warns" do
-      output =
-        ExUnit.CaptureIO.capture_io(:stderr, fn ->
-          assert IO.warn_once(:my_key, fn -> "my warning" end, 0) == :ok
-        end)
+    test "prints once per key" do
+      key = warn_once_key()
 
-      assert output =~ "my warning"
+      output = capture_io(:stderr, fn -> assert warn_once_from_inner(key, 2) == [:ok] end)
+      entry = current_stacktrace_entry("warn_once_from_inner/2", @warn_once_line)
+      assert output =~ "my warning\n  #{entry}\n"
+
+      refute capture_io(:stderr, fn -> assert warn_once_from_inner(key, 2) == [:ok] end) =~
+               "my warning"
+
+      assert capture_io(:stderr, fn -> warn_once_from_inner(warn_once_key(), 2) end) =~
+               "my warning"
+    end
+
+    test "prints the same key again for another calling function" do
+      key = warn_once_key()
+
+      assert capture_io(:stderr, fn -> warn_once_from_inner(key, 2) end) =~ "my warning"
+      assert capture_io(:stderr, fn -> warn_once(key, 2) end) =~ "my warning"
+      refute capture_io(:stderr, fn -> warn_once_from_inner(key, 2) end) =~ "my warning"
+    end
+
+    test "calls the message function only when it prints" do
+      key = warn_once_key()
+
+      capture_io(:stderr, fn ->
+        warn_once(key, 2)
+        warn_once(key, 2)
+      end)
+
+      assert_received :message_called
+      refute_received :message_called
+    end
+
+    test "keeps the count in elixir_config" do
+      key = warn_once_key()
+      counter_key = {:warn, key, __MODULE__, :warn_once, 2}
+
+      for count <- [0, 1, 1] do
+        capture_io(:stderr, fn -> warn_once(key, 2) end)
+        assert :ets.lookup(:elixir_config, counter_key) == [{counter_key, count}]
+      end
+    end
+
+    # The first two entries have no app, file and line on the client, since hand-ported functions have
+    # none there.
+    test "drops the given number of stacktrace levels" do
+      inner = "  " <> current_stacktrace_entry("warn_once_from_inner/2", @warn_once_line)
+      outer = "  " <> current_stacktrace_entry("warn_once_from_outer/2", @warn_once_outer_line)
+
+      assert [process_info, warn_once, ^inner, ^outer | _rest] = warn_once_entries(0)
+      assert process_info =~ ~r"^  \(elixir \S+\) lib/process\.ex:\d+: Process\.info/2$"
+      assert warn_once =~ ~r"^  \(elixir \S+\) lib/io\.ex:\d+: IO\.warn_once/3$"
+
+      assert [^warn_once, ^inner, ^outer | _rest] = warn_once_entries(1)
+      assert [^inner, ^outer | _rest] = warn_once_entries(2)
+      assert [^outer | _rest] = warn_once_entries(3)
+    end
+
+    test "drops levels from the end for a negative number" do
+      # The entries after the first 4 have the line of the call below, so they aren't compared.
+      all_entries = warn_once_entries(0)
+      entries = warn_once_entries(4 - length(all_entries))
+
+      assert entries == Enum.take(all_entries, 4)
+    end
+
+    test "prints each time when no levels are left" do
+      key = warn_once_key()
+
+      for levels <- [100, -100, 100] do
+        assert capture_io(:stderr, fn -> warn_once(key, levels) end) =~ "my warning\n\n"
+      end
+    end
+
+    test "raises FunctionClauseError if the number of levels is not an integer" do
+      {error, stacktrace} =
+        try do
+          warn_once(warn_once_key(), wrap_term(:abc))
+        rescue
+          error in FunctionClauseError -> {error, __STACKTRACE__}
+        end
+
+      assert %{module: Enum, function: :drop, arity: 2} = error
+
+      assert [{Enum, :drop, [trace, :abc], _location} | _rest] = stacktrace
+
+      assert [{Process, :info, 2, _info_location}, {IO, :warn_once, 3, _warn_location} | _callers] =
+               trace
+
+      refute_received :message_called
     end
   end
 end

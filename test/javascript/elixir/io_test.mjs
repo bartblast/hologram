@@ -62,12 +62,30 @@ describe("Elixir_IO", () => {
     );
   };
 
+  const pushFrame = (functionName, line, hidden = false) =>
+    ERTS.callStack.push({
+      module: "MyModule",
+      moduleIsAtom: false,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line,
+      errorInfo: null,
+      hidden,
+      site: 0,
+    });
+
+  const frameEntry = (functionName, line) =>
+    `lib/my_module.ex:${line}: MyModule.${functionName}/1`;
+
   beforeEach(() => {
+    ERTS.etsTables.reset();
     StandardDevices.reset();
     consoleLogStub = sinon.stub(console, "log").callsFake((_msg) => undefined);
   });
 
   afterEach(() => {
+    ERTS.etsTables.reset();
     console.log.restore();
   });
 
@@ -393,22 +411,6 @@ describe("Elixir_IO", () => {
     describe("current stacktrace", () => {
       const message = Type.bitstring("my warning");
 
-      const pushFrame = (functionName, line, hidden = false) =>
-        ERTS.callStack.push({
-          module: "MyModule",
-          moduleIsAtom: false,
-          function: functionName,
-          arityOrArgs: 1,
-          file: "lib/my_module.ex",
-          line,
-          errorInfo: null,
-          hidden,
-          site: 0,
-        });
-
-      const entry = (functionName, line) =>
-        `lib/my_module.ex:${line}: MyModule.${functionName}/1`;
-
       // Goes through the module proxy, so that the port has a frame of its own, as in a bundle.
       const warnThroughProxy = () => globalThis.Elixir_IO["warn/1"](message);
 
@@ -443,7 +445,7 @@ describe("Elixir_IO", () => {
         pushFrame("outer", 3);
         pushFrame("inner", 7);
 
-        assertWarning([entry("inner", 7), entry("outer", 3)]);
+        assertWarning([frameEntry("inner", 7), frameEntry("outer", 3)]);
       });
 
       it("at most 6 entries", () => {
@@ -451,7 +453,7 @@ describe("Elixir_IO", () => {
           pushFrame(`fun_${i}`, i);
         }
 
-        assertWarning([8, 7, 6, 5, 4, 3].map((i) => entry(`fun_${i}`, i)));
+        assertWarning([8, 7, 6, 5, 4, 3].map((i) => frameEntry(`fun_${i}`, i)));
       });
 
       it("caller that made a tail call", () => {
@@ -459,7 +461,7 @@ describe("Elixir_IO", () => {
         pushFrame("tail_caller", 5, true);
         pushFrame("inner", 7);
 
-        assertWarning([entry("inner", 7), entry("outer", 3)]);
+        assertWarning([frameEntry("inner", 7), frameEntry("outer", 3)]);
       });
 
       it("recursive calls", () => {
@@ -470,9 +472,9 @@ describe("Elixir_IO", () => {
         pushFrame("recursive", 7);
 
         assertWarning([
-          entry("recursive", 7),
-          entry("recursive", 5),
-          entry("outer", 3),
+          frameEntry("recursive", 7),
+          frameEntry("recursive", 5),
+          frameEntry("outer", 3),
         ]);
       });
 
@@ -487,8 +489,8 @@ describe("Elixir_IO", () => {
           warnThroughProxy();
 
           assertWarningPutToStandardError(putChars, "my warning", [
-            entry("inner", 7),
-            entry("outer", 3),
+            frameEntry("inner", 7),
+            frameEntry("outer", 3),
           ]);
 
           sinon.assert.notCalled(consoleWarnStub);
@@ -956,89 +958,272 @@ describe("Elixir_IO", () => {
   });
 
   describe("warn_once/3", () => {
-    let consoleWarnStub;
+    const atom = Type.atom;
+    const integer = Type.integer;
+    const key = atom("my_key");
+    const message = Type.bitstring("my warning");
+    const warnOnce = Elixir_IO["warn_once/3"];
+
+    let consoleWarnStub, messageBody, messageFun;
+
+    // Goes through the module proxy, so that the port has a frame of its own, as in a bundle.
+    const warnOnceThroughProxy = (warningKey, levels) =>
+      globalThis.Elixir_IO["warn_once/3"](warningKey, messageFun, levels);
+
+    // Calls the port from the function with the given name.
+    const warnOnceFrom = (functionName, warningKey = key, line = 7) => {
+      pushFrame(functionName, line);
+
+      try {
+        return warnOnceThroughProxy(warningKey, integer(2));
+      } finally {
+        ERTS.callStack.pop();
+      }
+    };
+
+    const assertWarning = (levels, entries) => {
+      ERTS.etsTables.reset();
+      consoleWarnStub.resetHistory();
+
+      assert.deepStrictEqual(
+        warnOnceThroughProxy(key, integer(levels)),
+        atom("ok"),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        consoleWarnStub,
+        ["my warning", ...entries].join("\n  "),
+      );
+    };
 
     beforeEach(() => {
       consoleWarnStub = sinon
         .stub(console, "warn")
         .callsFake((_msg) => undefined);
+
+      messageBody = sinon.stub().returns(message);
+
+      messageFun = Type.anonymousFunction(
+        0,
+        [{params: () => [], guards: [], body: messageBody}],
+        contextFixture(),
+      );
+
+      Interpreter.defineManuallyPortedFunction(
+        "IO",
+        "warn_once/3",
+        "public",
+        warnOnce,
+      );
+
+      ERTS.callStack.reset();
+      globalThis.Hologram.config.stacktraces = true;
     });
 
     afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+      ERTS.callStack.reset();
+      delete globalThis.Elixir_IO;
       console.warn.restore();
     });
 
-    const warn_once = Elixir_IO["warn_once/3"];
+    it("prints once per key", () => {
+      assert.deepStrictEqual(warnOnceFrom("my_fun"), atom("ok"));
 
-    it("evaluates message function and warns", () => {
-      const messageFun = Type.anonymousFunction(
-        0,
+      sinon.assert.calledOnceWithExactly(
+        consoleWarnStub,
+        `my warning\n  ${frameEntry("my_fun", 7)}`,
+      );
+
+      // Another line of the same function doesn't count as another caller.
+      assert.deepStrictEqual(warnOnceFrom("my_fun", key, 9), atom("ok"));
+      sinon.assert.calledOnce(consoleWarnStub);
+
+      warnOnceFrom("my_fun", atom("other_key"));
+      sinon.assert.calledTwice(consoleWarnStub);
+    });
+
+    it("prints the same key again for another calling function", () => {
+      warnOnceFrom("my_fun");
+      warnOnceFrom("other_fun");
+      warnOnceFrom("my_fun");
+
+      assert.deepStrictEqual(consoleWarnStub.args, [
+        [`my warning\n  ${frameEntry("my_fun", 7)}`],
+        [`my warning\n  ${frameEntry("other_fun", 7)}`],
+      ]);
+    });
+
+    it("calls the message function only when it prints", () => {
+      warnOnceFrom("my_fun");
+      warnOnceFrom("my_fun");
+
+      sinon.assert.calledOnce(messageBody);
+    });
+
+    it("keeps the count in elixir_config", () => {
+      const counterKey = Type.tuple([
+        atom("warn"),
+        key,
+        Type.alias("MyModule"),
+        atom("my_fun"),
+        integer(1),
+      ]);
+
+      const table = ERTS.etsTables.find(atom("elixir_config"), "read");
+
+      for (const count of [0, 1, 1]) {
+        warnOnceFrom("my_fun");
+
+        assert.deepStrictEqual(table.lookup(counterKey), [
+          Type.tuple([counterKey, integer(count)]),
+        ]);
+      }
+    });
+
+    // On the server the entries of Process.info/2 and IO.warn_once/3 have an app, a file and a line,
+    // which hand-ported functions don't have on the client.
+    it("drops the given number of stacktrace levels", () => {
+      pushFrame("outer", 3);
+      pushFrame("inner", 7);
+
+      const entries = [
+        "Process.info/2",
+        "IO.warn_once/3",
+        frameEntry("inner", 7),
+        frameEntry("outer", 3),
+      ];
+
+      assertWarning(0, entries);
+      assertWarning(1, entries.slice(1));
+      assertWarning(2, entries.slice(2));
+      assertWarning(3, entries.slice(3));
+    });
+
+    it("drops levels from the end for a negative number", () => {
+      pushFrame("outer", 3);
+      pushFrame("inner", 7);
+
+      assertWarning(-1, [
+        "Process.info/2",
+        "IO.warn_once/3",
+        frameEntry("inner", 7),
+      ]);
+    });
+
+    it("prints each time when no levels are left", () => {
+      pushFrame("my_fun", 7);
+
+      for (const levels of [100, -100, 100]) {
+        warnOnceThroughProxy(key, integer(levels));
+      }
+
+      assert.deepStrictEqual(consoleWarnStub.args, [
+        ["my warning"],
+        ["my warning"],
+        ["my warning"],
+      ]);
+    });
+
+    it("raises FunctionClauseError if the number of levels is not an integer", () => {
+      const trace = Type.list(
         [
-          {
-            params: () => [],
-            guards: [],
-            body: () => Type.bitstring("my warning"),
-          },
-        ],
-        {},
+          ["Process", "info", 2],
+          ["IO", "warn_once", 3],
+        ].map(([module, name, arity]) =>
+          Type.tuple([
+            Type.alias(module),
+            atom(name),
+            integer(arity),
+            Type.list(),
+          ]),
+        ),
       );
 
-      const result = warn_once(
-        Type.atom("my_key"),
-        messageFun,
-        Type.integer(0),
+      assertBoxedError(
+        () => warnOnceThroughProxy(key, atom("abc")),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Enum.drop/2", [trace, atom("abc")]),
       );
 
-      assert.deepStrictEqual(result, Type.atom("ok"));
+      sinon.assert.notCalled(messageBody);
+    });
+
+    // Client-only: on the BEAM it would delete the table of the test VM, which Elixir needs.
+    it("raises ArgumentError when the app deleted elixir_config", () => {
+      ERTS.etsTables.delete(
+        ERTS.etsTables.find(atom("elixir_config"), "write"),
+      );
+
+      const callable = () => warnOnceFrom("my_fun");
+
+      assertBoxedError(
+        callable,
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+
+      try {
+        callable();
+      } catch (error) {
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => [frame.module, frame.function]),
+          [
+            ["ets", "update_counter"],
+            ["IO", "warn_once"],
+            ["MyModule", "my_fun"],
+          ],
+        );
+      }
+
+      sinon.assert.notCalled(messageBody);
+      sinon.assert.notCalled(consoleWarnStub);
+    });
+
+    // Client-only: the server always has a stacktrace.
+    it("prints once per key with client stacktraces off", () => {
+      globalThis.Hologram.config.stacktraces = false;
+
+      for (const levels of [0, 2, 100]) {
+        assert.deepStrictEqual(
+          warnOnceThroughProxy(key, integer(levels)),
+          atom("ok"),
+        );
+      }
+
       sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+      sinon.assert.calledOnce(messageBody);
+
+      warnOnceThroughProxy(atom("other_key"), integer(2));
+      sinon.assert.calledTwice(consoleWarnStub);
     });
 
     // Client-only: on the BEAM it would take the name from the test VM's own device.
     it("goes to :io.put_chars/2 once another process has the name standard_error", () => {
-      const messageFun = Type.anonymousFunction(
-        0,
-        [
-          {
-            params: () => [],
-            guards: [],
-            body: () => Type.bitstring("my warning"),
-          },
-        ],
-        contextFixture(),
-      );
-
       withScheduler((putChars) => {
-        Scheduler.unregister(Type.atom("standard_error"));
-        Scheduler.register(Type.atom("standard_error"), Scheduler.current());
+        Scheduler.unregister(atom("standard_error"));
+        Scheduler.register(atom("standard_error"), Scheduler.current());
 
-        const result = warn_once(
-          Type.atom("my_key"),
-          messageFun,
-          Type.integer(0),
-        );
+        assert.deepStrictEqual(warnOnceFrom("my_fun"), atom("ok"));
+        warnOnceFrom("my_fun");
 
-        assert.deepStrictEqual(result, Type.atom("ok"));
-        assertWarningPutToStandardError(putChars, "my warning");
+        assertWarningPutToStandardError(putChars, "my warning", [
+          frameEntry("my_fun", 7),
+        ]);
+
         sinon.assert.notCalled(consoleWarnStub);
       });
     });
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the message function waits", () => {
-      const messageFun = Type.anonymousFunction(
-        0,
-        [
-          {
-            params: () => [],
-            guards: [],
-            body: async () => Type.bitstring("my warning"),
-          },
-        ],
-        contextFixture(),
-      );
+      messageBody.callsFake(async () => message);
 
       assertCallbackCantWaitError(
-        () => warn_once(Type.atom("my_key"), messageFun, Type.integer(0)),
+        () => warnOnce(key, messageFun, integer(0)),
         "IO.warn_once/3",
       );
     });
