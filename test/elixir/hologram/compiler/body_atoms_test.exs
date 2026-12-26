@@ -425,6 +425,31 @@ defmodule Hologram.Compiler.BodyAtomsTest do
       end
     end
 
+    test "gives the module names in struct checks" do
+      for term <- [
+            "term",
+            "error.value",
+            "f(a, g(b))",
+            ~s/f("Ccc", ")")/,
+            ~s/{a: ["Ccc", b]}/
+          ] do
+        assert list_literals(~s/Type.isStruct(#{term}, "Aaa.Bbb") && f("Ddd")/) ==
+                 ["Elixir.Aaa.Bbb"]
+
+        assert list_literals(~s/Type.isStruct(\n  #{term},\n  "Aaa.Bbb",\n)/) ==
+                 ["Elixir.Aaa.Bbb"]
+
+        assert list_literals("Type.isStruct(#{term})") == []
+        assert list_literals(~s/Type.isStruct(#{term}, name) && f(a, "Ddd")/) == []
+      end
+    end
+
+    test "gives the module name of a struct check inside another one" do
+      js = ~s/Type.isStruct(f(Type.isStruct(a, "Aaa")), "Bbb")/
+
+      assert list_literals(js) == ["Elixir.Aaa", "Elixir.Bbb"]
+    end
+
     test "leaves out the other strings, and the names made when the code runs" do
       js = ~s/Type.bitstring("a"); Type.atom(name); throw new Error("b");/
 

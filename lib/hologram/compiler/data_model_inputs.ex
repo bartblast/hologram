@@ -11,9 +11,10 @@ defmodule Hologram.Compiler.DataModelInputs do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Compiler.CompileInputs
 
-  # Bumped when the record's shape changes: a dump of another version is not loaded. An upgrade of
-  # Hologram needs no bump, since it rewrites the :hologram application's manifest, which the record
-  # holds.
+  # Bumped when the record's shape changes: a dump of another version is not loaded. The :hologram
+  # application's manifest, which the record holds, doesn't cover an upgrade of Hologram: a VM still
+  # running the old code can compile after the new code was built, and then records the new manifest
+  # in the old shape.
   @dump_version 1
 
   @type t :: %{manifests: [{atom, non_neg_integer}]}

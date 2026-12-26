@@ -70,13 +70,14 @@ defmodule Hologram.Compiler.BodyAtoms do
 
   @doc """
   Returns the sorted texts of the atoms that the given JS makes with literal `Type.atom("...")` and
-  `Type.alias("...")` calls, wherever they are, and with the helpers that take a module's name as
-  their first arg, like `Type.struct("...", data)`. For the runtime's own JS files, whose other
-  strings are mostly not atoms.
+  `Type.alias("...")` calls, wherever they are, with the helpers that take a module's name as their
+  first arg, like `Type.struct("...", data)`, and with `Type.isStruct(term, "...")`. For the runtime's
+  own JS files, whose other strings are mostly not atoms.
   """
   @spec list_literals(String.t()) :: [String.t()]
   def list_literals(js) do
-    helper_aliases = strings("#{@alias_helper}\\(\\s*(#{@string})", js)
+    helper_aliases =
+      strings("#{@alias_helper}\\(\\s*(#{@string})", js) ++ struct_check_names(js)
 
     js
     |> atoms_and_aliases()
@@ -146,6 +147,17 @@ defmodule Hologram.Compiler.BodyAtoms do
         word <- all_strings(port_js),
         word =~ ~r/\A[a-z_][A-Za-z0-9_@]*[?!]?\z/,
         do: word
+  end
+
+  # The module names in the Type.isStruct(term, "...") calls. The term can be any expression, so the
+  # whole arg list is matched first, up to its closing parenthesis. It's matched in a lookahead, so
+  # that a call inside the term is found too.
+  defp struct_check_names(js) do
+    args = "(?<args>\\((?:#{@string}|[^\"()]|(?&args))*+\\))"
+
+    for args_js <- captures("#{@type_class}isStruct(?=#{args})", js),
+        [_match, name] <- [Regex.run(~r/,\s*(#{@string})\s*,?\s*\)\z/, args_js)],
+        do: string_text(name)
   end
 
   # The texts of the strings that the pattern's group captures.

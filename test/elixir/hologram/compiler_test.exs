@@ -13605,7 +13605,13 @@ defmodule Hologram.CompilerTest do
     } do
       names = list_runtime_body_atoms(entry_file_path, @js_dir)
 
-      for name <- ["Elixir.CompileError", "Elixir.Enum", "Elixir.Hologram.File"] do
+      for name <- [
+            "Elixir.CompileError",
+            "Elixir.Enum",
+            "Elixir.Hologram.File",
+            "Elixir.Hologram.Query",
+            "Elixir.Hologram.Template.TrustedHTML"
+          ] do
         assert name in names
       end
     end
