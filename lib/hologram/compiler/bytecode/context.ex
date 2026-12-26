@@ -334,9 +334,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS name of the constant holding the given term, interning the term on its first
-  use. Every use records the external funs, the native records and the alias atoms (see
-  `put_alias/2`) the term holds as calls of the current function, since the module's functions
-  share its constants.
+  use. Every use records the external funs, the native records, the alias atoms (see
+  `put_alias/2`) and the exported regex patterns (as calls to `:re.import/1`) the term holds as
+  calls of the current function, since the module's functions share its constants.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` naming the term and the function when the
   term can't be encoded.
@@ -709,6 +709,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # A list may be improper.
   defp put_term_calls([head | tail], context),
     do: put_term_calls(tail, put_term_calls(head, context))
+
+  # The exported pattern of a regex literal with the E modifier. The client imports it when the regex
+  # runs, which the code doesn't name. The full tuple is matched, not the atom alone, since code that
+  # matches on such tuples holds the atom too.
+  defp put_term_calls({:re_exported_pattern, _header, _source, _opts, _code}, context),
+    do: put_call(context, {:re, :import, 1})
 
   defp put_term_calls(term, context) when is_tuple(term) do
     term

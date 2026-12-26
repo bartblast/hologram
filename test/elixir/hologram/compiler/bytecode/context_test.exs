@@ -339,6 +339,45 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert new_context.calls == MapSet.new([{:module, MyStruct}, {:module, MyOtherModule}])
     end
 
+    test "records a call to :re.import/1 for a regex with the E modifier", %{context: context} do
+      {_name, new_context} = constant(context, ~r/abc/E)
+
+      assert new_context.calls == MapSet.new([{:re, :import, 1}])
+    end
+
+    test "records a call to :re.import/1 for an exported pattern nested in a term", %{
+      context: context
+    } do
+      pattern = ~r/abc/E.re_pattern
+
+      for term <- [[:a, pattern], {:ok, pattern}, %{key: pattern}] do
+        {_name, new_context} = constant(context, term)
+
+        assert new_context.calls == MapSet.new([{:re, :import, 1}])
+      end
+    end
+
+    test "records the call to :re.import/1 of an already interned regex", %{context: context} do
+      regex = ~r/abc/E
+
+      {_name, after_first} = constant(context, regex)
+      next = for_function(after_first, @other_function)
+      {_name, after_second} = constant(next, regex)
+
+      assert next.calls == MapSet.new()
+      assert after_second.calls == MapSet.new([{:re, :import, 1}])
+    end
+
+    test "records no call to :re.import/1 for a term that is no exported pattern", %{
+      context: context
+    } do
+      for term <- [:re_exported_pattern, {:re_exported_pattern, "abc"}, {:a, 1, 2, 3, 4}] do
+        {_name, new_context} = constant(context, term)
+
+        assert new_context.calls == MapSet.new()
+      end
+    end
+
     test "raises UnsupportedError naming the literal and the function", %{context: context} do
       pid = self()
 
