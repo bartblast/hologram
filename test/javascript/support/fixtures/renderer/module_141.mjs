@@ -1,10 +1,12 @@
 "use strict";
 
+import {defineFunctionFixture} from "../../helpers.mjs";
+
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
 export function defineModule141Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module141",
     "__props__",
     0,
@@ -20,7 +22,7 @@ export function defineModule141Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module141",
     "template",
     0,

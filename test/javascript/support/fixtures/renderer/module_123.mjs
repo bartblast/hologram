@@ -1,10 +1,14 @@
 "use strict";
 
+import {defineFunctionFixture} from "../../helpers.mjs";
+
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
+const FILE = "test/elixir/support/fixtures/template/renderer/module_123.ex";
+
 export function defineModule123Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module123",
     "__props__",
     0,
@@ -15,7 +19,7 @@ export function defineModule123Fixture() {
         guards: [],
         body: (_context) => {
           return (
-            Interpreter.setFrameLine(1),
+            Interpreter.setFrameLocation(FILE, 1),
             Elixir_Enum["reverse/1"](
               Type.list([
                 Type.tuple([Type.atom("a"), Type.atom("map"), Type.list([])]),
@@ -23,13 +27,11 @@ export function defineModule123Fixture() {
             )
           );
         },
-        line: 1,
-        blame: {params: [], guards: []},
       },
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module123",
     "template",
     0,
@@ -46,7 +48,7 @@ export function defineModule123Fixture() {
                 params: (_context) => [Type.variablePattern("vars_0")],
                 guards: [],
                 body: (context) => {
-                  (Interpreter.setFrameLine(8),
+                  (Interpreter.setFrameLocation(FILE, 8),
                     Interpreter.matchOperator(
                       context.vars.vars_0,
                       Type.matchPlaceholder(),
@@ -58,9 +60,9 @@ export function defineModule123Fixture() {
                     Type.tuple([
                       Type.atom("expression"),
                       Type.tuple([
-                        (Interpreter.setFrameLine(1),
+                        (Interpreter.setFrameLocation(FILE, 1),
                         Interpreter.dotOperator(
-                          (Interpreter.setFrameLine(1),
+                          (Interpreter.setFrameLocation(FILE, 1),
                           Interpreter.dotOperator(
                             context.vars.vars_0,
                             Type.atom("a"),
@@ -80,8 +82,6 @@ export function defineModule123Fixture() {
           Interpreter.updateVarsToMatchedValues(context);
           return globalThis.Hologram.return;
         },
-        line: 7,
-        blame: {params: [], guards: []},
       },
     ],
   );

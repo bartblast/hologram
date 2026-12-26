@@ -27,6 +27,7 @@ import {
   DEEP_NESTING,
   deepIolistFixture,
   deepTermFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   raiseWithFrames,
@@ -17424,7 +17425,7 @@ describe("Erlang", () => {
       // Mirrors Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
 
       // def public_fun_0, do: :ok
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "public_fun_0",
         0,
@@ -17439,7 +17440,7 @@ describe("Erlang", () => {
       );
 
       // def public_fun(x), do: x + private_fun(x)
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "public_fun",
         1,
@@ -17460,7 +17461,7 @@ describe("Erlang", () => {
       );
 
       // defp private_fun(x), do: x * 2
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2",
         "private_fun",
         1,

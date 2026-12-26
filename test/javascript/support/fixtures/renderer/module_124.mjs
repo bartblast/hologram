@@ -1,10 +1,14 @@
 "use strict";
 
+import {defineFunctionFixture} from "../../helpers.mjs";
+
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
+const FILE = "test/elixir/support/fixtures/template/renderer/module_124.ex";
+
 export function defineModule124Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module124",
     "__props__",
     0,
@@ -15,17 +19,15 @@ export function defineModule124Fixture() {
         guards: [],
         body: (_context) => {
           return (
-            Interpreter.setFrameLine(2),
+            Interpreter.setFrameLocation(FILE, 2),
             Elixir_Enum["reverse/1"](Type.list([]))
           );
         },
-        line: 2,
-        blame: {params: [], guards: []},
       },
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module124",
     "template",
     0,
@@ -42,7 +44,7 @@ export function defineModule124Fixture() {
                 params: (_context) => [Type.variablePattern("vars_0")],
                 guards: [],
                 body: (context) => {
-                  (Interpreter.setFrameLine(11),
+                  (Interpreter.setFrameLocation(FILE, 11),
                     Interpreter.matchOperator(
                       context.vars.vars_0,
                       Type.matchPlaceholder(),
@@ -54,7 +56,7 @@ export function defineModule124Fixture() {
                     Type.tuple([
                       Type.atom("expression"),
                       Type.tuple([
-                        (Interpreter.setFrameLine(1),
+                        (Interpreter.setFrameLocation(FILE, 1),
                         Interpreter.dotOperator(
                           context.vars.vars_0,
                           Type.atom("c"),
@@ -72,8 +74,6 @@ export function defineModule124Fixture() {
           Interpreter.updateVarsToMatchedValues(context);
           return globalThis.Hologram.return;
         },
-        line: 10,
-        blame: {params: [], guards: []},
       },
     ],
   );

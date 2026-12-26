@@ -1,10 +1,12 @@
 "use strict";
 
+import {defineFunctionFixture} from "../../helpers.mjs";
+
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
 export function defineModule67Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module67",
     "__props__",
     0,
@@ -20,7 +22,7 @@ export function defineModule67Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module67",
     "template",
     0,
@@ -52,31 +54,14 @@ export function defineModule67Fixture() {
                       Type.list([]),
                       Type.list([
                         Type.tuple([Type.atom("text"), Type.bitstring("\n  ")]),
-                        Interpreter.case(
-                          Type.atom("false"),
-                          [
-                            {
-                              match: Type.atom("false"),
-                              guards: [],
-                              body: (_context) => {
-                                return Type.atom("nil");
-                              },
-                            },
-                            {
-                              match: Type.atom("true"),
-                              guards: [],
-                              body: (_context) => {
-                                return Type.list([
-                                  Type.tuple([
-                                    Type.atom("text"),
-                                    Type.bitstring("\n    abc\n  "),
-                                  ]),
-                                ]);
-                              },
-                            },
-                          ],
-                          context,
-                        ),
+                        Type.isTrue(Type.atom("false"))
+                          ? Type.list([
+                              Type.tuple([
+                                Type.atom("text"),
+                                Type.bitstring("\n    abc\n  "),
+                              ]),
+                            ])
+                          : Type.atom("nil"),
                         Type.tuple([Type.atom("text"), Type.bitstring("\n")]),
                       ]),
                     ]),

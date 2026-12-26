@@ -1,10 +1,12 @@
 "use strict";
 
+import {defineFunctionFixture} from "../helpers.mjs";
+
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 export function defineLayoutFixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.LayoutFixture",
     "__props__",
     0,
@@ -20,7 +22,7 @@ export function defineLayoutFixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.LayoutFixture",
     "template",
     0,

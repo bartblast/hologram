@@ -1,6 +1,7 @@
 "use strict";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 // The keyed element the compiler writes for a place in this template.
@@ -22,7 +23,7 @@ const keyedElement = (tagName, index, children) =>
 // A stateless component whose template renders two top-level elements, the first with a child:
 // <div><span>a</span></div><p>b</p>
 export function defineClientOnlyModule6Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module6",
     "__props__",
     0,
@@ -38,7 +39,7 @@ export function defineClientOnlyModule6Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module6",
     "template",
     0,

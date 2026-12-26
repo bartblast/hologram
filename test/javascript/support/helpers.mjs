@@ -656,6 +656,48 @@ export function countDecodeCalls(fun) {
   }
 }
 
+// Defines a function of an Elixir module that runs the first of the given clauses whose params and
+// guards match the args. The visibility is "public" or "private".
+export function defineFunctionFixture(
+  moduleExName,
+  functionName,
+  arity,
+  visibility,
+  clauses,
+) {
+  const fun = (...args) => {
+    for (const clause of clauses) {
+      const context = Interpreter.buildContext({module: moduleExName});
+      const pattern = Type.list(clause.params(context));
+
+      if (Interpreter.isMatched(pattern, Type.list(args), context)) {
+        Interpreter.updateVarsToMatchedValues(context);
+
+        if (
+          clause.guards.length === 0 ||
+          clause.guards.some((guard) => Type.isTrue(guard(context)))
+        ) {
+          return clause.body(context);
+        }
+      }
+    }
+
+    Interpreter.raiseFunctionClauseError(
+      moduleExName,
+      functionName,
+      arity,
+      args,
+    );
+  };
+
+  Interpreter.defineManuallyPortedFunction(
+    moduleExName,
+    `${functionName}/${arity}`,
+    visibility,
+    fun,
+  );
+}
+
 export function encodedSubscriptionReceiptKey(channel, cid) {
   return Type.encodeMapKey(Type.tuple([channel, Type.bitstring(cid)]));
 }

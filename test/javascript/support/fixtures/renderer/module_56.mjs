@@ -2,6 +2,8 @@
 
 "use strict";
 
+import {defineFunctionFixture} from "../../helpers.mjs";
+
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
@@ -24,7 +26,7 @@ defmodule Hologram.Test.Fixtures.Template.Renderer.Module56 do
 end
 */
 export function defineModule56Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module56",
     "__layout_module__",
     0,
@@ -40,7 +42,7 @@ export function defineModule56Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module56",
     "__layout_props__",
     0,
@@ -56,7 +58,7 @@ export function defineModule56Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module56",
     "__props__",
     0,
@@ -72,7 +74,7 @@ export function defineModule56Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.Module56",
     "template",
     0,

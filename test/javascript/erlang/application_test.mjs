@@ -4,12 +4,12 @@ import {
   assert,
   assertBoxedError,
   buildFunctionClauseErrorMsg,
+  defineFunctionFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -27,7 +27,7 @@ describe("Erlang_Application", () => {
         MyModuleWithMetadata: {app: "my_app", file: "lib/my_module.ex"},
       });
 
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "MyModuleWithoutMetadata",
         "my_fun",
         0,

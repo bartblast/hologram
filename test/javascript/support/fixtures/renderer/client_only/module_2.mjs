@@ -2,11 +2,12 @@
 
 import {putAction, putState} from "../../../helpers.mjs";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 export function defineClientOnlyModule2Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module2",
     "__props__",
     0,
@@ -22,7 +23,7 @@ export function defineClientOnlyModule2Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module2",
     "__state__",
     0,
@@ -44,7 +45,7 @@ export function defineClientOnlyModule2Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module2",
     "init",
     2,
@@ -74,7 +75,7 @@ export function defineClientOnlyModule2Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module2",
     "template",
     0,

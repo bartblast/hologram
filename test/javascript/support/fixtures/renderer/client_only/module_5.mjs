@@ -1,12 +1,13 @@
 "use strict";
 
-import Interpreter from "../../../../../../assets/js/interpreter.mjs";
+import {defineFunctionFixture} from "../../../helpers.mjs";
+
 import Type from "../../../../../../assets/js/type.mjs";
 
 // A stateless component whose template renders one element carrying the key of its place, as the
 // compiler writes it.
 export function defineClientOnlyModule5Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module5",
     "__props__",
     0,
@@ -22,7 +23,7 @@ export function defineClientOnlyModule5Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module5",
     "template",
     0,

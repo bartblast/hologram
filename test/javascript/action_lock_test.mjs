@@ -3,6 +3,7 @@
 import {
   assert,
   contextFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   setDataLayer,
   waitForEventLoop,
@@ -574,7 +575,7 @@ describe("ActionLock", () => {
     let prevIntoFun, prevToListFun;
 
     beforeEach(() => {
-      // def my_fun(x), do: x - and def my_fun, do: 1 - both with waiting copies.
+      // def my_fun(x), do: x - and def my_fun, do: 1 - both functions that wait.
       for (const arity of [0, 1]) {
         const clauses = [
           {
@@ -585,21 +586,7 @@ describe("ActionLock", () => {
           },
         ];
 
-        Interpreter.defineElixirFunction(
-          "Aaa.Bbb",
-          "my_fun",
-          arity,
-          "public",
-          clauses,
-        );
-
-        Interpreter.defineElixirFunctionCopy(
-          "Aaa.Bbb",
-          "my_fun",
-          arity,
-          "public",
-          clauses,
-        );
+        defineFunctionFixture("Aaa.Bbb", "my_fun", arity, "public", clauses);
       }
 
       prevIntoFun = globalThis.Elixir_Enum["into/2"];
