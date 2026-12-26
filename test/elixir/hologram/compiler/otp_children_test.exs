@@ -802,6 +802,17 @@ defmodule Hologram.Compiler.OtpChildrenTest do
                [otp_vertex(:my_handler)]
     end
 
+    test "child spec with the id :swap_handler" do
+      for type <- [":supervisor", ":worker"] do
+        code = "{:swap_handler, {MyModule, :boot, x}, :permanent, 5_000, #{type}, []}"
+
+        assert {code, children(code)} ==
+                 {code, children(String.replace(code, ":swap_handler", ":my_id"))}
+
+        assert {code, children(code)} != {code, []}
+      end
+    end
+
     test "child in another element" do
       assert children("{:swap_handler, x, y, :my_handler, [MyChild]}") ==
                [otp_vertex(MyChild), otp_vertex(:my_handler)]
@@ -1129,6 +1140,13 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "tuple that switches a gen_event to another handler, shaped like a child spec" do
       assert start_calls("{:swap_handler, reply, :permanent, x, :my_handler, []}") == []
+    end
+
+    test "child spec with the id :swap_handler" do
+      code = "{:swap_handler, {MyModule, :boot, [x]}, :permanent, 5_000, :worker, []}"
+
+      assert start_calls(code) == start_calls(String.replace(code, ":swap_handler", ":my_id"))
+      assert start_calls(code) != []
     end
 
     test "patterns and guards" do

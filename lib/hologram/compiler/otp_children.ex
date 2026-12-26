@@ -94,6 +94,8 @@ defmodule Hologram.Compiler.OtpChildren do
   # The highest arity of a function named start* in OTP.
   @max_start_arity 8
 
+  @child_types [:supervisor, :worker]
+
   @restarts OtpBehaviours.restarts()
 
   @start_functions OtpBehaviours.start_functions()
@@ -163,7 +165,8 @@ defmodule Hologram.Compiler.OtpChildren do
   An Erlang module that a running server switches to is the OTP vertex of the one in a tuple like
   `{:change_callback_module, :my_server}` (see `Hologram.Compiler.OtpBehaviours.switch_tuples/0`),
   anywhere in the code. An Elixir module there isn't listed either, for the same reason. Such a tuple is
-  never taken for the old 6-tuple form of a child spec.
+  taken for the old 6-tuple form of a child spec only when it has a child's type, `:supervisor` or
+  `:worker`, in the module's place.
 
   Patterns and guards are skipped, since they can't give a supervisor anything, and so is a tuple of
   two atoms under a `:label` key, which names the module a log report is about.
@@ -397,7 +400,26 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp collect(%IR.TryRescueClause{body: body}, vertices), do: collect_result(body, vertices)
 
-  # This clause comes before the one of a child spec's 6-tuple, which a :swap_handler tuple can look like.
+  # A child spec's 6-tuple can look like a :swap_handler tuple when the child's id is :swap_handler. The
+  # child's type tells them apart, since it's where the other tuple has the handler's module. So a tuple
+  # with a type written there is read as a child spec, and any other :swap_handler tuple as a switch.
+  defp collect(
+         %IR.TupleType{
+           data:
+             [
+               _id,
+               _start,
+               %IR.AtomType{value: restart},
+               _shutdown,
+               %IR.AtomType{value: type},
+               _modules
+             ] = data
+         },
+         vertices
+       )
+       when restart in @restarts and type in @child_types,
+       do: collect_child_spec(data, vertices)
+
   defp collect(%IR.TupleType{data: [%IR.AtomType{value: tag} | _rest] = data}, vertices)
        when is_map_key(@switch_tuples, {tag, length(data)}) do
     {index, kind} = @switch_tuples[{tag, length(data)}]
@@ -410,13 +432,12 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp collect(
          %IR.TupleType{
-           data: [id, start, %IR.AtomType{value: restart}, shutdown, type, modules]
+           data: [_id, _start, %IR.AtomType{value: restart}, _shutdown, _type, _modules] = data
          },
          vertices
        )
-       when restart in @restarts do
-    collect([shutdown, type, modules], collect_start(start, collect(id, vertices)))
-  end
+       when restart in @restarts,
+       do: collect_child_spec(data, vertices)
 
   defp collect(%IR.TupleType{data: [_module, _function, _args] = data}, vertices),
     do: collect(data, add_start(vertices, data))
@@ -445,6 +466,9 @@ defmodule Hologram.Compiler.OtpChildren do
   end
 
   defp collect(_ir, vertices), do: vertices
+
+  defp collect_child_spec([id, start, _restart, shutdown, type, modules], vertices),
+    do: collect([shutdown, type, modules], collect_start(start, collect(id, vertices)))
 
   defp collect_fields(ir, vertices) do
     ir
