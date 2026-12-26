@@ -384,8 +384,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Records the given atom as a module the current function names when it is an Elixir alias, the
-  module's own included as in the IR build, and the module is Elixir-named. Erlang modules record
-  none, so their infos stay as they are.
+  module's own included, and the module is Elixir-named. Erlang modules record none, so their infos
+  stay as they are.
   """
   @spec put_alias(t, atom) :: t
   def put_alias(%Context{names_modules?: true} = context, atom) do
@@ -692,7 +692,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
     put_call(context, {info[:module], info[:name], info[:arity]})
   end
 
-  # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
+  # An error_info option of erlang:error/3 makes the runtime call the format function it names when
+  # deriving the error message (see EEP-54). No code calls it, so it's recorded here.
   # erlc makes the tuple a literal of its own when an option after it holds a runtime value.
   defp put_term_calls({:error_info, %{} = error_info} = term, context) do
     new_context =

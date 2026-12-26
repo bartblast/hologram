@@ -1,14 +1,11 @@
 defmodule Hologram.Compiler.CallGraph do
   @moduledoc false
 
-  import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
-
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
-  alias Hologram.Compiler.Bytecode.KernelSupervisor
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
@@ -17,24 +14,21 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
-  alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpChildren
   alias Hologram.Reflection
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
   # what the walk that grows it reached (see build_reach/3). The Erlang info PLT holds the entry (see
   # Hologram.Compiler.CompiledErlang.info/3) of every Erlang module the walk reached. With no such
-  # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
-  # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
-  # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
-  # built with, since only then code that names kernel_sup, the dynamic calls of OTP's servers, the
-  # modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor its children (see
-  # Hologram.Compiler.OtpChildren) get edges.
+  # PLT the walk asks for no Erlang module. Elixir modules are built from their BEAM files too, and
+  # have entries in the same PLT. pausable_execution? is the setting (see
+  # Hologram.pausable_execution?/0) the graph is built with, since only then code that names
+  # kernel_sup, the dynamic calls of OTP's servers, the modules with OTP callbacks (see otp_vertex/1)
+  # and code that gives a supervisor its children (see Hologram.Compiler.OtpChildren) get edges.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
             erlang_js_dir: nil,
-            beam_elixir_modules: MapSet.new(),
             pausable_execution?: false
 
   @type t :: %CallGraph{
@@ -42,13 +36,8 @@ defmodule Hologram.Compiler.CallGraph do
           module_info_plt: PLT.t() | nil,
           erlang_info_plt: PLT.t() | nil,
           erlang_js_dir: Path.t() | nil,
-          beam_elixir_modules: beam_elixir_modules,
           pausable_execution?: boolean
         }
-
-  # The Elixir modules built from their BEAM files: the given ones, or every one (see
-  # beam_elixir_module?/2).
-  @type beam_elixir_modules :: :all | MapSet.t(module)
 
   @type broadcast_caller_analysis :: %{referenced_components: [module]}
 
@@ -163,17 +152,16 @@ defmodule Hologram.Compiler.CallGraph do
   # WARNING: bump it with every change that makes a compile read back something the current code
   # would not write. That is not only a change in the structure of what dump/2 writes (a key added
   # to or removed from the state, a value of another kind), but also a change in what the code puts
-  # in it: what build/3 or build_beam_module/4 adds to the graph for a module (a new kind of
-  # vertex or edge, an edge no longer added) or what Hologram.Reflection.beam_info/1 records about a
-  # module. A kept dump holds the graph and the module infos of every module whose beam did not
-  # change, as the Hologram that wrote it built them, so without a bump an upgrade keeps them as
-  # they were, and the pages built from them can miss functions without any error. An edge or walk
-  # entry for a function that only modules compiled against the new Hologram define, like
-  # __state__/0, needs no bump when the module it belongs to is one of them: a module compiled
-  # against an older Hologram gets the function only when it is recompiled, which changes its beam.
-  # One bump per release is enough: if the value already differs from the one at the last release
-  # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
-  # nothing printed meaning 0).
+  # in it: what build_beam_module/4 adds to the graph for a module (a new kind of vertex or edge, an
+  # edge no longer added) or what Hologram.Reflection.beam_info/1 records about a module. A kept
+  # dump holds the graph and the module infos of every module whose beam did not change, as the
+  # Hologram that wrote it built them, so without a bump an upgrade keeps them as they were, and the
+  # pages built from them can miss functions without any error. An edge or walk entry for a function
+  # that only modules compiled against the new Hologram define, like __state__/0, needs no bump when
+  # the module it belongs to is one of them: a module compiled against an older Hologram gets the
+  # function only when it is recompiled, which changes its beam. One bump per release is enough: if
+  # the value already differs from the one at the last release tag, leave it (`git show
+  # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0).
   @dump_version 8
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
@@ -1047,11 +1035,11 @@ defmodule Hologram.Compiler.CallGraph do
     {:re, :import, 1}
   ]
 
-  # The module flags under which build/3 gives a module's own vertex edges (to its template, its
-  # struct functions and the like); a module's body holds nothing else that adds edges from its
-  # vertex. A module named only as a value, whose vertex the walk of build_reach/3 reaches, is built
-  # when it has one of them, or OTP callbacks (see otp_vertex/1): otherwise building it would add no
-  # edge to that vertex.
+  # The module flags under which build_beam_module/4 gives a module's own vertex edges (to its
+  # template, its struct functions and the like); a module's body holds nothing else that adds edges
+  # from its vertex. A module named only as a value, whose vertex the walk of build_reach/3 reaches,
+  # is built when it has one of them, or OTP callbacks (see otp_vertex/1): otherwise building it
+  # would add no edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
 
   # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
@@ -1189,31 +1177,15 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns true if the given module is one of the Elixir modules built from their BEAM files (see
-  `start/1`). With `:all`, every module with an Elixir name is one. An Erlang module isn't, although
-  it's built from its BEAM file too.
-  """
-  @spec beam_elixir_module?(beam_elixir_modules, module) :: boolean
-  def beam_elixir_module?(beam_elixir_modules, module)
-
-  def beam_elixir_module?(:all, module), do: Reflection.alias?(module)
-
-  def beam_elixir_module?(beam_elixir_modules, module) do
-    MapSet.member?(beam_elixir_modules, module)
-  end
-
-  @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
-  `build_beam_module/4`): a BEAM-built Elixir module's (see `start/1`) when the IR PLT holds it,
-  otherwise nil, as for an Erlang module.
+  `build_beam_module/4`): an Elixir module's when the IR PLT holds it, otherwise nil, as for an Erlang
+  module.
   """
-  @spec beam_module_def(t, PLT.t(), module) :: IR.ModuleDefinition.t() | nil
-  def beam_module_def(call_graph, ir_plt, module) do
-    with true <- beam_elixir_module?(call_graph.beam_elixir_modules, module),
-         {:ok, module_def} <- PLT.get(ir_plt, module) do
-      module_def
-    else
-      _no_ir -> nil
+  @spec beam_module_def(PLT.t(), module) :: IR.ModuleDefinition.t() | nil
+  def beam_module_def(ir_plt, module) do
+    case PLT.get(ir_plt, module) do
+      {:ok, module_def} -> module_def
+      :error -> nil
     end
   end
 
@@ -1246,251 +1218,10 @@ defmodule Hologram.Compiler.CallGraph do
   def built_in_protocol_types, do: @built_in_protocol_types
 
   @doc """
-  Builds a call graph from IR.
-  """
-  # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
-  # there), or a kept graph dump keeps what the previous code added.
-  @spec build(t, IR.t() | list | map | tuple, vertex | nil) :: t
-  def build(call_graph, ir, from_vertex \\ nil)
-
-  # The client starts kernel_sup when something asks for its name, and no code calls the function that
-  # starts it (see Hologram.Compiler.Bytecode.KernelSupervisor).
-  def build(call_graph, %IR.AtomType{value: :kernel_sup}, from_vertex) do
-    if call_graph.pausable_execution? do
-      add_edge(call_graph, from_vertex, KernelSupervisor.starter())
-    end
-
-    call_graph
-  end
-
-  def build(call_graph, %IR.AtomType{value: value}, from_vertex) do
-    if Reflection.alias?(value) &&
-         !protocol_metadata_mfa?(from_vertex, call_graph.module_info_plt) do
-      add_edge(call_graph, from_vertex, value)
-    end
-
-    call_graph
-  end
-
-  def build(
-        call_graph,
-        %IR.FunctionDefinition{name: name, arity: arity, clause: clause},
-        from_vertex
-      ) do
-    fun_def_vertex = {from_vertex, name, arity}
-    protocol? = module_flag?(call_graph, from_vertex, :protocol?)
-
-    call_graph
-    |> add_vertex(fun_def_vertex)
-    |> add_tracked_call_edges(fun_def_vertex, clause, protocol?)
-    |> maybe_add_callback_call_edge(fun_def_vertex, clause, protocol?)
-    |> add_option_edges(fun_def_vertex, clause, protocol?)
-    |> build(clause, fun_def_vertex)
-  end
-
-  def build(
-        call_graph,
-        %IR.LocalFunctionCall{function: function, args: args},
-        {module, _function, _arity} = from_vertex
-      ) do
-    to_vertex = {module, function, Enum.count(args)}
-
-    call_graph
-    |> add_call_edges(from_vertex, to_vertex)
-    |> build(args, from_vertex)
-  end
-
-  def build(
-        call_graph,
-        %IR.ModuleDefinition{module: %IR.AtomType{value: module}, body: body},
-        _from_vertex
-      ) do
-    call_graph
-    |> put_module_with_edges(module)
-    |> build(body, module)
-  end
-
-  # :erlang.andalso/2 and :erlang.orelse/2 are not added to the call graph because they are
-  # operators, which the encoder writes with JavaScript's own - there is no function behind
-  # either name, in the runtime or on the BEAM.
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
-          function: function,
-          args: [_left, _right] = args
-        },
-        from_vertex
-      )
-      when function in [:andalso, :orelse] do
-    build(call_graph, args, from_vertex)
-  end
-
-  # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunction() (asyncCallNamedFunction() in waiting code)
-  # instead of Erlang["apply/3"]().
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
-          function: :apply,
-          args: [
-            %IR.AtomType{value: module},
-            %IR.AtomType{value: function},
-            %IR.ListType{data: args}
-          ]
-        },
-        from_vertex
-      ) do
-    to_vertex = {module, function, Enum.count(args)}
-    add_call_edges(call_graph, from_vertex, to_vertex)
-
-    build(call_graph, args, from_vertex)
-  end
-
-  # :erlang.apply/3 is not added to the call graph because the encoder
-  # translates it to Interpreter.callNamedFunction() (asyncCallNamedFunction() in waiting code)
-  # instead of Erlang["apply/3"]().
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
-          function: :apply,
-          args: [module, function, %IR.ListType{data: args}]
-        },
-        from_vertex
-      ) do
-    call_graph
-    |> build(module, from_vertex)
-    |> build(function, from_vertex)
-    |> build(args, from_vertex)
-  end
-
-  # Some functions run the function their args name, like a spawn or a hibernate/3 (see
-  # Hologram.Compiler.MFARunners). A call of one with the module, the function and the args list
-  # written out gets an edge to each function it names. The edge to the called function stays, unlike
-  # with :erlang.apply/3, because the encoder calls it as a normal function.
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: runner_module},
-          function: runner_function,
-          args: args
-        },
-        from_vertex
-      )
-      when is_mfa_runner(runner_module, runner_function, length(args)) do
-    add_edge(call_graph, from_vertex, {runner_module, runner_function, length(args)})
-
-    {named_calls, other_args} = MFARunners.split_ir(runner_module, runner_function, args)
-    Enum.each(named_calls, &build_named_call(call_graph, &1, from_vertex))
-
-    build(call_graph, other_args, from_vertex)
-  end
-
-  # Function.capture/3 is compiled to :erlang.make_fun/3. A call with the module, the function and the
-  # arity written out makes the same function as a &Module.function/arity capture, so it gets the same
-  # edge. The edge to :erlang.make_fun/3 stays, because the encoder calls it as a normal function.
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
-          function: :make_fun,
-          args: [
-            %IR.AtomType{value: module},
-            %IR.AtomType{value: function},
-            %IR.IntegerType{value: arity}
-          ]
-        },
-        from_vertex
-      ) do
-    call_graph
-    |> add_edge(from_vertex, {:erlang, :make_fun, 3})
-    |> add_call_edges(from_vertex, {module, function, arity})
-  end
-
-  # An :erlang.error/3 raise site with an error_info option makes the runtime
-  # call the named format module when deriving the error message, as specified
-  # by EEP-54 (Erlang Enhancement Proposal 54, "Provide more information about
-  # errors"). That call never appears in the code - it's resolved from the
-  # error_info map at runtime. Mirror the resolution here, honoring its
-  # defaults (the raising module and :format_error), so the formatter reaches
-  # the bundle.
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
-          function: :error,
-          args: [_reason, _args, options] = args
-        },
-        from_vertex
-      ) do
-    call_graph
-    |> add_edge(from_vertex, {:erlang, :error, 3})
-    |> maybe_add_error_info_formatter_edge(options, from_vertex)
-    |> build(args, from_vertex)
-  end
-
-  def build(
-        call_graph,
-        %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: module},
-          function: function,
-          args: args
-        },
-        from_vertex
-      ) do
-    to_vertex = {module, function, Enum.count(args)}
-    add_call_edges(call_graph, from_vertex, to_vertex)
-
-    build(call_graph, args, from_vertex)
-  end
-
-  # A regex literal with the E modifier holds an exported pattern, a plain tuple that the client
-  # imports when the regex runs. The edge stands for that import, which the code doesn't name.
-  def build(
-        call_graph,
-        %IR.TupleType{data: [%IR.AtomType{value: :re_exported_pattern} | _rest] = data},
-        from_vertex
-      ) do
-    call_graph
-    |> add_edge(from_vertex, {:re, :import, 1})
-    |> build(data, from_vertex)
-  end
-
-  def build(call_graph, list, from_vertex) when is_list(list) do
-    Enum.each(list, &build(call_graph, &1, from_vertex))
-    call_graph
-  end
-
-  def build(call_graph, map, from_vertex) when is_map(map) do
-    map
-    |> Map.to_list()
-    |> Enum.each(fn {key, value} ->
-      call_graph
-      |> build(key, from_vertex)
-      |> build(value, from_vertex)
-    end)
-
-    call_graph
-  end
-
-  def build(call_graph, tuple, from_vertex) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> Enum.each(&build(call_graph, &1, from_vertex))
-
-    call_graph
-  end
-
-  def build(call_graph, _ir, _from_vertex), do: call_graph
-
-  @doc """
   Builds a module into the call graph from its BEAM file: adds the edges of every compiled function,
   according to the module's info (see `Hologram.Compiler.CompiledErlang.info/3`). A skipped
   function gets none of them: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or
-  raises. A manually ported Elixir function is listed as compiled too, so it gets them, as in the IR
-  build.
+  raises. A manually ported Elixir function is listed as compiled too, so it gets them.
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
@@ -1500,27 +1231,28 @@ defmodule Hologram.Compiler.CallGraph do
   the module's OTP callbacks.
 
   A function that names an Elixir module by its alias atom has an edge to that module's vertex,
-  as in the IR build, except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a
-  function listing the module's own facts (`__info__/1`, `module_info/0,1`, `behaviour_info/1`).
+  except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a function listing the
+  module's own facts (`__info__/1`, `module_info/0,1`, `behaviour_info/1`).
 
-  An Elixir module also gets what the IR build gives it besides calls: it's recorded as built (see
-  `modules/1`), with the edges of its module vertex, and every compiled function has a vertex, even
-  one that calls nothing. A protocol's functions get no edge to the callback call vertex, as in the
-  IR build. When its BEAM file is gone (the info's digest is `:missing`), the module is neither
-  recorded nor given module vertex edges.
+  An Elixir module is also recorded as built (see `modules/1`), with the edges of its module vertex,
+  and every compiled function of it has a vertex, even one that calls nothing. A protocol's functions
+  get no edge to the callback call vertex: they dispatch with a remote call on the implementation
+  module, but their edges to the implementations already lead to the ones that call callbacks. When
+  its BEAM file is gone (the info's digest is `:missing`), the module is neither recorded nor given
+  module vertex edges.
 
   A function that can need the code only some option values need has an edge to the option vertex of
-  the rule, or to its by-name vertex (see `option_vertex/1` and `option_by_name_vertex/1`), as in the
-  IR build. Either build can add such an edge where the other finds none is needed, since the module
-  a call of a function in `Hologram.Compiler.MFARunners` names is just an atom in the instructions,
-  and one a capture names can be gone from them. An extra edge only costs size.
+  the rule, or to its by-name vertex (see `option_vertex/1` and `option_by_name_vertex/1`). It
+  can get such an edge without needing the code, since the module a call of a function in
+  `Hologram.Compiler.MFARunners` names is just an atom in the instructions. An extra edge only costs
+  size.
 
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
   function, and with pausable execution on, the children each gives a supervisor (see
   `Hologram.Compiler.OtpChildren`). They go on the function of the same name and arity, when the BEAM
-  file has it, and on each function erlc inlined it into. A protocol gets no indirect calls, as in the
-  IR build. Only the compiled ones among them get the children, and an edge to each function that a
+  file has it, and on each function erlc inlined it into. A protocol gets no indirect calls.
+  Only the compiled ones among them get the children, and an edge to each function that a
   written-out call of a function in `Hologram.Compiler.MFARunners` names in the IR function (see
   `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang
   module has only the ones in its info.
@@ -1546,15 +1278,6 @@ defmodule Hologram.Compiler.CallGraph do
 
       add_edges(call_graph, call_edges ++ callback_edges)
     end
-  end
-
-  @doc """
-  Builds a call graph from a module definition IR located in the given IR PLT.
-  """
-  @spec build_for_module(t, PLT.t(), module) :: t
-  def build_for_module(call_graph, ir_plt, module) do
-    module_def = PLT.get!(ir_plt, module)
-    build(call_graph, module_def)
   end
 
   @doc """
@@ -1685,17 +1408,16 @@ defmodule Hologram.Compiler.CallGraph do
     |> Keyword.put(:module_info_plt, call_graph.module_info_plt)
     |> Keyword.put(:erlang_info_plt, call_graph.erlang_info_plt)
     |> Keyword.put(:erlang_js_dir, call_graph.erlang_js_dir)
-    |> Keyword.put(:beam_elixir_modules, call_graph.beam_elixir_modules)
     |> start()
     |> Map.put(:pausable_execution?, call_graph.pausable_execution?)
   end
 
   @doc """
   Serializes the call graph, its modules, what the walk of build_reach/3 reached, the entries of
-  its Erlang info PLT, its BEAM-built Elixir modules (see start/1) and the pausable execution
-  setting included, and writes it to a file, tagged with the dump version that load/2 checks. The
-  entries are in the same file because the walk asks only for the Erlang modules that have none: a
-  graph loaded without them, or they without it, would miss edges.
+  its Erlang info PLT and the pausable execution setting included, and writes it to a file, tagged
+  with the dump version that load/2 checks. The entries are in the same file because the walk asks
+  only for the Erlang modules that have none: a graph loaded without them, or they without it, would
+  miss edges.
 
   Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/dump_2/README.md
   """
@@ -1707,7 +1429,6 @@ defmodule Hologram.Compiler.CallGraph do
       pid
       |> Agent.get(& &1, :infinity)
       |> Map.put(:erlang_infos, erlang_infos)
-      |> Map.put(:beam_elixir_modules, call_graph.beam_elixir_modules)
       |> Map.put(:pausable_execution?, call_graph.pausable_execution?)
 
     data = SerializationUtils.serialize({@dump_version, state})
@@ -1946,7 +1667,7 @@ defmodule Hologram.Compiler.CallGraph do
     impl_entries =
       for protocol <- protocols,
           functions = [{:__impl__, 1} | protocol_functions(protocol, module_info_plt)],
-          # The implementations the protocol's dispatch edges are built from (see build/3).
+          # The implementations the protocol's dispatch edges are built from.
           impl <- Reflection.list_protocol_implementations(protocol, module_info_plt),
           type = implementation_for(impl, module_info_plt),
           type not in @built_in_protocol_types,
@@ -2443,8 +2164,7 @@ defmodule Hologram.Compiler.CallGraph do
   Loads the graph, its modules and its reach from the given dump file, and the entries of the Erlang
   info PLT when the call graph has one, and returns :ok, or returns :error and leaves both as they
   are when the dump was written with another dump version (see dump/2), such as one written before
-  the version existed, with other BEAM-built Elixir modules (see start/1), whose modules the dump
-  holds built from the other source, or with pausable execution set the other way.
+  the version existed, or with pausable execution set the other way.
   """
   @spec load(t, String.t()) :: :ok | :error
   def load(call_graph, dump_path) do
@@ -2453,9 +2173,9 @@ defmodule Hologram.Compiler.CallGraph do
          |> SerializationUtils.deserialize(true) do
       {@dump_version, dumped_state} ->
         {erlang_infos, dumped_state} = Map.pop!(dumped_state, :erlang_infos)
-        {settings, state} = Map.split(dumped_state, [:beam_elixir_modules, :pausable_execution?])
+        {pausable_execution?, state} = Map.pop!(dumped_state, :pausable_execution?)
 
-        if settings == Map.take(call_graph, [:beam_elixir_modules, :pausable_execution?]) do
+        if pausable_execution? == call_graph.pausable_execution? do
           load_state(call_graph, state, erlang_infos)
         else
           :error
@@ -2513,9 +2233,9 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the modules whose definitions were built into the graph (see build/3): the graph holds a
-  vertex per function of each and their calls as edges. A module named only by a call or an alias
-  in another module's function has vertices too, but is not among them.
+  Returns the modules whose definitions were built into the graph (see build_beam_module/4): the
+  graph holds a vertex per function of each and their calls as edges. A module named only by a call or
+  an alias in another module's function has vertices too, but is not among them.
   """
   @spec modules(t) :: MapSet.t(module)
   def modules(%{pid: pid}) do
@@ -2531,7 +2251,7 @@ defmodule Hologram.Compiler.CallGraph do
   which the walk that grows the graph starts from, since a new page or a module that starts
   broadcasting is reached by nobody else; an added or edited struct type, exceptions included,
   which the graph holds once the chunks' walk built it, whatever names it; an added or edited
-  implementation of a protocol the graph holds, so that patch/3 refreshes the protocol's dispatch
+  implementation of a protocol the graph holds, so that patch/2 refreshes the protocol's dispatch
   edges with it whether or not its type is reached yet, since implementation candidates are read
   from those edges; and an added module the graph already holds a vertex of that needs the module
   built (a function, or the module's own vertex when it is a component, a page, an Ecto schema or,
@@ -2719,49 +2439,35 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Given a diff of changes, updates the call graph
-  by deleting the graph paths of modules that have been removed,
-  rebuilding the graph paths of modules that have been edited,
-  and adding the graph paths of modules that have been added.
+  Given a diff of changes, deletes the graph paths of the modules that have been removed and brings
+  the dispatch edges of the protocols in line with the implementations that have been added or edited.
+  The edited and the added modules themselves are built by patch_erlang_modules/3, which the compile
+  task calls after this, before the walk of build_reach/3.
 
-  The calls other modules make to a removed or edited module are kept, since those modules are not
-  rebuilt: a removed module stays a vertex while code that is not removed or edited calls it, as it
-  would in a graph built from scratch, and gets its calls again once it is added back. The dispatch
-  edges of a protocol to a removed implementation are not kept, since the protocol has none in a
-  graph built from scratch.
+  The calls other modules make to a removed module are kept, since those modules are not rebuilt: a
+  removed module stays a vertex while code that is not removed calls it, as it would in a graph built
+  from scratch, and gets its calls again once it is added back. The dispatch edges of a protocol to a
+  removed implementation are not kept, since the protocol has none in a graph built from scratch. The
+  call of an edited module that no longer makes it goes in patch_erlang_modules/3, which leaves the
+  removed module's vertex.
 
-  The BEAM-built Elixir modules (see start/1) are only removed here: the compile task builds the
-  edited and the added ones with patch_erlang_modules/3, before the walk of build_reach/3.
-
-  Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_3/README.md
+  Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_2/README.md
   """
-  @spec patch(t, PLT.t(), map) :: t
-  def patch(call_graph, ir_plt, diff) do
-    ir_built? = &(not beam_elixir_module?(call_graph.beam_elixir_modules, &1))
-    edited_modules = Enum.filter(diff.edited_modules, ir_built?)
-
-    # One phase at a time, each over every removed and edited module: building one edited module adds
-    # edges to the vertices of another, and removing those vertices after that would lose the edges.
-    # The edges from the removed and edited modules themselves are left out, since the old ones are
-    # gone or can be out of date.
+  @spec patch(t, map) :: t
+  def patch(call_graph, diff) do
     removed_modules = MapSet.new(diff.removed_modules)
-    replaced_modules = MapSet.union(removed_modules, MapSet.new(edited_modules))
-    replaced_module_list = diff.removed_modules ++ edited_modules
 
+    # One phase at a time, each over every removed module: a kept edge put back before the module it
+    # leads to is removed would be lost with that module's vertices.
     kept_edges =
-      replaced_module_list
+      diff.removed_modules
       |> TaskUtils.map_concurrently(&remote_incoming_edges(call_graph, &1))
       |> Enum.concat()
-      |> Enum.reject(&replaced_edge?(&1, removed_modules, replaced_modules, call_graph))
+      |> Enum.reject(&removed_edge?(&1, removed_modules, call_graph))
 
-    TaskUtils.map_concurrently(replaced_module_list, &remove_module_vertices(call_graph, &1))
-    TaskUtils.map_concurrently(edited_modules, &build_for_module(call_graph, ir_plt, &1))
+    TaskUtils.map_concurrently(diff.removed_modules, &remove_module_vertices(call_graph, &1))
 
     add_edges(call_graph, kept_edges)
-
-    diff.added_modules
-    |> Enum.filter(ir_built?)
-    |> TaskUtils.map_concurrently(&build_for_module(call_graph, ir_plt, &1))
 
     refresh_protocol_dispatch_edges(call_graph, diff.added_modules ++ diff.edited_modules)
 
@@ -2769,10 +2475,10 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Replaces the edges of the changed Erlang modules with those of their new infos, given by module
-  (see `Hologram.Compiler.CompiledErlang.info/3`), and puts the infos into the call graph's Erlang
-  info PLT. The BEAM-built Elixir modules (see start/1) among them are changed Erlang modules too,
-  built with their definition IR from the given IR PLT when it holds it (see build_beam_module/4).
+  Replaces the edges of the given changed modules, Erlang and Elixir ones, with those of their new
+  infos, given by module (see `Hologram.Compiler.CompiledErlang.info/3`), and puts the infos into the
+  call graph's Erlang info PLT. An Elixir module is built with its definition IR from the given IR PLT
+  when it holds it (see build_beam_module/4).
 
   The edges from other modules to the changed ones are kept, also to a module whose BEAM file is
   gone: its callers aren't built again, so their edges must be there when the file is back.
@@ -2794,7 +2500,7 @@ defmodule Hologram.Compiler.CallGraph do
         call_graph,
         &1,
         PLT.get!(erlang_info_plt, &1),
-        beam_module_def(call_graph, ir_plt, &1)
+        beam_module_def(ir_plt, &1)
       )
     )
 
@@ -3056,7 +2762,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
   open through the runtime's functions and the runtime's indirect calls (see
-  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
+  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/3`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
   The `:exception_message_callers` are the callers of `Exception.message/1` that are not runtime
@@ -3078,11 +2784,7 @@ defmodule Hologram.Compiler.CallGraph do
   def runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt) do
     read_graph(call_graph.pid, fn graph ->
       graph
-      |> DynamicCallGate.runtime_dynamic_calls(
-        runtime_mfas,
-        ir_plt,
-        call_graph.beam_elixir_modules
-      )
+      |> DynamicCallGate.runtime_dynamic_calls(runtime_mfas, ir_plt)
       |> Map.merge(%{
         exception_message_callers: exception_message_callers(graph, runtime_mfas),
         struct_impls: runtime_struct_impls(graph, runtime_mfas, call_graph.module_info_plt)
@@ -3150,13 +2852,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   ## Options
 
-    * `:erlang_info_plt` - the PLT of the infos of the Erlang modules the graph reaches (see
-      `Hologram.Compiler.CompiledErlang.info/3`); defaults to none, under which the graph isn't
-      grown by Erlang modules.
-    * `:beam_elixir_modules` - the Elixir modules built into the graph from their BEAM files, like
-      Erlang modules, rather than from their IR (see `build_beam_module/4`): a set of them, or
-      `:all`, which the build gives; defaults to none. Needs `:erlang_info_plt`, where their entries
-      go.
+    * `:erlang_info_plt` - the PLT of the infos of the modules built into the graph, Erlang and
+      Elixir ones (see `Hologram.Compiler.CompiledErlang.info/3`); defaults to none, under which the
+      graph isn't grown by Erlang modules.
     * `:erlang_js_dir` - the dir of the hand-ported Erlang functions the infos are built with;
       needed with `:erlang_info_plt`.
     * `:graph` - the initial `Digraph` to seed the agent with; defaults to an empty graph.
@@ -3169,12 +2867,6 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec start(T.opts()) :: t
   def start(opts \\ []) do
-    beam_elixir_modules = opts[:beam_elixir_modules] || MapSet.new()
-
-    if beam_elixir_modules != MapSet.new() and opts[:erlang_info_plt] == nil do
-      raise ArgumentError, "BEAM-built Elixir modules need an Erlang info PLT"
-    end
-
     state = %{
       graph: opts[:graph] || Digraph.new(),
       modules: opts[:modules] || MapSet.new(),
@@ -3201,7 +2893,6 @@ defmodule Hologram.Compiler.CallGraph do
       module_info_plt: opts[:module_info_plt],
       erlang_info_plt: opts[:erlang_info_plt],
       erlang_js_dir: opts[:erlang_js_dir],
-      beam_elixir_modules: beam_elixir_modules,
       pausable_execution?: Hologram.pausable_execution?()
     }
   end
@@ -3295,10 +2986,6 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  defp add_call_edges(call_graph, from_vertex, to_vertex) do
-    add_edges(call_graph, call_edges(from_vertex, to_vertex))
-  end
-
   # TODO: think how to avoid this
   # A component module can be passed as a prop to another component, allowing dynamic usage.
   # In such cases, when this scenario is identified, it becomes necessary
@@ -3312,34 +2999,6 @@ defmodule Hologram.Compiler.CallGraph do
     |> add_edge(module, {module, :action, 3})
     |> add_edge(module, {module, :init, 2})
     |> add_edge(module, {module, :template, 0})
-  end
-
-  # An edge from the function to the option vertex or the by-name vertex of each rule whose code its
-  # clause can need.
-  defp add_option_edges(call_graph, fun_def_vertex, clause, protocol?) do
-    names = FixedOptions.ir_names(clause)
-    sign_fun = &FixedOptions.ir_signs(&1, fun_def_vertex, names, protocol?)
-
-    edges =
-      clause
-      |> option_signs(sign_fun)
-      |> Enum.uniq()
-      |> Enum.map(&{fun_def_vertex, option_sign_vertex(&1)})
-
-    add_edges(call_graph, edges)
-  end
-
-  # An edge from the function to each dynamic and indirect call its clause holds, so that the call is
-  # replaced with the function when its module is patched, and dumped with the graph, and to each
-  # child it gives a supervisor.
-  defp add_tracked_call_edges(call_graph, fun_def_vertex, clause, protocol?) do
-    vertices =
-      tracked_call_vertices(fun_def_vertex, clause, protocol?) ++
-        child_vertices(call_graph, fun_def_vertex, clause)
-
-    edges = Enum.map(vertices, &{fun_def_vertex, &1})
-
-    add_edges(call_graph, edges)
   end
 
   # The functions with an edge to each rule's by-name vertex, by rule.
@@ -3360,18 +3019,6 @@ defmodule Hologram.Compiler.CallGraph do
     if erlang_info_plt, do: PLT.put(erlang_info_plt, Map.to_list(erlang_infos))
 
     :ok
-  end
-
-  # An edge from the function to the callback call vertex when its clause can call a callback
-  # itself (see @callback_call_vertex). A protocol's function dispatches with a remote call on the
-  # implementation module, but its edges to the implementations already lead to the ones that call
-  # callbacks.
-  defp maybe_add_callback_call_edge(call_graph, fun_def_vertex, clause, protocol?) do
-    if calls_callback?(clause, not protocol?) do
-      add_edge(call_graph, fun_def_vertex, @callback_call_vertex)
-    end
-
-    call_graph
   end
 
   # __params__/0 and __route__/0 functions are needed to build page link href (e.g. in Hologram.UI.Link component).
@@ -3436,7 +3083,9 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The edges of the module's compiled functions to what their calls in the info target. A protocol
-  # module's functions get none to the callback call vertex (see maybe_add_callback_call_edge/4).
+  # module's functions get none to the callback call vertex: they dispatch with a remote call on the
+  # implementation module, but their edges to the implementations already lead to the ones that call
+  # callbacks.
   defp beam_call_edges(call_graph, module, info, protocol?) do
     own_records_targets = if info.records?, do: [records_vertex(module)], else: []
 
@@ -3580,93 +3229,6 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.sort()
   end
 
-  # The parts of a call's IR that are values: its args and a module that isn't written out, without
-  # the module and the function that an apply/3 or a call of a function in
-  # Hologram.Compiler.MFARunners has written out.
-  defp call_values(%IR.LocalFunctionCall{args: args}), do: args
-
-  defp call_values(%IR.RemoteFunctionCall{
-         module: %IR.AtomType{value: :erlang},
-         function: :apply,
-         args: [%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{data: args}]
-       }),
-       do: args
-
-  defp call_values(%IR.RemoteFunctionCall{
-         module: %IR.AtomType{value: module},
-         function: function,
-         args: args
-       })
-       when is_mfa_runner(module, function, length(args)) do
-    {named_calls, other_args} = MFARunners.split_ir(module, function, args)
-    [other_args | Enum.map(named_calls, &named_call_values/1)]
-  end
-
-  defp call_values(%IR.RemoteFunctionCall{module: %IR.AtomType{}, args: args}), do: args
-
-  defp call_values(%IR.RemoteFunctionCall{module: module, args: args}), do: [module | args]
-
-  # Whether the IR calls an anonymous function, makes an apply/3 that names its module, function or
-  # arguments only at runtime, or, when dynamic_remote_call? is true, a remote call on a module only
-  # known at runtime. Those can call any function with the arguments they're given, a callback
-  # included. An apply/3 that names all three gets an edge to the function it calls, and a call whose
-  # arguments are all literals, like `mod.__schema__(:fields)`, can't pass a callback.
-  defp calls_callback?(%IR.AnonymousFunctionCall{}, _dynamic_remote_call?), do: true
-
-  defp calls_callback?(
-         %IR.RemoteFunctionCall{
-           module: %IR.AtomType{value: :erlang},
-           function: :apply,
-           args: [module, function, args] = apply_args
-         },
-         dynamic_remote_call?
-       ) do
-    case {module, function, args} do
-      {%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{}} ->
-        calls_callback?(apply_args, dynamic_remote_call?)
-
-      {_module, _function, %IR.ListType{data: data}} ->
-        not Enum.all?(data, &literal_ir?/1) or calls_callback?(apply_args, dynamic_remote_call?)
-
-      _other ->
-        true
-    end
-  end
-
-  defp calls_callback?(
-         %IR.RemoteFunctionCall{module: module, args: args},
-         dynamic_remote_call?
-       ) do
-    (dynamic_remote_call? and not match?(%IR.AtomType{}, module) and
-       not Enum.all?(args, &literal_ir?/1)) or
-      calls_callback?([module | args], dynamic_remote_call?)
-  end
-
-  defp calls_callback?(%_struct{} = ir, dynamic_remote_call?) do
-    ir
-    |> Map.from_struct()
-    |> Map.values()
-    |> calls_callback?(dynamic_remote_call?)
-  end
-
-  defp calls_callback?(list, dynamic_remote_call?) when is_list(list) do
-    Enum.any?(list, &calls_callback?(&1, dynamic_remote_call?))
-  end
-
-  defp calls_callback?(map, dynamic_remote_call?) when is_map(map) do
-    map
-    |> Map.to_list()
-    |> calls_callback?(dynamic_remote_call?)
-  end
-
-  defp calls_callback?(tuple, dynamic_remote_call?) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> calls_callback?(dynamic_remote_call?)
-  end
-
-  defp calls_callback?(_ir, _dynamic_remote_call?), do: false
-
   # The vertices of the children the function gives a supervisor (see Hologram.Compiler.OtpChildren),
   # only with pausable execution on, and none for a function that only lists a protocol's metadata.
   defp child_vertices(call_graph, mfa, clause) do
@@ -3759,23 +3321,6 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The module and the function of a call with everything written out are left out, since the edge to
-  # the function stands for them.
-  defp build_named_call(
-         call_graph,
-         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-          front_args},
-         from_vertex
-       ) do
-    call_graph
-    |> add_call_edges(from_vertex, {module, function, front_args + length(args)})
-    |> build(args, from_vertex)
-  end
-
-  defp build_named_call(call_graph, {module, function, args, _front_args}, from_vertex) do
-    build(call_graph, [module, function, args], from_vertex)
-  end
-
   # Walks a round, builds the modules it asks for, and goes on until a round asks for none.
   defp build_reach_rounds(call_graph, entries, build_modules, built_modules) do
     %{
@@ -3842,14 +3387,6 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]
-
-  # The values among the module, the function and the args list of a function a call names (see
-  # Hologram.Compiler.MFARunners).
-  defp named_call_values({%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{data: args}, _front_args}),
-    do: args
-
-  defp named_call_values({module, function, args_list, _front_args}),
-    do: [module, function, args_list]
 
   # Whether the alias atoms a compiled function names give it edges to those modules. A protocol
   # metadata function names what dispatch needs, and the reflection functions every module gets
@@ -4463,13 +4000,6 @@ defmodule Hologram.Compiler.CallGraph do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
   end
 
-  # Whether the IR is a literal that can't hold a function.
-  defp literal_ir?(%IR.AtomType{}), do: true
-  defp literal_ir?(%IR.FloatType{}), do: true
-  defp literal_ir?(%IR.IntegerType{}), do: true
-  defp literal_ir?(%IR.StringType{}), do: true
-  defp literal_ir?(_ir), do: false
-
   # Only the name of a module, the given sets and the module info PLT are read, so the walk can't
   # raise inside the agent.
   defp list_async_copy_mfas_in_graph(graph, async_mfas, compiled_erlang_mfas, module_info_plt) do
@@ -4787,7 +4317,8 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The functions of named modules the given IR calls remotely, with repeats. :erlang.andalso/2 and
-  # :erlang.orelse/2 aren't listed, since the encoder writes them as JavaScript operators (see build/3).
+  # :erlang.orelse/2 aren't listed, since they are operators, which the
+  # encoder writes with JavaScript's own.
   defp list_remote_calls(%IR.RemoteFunctionCall{
          module: %IR.AtomType{value: :erlang},
          function: function,
@@ -4833,41 +4364,6 @@ defmodule Hologram.Compiler.CallGraph do
       ])
     end
 
-    call_graph
-  end
-
-  defp maybe_add_error_info_formatter_edge(
-         call_graph,
-         %IR.ListType{data: options},
-         from_vertex
-       ) do
-    error_info_pairs =
-      Enum.find_value(options, fn
-        %IR.TupleType{
-          data: [%IR.AtomType{value: :error_info}, %IR.MapType{data: pairs}]
-        } ->
-          {:ok, pairs}
-
-        _option ->
-          nil
-      end)
-
-    default_module =
-      case from_vertex do
-        {module, _function, _arity} -> module
-        module when is_atom(module) -> module
-      end
-
-    with {:ok, pairs} <- error_info_pairs,
-         {:ok, format_module} <- resolve_error_info_key(pairs, :module, default_module),
-         {:ok, format_function} <- resolve_error_info_key(pairs, :function, :format_error) do
-      add_edge(call_graph, from_vertex, {format_module, format_function, 2})
-    else
-      _fallback -> call_graph
-    end
-  end
-
-  defp maybe_add_error_info_formatter_edge(call_graph, _options, _from_vertex) do
     call_graph
   end
 
@@ -4980,45 +4476,6 @@ defmodule Hologram.Compiler.CallGraph do
   defp option_sign_vertex({:option, rule}), do: option_vertex(rule)
 
   defp option_sign_vertex({:option_by_name, rule}), do: option_by_name_vertex(rule)
-
-  # The signs of the calls the IR holds and of the atoms it names as values, at any depth. The given
-  # function returns the signs of one piece of it (see FixedOptions.ir_signs/4). The module and the
-  # function a call has written out are no values.
-  defp option_signs(%call_struct{} = call, sign_fun)
-       when call_struct in [IR.LocalFunctionCall, IR.RemoteFunctionCall] do
-    value_signs =
-      call
-      |> call_values()
-      |> option_signs(sign_fun)
-
-    sign_fun.(call) ++ value_signs
-  end
-
-  defp option_signs(%IR.AtomType{} = atom, sign_fun), do: sign_fun.(atom)
-
-  defp option_signs(%_struct{} = ir, sign_fun) do
-    ir
-    |> Map.from_struct()
-    |> Map.values()
-    |> option_signs(sign_fun)
-  end
-
-  defp option_signs(list, sign_fun) when is_list(list),
-    do: Enum.flat_map(list, &option_signs(&1, sign_fun))
-
-  defp option_signs(map, sign_fun) when is_map(map) do
-    map
-    |> Map.to_list()
-    |> option_signs(sign_fun)
-  end
-
-  defp option_signs(tuple, sign_fun) when is_tuple(tuple) do
-    tuple
-    |> Tuple.to_list()
-    |> option_signs(sign_fun)
-  end
-
-  defp option_signs(_ir, _sign_fun), do: []
 
   # The walk of a page's client code: from its entry MFAs, then through the client code of the
   # components its templatables' server callbacks reference. Returns the state and the
@@ -5263,8 +4720,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The entries a walk starts from after a patch with the given diff, and the reach it starts with:
   # the reached vertices of the removed, edited and added modules are walked again, since the patch
-  # gave them their new calls. A removed module's vertex that code still calls stays reached, and
-  # one nothing calls any more is no vertex of the graph, so the walk drops it (see walk_reach/3).
+  # gave them their new calls. A removed module's vertex that code still calls stays reached, as does
+  # one whose only caller was edited to no longer call it, since the graph keeps the vertex. One that
+  # only removed modules called is no vertex of the graph, so the walk drops it (see walk_reach/3).
   # An added module has reached vertices when code that is not added already called it, like a
   # module removed and then restored. The templatables among the replaced modules are walked again
   # too, which the walk finds again through those vertices, reaching the server callbacks and client
@@ -5314,12 +4772,11 @@ defmodule Hologram.Compiler.CallGraph do
     {entries, new_reach}
   end
 
-  # Whether patch/3 drops the edge to a removed or edited module rather than keep it: an edge from a
-  # removed or edited module, or the dispatch edge of a protocol to a removed implementation.
-  defp replaced_edge?({from_vertex, to_vertex}, removed_modules, replaced_modules, call_graph) do
-    MapSet.member?(replaced_modules, vertex_module(from_vertex)) or
-      (MapSet.member?(removed_modules, vertex_module(to_vertex)) and
-         protocol_function_mfa?(from_vertex, call_graph.module_info_plt))
+  # Whether patch/2 drops the edge to a removed module rather than keep it: an edge from a removed
+  # module, or the dispatch edge of a protocol to a removed implementation.
+  defp removed_edge?({from_vertex, _to_vertex}, removed_modules, call_graph) do
+    MapSet.member?(removed_modules, vertex_module(from_vertex)) or
+      protocol_function_mfa?(from_vertex, call_graph.module_info_plt)
   end
 
   # Runs the function on the agent's graph inside the agent, so that only its result is copied out.
@@ -5351,8 +4808,8 @@ defmodule Hologram.Compiler.CallGraph do
   # module itself (e.g. Enumerable) is unchanged and not re-processed by patch. Its
   # dispatch edges remain stale. This function re-runs add_protocol_call_graph_edges
   # for each affected protocol so dispatch edges reflect the current set of implementations.
-  # A protocol among the added or edited modules was just built, with its edges taken from
-  # the same PLT, so it is skipped. Removed modules are excluded because
+  # A protocol among the added or edited modules is built after the patch, with its edges taken
+  # from the same PLT, so it is skipped. Removed modules are excluded because
   # add_protocol_call_graph_edges auto-creates vertices, which would re-introduce vertices
   # that remove_module_vertices already cleaned up.
   defp refresh_protocol_dispatch_edges(call_graph, added_or_edited_modules) do
@@ -5398,7 +4855,7 @@ defmodule Hologram.Compiler.CallGraph do
     remove_vertices(call_graph, module_vertices(call_graph, module))
 
     # A call, not a cast: it returns once the agent has handled it and the cast above, which the same
-    # process sent before it. patch/3 runs this in tasks, and the messages of different processes have
+    # process sent before it. patch/2 runs this in tasks, and the messages of different processes have
     # no guaranteed order, so a cast could reach the agent after what a later step of the patch sends.
     Agent.update(
       pid,
@@ -5421,20 +4878,6 @@ defmodule Hologram.Compiler.CallGraph do
     graph
     |> Digraph.add_edges(caller_edges)
     |> Digraph.remove_vertices(@manually_ported_elixir_mfas)
-  end
-
-  # Resolves an error_info map key to an atom: an absent key resolves to the
-  # default, a literal atom value resolves to itself, and anything dynamic
-  # (or a nil default) makes the resolution fail.
-  defp resolve_error_info_key(pairs, key, default) do
-    found = Enum.find(pairs, fn {k, _v} -> match?(%IR.AtomType{value: ^key}, k) end)
-
-    case found do
-      {_key_ir, %IR.AtomType{value: value}} -> {:ok, value}
-      nil when is_nil(default) -> :error
-      nil -> {:ok, default}
-      _fallback -> :error
-    end
   end
 
   # The rules a guarded function of which one of the given functions calls by its name (see
@@ -5629,13 +5072,13 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks.
   defp templatable_entries(module), do: [module | server_entries(module)]
 
-  # Whether the graph can be grown by the module and was not yet: an Elixir module the graph holds no
-  # definition of, the module info PLT knows (one it does not know has no beam) and the Erlang info
-  # PLT has no entry for, or, when there is an Erlang info PLT, an Erlang module with no entry in it.
-  # A module built from its BEAM file gets an entry even with no beam, so it is asked for once. Only a
-  # BEAM-built Elixir module (see start/1) can have an entry and no definition in the graph: one whose
-  # BEAM file is gone. Its entry's digest changes once the file is back (see
-  # Hologram.Compiler.list_changed_erlang_modules/1), which builds it again.
+  # Whether the graph can be grown by the module and was not yet: an Elixir module the graph holds
+  # no definition of, the module info PLT knows (one it does not know has no beam) and the Erlang
+  # info PLT has no entry for, or, when there is an Erlang info PLT, an Erlang module with no entry
+  # in it. A module gets an entry even with no beam, so it is asked for once. An Elixir module can
+  # have an entry and no definition in the graph: one whose BEAM file is gone. Its entry's digest
+  # changes once the file is back (see Hologram.Compiler.list_changed_erlang_modules/1), which
+  # builds it again.
   defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
     if Reflection.alias?(module) do
       not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and

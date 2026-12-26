@@ -1734,7 +1734,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     call_graph = %{kept_call_graph | module_info_plt: module_info_plt}
     diff = %{added_modules: [], edited_modules: [], removed_modules: [module]}
 
-    CallGraph.patch(call_graph, ir_plt, diff)
+    CallGraph.patch(call_graph, diff)
     CallGraph.remove_vertices(call_graph, CallGraph.module_vertices(call_graph, module))
     assert CallGraph.build_reach(call_graph, diff, fn _modules -> :ok end) == []
     PLT.delete(ir_plt, module)
@@ -1757,7 +1757,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert File.exists?(call_graph_dump_path)
 
     erlang_info_plt = PLT.start()
-    call_graph = CallGraph.start(beam_elixir_modules: :all, erlang_info_plt: erlang_info_plt)
+    call_graph = CallGraph.start(erlang_info_plt: erlang_info_plt)
 
     assert CallGraph.load(call_graph, call_graph_dump_path) == :ok
 
@@ -3975,13 +3975,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a regroup lists the chunks on a graph holding what its walk built", %{opts: opts} do
       run(opts)
 
-      %{call_graph: call_graph, chunks: chunks, data_layer: data_layer, ir_plt: ir_plt} =
+      %{call_graph: call_graph, chunks: chunks, data_layer: data_layer} =
         cache_state()
 
       # An implementation calling a helper, so that a copy of the graph without it loses the helper.
       impl = Module.safe_concat(ImplProtocol, ImplStruct3)
 
-      CallGraph.patch(call_graph, ir_plt, %{
+      CallGraph.patch(call_graph, %{
         added_modules: [],
         edited_modules: [],
         removed_modules: [impl]

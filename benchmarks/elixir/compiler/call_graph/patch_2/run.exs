@@ -7,8 +7,8 @@ alias Hologram.Reflection
 Benchee.run(
   %{
     "no module changes" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
@@ -20,8 +20,8 @@ Benchee.run(
       end
     },
     "1 module added " => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         diff = %{
@@ -34,8 +34,8 @@ Benchee.run(
       end
     },
     "1 module removed " => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         diff = %{
@@ -48,8 +48,8 @@ Benchee.run(
       end
     },
     "1 module edited " => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         diff = %{
@@ -62,8 +62,8 @@ Benchee.run(
       end
     },
     "100% modules added" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
@@ -75,8 +75,8 @@ Benchee.run(
       end
     },
     "100% modules removed" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
@@ -88,8 +88,8 @@ Benchee.run(
       end
     },
     "100% modules edited" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
@@ -101,8 +101,8 @@ Benchee.run(
       end
     },
     "33% added, 33% removed, 34% edited" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
@@ -114,8 +114,8 @@ Benchee.run(
       end
     },
     "1% added, 1% removed, 1% edited" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
@@ -127,8 +127,8 @@ Benchee.run(
       end
     },
     "10 added, 10 removed, 10 edited" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         diff = %{
@@ -141,8 +141,8 @@ Benchee.run(
       end
     },
     "3 added, 3 removed, 3 edited" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         diff = %{
@@ -155,8 +155,8 @@ Benchee.run(
       end
     },
     "1 added, 1 removed, 1 edited" => {
-      fn {call_graph, ir_plt, diff} ->
-        CallGraph.patch(call_graph, ir_plt, diff)
+      fn {call_graph, diff} ->
+        CallGraph.patch(call_graph, diff)
       end,
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         diff = %{
@@ -177,12 +177,18 @@ Benchee.run(
     {modules, ir_plt, module_info_plt}
   end,
   before_each: fn {modules, ir_plt, module_info_plt, diff} ->
-    call_graph = CallGraph.start(module_info_plt: module_info_plt)
+    call_graph =
+      CallGraph.start(
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: Path.join([Reflection.root_dir(), "assets", "js", "erlang"]),
+        module_info_plt: module_info_plt
+      )
+
     call_graph_modules = modules -- diff.added_modules
 
-    Enum.each(call_graph_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
+    Compiler.build_graph_modules!(call_graph, ir_plt, call_graph_modules)
 
-    {call_graph, ir_plt, diff}
+    {call_graph, diff}
   end,
   after_each: fn call_graph ->
     CallGraph.stop(call_graph)
@@ -190,7 +196,7 @@ Benchee.run(
   formatters: [
     Benchee.Formatters.Console,
     {Benchee.Formatters.Markdown,
-     description: "Hologram.Compiler.CallGraph.patch/3", file: Path.join(__DIR__, "README.md")}
+     description: "Hologram.Compiler.CallGraph.patch/2", file: Path.join(__DIR__, "README.md")}
   ],
   time: 10
 )

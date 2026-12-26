@@ -1105,7 +1105,6 @@ defmodule Hologram.Framework do
 
     call_graph =
       [
-        beam_elixir_modules: MapSet.new(stdlib_modules),
         erlang_info_plt: PLT.start(),
         erlang_js_dir: @erlang_js_dir,
         module_info_plt: Compiler.build_module_info_plt!(PLT.start(), nil)

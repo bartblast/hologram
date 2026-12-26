@@ -293,9 +293,9 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   A function of an Elixir module that is ported by hand (see
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0`) is listed both as compiled and as
-  skipped. Its calls are kept because the call graph built from the module's IR holds them too, until
-  the manually ported functions are removed from it. Its JS is never compiled, so it's skipped, which
-  also sends the module's own calls of it to the hand-written version, and it can't pause.
+  skipped. Its calls are kept because the call graph holds them until the manually ported functions
+  are removed from it. Its JS is never compiled, so it's skipped, which also sends the module's own
+  calls of it to the hand-written version, and it can't pause.
 
   A module with no BEAM file has no functions, and its digest is `:missing`.
   """

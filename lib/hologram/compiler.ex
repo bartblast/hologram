@@ -384,7 +384,6 @@ defmodule Hologram.Compiler do
 
     call_graph =
       [
-        beam_elixir_modules: :all,
         erlang_info_plt: PLT.start(),
         erlang_js_dir: Path.join([hologram_dir(), "assets", "js", "erlang"]),
         module_info_plt: module_info_plt
@@ -478,7 +477,6 @@ defmodule Hologram.Compiler do
 
     # The gate and the rules are taken while the graph still holds the runtime's MFAs.
     gate = %{
-      beam_elixir_modules: call_graph.beam_elixir_modules,
       held_types:
         list_types_with_impl(
           CallGraph.page_impl_seeds(call_graph).types,
@@ -518,8 +516,8 @@ defmodule Hologram.Compiler do
   see `build_missing_ir!/2`); a caller the IR PLT does not hold after that is skipped, as
   `validate_prop_usages/2` skips one.
 
-  In a module the call graph built from its BEAM file, every function is read: there the graph can
-  name an anonymous function, or a function the asking one was inlined into, as the caller.
+  Every function of a caller's module is read, since the graph can name an anonymous function, or a
+  function the asking one was inlined into, as the caller.
 
   ## Options
 
@@ -545,7 +543,7 @@ defmodule Hologram.Compiler do
     build_caller_ir!(callers, CallGraph.module_info_plt(call_graph), ir_plt)
 
     callers
-    |> put_beam_module_functions(call_graph.beam_elixir_modules, ir_plt)
+    |> list_module_functions(ir_plt)
     |> Enum.flat_map(&caller_operation_asks(&1, ir_plt))
   end
 
@@ -831,31 +829,28 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Builds the given modules into the call graph and returns it: the Erlang ones and the call graph's
-  BEAM-built Elixir modules (see `CallGraph.start/1`) from their BEAM files, the other Elixir ones from
-  their IR. It builds only them, not the modules they reach (see `build_reach!/3`), and needs an Erlang
-  info PLT on the call graph, where the infos of the modules built from BEAM files go.
+  Builds the given modules into the call graph from their BEAM files and returns it. It builds only
+  them, not the modules they reach (see `build_reach!/3`), and needs an Erlang info PLT on the call
+  graph, where their infos go.
 
-  The IR of every given Elixir module is built into the IR PLT when it doesn't hold it, since a BEAM-built
-  one takes its dynamic calls from it. Raises `Hologram.CompileError` naming the module when a module has
-  no debug info.
+  The IR of every given Elixir module is built into the IR PLT when it doesn't hold it, since the
+  module's dynamic calls are taken from it. Raises `Hologram.CompileError` naming the
+  module when a module has no debug info.
   """
   @spec build_graph_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
-  # The BEAM files are read before the IR is built, so that a module without debug info fails with the
-  # error that says how to compile it (see ServerOnlyDefaults.hide/1), not with the one of the IR build.
+  # The BEAM files are read before the IR is built, so that a module without debug info fails with
+  # the error that says how to compile it (see ServerOnlyDefaults.hide/1), not with the one of
+  # build_missing_ir!/2.
   def build_graph_modules!(call_graph, ir_plt, modules) do
-    {beam_modules, ir_modules} = Enum.split_with(modules, &built_from_beam?(&1, call_graph))
-    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
+    consolidated_beams = CompiledErlang.consolidated_beams(modules)
 
     infos =
       TaskUtils.map_concurrently(
-        beam_modules,
+        modules,
         &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
       )
 
     build_missing_ir!(ir_plt, Enum.filter(modules, &Reflection.alias?/1))
-
-    TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
 
     TaskUtils.map_concurrently(infos, fn {module, info} ->
       build_erlang_graph_module!(call_graph, ir_plt, module, info)
@@ -993,7 +988,8 @@ defmodule Hologram.Compiler do
   `build_sync_constants/3`). Every function is read but Elixir's and Hologram's, which never name
   the app's model, and the generated functions of entity types and Ecto schemas
   (`__relationships__/0`, `__schema__/1` and the like), which name every relationship and field
-  their module declares. Kept whole, not narrowed to the names the model declares now: a model
+  their module declares. A function is read with the ones it calls in its module, since the graph
+  lacks the calls erlc inlined. Kept whole, not narrowed to the names the model declares now: a model
   change derives again without listing the pages again. A function many pages reach is read once.
 
   The functions a page reaches through protocol implementations (see `list_reach_by_page/3`) are read
@@ -1003,27 +999,14 @@ defmodule Hologram.Compiler do
   written in one piece in such a function does name its root, its own type included. The
   implementations of the types a page holds only through rows are read by `fold_held_impls/5`.
 
-  ## Options
-
-    * `:beam_elixir_modules` - the Elixir modules the call graph built from their BEAM files, whose
-      functions are read with the ones they call in their module, since the graph lacks the calls
-      erlc inlined (default: none).
-
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_kept_page_reach_4/README.md
   """
-  @spec build_kept_page_reach([{module, page_reach}], [module], PLT.t(), PLT.t(), T.opts()) :: %{
+  @spec build_kept_page_reach([{module, page_reach}], [module], PLT.t(), PLT.t()) :: %{
           module => kept_page_reach
         }
-  def build_kept_page_reach(
-        reach_by_page,
-        permission_checking_pages,
-        module_info_plt,
-        ir_plt,
-        opts \\ []
-      ) do
+  def build_kept_page_reach(reach_by_page, permission_checking_pages, module_info_plt, ir_plt) do
     checking_pages = MapSet.new(permission_checking_pages)
-    beam_elixir_modules = Keyword.get_lazy(opts, :beam_elixir_modules, &MapSet.new/0)
-    read_by_mfa = read_by_mfa(reach_by_page, module_info_plt, ir_plt, beam_elixir_modules)
+    read_by_mfa = read_by_mfa(reach_by_page, module_info_plt, ir_plt)
     read_of = &Map.get(read_by_mfa, &1, %{atoms: MapSet.new(), chains: [], names: MapSet.new()})
 
     Map.new(reach_by_page, fn {page_module, reach} ->
@@ -1085,7 +1068,7 @@ defmodule Hologram.Compiler do
     read_by_mfa =
       mfas_by_key
       |> Enum.map(fn {key, mfas} -> {key, %{mfas: mfas}} end)
-      |> read_by_mfa(module_info_plt, ir_plt, call_graph.beam_elixir_modules)
+      |> read_by_mfa(module_info_plt, ir_plt)
 
     Map.new(mfas_by_key, fn {key, mfas} ->
       reads =
@@ -3438,10 +3421,10 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found
-  and the edited and added BEAM-built Elixir modules, in line with their BEAM files as they are now,
-  the BEAM-built Elixir modules among them with their definition IR, built into the given IR PLT
-  first when it doesn't hold it (see `CallGraph.patch_erlang_modules/3`).
+  Brings the given modules of the call graph, the ones `list_changed_erlang_modules/1` found and the
+  edited and added Elixir modules, in line with their BEAM files as they are now, the Elixir modules
+  among them with their definition IR, built into the given IR PLT first when it doesn't hold it (see
+  `CallGraph.patch_erlang_modules/3`).
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do
@@ -3459,7 +3442,7 @@ defmodule Hologram.Compiler do
     ir_modules =
       for {module, info} <- infos,
           info.digest != :missing,
-          CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, module),
+          Reflection.alias?(module),
           do: module
 
     build_missing_ir!(ir_plt, ir_modules)
@@ -3997,10 +3980,9 @@ defmodule Hologram.Compiler do
   # are kept apart from the atoms: they name modules, and no relationship or derived field. An
   # implementation's own type is left out of its modules.
   #
-  # A function of a module built from its BEAM file is read with every function it calls in its
-  # module, directly or through another: the graph lacks the calls erlc inlined, so those functions
-  # can be missing from the reach. A graph built from the IR reaches all of them.
-  defp read_by_mfa(reach_by_page, module_info_plt, ir_plt, beam_elixir_modules) do
+  # A function is read with every function it calls in its module, directly or through another: the
+  # graph lacks the calls erlc inlined, so those functions can be missing from the reach.
+  defp read_by_mfa(reach_by_page, module_info_plt, ir_plt) do
     lib_dirs = lib_dirs()
 
     mfas_by_module =
@@ -4035,10 +4017,7 @@ defmodule Hologram.Compiler do
           CallGraph.protocol_metadata_mfa?(mfa, module_info_plt)
       end
 
-      callees =
-        if CallGraph.beam_elixir_module?(beam_elixir_modules, module),
-          do: ir_local_callees(ir_plt, module),
-          else: %{}
+      callees = ir_local_callees(ir_plt, module)
 
       read_mfas_by_mfa =
         module_mfas
@@ -4102,26 +4081,6 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The given callers, with every function of a caller's module in place of the caller when the
-  # module was built from its BEAM file, sorted.
-  defp put_beam_module_functions(callers, beam_elixir_modules, ir_plt) do
-    {beam_callers, ir_callers} =
-      Enum.split_with(callers, fn {module, _function, _arity} ->
-        CallGraph.beam_elixir_module?(beam_elixir_modules, module)
-      end)
-
-    beam_modules = MapSet.new(beam_callers, fn {module, _function, _arity} -> module end)
-
-    beam_functions =
-      for module <- beam_modules,
-          function_def <- module_function_defs(ir_plt, module),
-          uniq: true do
-        {module, function_def.name, function_def.arity}
-      end
-
-    Enum.sort(ir_callers ++ beam_functions)
-  end
-
   # The given functions with every function they call, directly or through another.
   defp with_callees(functions, callees),
     do: with_callees(functions, callees, MapSet.new(functions))
@@ -4137,7 +4096,7 @@ defmodule Hologram.Compiler do
     with_callees(new_functions ++ functions, callees, Enum.into(new_functions, visited))
   end
 
-  # What the given function's clauses write: see read_by_mfa/4.
+  # What the given function's clauses write: see read_by_mfa/3.
   defp read_function(clauses, mfa, own_type) do
     spelled = collect_atoms(clauses, MapSet.new())
 
@@ -4451,22 +4410,13 @@ defmodule Hologram.Compiler do
   end
 
   # Builds a module into the call graph from the given info, with its definition IR from the IR PLT
-  # when it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
+  # when it's an Elixir module, then puts the info into the graph's Erlang info PLT, in that
   # order since the walk never asks again for a module with an entry.
   defp build_erlang_graph_module!(call_graph, ir_plt, module, info) do
-    module_def = CallGraph.beam_module_def(call_graph, ir_plt, module)
+    module_def = CallGraph.beam_module_def(ir_plt, module)
 
     CallGraph.build_beam_module(call_graph, module, info, module_def)
     PLT.put(call_graph.erlang_info_plt, module, info)
-  end
-
-  # Whether the module is built into the call graph from its BEAM file, like every Erlang module and
-  # the call graph's BEAM-built Elixir modules, rather than from its IR. A module defined in Elixir
-  # under a name without the Elixir prefix (defmodule :foo) has no IR in the IR PLT, so it's an
-  # Erlang one here.
-  defp built_from_beam?(module, call_graph) do
-    not Reflection.alias?(module) or
-      CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, module)
   end
 
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
@@ -5703,6 +5653,21 @@ defmodule Hologram.Compiler do
       end
     end)
     |> Enum.sort()
+  end
+
+  # Every function of the given callers' modules, sorted, as {module, name, arity}. A module the IR
+  # PLT doesn't hold has none.
+  defp list_module_functions(callers, ir_plt) do
+    modules = MapSet.new(callers, fn {module, _function, _arity} -> module end)
+
+    functions =
+      for module <- modules,
+          function_def <- module_function_defs(ir_plt, module),
+          uniq: true do
+        {module, function_def.name, function_def.arity}
+      end
+
+    Enum.sort(functions)
   end
 
   # Filtered in the table, so no info is copied out of it.
@@ -8284,9 +8249,10 @@ defmodule Hologram.Compiler do
   end
 
   # Whether the module's functions are rendered from its BEAM file rather than from its IR: true for
-  # every Erlang module, and for an Elixir module with an entry in the Erlang info PLT, which only the
-  # call graph's BEAM-built Elixir modules have. Without the PLT no Elixir module is. Only the name
-  # says which kind a module is, as in built_from_beam?/2.
+  # every Erlang module, and for an Elixir module with an entry in the Erlang info PLT, which the ones
+  # built into the call graph have. Without the PLT no Elixir module is. Only the name says which kind
+  # a module is: one defined in Elixir under a name without the Elixir prefix (defmodule :foo) has no
+  # IR in the IR PLT, so it's an Erlang one here.
   defp rendered_from_beam?(module, erlang_info_plt) do
     not Reflection.alias?(module) or
       (erlang_info_plt != nil and PLT.member?(erlang_info_plt, module))

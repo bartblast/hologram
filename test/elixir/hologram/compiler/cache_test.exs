@@ -1094,12 +1094,6 @@ defmodule Hologram.Compiler.CacheTest do
   end
 
   describe "reset/0" do
-    test "starts a call graph that builds every Elixir module from its BEAM file" do
-      assert reset() == :ok
-
-      assert get().call_graph.beam_elixir_modules == :all
-    end
-
     test "stops the kept call graph and starts an empty one" do
       old_call_graph = get().call_graph
       CallGraph.add_vertex(old_call_graph, {Module1, :fun_1, 0})

@@ -94,7 +94,6 @@ defmodule Hologram.Test.StdlibPage do
 
     call_graph =
       CallGraph.start(
-        beam_elixir_modules: :all,
         erlang_info_plt: erlang_info_plt,
         erlang_js_dir: Path.join(@js_dir, "erlang"),
         module_info_plt: module_info_plt,

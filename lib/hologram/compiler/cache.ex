@@ -707,11 +707,7 @@ defmodule Hologram.Compiler.Cache do
     %{
       app_versions: nil,
       bundle_inputs: nil,
-      call_graph:
-        CallGraph.start(
-          beam_elixir_modules: :all,
-          erlang_info_plt: erlang_info_plt
-        ),
+      call_graph: CallGraph.start(erlang_info_plt: erlang_info_plt),
       chunks: nil,
       compile_started?: false,
       compile_state_changed?: false,

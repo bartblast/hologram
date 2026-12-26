@@ -127,7 +127,6 @@ defmodule Hologram.Test.Helpers do
   @spec build_project_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
   def build_project_call_graph(ir_plt, module_info_plt) do
     [
-      beam_elixir_modules: :all,
       erlang_info_plt: PLT.start(),
       erlang_js_dir: Path.join([Reflection.root_dir(), "assets", "js", "erlang"]),
       module_info_plt: module_info_plt

@@ -538,27 +538,23 @@ defmodule Mix.Tasks.Compile.Hologram do
           ir_diff.removed_modules ++ ir_diff.edited_modules
         )
 
-      # The edited and added modules built from their BEAM files (see CallGraph.start/1), which the
-      # patch leaves out. Built before the walk, which reads the edges of a broadcast caller to know
-      # where to start. An edited one can be missing from the changed Erlang modules: the graph holds
-      # nothing of a module that only now became a broadcast caller.
-      patched_beam_modules =
-        Enum.filter(
-          graph_diff.edited_modules ++ graph_diff.added_modules,
-          &CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, &1)
-        )
+      # The edited and added modules, which the patch doesn't build. Built before the walk, which
+      # reads the edges of a broadcast caller to know where to start. An edited one can be missing
+      # from the changed Erlang modules: the graph holds nothing of a module that only now became a
+      # broadcast caller.
+      patched_modules = graph_diff.edited_modules ++ graph_diff.added_modules
 
       call_graph
-      |> CallGraph.patch(ir_plt, graph_diff)
+      |> CallGraph.patch(graph_diff)
       |> Compiler.patch_erlang_modules!(
         ir_plt,
-        Enum.uniq(changed_erlang_modules ++ patched_beam_modules)
+        Enum.uniq(changed_erlang_modules ++ patched_modules)
       )
       |> CallGraph.add_non_discoverable_edges()
 
       # A changed Erlang module counts as edited whatever happened to its BEAM file, since its callers
-      # still call it. Only here: the steps above read IR, which an Erlang module has none of. A
-      # BEAM-built Elixir module can be in both lists.
+      # still call it. Only here: the steps above read IR, which an Erlang module has none of. An
+      # Elixir module can be in both lists.
       walk_diff = %{
         graph_diff
         | edited_modules: Enum.uniq(graph_diff.edited_modules ++ changed_erlang_modules)
@@ -814,7 +810,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Which reflection functions each page can call (see Hologram.Compiler.DynamicCallGate): given
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
-        beam_elixir_modules: call_graph.beam_elixir_modules,
         held_types: gate_held_types,
         ir_plt: ir_plt,
         runtime: runtime_dynamic_calls
@@ -1958,9 +1953,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     base_reach_by_page =
       listed_reach
-      |> Compiler.build_kept_page_reach(permission_checking_pages, module_info_plt, ir_plt,
-        beam_elixir_modules: call_graph.beam_elixir_modules
-      )
+      |> Compiler.build_kept_page_reach(permission_checking_pages, module_info_plt, ir_plt)
       |> then(&Map.merge(context.kept_page_reach, &1))
 
     # Everything below counts the implementations of the types a page holds through rows. What's
@@ -3200,16 +3193,15 @@ defmodule Mix.Tasks.Compile.Hologram do
       :ok = Cache.reset_kept_state()
       cache = Cache.get()
 
-      # The two dumps are one before picture, and the graph dump is never written without the
-      # module info dump, so a module info dump without a graph dump is not a before picture:
-      # diffing against it would report no changes and leave the empty graph with nothing to
-      # patch. Neither is a graph dump of another dump version, of a graph with other BEAM-built
-      # Elixir modules or of the other pausable execution setting, which the graph does not load (see
-      # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages and
-      # the broadcast callers are patched in, and the graph is grown from them (see
-      # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing
-      # them left the before picture marker (see compile/1): the graph can be from an edit the infos
-      # are from before.
+      # The two dumps are one before picture, and the graph dump is never written without the module
+      # info dump, so a module info dump without a graph dump is not a before picture: diffing
+      # against it would report no changes and leave the empty graph with nothing to patch. Neither
+      # is a graph dump of another dump version or of the other pausable execution setting, which
+      # the graph does not load (see CallGraph.load/2). Without a graph dump every module counts as
+      # added, of which the pages and the broadcast callers are patched in, and the graph is grown
+      # from them (see Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that
+      # stopped writing them left the before picture marker (see compile/1): the graph can be from
+      # an edit the infos are from before.
       {module_info_plt, dump_stamp} =
         with false <- paths.before_picture_pending?,
              true <- File.exists?(paths.call_graph_dump_path),

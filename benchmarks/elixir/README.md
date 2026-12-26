@@ -169,37 +169,9 @@ list_runtime_mfas/1        308.21        3.24 ms    ±11.32%        3.13 ms     
 ```
 
 
-### ✅ compiler » call_graph » patch_3
+### compiler » call_graph » patch_2
 
-```
-Name                                         ips        average  deviation         median         99th %
-no module changes                       17733.43      0.0564 ms    ±21.76%      0.0513 ms      0.0919 ms
-1 module added                          10980.55      0.0911 ms    ±12.24%      0.0884 ms       0.119 ms
-1 module removed                           91.52       10.93 ms    ±96.67%        4.12 ms       27.26 ms
-1 module edited                            82.97       12.05 ms    ±76.76%        6.90 ms       29.56 ms
-1 added, 1 removed, 1 edited               78.18       12.79 ms    ±65.49%        9.01 ms       33.07 ms
-3 added, 3 removed, 3 edited               44.10       22.67 ms    ±43.10%       17.50 ms       41.41 ms
-10 added, 10 removed, 10 edited            18.58       53.83 ms    ±17.12%       50.19 ms       71.67 ms
-1% added, 1% removed, 1% edited             9.25      108.09 ms     ±9.95%      101.86 ms      126.58 ms
-100% modules added                          5.31      188.48 ms     ±5.70%      187.78 ms      218.36 ms
-100% modules removed                        0.52     1917.03 ms     ±1.44%     1912.47 ms     1957.76 ms
-33% added, 33% removed, 34% edited          0.51     1954.29 ms     ±0.73%     1958.86 ms     1970.03 ms
-100% modules edited                        0.147     6779.83 ms     ±0.65%     6779.83 ms     6811.00 ms
-
-Comparison: 
-no module changes                       17733.43
-1 module added                          10980.55 - 1.61x slower +0.0347 ms
-1 module removed                           91.52 - 193.76x slower +10.87 ms
-1 module edited                            82.97 - 213.73x slower +12.00 ms
-1 added, 1 removed, 1 edited               78.18 - 226.82x slower +12.73 ms
-3 added, 3 removed, 3 edited               44.10 - 402.10x slower +22.62 ms
-10 added, 10 removed, 10 edited            18.58 - 954.58x slower +53.77 ms
-1% added, 1% removed, 1% edited             9.25 - 1916.86x slower +108.04 ms
-100% modules added                          5.31 - 3342.33x slower +188.42 ms
-100% modules removed                        0.52 - 33995.56x slower +1916.98 ms
-33% added, 33% removed, 34% edited          0.51 - 34656.31x slower +1954.24 ms
-100% modules edited                        0.147 - 120229.58x slower +6779.77 ms
-```
+No result yet, run `benchmarks/elixir/compiler/call_graph/patch_2/run.exs`.
 
 
 ### ✅ compiler » call_graph » remove_manually_ported_mfas_1

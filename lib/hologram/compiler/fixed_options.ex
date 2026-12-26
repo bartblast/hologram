@@ -34,7 +34,6 @@ defmodule Hologram.Compiler.FixedOptions do
   # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
 
   alias Hologram.Compiler.Helpers
-  alias Hologram.Compiler.IR
   alias Hologram.Compiler.MFARunners
 
   @rules %{
@@ -235,64 +234,6 @@ defmodule Hologram.Compiler.FixedOptions do
   def guarded_functions(rule), do: Map.keys(@rules[rule].guarded)
 
   @doc """
-  Returns the names of guarded functions the given IR holds as atoms, at any depth.
-  """
-  @spec ir_names(term) :: MapSet.t(atom)
-  def ir_names(ir) do
-    ir
-    |> collect_names([])
-    |> MapSet.new()
-  end
-
-  @doc """
-  Returns the signs of the given piece of IR in the given function: a call, or an atom, which can be
-  a module named as a value. Only the piece itself is checked, not what's inside it.
-
-  `names` are the names of guarded functions the whole definition of the function holds (see
-  `ir_names/1`). A call of a function whose name isn't known is checked with each of them, since the
-  name can come from a variable, a match or an arg of an anonymous function.
-
-  `protocol?` tells whether the function's module is a protocol, whose `impl_for!/1` returns the
-  implementation to call.
-  """
-  @spec ir_signs(IR.t(), mfa, Enumerable.t(atom), boolean) :: [sign]
-  def ir_signs(ir, from, names, protocol? \\ false)
-
-  def ir_signs(%IR.AtomType{value: value}, from, _names, _protocol?),
-    do: module_signs(from, value)
-
-  def ir_signs(
-        %IR.LocalFunctionCall{function: function, args: args},
-        {module, _function, _arity} = from,
-        _names,
-        _protocol?
-      ) do
-    call_signs(from, {:fixed, module}, {:fixed, function}, Enum.map(args, &ir_value/1))
-  end
-
-  def ir_signs(
-        %IR.RemoteFunctionCall{module: module, function: function, args: args},
-        from,
-        names,
-        protocol?
-      ) do
-    arg_values = Enum.map(args, &ir_value/1)
-
-    with %IR.AtomType{value: module_atom} <- module,
-         [_named_call | _rest] = named_calls <-
-           split_named({module_atom, function, length(args)}, arg_values) do
-      named_calls
-      |> Enum.flat_map(&named_call_signs(from, &1, names))
-      |> Enum.uniq()
-    else
-      _no_named_function ->
-        call_signs(from, ir_module_value(module, protocol?), {:fixed, function}, arg_values)
-    end
-  end
-
-  def ir_signs(_ir, _from, _names, _protocol?), do: []
-
-  @doc """
   Returns the signs of an atom the given function names as a value.
   """
   @spec module_signs(mfa, atom) :: [sign]
@@ -380,32 +321,6 @@ defmodule Hologram.Compiler.FixedOptions do
     end
   end
 
-  defp collect_names(%IR.AtomType{value: value}, names) when is_map_key(@guarded_names, value),
-    do: [value | names]
-
-  defp collect_names(%_struct{} = ir, names) do
-    ir
-    |> Map.from_struct()
-    |> Map.values()
-    |> collect_names(names)
-  end
-
-  defp collect_names(ir, names) when is_list(ir), do: Enum.reduce(ir, names, &collect_names/2)
-
-  defp collect_names(ir, names) when is_map(ir) do
-    ir
-    |> Map.to_list()
-    |> collect_names(names)
-  end
-
-  defp collect_names(ir, names) when is_tuple(ir) do
-    ir
-    |> Tuple.to_list()
-    |> collect_names(names)
-  end
-
-  defp collect_names(_ir, names), do: names
-
   defp forwarder?(rule, {module, function, arity}) do
     MapSet.member?(@forwarders, {rule, module}) or
       MapSet.member?(@forwarders, {rule, module, source_function(function, arity)})
@@ -422,29 +337,6 @@ defmodule Hologram.Compiler.FixedOptions do
       true -> rule
     end
   end
-
-  defp ir_module_value(%IR.LocalFunctionCall{function: :impl_for!, args: [_term]}, true),
-    do: :implementation
-
-  defp ir_module_value(module, _protocol?), do: ir_value(module)
-
-  defp ir_value(%IR.AtomType{value: value}), do: {:fixed, value}
-
-  defp ir_value(%IR.IntegerType{value: value}), do: {:fixed, value}
-
-  defp ir_value(%IR.ListType{data: data}) do
-    values = Enum.map(data, &ir_value/1)
-
-    if Enum.all?(values, &match?({:fixed, _term}, &1)),
-      do: {:fixed, Enum.map(values, &elem(&1, 1))},
-      else: {:list, values}
-  end
-
-  defp ir_value(%IR.StringType{value: value}), do: {:fixed, value}
-
-  defp ir_value(%IR.TupleType{data: data}), do: {:tuple, Enum.map(data, &ir_value/1)}
-
-  defp ir_value(_ir), do: :unknown
 
   defp light_args?(:heavy, _args), do: false
 

@@ -551,7 +551,6 @@ defmodule Hologram.CompilerTest do
   # A dynamic call gate that opens no reflection function of its own.
   defp closed_gate do
     %{
-      beam_elixir_modules: :all,
       held_types: MapSet.new(),
       ir_plt: PLT.start(),
       runtime: %{
@@ -1920,9 +1919,9 @@ defmodule Hologram.CompilerTest do
       assert operation_asks(graph, PLT.start()) == []
     end
 
-    # The graph of a BEAM-built module names the anonymous function f/2 calls can?/3 in, and g/2 as
-    # the caller when erlc inlined ask/2 into it.
-    test "reads every function of a BEAM-built module that has a caller" do
+    # The graph names the anonymous function f/2 calls can?/3 in, and g/2 as the caller when erlc
+    # inlined ask/2 into it.
+    test "reads every function of a module that has a caller" do
       plt =
         asker_plt(~S"""
         defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
@@ -1937,7 +1936,7 @@ defmodule Hologram.CompilerTest do
         {:g, 2, {Hologram.Auth, :can?, 3}}
       ]
 
-      graph = %{asker_graph(edges) | beam_elixir_modules: MapSet.new([@asker])}
+      graph = asker_graph(edges)
 
       assert operation_asks(graph, plt) == [
                %{line: 4, mfa: {@asker, :ask, 2}, operation: :editr},
@@ -2883,12 +2882,11 @@ defmodule Hologram.CompilerTest do
       assert [%{root: ImplEntity2}] = result.key.query_chains
     end
 
-    test "reads the functions erlc inlined in a BEAM-built module", %{
+    test "reads the functions erlc inlined", %{
       module_info_plt: module_info_plt
     } do
       call_graph =
         CallGraph.start(
-          beam_elixir_modules: MapSet.new([Module52]),
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
           module_info_plt: module_info_plt
@@ -5648,7 +5646,7 @@ defmodule Hologram.CompilerTest do
           module_info_plt: module_info_plt
         )
 
-      CallGraph.build_for_module(call_graph, ir_plt, page)
+      build_graph_modules!(call_graph, ir_plt, [page])
       CallGraph.add_edge(call_graph, {page, :template, 0}, {module, :run, 1})
 
       diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
@@ -6130,10 +6128,15 @@ defmodule Hologram.CompilerTest do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
 
-      call_graph = CallGraph.start(module_info_plt: module_info_plt)
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
       ir_plt = build_missing_ir!(PLT.start(), [page, protocol])
-      CallGraph.build_for_module(call_graph, ir_plt, page)
-      CallGraph.build_for_module(call_graph, ir_plt, protocol)
+      build_graph_modules!(call_graph, ir_plt, [page, protocol])
 
       # The page's client code calls the protocol, and no code names the struct it is implemented for.
       CallGraph.add_edge(call_graph, {page, :action, 3}, {protocol, :my_fun, 1})
@@ -6167,10 +6170,11 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_vertex?(call_graph, {struct, :__struct__, 1})
     end
 
-    test "builds the IR of exactly the modules it returns, besides the ones built before", %{
-      ir_plt: ir_plt,
-      result: result
-    } do
+    test "builds the IR of exactly the Elixir modules it returns, besides the ones built before",
+         %{
+           ir_plt: ir_plt,
+           result: result
+         } do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
       protocol = Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
 
@@ -6179,7 +6183,8 @@ defmodule Hologram.CompilerTest do
         |> PLT.keys()
         |> Enum.sort()
 
-      assert ir_modules == Enum.sort([page, protocol | result.built_modules])
+      elixir_modules = Enum.filter(result.built_modules, &Reflection.alias?/1)
+      assert ir_modules == Enum.sort([page, protocol | elixir_modules])
     end
 
     test "returns the client protocols", %{result: result} do
@@ -6234,8 +6239,7 @@ defmodule Hologram.CompilerTest do
       Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1.Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
 
     ir_plt = build_missing_ir!(PLT.start(), [page, protocol])
-    CallGraph.build_for_module(call_graph, ir_plt, page)
-    CallGraph.build_for_module(call_graph, ir_plt, protocol)
+    build_graph_modules!(call_graph, ir_plt, [page, protocol])
 
     # Only the implementation's chunk reaches the Erlang module.
     CallGraph.add_edge(call_graph, {page, :action, 3}, {protocol, :my_fun, 1})
@@ -6679,20 +6683,17 @@ defmodule Hologram.CompilerTest do
 
   describe "build_graph_modules!/3" do
     setup %{module_info_plt: module_info_plt} do
-      start_graph = fn beam_elixir_modules ->
+      call_graph =
         CallGraph.start(
-          beam_elixir_modules: beam_elixir_modules,
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir,
           module_info_plt: module_info_plt
         )
-      end
 
-      [start_graph: start_graph]
+      [call_graph: call_graph]
     end
 
-    test "builds Elixir modules from their BEAM files", %{start_graph: start_graph} do
-      call_graph = start_graph.(:all)
+    test "builds Elixir modules from their BEAM files", %{call_graph: call_graph} do
       ir_plt = PLT.start()
 
       assert build_graph_modules!(call_graph, ir_plt, [Enum]) == call_graph
@@ -6702,19 +6703,7 @@ defmodule Hologram.CompilerTest do
       assert PLT.member?(ir_plt, Enum)
     end
 
-    test "builds Elixir modules that aren't BEAM-built from their IR", %{start_graph: start_graph} do
-      call_graph = start_graph.(MapSet.new())
-      ir_plt = PLT.start()
-
-      build_graph_modules!(call_graph, ir_plt, [Enum])
-
-      assert CallGraph.has_edge?(call_graph, {Enum, :into, 2}, {Enum, :into_protocol, 2})
-      refute PLT.member?(call_graph.erlang_info_plt, Enum)
-      assert PLT.member?(ir_plt, Enum)
-    end
-
-    test "builds Erlang modules from their BEAM files", %{start_graph: start_graph} do
-      call_graph = start_graph.(:all)
+    test "builds Erlang modules from their BEAM files", %{call_graph: call_graph} do
       ir_plt = PLT.start()
 
       build_graph_modules!(call_graph, ir_plt, [:code])
@@ -6724,9 +6713,7 @@ defmodule Hologram.CompilerTest do
       refute PLT.member?(ir_plt, :code)
     end
 
-    test "doesn't build the modules they reach", %{start_graph: start_graph} do
-      call_graph = start_graph.(:all)
-
+    test "doesn't build the modules they reach", %{call_graph: call_graph} do
       build_graph_modules!(call_graph, PLT.start(), [Enum])
 
       assert CallGraph.has_vertex?(call_graph, {Enumerable, :reduce, 3})
@@ -6943,55 +6930,29 @@ defmodule Hologram.CompilerTest do
       assert :secrets in atoms
     end
 
-    test "keeps what the functions erlc inlined in a BEAM-built module write", %{
-      module_info_plt: module_info_plt
-    } do
+    test "keeps what the functions erlc inlined write", %{module_info_plt: module_info_plt} do
       info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: false}
       module_info_plt = PLT.put(module_info_plt, Module52, info)
       ir_plt = PLT.start()
 
-      # The reach a page gets from a graph of the module built with or without its BEAM file.
-      kept_reach = fn beam_elixir_modules, build ->
-        call_graph =
-          CallGraph.start(
-            beam_elixir_modules: beam_elixir_modules,
-            erlang_info_plt: PLT.start(),
-            erlang_js_dir: @erlang_js_dir
-          )
+      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+      build_graph_modules!(call_graph, ir_plt, [Module52])
 
-        build.(call_graph)
+      mfas =
+        for {Module52, _function, _arity} = mfa <-
+              call_graph
+              |> CallGraph.get_graph()
+              |> Digraph.reachable([{Module52, :my_fun_1, 1}]) do
+          mfa
+        end
 
-        mfas =
-          for {Module52, _function, _arity} = mfa <-
-                call_graph
-                |> CallGraph.get_graph()
-                |> Digraph.reachable([{Module52, :my_fun_1, 1}]) do
-            mfa
-          end
+      refute {Module52, :my_fun_2, 1} in mfas
 
-        opts = [beam_elixir_modules: beam_elixir_modules]
-        reach = [{Module1, %{mfas: mfas, types: []}}]
+      reach = [{Module1, %{mfas: mfas, types: []}}]
 
-        {mfas, build_kept_page_reach(reach, [], module_info_plt, ir_plt, opts)}
-      end
+      assert %{Module1 => %{atoms: atoms, query_chains: [_chain]}} =
+               build_kept_page_reach(reach, [], module_info_plt, ir_plt)
 
-      {ir_mfas, ir_reach} =
-        kept_reach.(MapSet.new(), fn call_graph ->
-          build_missing_ir!(ir_plt, [Module52])
-          CallGraph.build_for_module(call_graph, ir_plt, Module52)
-        end)
-
-      {beam_mfas, beam_reach} =
-        [Module52]
-        |> MapSet.new()
-        |> kept_reach.(&patch_erlang_modules!(&1, ir_plt, [Module52]))
-
-      assert {Module52, :my_fun_2, 1} in ir_mfas
-      refute {Module52, :my_fun_2, 1} in beam_mfas
-
-      assert beam_reach == ir_reach
-
-      assert %{Module1 => %{atoms: atoms, query_chains: [_chain]}} = beam_reach
       assert :first_helper in atoms
       assert :second_helper in atoms
       refute :unrelated in atoms
@@ -7005,10 +6966,9 @@ defmodule Hologram.CompilerTest do
       module_info_plt = PLT.put(module_info_plt, Module52, info)
 
       reach = %{mfas: [{Module52, :__my_fun_5__, 1}], types: []}
-      opts = [beam_elixir_modules: MapSet.new([Module52])]
 
       assert %{Module1 => %{atoms: atoms}} =
-               build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start(), opts)
+               build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start())
 
       assert :first_helper in atoms
       refute :generated in atoms
@@ -7323,9 +7283,16 @@ defmodule Hologram.CompilerTest do
   describe "build_reach!/3" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
-      call_graph = CallGraph.start(module_info_plt: module_info_plt)
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
       ir_plt = build_missing_ir!(PLT.start(), [page])
-      CallGraph.build_for_module(call_graph, ir_plt, page)
+      build_graph_modules!(call_graph, ir_plt, [page])
 
       diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
 
@@ -7361,7 +7328,7 @@ defmodule Hologram.CompilerTest do
       refute unreached_module in CallGraph.modules(call_graph)
     end
 
-    test "builds the IR of exactly the modules it returns, besides the page", %{
+    test "builds the IR of exactly the Elixir modules it returns, besides the page", %{
       built_modules: built_modules,
       ir_plt: ir_plt
     } do
@@ -7372,7 +7339,8 @@ defmodule Hologram.CompilerTest do
         |> PLT.keys()
         |> Enum.sort()
 
-      assert ir_modules == Enum.sort([page | built_modules])
+      elixir_modules = Enum.filter(built_modules, &Reflection.alias?/1)
+      assert ir_modules == Enum.sort([page | elixir_modules])
     end
 
     test "builds nothing on a walk with an empty diff", %{call_graph: call_graph, ir_plt: ir_plt} do
@@ -7382,23 +7350,21 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "build_reach!/3, BEAM-built Elixir modules" do
+  describe "build_reach!/3, Elixir modules" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
 
-      # Grows a graph that builds the given Elixir modules from their BEAM files with the page's
-      # template calling the given functions.
-      build_reach = fn beam_elixir_modules, callees ->
+      # Grows a graph with the page's template calling the given functions.
+      build_reach = fn callees ->
         call_graph =
           CallGraph.start(
-            beam_elixir_modules: MapSet.new(beam_elixir_modules),
             erlang_info_plt: PLT.start(),
             erlang_js_dir: @erlang_js_dir,
             module_info_plt: module_info_plt
           )
 
         ir_plt = build_missing_ir!(PLT.start(), [page])
-        CallGraph.build_for_module(call_graph, ir_plt, page)
+        build_graph_modules!(call_graph, ir_plt, [page])
 
         Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
         diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
@@ -7424,7 +7390,7 @@ defmodule Hologram.CompilerTest do
         Application.put_env(:hologram, :client_stacktraces, stacktraces?)
 
         {call_graph, _ir_plt} =
-          build_reach.([CallGraphModule50], [{CallGraphModule50, :my_fun_1, 1}])
+          build_reach.([{CallGraphModule50, :my_fun_1, 1}])
 
         page_mfas =
           call_graph
@@ -7436,9 +7402,9 @@ defmodule Hologram.CompilerTest do
       end
     end
 
-    test "builds a module in the set from its BEAM file", %{build_reach: build_reach} do
+    test "builds a module from its BEAM file", %{build_reach: build_reach} do
       {call_graph, ir_plt} =
-        build_reach.([CallGraphModule45], [{CallGraphModule45, :my_fun_1, 1}])
+        build_reach.([{CallGraphModule45, :my_fun_1, 1}])
 
       lambda = {CallGraphModule45, :"-my_fun_1/1-fun-0-", 1}
 
@@ -7457,7 +7423,7 @@ defmodule Hologram.CompilerTest do
       {_own_beam_path, consolidated_beam_path} =
         load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
 
-      {call_graph, _ir_plt} = build_reach.([FallbackProtocol], [{FallbackProtocol, :run, 1}])
+      {call_graph, _ir_plt} = build_reach.([{FallbackProtocol, :run, 1}])
 
       info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
 
@@ -7465,24 +7431,14 @@ defmodule Hologram.CompilerTest do
       assert list_changed_erlang_modules(call_graph) == []
     end
 
-    test "gives a module in the set the dynamic calls of its IR", %{build_reach: build_reach} do
+    test "gives a module the dynamic calls of its IR", %{build_reach: build_reach} do
       {call_graph, _ir_plt} =
-        build_reach.([CallGraphModule47], [{CallGraphModule47, :my_fun_2, 1}])
+        build_reach.([{CallGraphModule47, :my_fun_2, 1}])
 
       dynamic_call =
         {:dynamic_call, {CallGraphModule47, :my_fun_3, 1}, :__schema__, 1, {:param, 0}}
 
       assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_2, 1}, dynamic_call)
-    end
-
-    test "builds a module from its IR with the set empty", %{build_reach: build_reach} do
-      {call_graph, ir_plt} = build_reach.([], [{CallGraphModule45, :my_fun_1, 1}])
-
-      refute CallGraph.has_vertex?(call_graph, {CallGraphModule45, :"-my_fun_1/1-fun-0-", 1})
-      assert {CallGraphModule46, :my_fun, 1} in reached_vertices(call_graph)
-      refute PLT.member?(call_graph.erlang_info_plt, CallGraphModule45)
-      assert PLT.member?(ir_plt, CallGraphModule45)
-      assert CallGraphModule45 in CallGraph.modules(call_graph)
     end
   end
 
@@ -7498,7 +7454,7 @@ defmodule Hologram.CompilerTest do
         )
 
       ir_plt = build_missing_ir!(PLT.start(), [page])
-      CallGraph.build_for_module(call_graph, ir_plt, page)
+      build_graph_modules!(call_graph, ir_plt, [page])
 
       # Grows the graph with the page's template calling the given functions.
       build_reach = fn callees ->
@@ -13187,7 +13143,6 @@ defmodule Hologram.CompilerTest do
 
       opts = [
         gate: %{
-          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -13335,7 +13290,6 @@ defmodule Hologram.CompilerTest do
     } do
       opts = [
         gate: %{
-          beam_elixir_modules: :all,
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
@@ -15080,10 +15034,9 @@ defmodule Hologram.CompilerTest do
       assert list_changed_erlang_modules(call_graph) == []
     end
 
-    test "builds the missing IR of a BEAM-built Elixir module and its dynamic calls" do
+    test "builds the missing IR of an Elixir module and its dynamic calls" do
       call_graph =
         CallGraph.start(
-          beam_elixir_modules: MapSet.new([CallGraphModule47]),
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir
         )
@@ -15099,13 +15052,12 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_1, 1}, dynamic_call)
     end
 
-    test "reads a BEAM-built protocol's consolidated BEAM file while its dir is off the code path" do
+    test "reads a protocol's consolidated BEAM file while its dir is off the code path" do
       {_own_beam_path, consolidated_beam_path} =
         load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
 
       call_graph =
         CallGraph.start(
-          beam_elixir_modules: MapSet.new([FallbackProtocol]),
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir
         )
@@ -15116,10 +15068,9 @@ defmodule Hologram.CompilerTest do
       assert info.beam_path == consolidated_beam_path
     end
 
-    test "builds no IR of an Erlang module when every Elixir module is BEAM-built" do
+    test "builds no IR of an Erlang module" do
       call_graph =
         CallGraph.start(
-          beam_elixir_modules: :all,
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir
         )
@@ -15132,12 +15083,11 @@ defmodule Hologram.CompilerTest do
       assert PLT.member?(call_graph.erlang_info_plt, :lists)
     end
 
-    test "builds no IR of a BEAM-built Elixir module whose BEAM file is gone" do
+    test "builds no IR of an Elixir module whose BEAM file is gone" do
       module = Hologram.Test.Fixtures.Compiler.NotExisting
 
       call_graph =
         CallGraph.start(
-          beam_elixir_modules: MapSet.new([module]),
           erlang_info_plt: PLT.start(),
           erlang_js_dir: @erlang_js_dir
         )
