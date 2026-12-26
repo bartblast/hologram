@@ -31,6 +31,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.StaleDataModelError
   alias Hologram.Sync.Carry
   alias Hologram.Sync.FinalSeq
+  alias Hologram.Sync.Inverses
   alias Hologram.Template.Renderer
   alias Hologram.Test.Fixtures.Entity.Module1
   alias Hologram.Test.Fixtures.Entity.Module13
@@ -41,6 +42,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module26
   alias Hologram.Test.Fixtures.Entity.Module28
   alias Hologram.Test.Fixtures.Entity.Module3
+  alias Hologram.Test.Fixtures.Entity.Module30
   alias Hologram.Test.Fixtures.Entity.Module32
   alias Hologram.Test.Fixtures.Entity.Module33
   alias Hologram.Test.Fixtures.Entity.Module37
@@ -102,6 +104,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module207
   alias Hologram.Test.Fixtures.Template.Renderer.Module216
   alias Hologram.Test.Fixtures.Template.Renderer.Module218
+  alias Hologram.Test.Fixtures.Template.Renderer.Module220
   alias Hologram.WriteBatch.Record
 
   use_module_stub :asset_manifest_cache
@@ -200,6 +203,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         csrf_token: @page_opts[:csrf_token],
         identity_tag: "test-identity-tag",
         instance_id: @page_opts[:instance_id],
+        instance_token: "test-instance-token",
         mount_data: result.mount_data,
         page_digest: PageDigestRegistry.lookup(page_module),
         replica_id: @page_opts[:replica_id],
@@ -888,6 +892,34 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert String.contains?(html, ~s|"a":["#{target.id}"]|)
     end
 
+    test "says what the inverse sets its rows state reverse" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module220, :dummy_module_220_digest)
+
+      {:ok, followed} = create(Module30.new(body: "followed"))
+      {:ok, follower} = create(Module30.new(body: "follower"))
+      :ok = add_relationship(Module30, follower.id, :follows, followed.id)
+
+      %{mount_data: mount_data} = render_page(Module220, %{}, @server, @page_opts)
+
+      rows = mount_data.sync_rows.put_entity[inspect(Module30)]
+
+      assert Enum.find(rows, &(&1.id == followed.id)).followers == [follower.id]
+
+      assert mount_data.sync_inverses == %{
+               inspect(Module30) => %{followers: [inspect(Module30), "follows"]}
+             }
+    end
+
+    test "names no inverse when its rows state no inverse set" do
+      {:ok, required} = create(Module1.new())
+      {:ok, _entity} = create(Module3.new(c_id: required.id))
+
+      %{mount_data: mount_data} = render_page(Module167, %{}, @server, @page_opts)
+
+      assert mount_data.sync_rows != %{}
+      assert mount_data.sync_inverses == %{}
+    end
+
     # A row holds whatever was written to the database, and it is printed into the boot data block -
     # so a value that spells a closing tag would end that element and put whatever follows it into
     # the document as markup. The escape leaves the value identical to whoever parses the JSON.
@@ -1345,6 +1377,72 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert String.contains?(html, ~s|"syncCounts":{}|)
       assert String.contains?(html, ~s|"syncCountTypes":{}|)
+    end
+  end
+
+  # The client's store can bring back rows a query no longer matches, so the page names the rows its
+  # render answered each query with.
+  describe "the answers a page hands its client" do
+    setup do
+      setup_page_rendering([
+        {Module167, :dummy_module_167_digest},
+        {Module175, :dummy_module_175_digest}
+      ])
+
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [])
+      QueryCache.init(nil)
+
+      :ok
+    end
+
+    defp module_167_key do
+      include_key =
+        ~s|{"cardinality":"set","entity":"#{inspect(Entity2)}","filter":[],"include":{},"skip":null,"sort":[["id","asc"]],"take":null}|
+
+      ~s|{"cardinality":"set","entity":"#{inspect(Module3)}","filter":[],"include":{"a":#{include_key}},"skip":null,"sort":[["id","asc"]],"take":null}|
+    end
+
+    test "carries the ids of the rows a query was answered with, on a first page and on a navigation" do
+      {:ok, required} = create(Module1.new())
+
+      {:ok, source} =
+        %{c_id: required.id}
+        |> Module3.new()
+        |> create()
+
+      expected = %{module_167_key() => [source.id]}
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == expected
+
+      assert render_page(Module167, %{}, %Server{}, initial_page?: false).mount_data.sync_answers ==
+               expected
+    end
+
+    test "carries no ids for a query that matched no row" do
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == %{module_167_key() => []}
+    end
+
+    test "carries nothing for a page whose fields only count" do
+      assert Module175
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == %{}
+    end
+
+    test "carries nothing for a query reading a lazy type" do
+      dump_query_cache(QueryCacheStub, false, Reflection.list_entities(), [Entity2])
+      QueryCache.init(nil)
+
+      assert Module167
+             |> render_page_html()
+             |> boot_data()
+             |> Map.fetch!("syncAnswers") == %{}
     end
   end
 
@@ -2122,7 +2220,7 @@ defmodule Hologram.Template.RendererDerivedTest do
         |> Module14.new()
         |> DB.create!()
 
-      {rows, sync_tokens_digest} =
+      {rows, sync_tokens_digest, inverses} =
         FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
           try_session_user_rows(user.id, fn -> true end)
         end)
@@ -2130,48 +2228,76 @@ defmodule Hologram.Template.RendererDerivedTest do
       assert %{put_entity: %{"Hologram.Test.Fixtures.Entity.Module14" => [%{}]}} = rows
       assert rows == FinalSeq.with_pinned(4_216, fn -> session_user_rows(user.id) end)
       assert sync_tokens_digest == @sync_tokens_digest
+      assert inverses == %{}
     end
 
-    test "answers no row or digest to a tab of another model" do
+    # The user entity of the fixtures declares no inverse of a to-many, so one of its attributes is
+    # taken for one.
+    defp stub_user_inverse do
+      on_exit(&Inverses.reset_cache/0)
+
+      :persistent_term.put({Inverses, nil}, %{
+        "Hologram.Test.Fixtures.Entity.Module14" => %{email: ["MyApp.Team", "members"]}
+      })
+    end
+
+    test "answers what the inverse sets the session user's row states reverse" do
+      stub_user_inverse()
+
+      user =
+        %{email: "renderer_14@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      assert {%{put_entity: _rows}, _sync_tokens_digest, inverses} =
+               try_session_user_rows(user.id, fn -> true end)
+
+      assert inverses == %{
+               "Hologram.Test.Fixtures.Entity.Module14" => %{email: ["MyApp.Team", "members"]}
+             }
+    end
+
+    test "answers no row, digest or inverses to a tab of another model" do
       user =
         %{email: "renderer_13@example.com"}
         |> Module14.new()
         |> DB.create!()
 
-      assert try_session_user_rows(user.id, fn -> false end) == {nil, nil}
+      assert try_session_user_rows(user.id, fn -> false end) == {nil, nil, %{}}
     end
 
-    test "answers no row or digest when there's no row to carry" do
+    test "answers no row, digest or inverses when there's no row to carry" do
       result =
         FinalSeq.with_pinned(4_216, @sync_tokens_digest, fn ->
           try_session_user_rows(nil, fn -> true end)
         end)
 
-      assert result == {nil, nil}
+      assert result == {nil, nil, %{}}
     end
 
-    test "answers no row or digest and logs when the read raises" do
+    test "answers no row, digest or inverses and logs when the read raises" do
       log =
         capture_log(fn ->
-          assert try_session_user_rows(nil, fn -> raise "my error" end) == {nil, nil}
+          assert try_session_user_rows(nil, fn -> raise "my error" end) == {nil, nil, %{}}
         end)
 
       assert log =~ "reading the session user's row failed: my error"
     end
 
-    test "answers no row or digest and logs when the read exits" do
+    test "answers no row, digest or inverses and logs when the read exits" do
       log =
         capture_log(fn ->
-          assert try_session_user_rows(nil, fn -> exit(:my_reason) end) == {nil, nil}
+          assert try_session_user_rows(nil, fn -> exit(:my_reason) end) == {nil, nil, %{}}
         end)
 
       assert log =~ "reading the session user's row failed: :my_reason"
     end
 
-    test "answers no row or digest without a log while the data model is held" do
+    test "answers no row, digest or inverses without a log while the data model is held" do
       log =
         capture_log(fn ->
-          assert try_session_user_rows(nil, fn -> raise StaleDataModelError end) == {nil, nil}
+          assert try_session_user_rows(nil, fn -> raise StaleDataModelError end) ==
+                   {nil, nil, %{}}
         end)
 
       assert log == ""

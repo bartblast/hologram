@@ -35,6 +35,7 @@ import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/holog
 import Model from "../../assets/js/model.mjs";
 import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import QueryAnswers from "../../assets/js/query_answers.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
@@ -270,6 +271,38 @@ describe("DataLayer", () => {
       assert.deepStrictEqual(boxedTasks(result), allTasks());
     });
 
+    it("answers rows with the ones the page answered with, until the tab has caught up", () => {
+      sinon.stub(SyncStream, "syncCursor").value(null);
+      sinon.stub(SyncStream, "placeIsWhole").value(true);
+
+      const titles = () =>
+        boxedTasks(
+          DataLayer.answerDerivedQuery(
+            null,
+            "MyApp.Listing",
+            Type.atom("tasks"),
+            [],
+            sortedByTitle(),
+          ).value,
+        ).map(([_type, title]) => title);
+
+      DataLayer.ingestMountData({
+        actorKey: LocalDatabase.actorKey,
+        syncAnswers: {[QuerySpelling.spell(sortedByTitle())]: ["t2"]},
+        syncLogSeq: 50,
+        syncPoint: "50",
+        syncRebuildSeq: 0,
+        syncRows: {},
+        syncTokensDigest: "digest-1",
+      });
+
+      assert.deepStrictEqual(titles(), ["Call Ann"]);
+
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+
+      assert.deepStrictEqual(titles(), ["Buy milk", "Call Ann"]);
+    });
+
     it("counts locally once the whole pot is complete", () => {
       LocalDatabase.syncCounts = {
         [carriedKey("MyApp.Complete", "count", notDoneCount())]: 42,
@@ -301,6 +334,145 @@ describe("DataLayer", () => {
       );
 
       sinon.assert.notCalled(spell);
+    });
+
+    // A tab holding every row it was told of can still be behind the page.
+    describe("a count of a page the tab hasn't caught up with", () => {
+      const place = (seq) => `${seq}.0.0.0.0.0.0`;
+
+      const mount = (counts, syncPoint = "50") => {
+        const keyed = (value) =>
+          Object.fromEntries(
+            Object.entries(counts).map(([module, count]) => [
+              carriedKey(module, "count", notDoneCount()),
+              value(count),
+            ]),
+          );
+
+        DataLayer.ingestMountData({
+          actorKey: LocalDatabase.actorKey,
+          syncAnswers: {},
+          syncCountTypes: keyed(() => [TASK]),
+          syncCounts: keyed((count) => count),
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncRows: {},
+          syncTokensDigest: "digest-1",
+        });
+      };
+
+      const answerCount = (module = "MyApp.Behind") =>
+        DataLayer.answerDerivedQuery(
+          null,
+          module,
+          Type.atom("count"),
+          [],
+          notDoneCount(),
+        ).value;
+
+      const ownCreate = () => {
+        const batch = new Batch("cid");
+
+        batch.append({
+          entity_id: "t3",
+          entity_type: TASK,
+          new_data: {done: false, title: "Own"},
+          op: "create",
+          stamp: 1_756_100_000_123_000,
+        });
+
+        batch.seq = 1;
+        Overlay.push(batch);
+
+        return batch;
+      };
+
+      beforeEach(() => {
+        sinon.stub(SyncStream, "syncCursor").value(place(40));
+        sinon.stub(SyncStream, "placeIsWhole").value(true);
+        LocalDatabase.markTypesSynced([TASK]);
+        LocalDatabase.markAllSynced();
+      });
+
+      afterEach(() => {
+        Overlay.reset();
+        Batches.pending = [];
+      });
+
+      it("is the page's in a tab whose types are complete", () => {
+        mount({"MyApp.Behind": 0});
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+      });
+
+      it("stays the page's as the types are marked after the page came", () => {
+        LocalDatabase.beginRefill();
+        mount({"MyApp.Behind": 0});
+        LocalDatabase.markTypesSynced([TASK]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+      });
+
+      it("is that page's again once Back returns to it", () => {
+        mount({"MyApp.Behind": 0});
+        mount({"MyApp.Other": 5});
+
+        DataLayer.restoreCounts([]);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+        assert.deepStrictEqual(answerCount("MyApp.Other"), Type.integer(5));
+      });
+
+      it("is local once the place reaches the point", () => {
+        mount({"MyApp.Behind": 0});
+        SyncStream.syncCursor = place(50);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(1));
+      });
+
+      it("is local with an own write of its type, pending and confirmed", () => {
+        mount({"MyApp.Behind": 0});
+
+        const batch = ownCreate();
+        Batches.pending = [batch];
+
+        assert.deepStrictEqual(answerCount(), Type.integer(2));
+
+        sinon.stub(SyncStream, "scheduleRender");
+
+        Batches.settle(1, {
+          overridden_values: {},
+          replacement_values: {},
+          status: "confirmed",
+        });
+
+        assert.deepStrictEqual(answerCount(), Type.integer(2));
+      });
+
+      it("is the page's again once an own write is refused", () => {
+        mount({"MyApp.Behind": 0});
+
+        const batch = ownCreate();
+
+        assert.deepStrictEqual(answerCount(), Type.integer(2));
+
+        Overlay.remove(batch);
+
+        assert.deepStrictEqual(answerCount(), Type.integer(0));
+      });
+
+      it("has no key spelled once the tab has caught up, asked for before or not", () => {
+        mount({"MyApp.Behind": 0, "MyApp.Unasked": 0});
+        answerCount();
+        SyncStream.syncCursor = place(50);
+
+        const spell = sinon.spy(QuerySpelling, "spell");
+
+        answerCount();
+
+        sinon.assert.notCalled(spell);
+      });
     });
 
     // The types the server carried with the count, under the count's own key.
@@ -2214,6 +2386,7 @@ describe("DataLayer", () => {
           "increment/3",
           "normalize/1",
           "one/1",
+          "pinned_value/1",
           "put_attribute/2",
           "put_attribute/3",
           "skip/2",
@@ -2291,6 +2464,13 @@ describe("DataLayer", () => {
 
     it("is the replica in use while a write is queued", () => {
       sinon.stub(Batches, "pendingCount").returns(1);
+
+      assert.equal(DataLayer.queuedReplicaId(), "replica-1");
+    });
+
+    it("is the replica in use while an own write is kept on top of a page's answer", () => {
+      sinon.stub(Batches, "pendingCount").returns(0);
+      sinon.stub(QueryAnswers, "hasOwnChanges").returns(true);
 
       assert.equal(DataLayer.queuedReplicaId(), "replica-1");
     });
@@ -2427,6 +2607,7 @@ describe("DataLayer", () => {
     });
 
     it("files the rows the page carried, and the counts beside them with their types", () => {
+      const inverses = {"MyApp.Tag": {tasks: ["MyApp.Task", "tags"]}};
       const rows = {put_entity: {"MyApp.Task": [{id: "t1"}]}};
 
       DataLayer.ingestMountData({
@@ -2434,11 +2615,13 @@ describe("DataLayer", () => {
         actorKey: "u1",
         syncCountTypes: {"MyApp.Counting/count/": ["MyApp.Task"]},
         syncCounts: {"MyApp.Counting/count/": 3},
+        syncInverses: inverses,
         syncRows: rows,
       });
 
       sinon.assert.calledOnceWithExactly(applying, rows, {
         insertOnly: true,
+        inverses,
         logSeq: null,
         syncTokensDigest: null,
       });
@@ -2584,6 +2767,7 @@ describe("DataLayer", () => {
 
           sinon.assert.calledOnceWithExactly(applying, rows, {
             insertOnly: true,
+            inverses: undefined,
             logSeq: null,
             syncTokensDigest: "digest-1",
           });
@@ -3578,12 +3762,14 @@ describe("DataLayer", () => {
 
       it("takes in the new user's own row", () => {
         const applying = sinon.stub(Deltas, "apply").returns(new Set());
+        const inverses = {"MyApp.User": {teams: ["MyApp.Team", "members"]}};
         const userRow = {put_entity: {"MyApp.User": [{id: "entity-2"}]}};
 
-        followToSecondUser({userRow});
+        followToSecondUser({inverses, userRow});
 
         sinon.assert.calledOnceWithExactly(applying, userRow, {
           insertOnly: true,
+          inverses,
           syncTokensDigest: null,
         });
       });
@@ -4657,12 +4843,15 @@ describe("DataLayer", () => {
     });
 
     it("takes in the new user's own row, under the digest of the sync tokens the reply names", () => {
-      DataLayer.followReplyIdentity(identity);
+      const inverses = {"MyApp.User": {teams: ["MyApp.Team", "members"]}};
+
+      DataLayer.followReplyIdentity({...identity, inverses});
 
       assert.equal(LocalDatabase.syncTokensDigest(), "digest-1");
 
       sinon.assert.calledOnceWithExactly(applying, identity.userRow, {
         insertOnly: true,
+        inverses,
         syncTokensDigest: "digest-1",
       });
     });
@@ -4814,13 +5003,15 @@ describe("DataLayer", () => {
         target,
       });
 
-      let originalDataLayer, originalInstanceId;
+      let originalDataLayer, originalInstanceId, originalInstanceToken;
 
       beforeEach(() => {
         originalDataLayer = Hologram.dataLayer;
         originalInstanceId = App.instanceId;
+        originalInstanceToken = App.instanceToken;
 
         App.instanceId = "test-instance-id";
+        App.instanceToken = "test-instance-token";
         Hologram.dataLayer = DataLayer;
         IdentityTracker.init("1.tag-1");
 
@@ -4836,6 +5027,7 @@ describe("DataLayer", () => {
         DataLayer.catchUpTimer = null;
 
         App.instanceId = originalInstanceId;
+        App.instanceToken = originalInstanceToken;
         ComponentRegistry.clear();
         Hologram.dataLayer = originalDataLayer;
       });

@@ -834,35 +834,34 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       attach_connection(
         "test-instance-id",
-        "old-session",
-        "test-user-id",
+        "test-session",
+        "test-user",
         prior_pid,
         [
-          {{:room_a, "page"}, "test-user-id"},
-          {{:room_b, "comp_1"}, nil}
+          {{:room_a, "page"}, "test-user"},
+          {{:room_b, "comp_1"}, "test-user"}
         ]
       )
 
-      validated_channels =
-        attach_connection(
-          "test-instance-id",
-          "new-session",
-          "test-user-id",
-          new_pid,
-          [{{:room_c, "page"}, "test-user-id"}]
-        )
-
-      assert Enum.sort(validated_channels) == [:room_a, :room_b]
+      # New client claims different bindings - registry should ignore them
+      # and keep the prior canonical set.
+      attach_connection(
+        "test-instance-id",
+        "test-session",
+        "test-user",
+        new_pid,
+        [{{:room_c, "page"}, "test-user"}]
+      )
 
       [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
 
       assert entry.bindings == %{
-               {:room_a, "page"} => "test-user-id",
-               {:room_b, "comp_1"} => nil
+               {:room_a, "page"} => "test-user",
+               {:room_b, "comp_1"} => "test-user"
              }
 
-      assert entry.session_id == "new-session"
-      assert entry.user_id == "test-user-id"
+      assert entry.session_id == "test-session"
+      assert entry.user_id == "test-user"
     end
 
     test "withholds the prior bindings another user authorized" do
@@ -931,7 +930,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       handed_over = %{
         bindings: %{{:room_a, "page"} => "old-user"},
         replaced_at: nil,
+        session_id: nil,
         switch_number: nil,
+        user_id: "old-user",
         withheld: %{{:room_a, "page"} => 1_000}
       }
 
@@ -957,8 +958,10 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
         asked_at: 1_000,
         bindings: %{{:room_a, "page"} => "old-user", {:room_b, "page"} => "old-user"},
         replaced_at: nil,
+        session_id: nil,
         switch_number: nil,
         unheard: %{{:room_a, "page"} => 999, {:room_b, "page"} => 1_001},
+        user_id: "old-user",
         withheld: %{}
       }
 
@@ -975,7 +978,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
         asked_at: 1_000,
         bindings: %{{:room_a, "page"} => "old-user"},
         replaced_at: nil,
+        session_id: nil,
         switch_number: nil,
+        user_id: "old-user",
         withheld: %{}
       }
 
@@ -988,7 +993,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       handed_over = %{
         bindings: %{{:room_a, "page"} => "old-user"},
         replaced_at: nil,
-        switch_number: nil
+        session_id: nil,
+        switch_number: nil,
+        user_id: "old-user"
       }
 
       before_attach = System.system_time(:millisecond)
@@ -996,6 +1003,185 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       assert %{{:room_a, "page"} => withheld_at} = withheld_of("test-instance-id")
       assert withheld_at >= before_attach
+    end
+
+    test "adds the validated bindings to the prior ones when the session's user changed" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "test-session", "old-user", prior_pid, [], 10)
+
+      replace_bindings(
+        "test-instance-id",
+        [{:room_a, "page"}, {:room_b, "page"}],
+        "old-user"
+      )
+
+      apply_deltas("test-instance-id", [{:room_d, "page"}], [], nil)
+      apply_deltas("test-instance-id", [{:room_e, "page"}], [], "new-user")
+
+      replaced_at = replaced_at_of("test-instance-id")
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "test-session",
+          "new-user",
+          new_pid,
+          [{{:room_b, "page"}, nil}, {{:room_c, "page"}, "new-user"}],
+          20
+        )
+
+      assert Enum.sort(channels) == [:room_a, :room_b, :room_c, :room_d, :room_e]
+
+      assert bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => "old-user",
+               {:room_b, "page"} => nil,
+               {:room_c, "page"} => "new-user",
+               {:room_d, "page"} => nil,
+               {:room_e, "page"} => "new-user"
+             }
+
+      assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
+      refute is_map_key(deliverable_bindings_of("test-instance-id"), {:room_a, "page"})
+
+      assert replaced_at_of("test-instance-id") == replaced_at
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "ignores the validated bindings of a page left before the session's user changed" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "test-session", "old-user", prior_pid, [], 20)
+
+      apply_deltas("test-instance-id", [{:room_a, "page"}], [], "old-user")
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "new-user")
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "test-session",
+          "new-user",
+          new_pid,
+          [{{:room_c, "page"}, "new-user"}],
+          10
+        )
+
+      assert Enum.sort(channels) == [:room_a, :room_b]
+
+      assert deliverable_bindings_of("test-instance-id") == %{{:room_b, "page"} => "new-user"}
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "takes over only the time of the last switch when the prior entry belongs to another session" do
+      test_pid = self()
+
+      prior_pid =
+        spawn(fn ->
+          receive do
+            {:close, _reason} = msg -> send(test_pid, {:prior_received, msg})
+          end
+        end)
+
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", prior_pid, [
+        {{:room_a, "page"}, "user-1"}
+      ])
+
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "user-1")
+      replaced_at = replaced_at_of("test-instance-id")
+
+      attach_connection("test-instance-id", "session-2", "user-2", new_pid, [
+        {{:room_c, "page"}, "user-2"}
+      ])
+
+      [{"test-instance-id", entry}] = :ets.lookup(ets_table_name(), "test-instance-id")
+
+      assert entry.bindings == %{{:room_c, "page"} => "user-2"}
+      assert entry.session_id == "session-2"
+      assert entry.sse_pid == new_pid
+      assert entry.user_id == "user-2"
+      assert is_integer(replaced_at)
+      assert replaced_at_of("test-instance-id") == replaced_at
+
+      assert_receive {:prior_received, {:close, {:superseded, prior_entry}}}
+      assert prior_entry.bindings == %{{:room_b, "page"} => "user-1"}
+    end
+
+    test "refuses a connection older than the last switch when the prior entry belongs to another session" do
+      new_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      replace_bindings("test-instance-id", [{:room_b, "page"}], "user-2", 20)
+
+      entries = :ets.lookup(ets_table_name(), "test-instance-id")
+
+      result =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "user-2",
+          new_pid,
+          [{{:room_a, "page"}, "user-2"}],
+          10
+        )
+
+      assert result == :stale
+      assert :ets.lookup(ets_table_name(), "test-instance-id") == entries
+      refute_receive {:close, _reason}
+    end
+
+    test "takes a connection as new as the last switch when the prior entry belongs to another session" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "user-1", 20)
+
+      channels =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "user-2",
+          self(),
+          [{{:room_b, "page"}, "user-2"}],
+          20
+        )
+
+      assert channels == [:room_b]
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
+      assert switch_number_of("test-instance-id") == 20
+    end
+
+    test "keeps the switch number of another session's entry when the client gave none" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [], 10)
+      attach_connection("test-instance-id", "session-2", "user-2", self(), [])
+
+      assert switch_number_of("test-instance-id") == 10
+    end
+
+    test "keeps refusing a command that started before a switch made under another session" do
+      attach_connection("test-instance-id", "session-1", "user-1", self(), [])
+
+      started_at = System.system_time(:millisecond) - 1
+      replace_bindings("test-instance-id", [{:room_a, "page"}], "user-1")
+
+      attach_connection("test-instance-id", "session-2", "user-2", self(), [
+        {{:room_b, "page"}, "user-2"}
+      ])
+
+      {result, _log} =
+        with_log(fn ->
+          apply_deltas(
+            "test-instance-id",
+            [{:room_c, "page"}],
+            [{:room_b, "page"}],
+            "user-1",
+            started_at
+          )
+        end)
+
+      assert result == :stale
+      assert bindings_of("test-instance-id") == %{{:room_b, "page"} => "user-2"}
     end
 
     test "starts a fresh entry with no replaced_at" do
@@ -1077,7 +1263,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       handed_over = %{
         bindings: %{{:room_a, "page"} => "old-user", {:room_b, "page"} => nil},
         replaced_at: 1_234,
-        switch_number: 10
+        session_id: "new-session",
+        switch_number: 10,
+        user_id: "old-user"
       }
 
       validated_channels =
@@ -1091,16 +1279,72 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
           handed_over
         )
 
-      assert Enum.sort(validated_channels) == [:room_a, :room_b]
-      assert bindings_of("test-instance-id") == handed_over.bindings
+      assert Enum.sort(validated_channels) == [:room_a, :room_b, :room_c]
+
+      assert bindings_of("test-instance-id") ==
+               Map.put(handed_over.bindings, {:room_c, "page"}, nil)
+
       assert withheld_keys_of("test-instance-id") == [{:room_a, "page"}]
       assert replaced_at_of("test-instance-id") == 1_234
-      assert switch_number_of("test-instance-id") == 10
+      assert switch_number_of("test-instance-id") == 20
       assert identity_of("test-instance-id") == {"new-session", "new-user"}
     end
 
+    test "takes no binding from an entry of another session handed over from another node" do
+      handed_over = %{
+        asked_at: 1_000,
+        bindings: %{{:room_a, "page"} => "test-user", {:room_b, "page"} => nil},
+        replaced_at: 1_234,
+        session_id: "session-1",
+        switch_number: 10,
+        unheard: %{{:room_a, "page"} => 999},
+        user_id: "test-user",
+        withheld: %{}
+      }
+
+      validated_channels =
+        attach_connection(
+          "test-instance-id",
+          "session-2",
+          "test-user",
+          self(),
+          [{{:room_c, "page"}, "test-user"}],
+          20,
+          handed_over
+        )
+
+      assert validated_channels == [:room_c]
+      assert bindings_of("test-instance-id") == %{{:room_c, "page"} => "test-user"}
+      assert withheld_of("test-instance-id") == %{}
+      assert unheard_of("test-instance-id") == %{}
+    end
+
+    test "takes over no withheld or unheard binding when the prior entry belongs to another session" do
+      prior_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", prior_pid, [
+        {{:room_a, "page"}, "user-1"}
+      ])
+
+      next_pid = spawn(fn -> Process.sleep(:infinity) end)
+      attach_connection("test-instance-id", "session-1", "user-2", next_pid, [])
+      apply_deltas("test-instance-id", [{:room_b, "page"}], [], "user-3")
+
+      assert attach_connection("test-instance-id", "session-2", "user-1", self(), []) == []
+
+      assert bindings_of("test-instance-id") == %{}
+      assert withheld_of("test-instance-id") == %{}
+      assert unheard_of("test-instance-id") == %{}
+    end
+
     test "takes the given switch number when the entry handed over has none" do
-      handed_over = %{bindings: %{}, replaced_at: nil, switch_number: nil}
+      handed_over = %{
+        bindings: %{},
+        replaced_at: nil,
+        session_id: nil,
+        switch_number: nil,
+        user_id: nil
+      }
 
       attach_connection("test-instance-id", nil, nil, self(), [], 20, handed_over)
 
@@ -1114,7 +1358,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       handed_over = %{
         bindings: %{{:room_b, "page"} => nil},
         replaced_at: 1_234,
-        switch_number: 10
+        session_id: nil,
+        switch_number: 10,
+        user_id: nil
       }
 
       attach_connection("test-instance-id", nil, nil, self(), [], nil, handed_over)
@@ -1140,7 +1386,9 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       handed_over = %{
         bindings: %{{:room_a, "page"} => nil},
         replaced_at: 1_234,
-        switch_number: nil
+        session_id: nil,
+        switch_number: nil,
+        user_id: nil
       }
 
       capture_log(fn ->
@@ -1566,7 +1814,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
     end
   end
 
-  describe "hand_over/2" do
+  describe "hand_over/3" do
     test "removes the caller's entry and returns what the next attach needs" do
       supersede("old-user", nil, [{{:room_a, "page"}, "old-user"}, {{:room_b, "page"}, nil}])
       sse_pid = sse_pid_of("test-instance-id")
@@ -1576,11 +1824,13 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
 
       put_time_at("test-instance-id", :unheard, {:room_a, "page"}, 1_000)
 
-      assert hand_over("test-instance-id", sse_pid) == %{
+      assert hand_over("test-instance-id", sse_pid, nil) == %{
                bindings: %{{:room_a, "page"} => "old-user"},
                replaced_at: replaced_at,
+               session_id: nil,
                switch_number: 10,
                unheard: %{{:room_a, "page"} => 1_000},
+               user_id: nil,
                withheld: %{}
              }
 
@@ -1592,7 +1842,7 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       supersede("old-user", nil, bindings)
 
       assert %{bindings: handed_bindings} =
-               hand_over("test-instance-id", sse_pid_of("test-instance-id"))
+               hand_over("test-instance-id", sse_pid_of("test-instance-id"), nil)
 
       assert handed_bindings == Map.new(bindings)
     end
@@ -1602,17 +1852,19 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       put_time_at("test-instance-id", :withheld, {:room_a, "page"}, 1_000)
 
       assert %{withheld: %{{:room_a, "page"} => 1_000}} =
-               hand_over("test-instance-id", sse_pid_of("test-instance-id"))
+               hand_over("test-instance-id", sse_pid_of("test-instance-id"), nil)
     end
 
     test "returns no numbers for an entry that never had them" do
       :ok = register_connection("test-instance-id", self())
 
-      assert hand_over("test-instance-id", self()) == %{
+      assert hand_over("test-instance-id", self(), nil) == %{
                bindings: %{},
                replaced_at: nil,
+               session_id: nil,
                switch_number: nil,
                unheard: %{},
+               user_id: nil,
                withheld: %{}
              }
     end
@@ -1621,19 +1873,34 @@ defmodule Hologram.Realtime.SubscriptionRegistryTest do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
       attach_connection("test-instance-id", nil, nil, sse_pid, [{{:room_a, "page"}, nil}])
 
-      assert hand_over("test-instance-id", self()) == nil
+      assert hand_over("test-instance-id", self(), nil) == nil
       assert bindings_of("test-instance-id") == %{{:room_a, "page"} => nil}
     end
 
+    test "leaves the entry of another session alone" do
+      sse_pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      attach_connection("test-instance-id", "session-1", "user-1", sse_pid, [
+        {{:room_a, "page"}, nil},
+        {{:room_b, "page"}, "user-1"}
+      ])
+
+      entries = :ets.lookup(ets_table_name(), "test-instance-id")
+
+      assert hand_over("test-instance-id", sse_pid, "session-2") == nil
+      assert hand_over("test-instance-id", sse_pid, nil) == nil
+      assert :ets.lookup(ets_table_name(), "test-instance-id") == entries
+    end
+
     test "returns nil for an unknown instance_id" do
-      assert hand_over("test-unknown-instance-id", self()) == nil
+      assert hand_over("test-unknown-instance-id", self(), nil) == nil
     end
 
     test "stops watching the caller, whose end leaves a later entry in place" do
       sse_pid = spawn(fn -> Process.sleep(:infinity) end)
       attach_connection("test-instance-id", nil, nil, sse_pid, [])
 
-      hand_over("test-instance-id", sse_pid)
+      hand_over("test-instance-id", sse_pid, nil)
 
       assert :sys.get_state(SubscriptionRegistry).refs == %{}
 

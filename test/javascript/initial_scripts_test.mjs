@@ -32,6 +32,7 @@ describe("InitialScripts", () => {
     "initialChunkDigests",
     "initialPageDigest",
     "instanceId",
+    "instanceToken",
     "replicaId",
     "replicaToken",
     "userSeal",

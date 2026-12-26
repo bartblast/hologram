@@ -1,8 +1,8 @@
 "use strict";
 
 export default class PerformanceTimer {
-  static diff(startTime) {
-    const diff = performance.now() - startTime;
+  static diff(startTime, endTime = performance.now()) {
+    const diff = endTime - startTime;
 
     if (diff < 1) {
       return `${Math.round(diff * 1000)} μs`;

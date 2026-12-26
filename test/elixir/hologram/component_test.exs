@@ -8,6 +8,7 @@ defmodule Hologram.ComponentTest do
   alias Hologram.Component.Action
   alias Hologram.Component.Command
   alias Hologram.Component.Metadata
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Reflection
   alias Hologram.Server
   alias Hologram.Server.Broadcast
@@ -115,6 +116,25 @@ defmodule Hologram.ComponentTest do
 
     test "raises ArgumentError for an invalid channel" do
       assert_raise ArgumentError, fn -> delete_subscription(@server, "not_a_valid_channel") end
+    end
+
+    test "drops the handler's own removals recorded for the subscription" do
+      server = %{
+        @server
+        | __meta__: %{
+            @server.__meta__
+            | own_subscription_removals: %{
+                {:room_a, "page"} => %{{{:user, 7}, :room_a} => 1},
+                {:room_b, "page"} => %{{{:user, 7}, :room_b} => 2}
+              }
+          }
+      }
+
+      result = delete_subscription(server, :room_a)
+
+      assert result.__meta__.own_subscription_removals == %{
+               {:room_b, "page"} => %{{{:user, 7}, :room_b} => 2}
+             }
     end
   end
 
@@ -2329,6 +2349,40 @@ defmodule Hologram.ComponentTest do
 
     test "raises ArgumentError for an invalid channel" do
       assert_raise ArgumentError, fn -> put_subscription(@server, "not_a_valid_channel") end
+    end
+
+    test "records no own removals when the handler removed nothing" do
+      RemovalNotes.start()
+      RemovalNotes.put({{:user, 7}, :room_b, "page"}, 1_700_000_000_000)
+
+      result = put_subscription(@server, :room_a)
+
+      assert result.__meta__.own_subscription_removals == %{}
+    end
+
+    test "records the handler's own removals of the subscription, under any identity" do
+      own_removals = %{
+        {{:instance, "instance-1"}, :room_a, "page"} => 1_700_000_000_000,
+        {{:user, 7}, :room_a} => 1_700_000_000_001
+      }
+
+      RemovalNotes.start()
+      Enum.each(own_removals, fn {key, removed_at} -> RemovalNotes.put(key, removed_at) end)
+
+      result = put_subscription(@server, :room_a)
+
+      assert result.__meta__.own_subscription_removals == %{{:room_a, "page"} => own_removals}
+    end
+
+    test "returns only once the clock is past the handler's own removal" do
+      RemovalNotes.start()
+
+      removed_at = System.system_time(:millisecond)
+      RemovalNotes.put({{:user, 7}, :room_a, "page"}, removed_at)
+
+      put_subscription(%{@server | user_id: 7}, :room_a)
+
+      assert System.system_time(:millisecond) > removed_at
     end
   end
 

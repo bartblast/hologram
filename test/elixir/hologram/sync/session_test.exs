@@ -5543,6 +5543,63 @@ defmodule Hologram.Sync.SessionTest do
       assert held == %{old_label => [row.id]}
       assert [%{op: :put_entity, type: ^old_label}] = deltas
     end
+
+    # What the chunks answering the holder and the item presented say the inverses reverse: the one
+    # saying they're held, and the one patching them with their sets, since their numbers are the
+    # client's.
+    defp presented_inverses(opts) do
+      holder = DB.create!(LazyHolder.new())
+      item = DB.create!(LazyItem.new())
+      :ok = EntityOperations.add_relationship(LazyHolder, holder.id, :items, item.id)
+
+      session =
+        start_session!([outbox: [], synced_types: [LazyHolder, LazyItem]] ++ opts)
+
+      await_chunk(~s("scope":"all"))
+
+      ask(session, [
+        {:hold,
+         %{
+           LazyHolder => [{holder.id, presented_seq(stored(holder))}],
+           LazyItem => [{item.id, presented_seq(stored(item))}]
+         }}
+      ])
+
+      held = chunk_payload(await_chunk(~s("scope":"held")))
+      patched = chunk_payload(await_chunk("patch_entity"))
+
+      # The request is over, so the session no longer reads the database when the test ends.
+      :sys.get_state(session)
+
+      {held["inverses"], patched["inverses"]}
+    end
+
+    test "says what the inverse sets of presented rows reverse" do
+      inverses = %{
+        Codec.encode_enum_value(LazyItem) => %{
+          "holders" => [Codec.encode_enum_value(LazyHolder), "items"]
+        }
+      }
+
+      assert presented_inverses([]) == {inverses, inverses}
+    end
+
+    test "says what they reverse in the names of the lens a client is served through" do
+      {:ok, lens} =
+        Lens.build(Model.empty(), [
+          %{op: :rename_relationship, entity_type: LazyHolder, from: :things, to: :items}
+        ])
+
+      resolved = %{Lens.resolve(lens, [LazyHolder, LazyItem]) | data_model_digest: Model.digest()}
+
+      inverses = %{
+        Codec.encode_enum_value(LazyItem) => %{
+          "holders" => [Codec.encode_enum_value(LazyHolder), "things"]
+        }
+      }
+
+      assert presented_inverses(lens: resolved) == {inverses, inverses}
+    end
   end
 
   describe "handle :sync_request - a log replaced before the node finds it" do

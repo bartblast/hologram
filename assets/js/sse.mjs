@@ -188,6 +188,8 @@ export default class Sse {
     const entries = [
       [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
       [Type.atom("receipts"), Type.list(receipts)],
+      // A string key, as in Client.buildPageRequestPayload.
+      [Type.bitstring("instance_token"), Type.bitstring(App.instanceToken)],
     ];
 
     const presented = Hologram.dataLayer?.replicaToReplace();

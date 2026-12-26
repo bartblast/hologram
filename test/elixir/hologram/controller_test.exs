@@ -3,7 +3,9 @@ defmodule Hologram.ControllerTest do
   use Hologram.Test.BasicCase, async: false
 
   import ExUnit.CaptureLog
+  import Hologram.Component, only: [put_broadcast: 3, put_subscription: 2]
   import Hologram.Controller
+  import Hologram.Server, only: [put_status: 2, put_user_id: 2]
   import Hologram.Test.Stubs
   import Mox
 
@@ -20,7 +22,9 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Migrator.Dev
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.Receipt
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Realtime.SSE
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
@@ -53,6 +57,8 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module112
   alias Hologram.Test.Fixtures.Controller.Module113
+  alias Hologram.Test.Fixtures.Controller.Module115
+  alias Hologram.Test.Fixtures.Controller.Module116
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -527,17 +533,24 @@ defmodule Hologram.ControllerTest do
     wait_for_process_cleanup(SubscriptionRegistry)
     start_supervised!(SubscriptionRegistry)
 
+    wait_for_process_cleanup(Tombstone)
+    start_supervised!(Tombstone)
+
     :ok
   end
 
   # Replaces the bindings of the given instance the way its connection does, for each replacement this
-  # process was asked for, and returns the subscription keys of each, in order. Skips the copy of a
+  # process was asked for, and returns the subscription keys of each, in order. Skips the copies of a
   # numbered replacement, as the connection does.
   defp apply_subscription_replacements(instance_id) do
     receive do
-      {:replace_subscriptions, sub_keys, user_id, switch_number, _last_grant} ->
+      {:replace_subscriptions, subscriptions, user_id, switch_number, _last_grant} ->
+        sub_keys = for {sub_key, valid_from} <- subscriptions, valid_from != nil, do: sub_key
         SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id, switch_number)
         [sub_keys | apply_subscription_replacements(instance_id)]
+
+      {:replace_subscriptions, %MapSet{}, _user_id, _switch_number} ->
+        apply_subscription_replacements(instance_id)
 
       {:replace_subscriptions, %MapSet{}, _user_id} ->
         apply_subscription_replacements(instance_id)
@@ -585,7 +598,7 @@ defmodule Hologram.ControllerTest do
 
   # The JSON of a command as the browser spells it, with the given JSON as its only param.
   defp command_json(param_json, name \\ :my_command_reporting_run) do
-    ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+    ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],#{instance_token_json("test-instance-id")},["amodule","a#{Module6}"],) <>
       ~s(["aname","a#{name}"],["aparams",{"t":"m","d":[["avalue",#{param_json}]]}],) <>
       ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
   end
@@ -603,6 +616,16 @@ defmodule Hologram.ControllerTest do
     |> Plug.Test.conn("/hologram/command", body)
     |> Plug.Test.init_test_session(@session)
     |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
+  end
+
+  defp compressed_cookie_value do
+    encoded =
+      "a"
+      |> String.duplicate(1_000)
+      |> :erlang.term_to_binary(compressed: 9)
+      |> Base.encode64(padding: false)
+
+    "%H" <> encoded
   end
 
   defp stalled_command_conn do
@@ -771,6 +794,34 @@ defmodule Hologram.ControllerTest do
     assert response["subReceiptDropsRefused"] == false
   end
 
+  # A command that runs the given function on the server struct, as a user the test's removals name.
+  defp execute_subscribing_command_request(command, sub_receipts \\ []) do
+    Process.put(Module116, command)
+
+    parsed_json =
+      %{
+        instance_id: "my-instance-id",
+        module: Module116,
+        name: :my_command,
+        params: %{},
+        sub_receipts: sub_receipts,
+        target: "my_target_1"
+      }
+      |> serialize_payload()
+      |> Jason.decode!()
+
+    :post
+    |> conn_with_parsed_json(
+      "/hologram/command",
+      parsed_json,
+      Map.put(@session, :hologram_user_id, 7)
+    )
+    |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+    |> handle_command_request()
+    |> Map.fetch!(:resp_body)
+    |> Jason.decode!()
+  end
+
   defp execute_successful_command_request do
     execute_command_request(%{
       module: Module6,
@@ -807,10 +858,47 @@ defmodule Hologram.ControllerTest do
         "d" =>
           [
             ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+            instance_token_entry(instance_id),
             ["areceipts", %{"t" => "l", "d" => serialized_receipts}]
           ] ++ extra_entries
       }
     ]
+  end
+
+  # The payload entry of the token the server gives a tab with its instance id.
+  defp instance_token_entry(instance_id) do
+    token = InstanceToken.issue(instance_id)
+
+    string_key_entry({:instance_token, "b0#{binary_to_hex(token)}"})
+  end
+
+  # The given payload with the instance token replaced, or left out for nil.
+  defp replace_instance_token([version, %{"d" => entries} = map], token) do
+    [token_key, _token] = instance_token_entry("test-instance-id")
+    other_entries = Enum.reject(entries, &match?([^token_key, _value], &1))
+
+    token_entries =
+      if token, do: [[token_key, "b0#{binary_to_hex(token)}"]], else: []
+
+    [version, %{map | "d" => other_entries ++ token_entries}]
+  end
+
+  # The given payload with an entry that makes it decode to a struct. It keeps its instance token.
+  defp struct_payload([version, %{"d" => entries} = map]) do
+    struct_entry = ["a__struct__", "aElixir.Hologram.Component"]
+
+    [version, %{map | "d" => [struct_entry | entries]}]
+  end
+
+  # What a request naming "test-instance-id" can carry in place of the instance's token.
+  defp wrong_instance_tokens do
+    [nil, "", "test-instance-id", InstanceToken.issue("other-instance-id")]
+  end
+
+  defp instance_token_json(instance_id) do
+    instance_id
+    |> instance_token_entry()
+    |> Jason.encode!()
   end
 
   defp identity_tag_of(session) do
@@ -888,7 +976,8 @@ defmodule Hologram.ControllerTest do
         "d" =>
           [
             ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
-            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
+            ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+            instance_token_entry(instance_id)
           ] ++ serialized_extra_entries
       }
     ]
@@ -1004,6 +1093,33 @@ defmodule Hologram.ControllerTest do
     |> handle_subsequent_page_request(page_module)
   end
 
+  # Asks for Module115 as a navigation does, with the given function as its init/3 and the given keys
+  # as the ones the client claims.
+  defp request_subscribing_page(init, client_claimed_sub_keys \\ [], extra_entries \\ []) do
+    ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+    Process.put(Module115, init)
+
+    body = page_request_body("test-instance-id", client_claimed_sub_keys, extra_entries)
+
+    :post
+    |> Plug.Test.conn("/hologram/page/Hologram.Test.Fixtures.Controller.Module115", "")
+    |> Plug.Test.init_test_session(%{
+      hologram_session_id: @hologram_session_id,
+      hologram_user_id: 7
+    })
+    |> Map.put(:body_params, %{"_json" => body})
+    |> handle_subsequent_page_request(Module115)
+    |> Map.fetch!(:resp_body)
+    |> Jason.decode!()
+  end
+
+  # The receipts a page's response carries, as the term.
+  defp sub_receipt_adds(response) do
+    response["subReceiptAdds"]
+    |> Jason.encode!()
+    |> Deserializer.deserialize()
+  end
+
   defp start_live_reload do
     wait_for_process_cleanup(LiveReload)
     start_supervised!({LiveReload, watch?: false})
@@ -1061,6 +1177,7 @@ defmodule Hologram.ControllerTest do
 
     serialized_map_data = [
       ["ainstance_id", "b0#{binary_to_hex(instance_id)}"],
+      instance_token_entry(instance_id),
       ["amodule", "a#{payload.module}"],
       ["aname", "a#{payload.name}"],
       ["aparams", serialize_params(payload.params)],
@@ -1454,14 +1571,17 @@ defmodule Hologram.ControllerTest do
         csrf_token: "my_csrf_token",
         identity_tag: "my_identity_tag",
         instance_id: "my_instance_id",
+        instance_token: "my_instance_token",
         mount_data: %{
           actor_user_id: "02x9QDX4pOzriCIlt0xKjn",
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{key: "value"},
+          sync_answers: %{"{\"entity\":\"MyApp.Tag\"}" => ["t1"]},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_inverses: %{"MyApp.Tag" => %{posts: ["MyApp.Post", "tags"]}},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_seq: "9007199254740995",
           sync_point: "9007199254740993",
@@ -1503,6 +1623,7 @@ defmodule Hologram.ControllerTest do
                :csrfToken,
                :identityTag,
                :instanceId,
+               :instanceToken,
                :pageDigest,
                :pageModule,
                :pageParams,
@@ -1511,9 +1632,11 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncAnswers,
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
+               :syncInverses,
                :syncLazyKeys,
                :syncLogSeq,
                :syncPoint,
@@ -1606,6 +1729,8 @@ defmodule Hologram.ControllerTest do
       assert decoded["replicaId"] == "my_replica_id"
       assert decoded["replicaToken"] == "my_replica_token"
 
+      assert decoded["syncAnswers"] == %{~S|{"entity":"MyApp.Tag"}| => ["t1"]}
+
       assert decoded["syncApplied"] == %{
                "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
                "seq" => 3
@@ -1613,6 +1738,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncInverses"] == %{"MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogSeq"] == "9007199254740995"
       assert decoded["syncPoint"] == "9007199254740993"
@@ -1632,9 +1758,11 @@ defmodule Hologram.ControllerTest do
           component_registry: %{"page" => %{module: Module1, struct: %Component{}}},
           page_module: Module1,
           page_params: %{},
+          sync_answers: %{"{\"entity\":\"MyApp.Tag\"}" => ["t1"]},
           sync_applied: %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f", seq: 3},
           sync_count_types: %{"posts" => ["MyApp.Post"]},
           sync_counts: %{"posts" => 2},
+          sync_inverses: %{"MyApp.Tag" => %{posts: ["MyApp.Post", "tags"]}},
           sync_lazy_keys: %{"{\"entity\":\"MyApp.Post\"}" => ["p1"]},
           sync_log_seq: "9007199254740995",
           sync_point: "9007199254740993",
@@ -1706,6 +1834,8 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
+      assert decoded["syncAnswers"] == %{~S|{"entity":"MyApp.Tag"}| => ["t1"]}
+
       assert decoded["syncApplied"] == %{
                "replicaId" => "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e0f",
                "seq" => 3
@@ -1713,6 +1843,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["syncCountTypes"] == %{"posts" => ["MyApp.Post"]}
       assert decoded["syncCounts"] == %{"posts" => 2}
+      assert decoded["syncInverses"] == %{"MyApp.Tag" => %{"posts" => ["MyApp.Post", "tags"]}}
       assert decoded["syncLazyKeys"] == %{~S|{"entity":"MyApp.Post"}| => ["p1"]}
       assert decoded["syncLogSeq"] == "9007199254740995"
       assert decoded["syncPoint"] == "9007199254740993"
@@ -1783,9 +1914,11 @@ defmodule Hologram.ControllerTest do
                :selfEchoes,
                :subReceiptAdds,
                :subReceiptDrops,
+               :syncAnswers,
                :syncApplied,
                :syncCountTypes,
                :syncCounts,
+               :syncInverses,
                :syncLazyKeys,
                :syncLogSeq,
                :syncPoint,
@@ -1988,13 +2121,6 @@ defmodule Hologram.ControllerTest do
   end
 
   describe "handle_command_request/1" do
-    setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
-      :ok
-    end
-
     test "returns 403 when CSRF token is missing from header" do
       payload = %{
         module: Module6,
@@ -2617,6 +2743,23 @@ defmodule Hologram.ControllerTest do
              }
     end
 
+    test "starts with no notes of the removals an earlier request made" do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+
+      RemovalNotes.start()
+      RemovalNotes.put({{:user, 7}, :room_a, "page"}, 1_700_000_000_000)
+
+      execute_command_request(%{
+        instance_id: "my-instance-id",
+        module: Module6,
+        name: :my_command_a,
+        params: %{},
+        target: "my_target_1"
+      })
+
+      assert RemovalNotes.get({:room_a, "page"}) == %{}
+    end
+
     test "does not flush subscription_ops when the command raises" do
       :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
 
@@ -3163,6 +3306,32 @@ defmodule Hologram.ControllerTest do
                  params: %{},
                  target: "my_target_1"
                })
+    end
+
+    test "leaves out a cookie holding a compressed term" do
+      parsed_json =
+        %{
+          module: Module6,
+          name: :my_command_without_session,
+          params: %{},
+          target: "my_target_1"
+        }
+        |> serialize_payload()
+        |> Jason.decode!()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/command", parsed_json)
+          |> Map.put(:req_headers, [
+            {"cookie", "my_cookie_name=#{compressed_cookie_value()}"},
+            {"x-csrf-token", @masked_csrf_token}
+          ])
+          |> handle_command_request()
+        end)
+
+      assert conn.status == 200
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
     end
 
     test "command handler can write to session" do
@@ -4615,6 +4784,7 @@ defmodule Hologram.ControllerTest do
 
       common_entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["asub_receipts", %{"t" => "l", "d" => []}]
       ]
 
@@ -4636,6 +4806,7 @@ defmodule Hologram.ControllerTest do
     test "returns 400 and logs the reason when the body can't be decoded" do
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["amodule", "a#{Module6}"],
         ["aname", "amy_command_a"],
         ["aparams", %{"t" => "m", "d" => []}],
@@ -4650,6 +4821,332 @@ defmodule Hologram.ControllerTest do
         |> handle_command_request()
       end)
     end
+
+    test "returns 400 to a payload that reads as a struct" do
+      parsed_json =
+        %{module: Module6, name: :my_command_a, params: %{}, target: "my_target_1"}
+        |> serialize_payload()
+        |> Jason.decode!()
+        |> struct_payload()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/command", parsed_json)
+          |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+          |> handle_command_request()
+        end)
+
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
+    end
+
+    test "returns 403 without the token of the instance and doesn't run the command" do
+      payload = %{
+        module: Module6,
+        name: :my_command_reporting_run,
+        params: %{},
+        target: "my_target_1"
+      }
+
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          payload
+          |> serialize_payload()
+          |> Jason.decode!()
+          |> replace_instance_token(token)
+
+        {conn, _log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json("/hologram/command", parsed_json)
+            |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
+            |> handle_command_request()
+          end)
+
+        assert conn.status == 403
+        refute_received :my_command_reporting_run_ran
+      end
+    end
+  end
+
+  describe "handle_command_request/1 removed subscriptions" do
+    setup do
+      :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+
+      :ok =
+        SubscriptionRegistry.update_identity("my-instance-id", self(), @hologram_session_id, 7)
+
+      :ok =
+        Phoenix.PubSub.subscribe(
+          Hologram.PubSub,
+          Realtime.instance_announce_topic("my-instance-id")
+        )
+
+      identities = [instance: "my-instance-id", session: @hologram_session_id, user: 7]
+
+      [
+        removals:
+          for identity <- identities,
+              removal <- [
+                fn -> Realtime.unsubscribe(identity, :room_a, "my_target_1") end,
+                fn -> Realtime.unsubscribe_all(identity, :room_a) end
+              ] do
+            removal
+          end
+      ]
+    end
+
+    # Forgets what a removal in a loop left, the binding and the messages included.
+    defp reset_removals do
+      :ets.delete_all_objects(Tombstone.ets_table_name())
+      SubscriptionRegistry.replace_bindings("my-instance-id", [], 7)
+      flush_drops()
+    end
+
+    defp flush_drops do
+      receive do
+        {:drop_sub_receipts, _sub_keys} -> flush_drops()
+      after
+        0 -> :ok
+      end
+    end
+
+    defp run_in_another_process(fun) do
+      fun
+      |> Task.async()
+      |> Task.await()
+    end
+
+    test "lets go of a subscription another process removes after the command started", %{
+      removals: removals
+    } do
+      for removal <- removals do
+        response =
+          execute_subscribing_command_request(fn server ->
+            run_in_another_process(removal)
+            # The removal's own drop, which the connection handles before the command ends.
+            flush_drops()
+
+            put_subscription(server, :room_a)
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
+
+        reset_removals()
+      end
+    end
+
+    test "lets go of a subscription the command removes after subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          execute_subscribing_command_request(fn server ->
+            new_server = put_subscription(server, :room_a)
+            removal.()
+            flush_drops()
+
+            new_server
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
+
+        reset_removals()
+      end
+    end
+
+    test "keeps a subscription the command removes before subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          execute_subscribing_command_request(fn server ->
+            removal.()
+            flush_drops()
+
+            put_subscription(server, :room_a)
+          end)
+
+        assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+        assert {[_binding], [_receipt]} =
+                 verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7)
+
+        refute_received {:drop_sub_receipts, _sub_keys}
+
+        reset_removals()
+      end
+    end
+
+    test "keeps a subscription removed before the command started" do
+      removed_at = System.system_time(:millisecond) - 1
+      Tombstone.insert({{:user, 7}, :room_a, "my_target_1"}, removed_at)
+
+      response = execute_subscribing_command_request(&put_subscription(&1, :room_a))
+
+      assert [{:room_a, "my_target_1", _token}] = sub_receipt_adds(response)
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    # A command's delete_subscription leaves only the plain tombstone.
+    test "keeps a subscription another command deleted while the command ran" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          Tombstone.insert(
+            {{:instance, "my-instance-id"}, :room_a, "my_target_1"},
+            System.system_time(:millisecond)
+          )
+
+          # Lets the clock move on, so that the changes are applied later than the delete.
+          Process.sleep(2)
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7)
+
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    test "signs a receipt that a delete made after the command's changes were applied refuses" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          # Stands in for a delete that lands between the changes and the check.
+          Tombstone.insert(
+            {{:instance, "my-instance-id"}, :room_a, "my_target_1"},
+            System.system_time(:millisecond) + 60_000
+          )
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+
+      assert verify_and_refresh_receipts([token], "my-instance-id", @hologram_session_id, 7) ==
+               {[], []}
+    end
+
+    test "signs the receipt as of the start of the command" do
+      test_pid = self()
+      time_before = System.system_time(:millisecond)
+
+      response =
+        execute_subscribing_command_request(fn server ->
+          send(test_pid, {:command_run_at, System.system_time(:millisecond)})
+          Process.sleep(5)
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert_received {:command_run_at, command_run_at}
+
+      assert [{:room_a, "my_target_1", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{created_at: created_at}} = Receipt.verify(token)
+      assert created_at in time_before..command_run_at
+    end
+
+    test "keeps the other subscriptions" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          Realtime.unsubscribe({:user, 8}, :room_b, "my_target_1")
+
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_subscription(:room_b)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+
+          new_server
+        end)
+
+      assert [{:room_b, "my_target_1", _token}] = sub_receipt_adds(response)
+      assert_received {:drop_sub_receipts, [{:room_a, "my_target_1"}]}
+    end
+
+    # It may have been bound after the removal, by a command that started later.
+    test "leaves a removed subscription that was bound already to the connection, and echoes to it" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          run_in_another_process(fn ->
+            Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+          end)
+
+          SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], 7)
+
+          server
+          |> put_subscription(:room_a)
+          |> put_broadcast(:room_a, :test_action)
+        end)
+
+      assert sub_receipt_adds(response) == []
+
+      assert response["selfEchoes"] ==
+               serialized_term([
+                 %Component.Action{name: :test_action, params: %{}, target: "my_target_1"}
+               ])
+
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
+
+    test "doesn't echo a broadcast to a removed subscription" do
+      response =
+        execute_subscribing_command_request(fn server ->
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_broadcast(:room_a, :test_action)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+
+          new_server
+        end)
+
+      assert response["selfEchoes"] == serialized_term([])
+    end
+
+    test "doesn't echo a broadcast to a removed subscription the page held when it sent the command" do
+      receipt = Receipt.issue(:room_a, "my_target_1", "my-instance-id", 7)
+
+      response =
+        execute_subscribing_command_request(
+          fn server ->
+            run_in_another_process(fn ->
+              Realtime.unsubscribe({:user, 7}, :room_a, "my_target_1")
+            end)
+
+            server
+            |> put_subscription(:room_a)
+            |> put_broadcast(:room_a, :test_action)
+          end,
+          [receipt]
+        )
+
+      assert response["selfEchoes"] == serialized_term([])
+    end
+
+    test "gives no receipt for a removed subscription when the tab's page moved on" do
+      mark_replaced_at("my-instance-id", System.system_time(:millisecond) + 60_000)
+
+      {response, _log} =
+        with_log(fn ->
+          execute_subscribing_command_request(fn server ->
+            new_server =
+              server
+              |> put_subscription(:room_a)
+              |> put_subscription(:room_b)
+
+            Realtime.unsubscribe({:session, @hologram_session_id}, :room_a, "my_target_1")
+
+            new_server
+          end)
+        end)
+
+      assert [{:room_b, "my_target_1", _token}] = sub_receipt_adds(response)
+      refute_received {:drop_sub_receipts, _sub_keys}
+    end
   end
 
   describe "handle_command_request/1 body" do
@@ -4657,13 +5154,6 @@ defmodule Hologram.ControllerTest do
     @too_large_message "the command takes more than the limit of 8000000 bytes"
     @too_many_regex_bytes_message "the command holds more than the limit of 1000000 bytes of regexes"
     @too_many_regexes_message "the command holds more than the limit of 500 regexes"
-
-    setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
-      :ok
-    end
 
     test "runs a command whose body is unread" do
       body = command_json(~s({"t":"m","d":[["aa","i1"],["ab","i2"]]}))
@@ -4676,7 +5166,7 @@ defmodule Hologram.ControllerTest do
 
     test "gives the command the params its body holds" do
       body =
-        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],["amodule","a#{Module6}"],) <>
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance-id"],#{instance_token_json("test-instance-id")},["amodule","a#{Module6}"],) <>
           ~s(["aname","amy_command_b"],["aparams",{"t":"m","d":[["aa","i1"],["ab","i2"]]}],) <>
           ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target_1"]]}])
 
@@ -5877,6 +6367,23 @@ defmodule Hologram.ControllerTest do
       assert conn.resp_body == "cookie = my_cookie_value"
     end
 
+    test "leaves out a cookie holding a compressed term" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module2, :dummy_module_2_digest)
+
+      {conn, log} =
+        with_log(fn ->
+          :get
+          |> Plug.Test.conn("/hologram-test-fixtures-controller-module2")
+          |> Plug.Test.init_test_session(%{})
+          |> Map.put(:req_headers, [{"cookie", "my_cookie_name=#{compressed_cookie_value()}"}])
+          |> handle_initial_page_request(Module2)
+        end)
+
+      assert conn.status == 200
+      assert conn.resp_body == "cookie = "
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
+    end
+
     test "passes to renderer the initial_page? opt set to true" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
 
@@ -6318,6 +6825,20 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
       assert Plug.Conn.get_session(conn, "my_session_key") == 456
       assert Plug.Conn.get_session(conn, :hologram_user_id) == 7
+    end
+
+    test "gives the page the token of the instance id it created" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module5, :dummy_module_5_digest)
+
+      conn =
+        :get
+        |> Plug.Test.conn("/hologram-test-fixtures-runtime-controller-module5")
+        |> Plug.Test.init_test_session(%{})
+        |> handle_initial_page_request(Module5)
+
+      boot_data = boot_data(conn.resp_body)
+
+      assert InstanceToken.valid?(boot_data["instanceToken"], boot_data["instanceId"])
     end
   end
 
@@ -8294,9 +8815,6 @@ defmodule Hologram.ControllerTest do
       wait_for_process_cleanup(Handshake)
       start_supervised!(Handshake)
 
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
       :ok
     end
 
@@ -8531,6 +9049,27 @@ defmodule Hologram.ControllerTest do
              ] = :ets.lookup(Handshake.ets_table_name(), handshake_id)
     end
 
+    test "stashes the time the check of the receipts began" do
+      # Many receipts, so that checking them takes longer than the clock's millisecond.
+      receipt_token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+
+      conn =
+        post_handshake(
+          "test-instance-id",
+          %{hologram_session_id: "test-session-id", hologram_user_id: "test-user-id"},
+          List.duplicate(receipt_token, 1_000)
+        )
+
+      {:ok, %{"handshakeId" => handshake_id}} = Jason.decode(conn.resp_body)
+      {:ok, _bindings, _identity, checked_at} = Handshake.redeem(handshake_id, 50)
+
+      # Each receipt is signed again right after its own check.
+      [first_refreshed_token] = Regex.run(~r/SFMyNTY\.[^"]+/, conn.resp_body)
+      {:ok, %Receipt{created_at: first_checked_at}} = Receipt.verify(first_refreshed_token)
+
+      assert checked_at <= first_checked_at
+    end
+
     test "collects the binding from a receipt with a valid signature" do
       receipt_token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
 
@@ -8705,6 +9244,7 @@ defmodule Hologram.ControllerTest do
     test "returns 400 and logs the reason when the body can't be decoded" do
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["areceipts", %{"t" => "l", "d" => []}]
       ]
 
@@ -8715,6 +9255,45 @@ defmodule Hologram.ControllerTest do
         })
         |> handle_sse_handshake_request()
       end)
+    end
+
+    test "returns 400 to a payload that reads as a struct" do
+      parsed_json =
+        "test-instance-id"
+        |> handshake_request_body([])
+        |> struct_payload()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/sse/handshake", parsed_json)
+          |> handle_sse_handshake_request()
+        end)
+
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
+    end
+
+    test "returns 403 without the token of the instance and stashes no handshake" do
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          "test-instance-id"
+          |> handshake_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json("/hologram/sse/handshake", parsed_json)
+            |> handle_sse_handshake_request()
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 403
+        assert conn.resp_body == "Forbidden"
+        assert log =~ "SSE handshake instance token check failed"
+        assert :ets.tab2list(Handshake.ets_table_name()) == []
+      end
     end
   end
 
@@ -8748,6 +9327,22 @@ defmodule Hologram.ControllerTest do
       # That the tree arrives as data rather than as source is what matters here; the tests that
       # follow cover what a non-empty one carries.
       assert response["tree"] == []
+    end
+
+    test "leaves out a cookie holding a compressed term" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module2, :dummy_module_2_digest)
+
+      {conn, log} =
+        with_log(fn ->
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module2"
+          |> subsequent_page_request_conn()
+          |> Plug.Conn.put_req_header("cookie", "my_cookie_name=#{compressed_cookie_value()}")
+          |> handle_subsequent_page_request(Module2)
+        end)
+
+      assert conn.status == 200
+      refute conn.resp_body =~ "aaaaaaaaaa"
+      assert log =~ ~s(cookie "my_cookie_name" was left out)
     end
 
     test "carries the chunks the page needs before it mounts" do
@@ -9205,6 +9800,7 @@ defmodule Hologram.ControllerTest do
 
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}]
       ]
 
@@ -9226,6 +9822,7 @@ defmodule Hologram.ControllerTest do
 
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["aclient_claimed_sub_keys", sub_keys]
       ]
 
@@ -9239,6 +9836,70 @@ defmodule Hologram.ControllerTest do
         |> handle_subsequent_page_request(Module4)
 
       assert conn.status == 200
+    end
+
+    test "returns 400 to a payload that reads as a struct" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      parsed_json =
+        "test-instance-id"
+        |> page_request_body([])
+        |> struct_payload()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json(
+            "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+            parsed_json
+          )
+          |> handle_subsequent_page_request(Module4)
+        end)
+
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
+    end
+
+    test "returns 403 without the token of the instance and asks for no replacement" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      topic = Realtime.instance_announce_topic("test-instance-id")
+      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+
+      for token <- wrong_instance_tokens() do
+        body =
+          "test-instance-id"
+          |> page_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json(
+              "/hologram/page/Hologram.Test.Fixtures.Controller.Module4",
+              body
+            )
+            |> handle_subsequent_page_request(Module4)
+          end)
+
+        assert conn.halted == true
+        assert conn.status == 403
+        assert conn.resp_body == "Forbidden"
+        assert log =~ "page request instance token check failed"
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end
+    end
+
+    test "doesn't answer with an instance token" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module4"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module4)
+
+      assert conn.status == 200
+      refute conn.resp_body =~ "nstanceToken"
     end
   end
 
@@ -9912,6 +10573,7 @@ defmodule Hologram.ControllerTest do
 
       assert subscription_replacements() == [
                {:replace_subscriptions, [], nil, 20, nil},
+               {:replace_subscriptions, MapSet.new(), nil, 20},
                {:replace_subscriptions, MapSet.new(), nil}
              ]
     end
@@ -10305,29 +10967,37 @@ defmodule Hologram.ControllerTest do
       assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7}
     end
 
-    test "asks for a numbered replacement, then its copy, when the request has a number" do
+    test "asks for a numbered replacement, then its copies, when the request has a number" do
+      time_before = System.system_time(:millisecond)
       request_module_20(switch_number: "i20")
+      time_after = System.system_time(:millisecond)
 
       assert [
-               {:replace_subscriptions, sub_keys, nil, 20, nil},
+               {:replace_subscriptions, subscriptions, nil, 20, nil},
+               {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil, 20},
                {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil}
              ] = subscription_replacements()
 
-      assert Enum.sort(sub_keys) == [{:room_layout, "layout"}, {:room_page2, "page"}]
-      assert copied_sub_keys == MapSet.new(sub_keys)
+      assert [{{:room_layout, "layout"}, valid_from}, {{:room_page2, "page"}, valid_from}] =
+               Enum.sort(subscriptions)
+
+      assert valid_from in time_before..time_after
+      assert copied_sub_keys == MapSet.new([{:room_layout, "layout"}, {:room_page2, "page"}])
     end
 
     test "asks for a numbered replacement for an error page when the request has a number" do
       request_module_67(switch_number: "i20")
 
-      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20, nil}
+      assert_received {:replace_subscriptions, [{{:room_error_page, "page"}, _valid_from}], 7, 20,
+                       nil}
     end
 
     test "passes on the last grant the client had heard of" do
       request_module_20([switch_number: "i20"] ++ last_grant_entries("i15"))
 
       assert [
-               {:replace_subscriptions, _sub_keys, nil, 20, {"test-handshake-id", 15}},
+               {:replace_subscriptions, _subscriptions, nil, 20, {"test-handshake-id", 15}},
+               {:replace_subscriptions, %MapSet{}, nil, 20},
                {:replace_subscriptions, %MapSet{}, nil}
              ] = subscription_replacements()
     end
@@ -10346,7 +11016,7 @@ defmodule Hologram.ControllerTest do
         fn entries ->
           request_module_20([switch_number: "i20"] ++ entries)
 
-          assert_received {:replace_subscriptions, _sub_keys, nil, 20, nil}
+          assert_received {:replace_subscriptions, _subscriptions, nil, 20, nil}
         end
       )
     end
@@ -10355,7 +11025,7 @@ defmodule Hologram.ControllerTest do
     test "hands on a last grant that names no stream" do
       request_module_20(switch_number: "i20", last_grant_id: "i0", stream_handshake_id: "b")
 
-      assert_received {:replace_subscriptions, _sub_keys, nil, 20, {"", 0}}
+      assert_received {:replace_subscriptions, _subscriptions, nil, 20, {"", 0}}
     end
 
     test "asks for a replacement with no number when the request has none" do
@@ -10365,6 +11035,7 @@ defmodule Hologram.ControllerTest do
       assert is_list(sub_keys)
 
       refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -10376,6 +11047,7 @@ defmodule Hologram.ControllerTest do
         assert is_list(sub_keys)
 
         refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -10384,6 +11056,7 @@ defmodule Hologram.ControllerTest do
       request_module_14([], prefetch?: true, switch_number: "i20")
 
       refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -10425,11 +11098,405 @@ defmodule Hologram.ControllerTest do
     end
   end
 
+  describe "handle_subsequent_page_request/2 removed subscriptions" do
+    setup do
+      :ok =
+        Phoenix.PubSub.subscribe(
+          Hologram.PubSub,
+          Realtime.instance_announce_topic("test-instance-id")
+        )
+
+      [
+        removals:
+          for identity <- [
+                instance: "test-instance-id",
+                session: @hologram_session_id,
+                user: 7
+              ],
+              removal <- [
+                fn -> Realtime.unsubscribe(identity, :room_a, "page") end,
+                fn -> Realtime.unsubscribe_all(identity, :room_a) end
+              ] do
+            removal
+          end
+      ]
+    end
+
+    test "leaves out a subscription init/3 removes after subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            new_server = put_subscription(server, :room_a)
+            removal.()
+
+            new_server
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_receive {:replace_subscriptions, [], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "leaves out a subscription another process removed before init/3 subscribes", %{
+      removals: removals
+    } do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            removal
+            |> Task.async()
+            |> Task.await()
+
+            put_subscription(server, :room_a)
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_receive {:replace_subscriptions, [], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "keeps a subscription init/3 removes before subscribing", %{removals: removals} do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            removal.()
+            put_subscription(server, :room_a)
+          end)
+
+        assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+
+        assert {[_binding], [_receipt]} =
+                 verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7)
+
+        assert_receive {:replace_subscriptions, [{:room_a, "page"}], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "leaves out a subscription init/3 removes again after subscribing anew", %{
+      removals: removals
+    } do
+      for removal <- removals do
+        response =
+          request_subscribing_page(fn server ->
+            removal.()
+            new_server = put_subscription(server, :room_a)
+            removal.()
+
+            new_server
+          end)
+
+        assert sub_receipt_adds(response) == []
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "keeps the other subscriptions" do
+      response =
+        request_subscribing_page(fn server ->
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_subscription(:room_b)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+          new_server
+        end)
+
+      assert [{:room_b, "page", _token}] = sub_receipt_adds(response)
+      assert_receive {:replace_subscriptions, [{:room_b, "page"}], 7}
+    end
+
+    test "keeps a subscription removed before the request started" do
+      removed_at = System.system_time(:millisecond) - 1
+
+      Tombstone.insert({{:user, 7}, :room_a, "page"}, removed_at)
+      Tombstone.insert({{:session, @hologram_session_id}, :room_a}, removed_at)
+
+      response = request_subscribing_page(&put_subscription(&1, :room_a))
+
+      assert [{:room_a, "page", _token}] = sub_receipt_adds(response)
+      assert_receive {:replace_subscriptions, [{:room_a, "page"}], 7}
+    end
+
+    test "gives a removed subscription the client claims as a drop" do
+      response =
+        request_subscribing_page(
+          fn server ->
+            new_server = put_subscription(server, :room_a)
+            Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+            new_server
+          end,
+          [{:room_a, "page"}]
+        )
+
+      assert sub_receipt_adds(response) == []
+      assert response["subReceiptDrops"] == serialized_term([{:room_a, "page"}])
+    end
+
+    test "gives a claimed subscription with a tombstone a fresh receipt that verifies" do
+      response =
+        request_subscribing_page(
+          fn server ->
+            Realtime.unsubscribe({:user, 7}, :room_a, "page")
+            put_subscription(server, :room_a)
+          end,
+          [{:room_a, "page"}]
+        )
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+      assert response["subReceiptDrops"] == serialized_term([])
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7)
+    end
+
+    test "gives a claimed subscription without a tombstone no receipt" do
+      response = request_subscribing_page(&put_subscription(&1, :room_a), [{:room_a, "page"}])
+
+      assert sub_receipt_adds(response) == []
+      assert response["subReceiptDrops"] == serialized_term([])
+    end
+
+    # A command's delete_subscription leaves only the plain tombstone.
+    test "keeps a subscription a command deleted during the request" do
+      key = {{:instance, "test-instance-id"}, :room_a, "page"}
+
+      response =
+        request_subscribing_page(fn server ->
+          Tombstone.insert(key, System.system_time(:millisecond) + 5)
+          put_subscription(server, :room_a)
+        end)
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7)
+    end
+
+    test "doesn't echo a broadcast to a removed subscription" do
+      response =
+        request_subscribing_page(fn server ->
+          new_server =
+            server
+            |> put_subscription(:room_a)
+            |> put_broadcast(:room_a, :test_action)
+
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+          new_server
+        end)
+
+      refute Jason.encode!(response) =~ "test_action"
+    end
+
+    test "leaves out a subscription another process removed between init/3's own removal and subscribe" do
+      response =
+        request_subscribing_page(fn server ->
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+          # Lets the clock move on, so that the second removal is the later one.
+          Process.sleep(2)
+
+          fn -> Realtime.unsubscribe_all({:session, @hologram_session_id}, :room_a) end
+          |> Task.async()
+          |> Task.await()
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert sub_receipt_adds(response) == []
+    end
+
+    test "leaves out a subscription another process removed before init/3's own removal", %{
+      removals: removals
+    } do
+      for removal <- removals, own_removal <- removals, removal != own_removal do
+        response =
+          request_subscribing_page(fn server ->
+            removal
+            |> Task.async()
+            |> Task.await()
+
+            # Lets the clock move on, so that the own removal is the later one.
+            Process.sleep(2)
+
+            own_removal.()
+            put_subscription(server, :room_a)
+          end)
+
+        assert sub_receipt_adds(response) == []
+        assert_receive {:replace_subscriptions, [], 7}
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
+    test "keeps a subscription init/3 removes for a user before it subscribes and logs them in" do
+      response =
+        request_subscribing_page(fn server ->
+          Realtime.unsubscribe({:user, 8}, :room_a, "page")
+
+          server
+          |> put_subscription(:room_a)
+          |> put_user_id(8)
+        end)
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+
+      assert {[_binding], [_receipt]} =
+               verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 8)
+    end
+
+    test "signs the receipt as of the start of the request" do
+      test_pid = self()
+
+      time_before = System.system_time(:millisecond)
+
+      response =
+        request_subscribing_page(fn server ->
+          send(test_pid, {:init_run_at, System.system_time(:millisecond)})
+          Process.sleep(5)
+
+          put_subscription(server, :room_a)
+        end)
+
+      assert_received {:init_run_at, init_run_at}
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{created_at: created_at}} = Receipt.verify(token)
+      assert created_at in time_before..init_run_at
+
+      Realtime.unsubscribe({:user, 7}, :room_a, "page")
+
+      assert verify_and_refresh_receipts([token], "test-instance-id", @hologram_session_id, 7) ==
+               {[], []}
+    end
+
+    test "doesn't sign the receipt past init/3's removal of another user's subscription" do
+      test_pid = self()
+
+      response =
+        request_subscribing_page(fn server ->
+          send(test_pid, {:init_run_at, System.system_time(:millisecond)})
+          Process.sleep(5)
+
+          Realtime.unsubscribe({:user, 8}, :room_a, "page")
+          put_subscription(server, :room_a)
+        end)
+
+      assert_received {:init_run_at, init_run_at}
+
+      assert [{:room_a, "page", token}] = sub_receipt_adds(response)
+      assert {:ok, %Receipt{created_at: created_at}} = Receipt.verify(token)
+      assert created_at <= init_run_at
+    end
+
+    test "starts with no notes of the removals an earlier request made" do
+      request_subscribing_page(fn server ->
+        Realtime.unsubscribe({:user, 7}, :room_a, "page")
+        server
+      end)
+
+      assert map_size(RemovalNotes.get({:room_a, "page"})) == 1
+
+      request_subscribing_page(& &1)
+
+      assert RemovalNotes.get({:room_a, "page"}) == %{}
+    end
+
+    test "sends the time a subscription is valid from, past init/3's own removal" do
+      test_pid = self()
+
+      request_subscribing_page(
+        fn server ->
+          Process.sleep(5)
+          Realtime.unsubscribe({:user, 7}, :room_a, "page")
+          send(test_pid, {:notes, RemovalNotes.get({:room_a, "page"})})
+
+          server
+          |> put_subscription(:room_a)
+          |> put_subscription(:room_b)
+        end,
+        [],
+        switch_number: "i20"
+      )
+
+      assert_received {:notes, notes}
+      assert [removed_at] = Map.values(notes)
+
+      assert_received {:replace_subscriptions, subscriptions, 7, 20, nil}
+
+      assert %{{:room_a, "page"} => room_a_valid_from, {:room_b, "page"} => room_b_valid_from} =
+               Map.new(subscriptions)
+
+      assert room_a_valid_from == removed_at + 1
+      assert room_b_valid_from < removed_at
+    end
+
+    test "leaves out a removed subscription of an error page" do
+      stub_page_module_resolver([Module115], %{403 => ErrorPage5})
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage5}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage5, "digest-#{ErrorPage5}")
+
+      deny = &put_status(&1, :forbidden)
+
+      assert [{:room_error_page, "page", _token}] =
+               sub_receipt_adds(request_subscribing_page(deny))
+
+      response =
+        request_subscribing_page(fn server ->
+          fn -> Realtime.unsubscribe({:user, 7}, :room_error_page, "page") end
+          |> Task.async()
+          |> Task.await()
+
+          deny.(server)
+        end)
+
+      assert sub_receipt_adds(response) == []
+    end
+
+    test "leaves out a removed subscription on a first page load too" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+
+      session = Map.merge(@session, %{hologram_user_id: 7})
+
+      for {identity, room} <- [
+            {{:session, @hologram_session_id}, :room_a},
+            {{:user, 7}, :room_b}
+          ] do
+        Process.put(Module115, fn server ->
+          new_server =
+            server
+            |> put_subscription(room)
+            |> put_subscription(:room_kept)
+
+          Realtime.unsubscribe(identity, room, "page")
+
+          new_server
+        end)
+
+        conn =
+          :get
+          |> Plug.Test.conn("/hologram-test-fixtures-controller-module115")
+          |> Plug.Test.init_test_session(session)
+          |> handle_initial_page_request(Module115)
+
+        assert [{:room_kept, "page", _token}] = boot_data_term(conn.resp_body, "subReceiptAdds")
+      end
+    end
+  end
+
   describe "handle_subscriptions_request/1" do
     setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
       Phoenix.PubSub.subscribe(
         Hologram.PubSub,
         Realtime.instance_announce_topic("test-instance-id")
@@ -10476,14 +11543,15 @@ defmodule Hologram.ControllerTest do
       refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
     end
 
-    test "asks for a numbered replacement, then its copy, when the request has a number", %{
+    test "asks for a numbered replacement, then its copies, when the request has a number", %{
       session: session
     } do
-      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id", 123)
       post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
 
       assert subscription_replacements() == [
-               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20, nil},
+               {:replace_subscriptions, [{{:room_a, "page"}, 123}], "test-user-id", 20, nil},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id", 20},
                {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
              ]
     end
@@ -10507,6 +11575,7 @@ defmodule Hologram.ControllerTest do
 
         assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
         refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -10562,6 +11631,36 @@ defmodule Hologram.ControllerTest do
 
       assert conn.status == 204
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+    end
+
+    test "names the keys refused for a tombstone in a numbered replacement only", %{
+      session: session
+    } do
+      tombstoned =
+        Receipt.issue(:room_tombstoned, "page", "test-instance-id", "test-user-id", 123)
+
+      Tombstone.insert({{:user, "test-user-id"}, :room_tombstoned}, 123)
+
+      # The other refused ones aren't the tab's own, so it isn't told of them.
+      receipts = [
+        "forged-token-not-a-valid-signature",
+        Receipt.issue(:room_other_instance, "page", "other-instance-id", "test-user-id"),
+        Receipt.issue(:room_other_user, "page", "test-instance-id", "other-user-id"),
+        tombstoned,
+        Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id", 123)
+      ]
+
+      post_subscriptions("test-instance-id", session, receipts, [switch_number_entry("i20")])
+
+      assert subscription_replacements() == [
+               {:replace_subscriptions,
+                [{{:room_tombstoned, "page"}, nil}, {{:room_a, "page"}, 123}], "test-user-id", 20,
+                nil},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id", 20},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
+             ]
+
+      refute_received {:drop_sub_receipts, _sub_keys}
     end
 
     test "asks for an empty set when there are no receipts", %{session: session} do
@@ -10630,6 +11729,7 @@ defmodule Hologram.ControllerTest do
     test "returns 400 and logs the reason when the body can't be decoded" do
       entries = [
         ["ainstance_id", "b0#{binary_to_hex("test-instance-id")}"],
+        instance_token_entry("test-instance-id"),
         ["areceipts", %{"t" => "l", "d" => []}]
       ]
 
@@ -10640,6 +11740,47 @@ defmodule Hologram.ControllerTest do
         })
         |> handle_subscriptions_request()
       end)
+    end
+
+    test "returns 400 to a payload that reads as a struct", %{
+      session: session
+    } do
+      parsed_json =
+        "test-instance-id"
+        |> handshake_request_body([])
+        |> struct_payload()
+
+      {conn, log} =
+        with_log(fn ->
+          :post
+          |> conn_with_parsed_json("/hologram/subscriptions", parsed_json, session)
+          |> handle_subscriptions_request()
+        end)
+
+      assert conn.status == 400
+      assert log =~ "request payload is a struct"
+    end
+
+    test "returns 403 without the token of the instance and asks for no replacement", %{
+      session: session
+    } do
+      for token <- wrong_instance_tokens() do
+        parsed_json =
+          "test-instance-id"
+          |> handshake_request_body([])
+          |> replace_instance_token(token)
+
+        {conn, log} =
+          with_log(fn ->
+            :post
+            |> conn_with_parsed_json("/hologram/subscriptions", parsed_json, session)
+            |> handle_subscriptions_request()
+          end)
+
+        assert conn.status == 403
+        assert log =~ "Subscriptions request instance_id mismatch"
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end
     end
   end
 
@@ -10698,6 +11839,7 @@ defmodule Hologram.ControllerTest do
       Map.merge(
         %{
           "instance_id" => "test-instance-id",
+          "instance_token" => InstanceToken.issue("test-instance-id"),
           "number" => 3,
           "ops" => [["release", "my_key"]],
           "replaces" => [1, 2],
@@ -10908,14 +12050,16 @@ defmodule Hologram.ControllerTest do
 
     # A tab opened before a deploy that brought the unread bodies sends a content type.
     test "passes on the ops of a body Plug.Parsers parsed" do
+      body = sync_body()
+
       conn =
-        sync_body()
+        body
         |> Jason.encode!()
         |> sync_conn()
         |> Plug.Conn.put_req_header("content-type", "application/json")
         |> parse_body(1_000_000)
 
-      assert conn.body_params == sync_body()
+      assert conn.body_params == body
 
       assert handle_sync_request(conn).status == 204
       assert_received {:sync_request, "my_token", _request}
@@ -11088,6 +12232,16 @@ defmodule Hologram.ControllerTest do
 
       refute_received {:sync_request, _token, _request}
     end
+
+    test "returns 403 without the token of the instance and passes nothing on" do
+      for token <- wrong_instance_tokens() do
+        {conn, log} = with_log(fn -> post_sync(sync_body(%{"instance_token" => token})) end)
+
+        assert conn.status == 403
+        assert log =~ "instance_id cross-check failed"
+        refute_received {:sync_request, _token, _request}
+      end
+    end
   end
 
   describe "send_response/2" do
@@ -11114,13 +12268,6 @@ defmodule Hologram.ControllerTest do
   end
 
   describe "verify_and_refresh_receipts/4" do
-    setup do
-      wait_for_process_cleanup(Tombstone)
-      start_supervised!(Tombstone)
-
-      :ok
-    end
-
     test "refreshes the created_at on a passing receipt" do
       original_token = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
       {:ok, %Receipt{created_at: original_created_at}} = Receipt.verify(original_token)

@@ -163,6 +163,27 @@ defmodule HologramFeatureTests.TemplateSyntaxTest do
       )
     end
 
+    feature "string ending with an escaped backslash in text", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#backslash_text", text: "C:\\abc"))
+    end
+
+    feature "string ending with an escaped backslash in attribute value", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_script_result(
+        "return document.getElementById('backslash_attribute').getAttribute('data-value');",
+        "C:\\"
+      )
+    end
+
+    feature "string ending with an escaped backslash in block start", %{session: session} do
+      session
+      |> visit(InterpolationPage)
+      |> assert_has(css("#backslash_block", text: "xyz"))
+    end
+
     # The value is the page's, repeated here rather than read from it. Each run of the page's
     # script appends the value as read through double quotes, single quotes and backticks, so one
     # entry of three equal strings means the value arrived intact through each kind of literal and

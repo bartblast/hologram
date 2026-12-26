@@ -62,6 +62,13 @@ describe("SubscriptionReceiptRegistry", () => {
         grantId,
       );
 
+    const mountAdding = (claim) =>
+      SubscriptionReceiptRegistry.mount(
+        claim,
+        Type.list([receipt(channel, "page", "token-b")]),
+        Type.list(),
+      );
+
     const mountDropping = (claim) =>
       SubscriptionReceiptRegistry.mount(
         claim,
@@ -136,7 +143,36 @@ describe("SubscriptionReceiptRegistry", () => {
       );
     });
 
-    it("takes over neither when the stream was opened again since", () => {
+    it("takes over the keys the stream dropped", () => {
+      const first = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list(),
+        Type.list([key(channel, "page")]),
+      );
+
+      const second = SubscriptionReceiptRegistry.claim(first);
+      const third = SubscriptionReceiptRegistry.claim(second);
+
+      assert.isTrue(mountAdding(third));
+    });
+
+    it("doesn't take over the keys dropped by a stream that was replaced since", () => {
+      const first = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list(),
+        Type.list([key(channel, "page")]),
+      );
+
+      SubscriptionReceiptRegistry.startStream("handshake-2");
+
+      const second = SubscriptionReceiptRegistry.claim(first);
+
+      assert.isFalse(mountAdding(second));
+    });
+
+    it("takes over neither the last grant nor the granted keys when the stream was opened again since", () => {
       const first = SubscriptionReceiptRegistry.claim();
       grant(7);
       SubscriptionReceiptRegistry.startStream("handshake-2");
@@ -294,6 +330,86 @@ describe("SubscriptionReceiptRegistry", () => {
         [...SubscriptionReceiptRegistry.entries.values()],
         [older, added],
       );
+    });
+
+    describe("return value", () => {
+      const mountAdding = (claim) =>
+        SubscriptionReceiptRegistry.mount(
+          claim,
+          Type.list([newer]),
+          Type.list(),
+        );
+
+      const streamDrop = () =>
+        SubscriptionReceiptRegistry.mergeStreamed(Type.list(), drops);
+
+      it("is true when the page adds a receipt for a key the stream dropped since the claim", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+        streamDrop();
+
+        assert.isTrue(mountAdding(claim));
+        assert.isTrue(isHeld());
+      });
+
+      it("is true also when the stream was opened again after the drop", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+        streamDrop();
+        SubscriptionReceiptRegistry.startStream("handshake-2");
+
+        assert.isTrue(mountAdding(claim));
+      });
+
+      it("is false when the stream dropped nothing", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+
+        assert.isFalse(mountAdding(claim));
+      });
+
+      it("is false when the stream dropped the key before the claim", () => {
+        streamDrop();
+        const claim = SubscriptionReceiptRegistry.claim();
+
+        assert.isFalse(mountAdding(claim));
+      });
+
+      it("is false when the page adds receipts only for other keys", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+        streamDrop();
+
+        const isDoubtful = SubscriptionReceiptRegistry.mount(
+          claim,
+          Type.list([receipt(Type.atom("room_b"), "page", "token-b")]),
+          Type.list(),
+        );
+
+        assert.isFalse(isDoubtful);
+      });
+
+      it("is false when the stream granted the key again after the drop", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+        streamDrop();
+
+        SubscriptionReceiptRegistry.mergeStreamed(
+          Type.list([older]),
+          Type.list(),
+          7,
+        );
+
+        assert.isFalse(mountAdding(claim));
+      });
+
+      it("is false when a command's reply dropped the key", () => {
+        const claim = SubscriptionReceiptRegistry.claim();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), drops);
+
+        assert.isFalse(mountAdding(claim));
+      });
+
+      it("is false when there is no claim", () => {
+        streamDrop();
+
+        assert.isFalse(mountAdding(null));
+      });
     });
   });
 

@@ -118,6 +118,8 @@ export default class Client {
       [Type.atom("params"), Erlang_Maps["get/2"](Type.atom("params"), command)],
       [Type.atom("sub_receipts"), Type.list(subReceipts)],
       [Type.atom("target"), target],
+      // A string key, as in buildPageRequestPayload.
+      [Type.bitstring("instance_token"), Type.bitstring(App.instanceToken)],
     ];
 
     // Sent so the reply can name the identity the session is left with, when the tab follows another
@@ -202,8 +204,8 @@ export default class Client {
   // Any other request carries the number of the switch it makes (see #nextSwitchNumber), and the last
   // grant the tab had heard of (see SubscriptionReceiptRegistry.lastGrant).
   //
-  // The replica is named while writes of it are queued, so that the page says which of them its rows
-  // include (see DataLayer.queuedReplicaId).
+  // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
+  // page says which of them its rows include (see DataLayer.queuedReplicaId).
   static buildPageRequestPayload(
     isPrefetch = false,
     switchNumber = null,
@@ -229,6 +231,11 @@ export default class Client {
 
     // String keys from here on, since a server of an earlier release, which a rolling deploy can still
     // be running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+    entries.push([
+      Type.bitstring("instance_token"),
+      Type.bitstring(App.instanceToken),
+    ]);
+
     const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
 
     if (replicaId !== null) {
@@ -574,6 +581,7 @@ export default class Client {
     const body = new TextEncoder().encode(
       Utils.stringifyWellFormed({
         instance_id: App.instanceId,
+        instance_token: App.instanceToken,
         number,
         ops,
         replaces,
@@ -913,7 +921,8 @@ export default class Client {
       const payload = Type.map([
         [Type.atom("instance_id"), Type.bitstring(App.instanceId)],
         [Type.atom("receipts"), Type.list(receipts)],
-        // A string key, as in buildPageRequestPayload.
+        // String keys, as in buildPageRequestPayload.
+        [Type.bitstring("instance_token"), Type.bitstring(App.instanceToken)],
         [Type.bitstring("switch_number"), Type.integer($.#nextSwitchNumber())],
         ...$.#lastGrantEntries(App.subscriptionReceiptRegistry.lastGrant()),
       ]);

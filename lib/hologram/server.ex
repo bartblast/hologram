@@ -512,6 +512,17 @@ defmodule Hologram.Server do
     not Enum.empty?(server.__meta__.cookie_ops)
   end
 
+  # The identities the request acts under, as Hologram.Realtime addresses them. The ones the server
+  # struct doesn't hold are left out.
+  @doc false
+  @spec identities(t) :: [{:instance | :session | :user, term}]
+  def identities(server) do
+    Enum.reject(
+      [user: server.user_id, session: server.session_id, instance: server.instance_id],
+      fn {_kind, id} -> is_nil(id) end
+    )
+  end
+
   @doc """
   Adds a cookie to be set in the client's browser.
 

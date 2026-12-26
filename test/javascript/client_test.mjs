@@ -40,6 +40,7 @@ describe("Client", () => {
       fetchStub,
       originalDomEpoch,
       originalInstanceId,
+      originalInstanceToken,
       originalRegistryEpoch,
       originalSwitchNumber,
       reconnectStub;
@@ -61,6 +62,10 @@ describe("Client", () => {
           [
             Type.atom("receipts"),
             Type.list(tokens.map((token) => Type.bitstring(token))),
+          ],
+          [
+            Type.bitstring("instance_token"),
+            Type.bitstring("test-instance-token"),
           ],
           [Type.bitstring("switch_number"), Type.integer(switchNumber)],
           [Type.bitstring("last_grant_id"), Type.integer(0)],
@@ -96,7 +101,9 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.releaseClaims();
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
 
       originalDomEpoch = PageEpochs.domEpoch;
       originalRegistryEpoch = PageEpochs.registryEpoch;
@@ -122,6 +129,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
       PageEpochs.domEpoch = originalDomEpoch;
       PageEpochs.registryEpoch = originalRegistryEpoch;
       Client.switchNumber = originalSwitchNumber;
@@ -143,6 +151,10 @@ describe("Client", () => {
         const expected = Type.map([
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
           [Type.atom("receipts"), Type.list()],
+          [
+            Type.bitstring("instance_token"),
+            Type.bitstring("test-instance-token"),
+          ],
           [Type.bitstring("switch_number"), Type.integer(1_001)],
           [Type.bitstring("last_grant_id"), Type.integer(7)],
           [
@@ -745,19 +757,22 @@ describe("Client", () => {
 
     const command = Type.commandStruct({name, params, target});
 
-    let originalInstanceId;
+    let originalInstanceId, originalInstanceToken;
 
     beforeEach(() => {
       ComponentRegistry.clear();
       App.subscriptionReceiptRegistry.entries.clear();
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
     });
 
     afterEach(() => {
       App.subscriptionReceiptRegistry.entries.clear();
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
     });
 
     it("builds command payload when target component is registered", () => {
@@ -768,6 +783,10 @@ describe("Client", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.atom("module"), module],
         [Type.atom("name"), name],
         [Type.atom("params"), params],
@@ -838,6 +857,10 @@ describe("Client", () => {
         const expected = Type.map([
           [Type.atom("identity_tag"), Type.bitstring("1.tag-1")],
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [
+            Type.bitstring("instance_token"),
+            Type.bitstring("test-instance-token"),
+          ],
           [Type.atom("data_model_digest"), Type.bitstring("model-1")],
           [Type.atom("protocol_version"), Type.integer(3)],
           [Type.atom("module"), module],
@@ -857,6 +880,10 @@ describe("Client", () => {
 
         const expected = Type.map([
           [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [
+            Type.bitstring("instance_token"),
+            Type.bitstring("test-instance-token"),
+          ],
           [Type.atom("module"), module],
           [Type.atom("name"), name],
           [Type.atom("params"), params],
@@ -1098,7 +1125,10 @@ describe("Client", () => {
   });
 
   describe("buildPageRequestPayload()", () => {
-    let originalDataLayer, originalInstanceId, originalSync;
+    let originalDataLayer,
+      originalInstanceId,
+      originalInstanceToken,
+      originalSync;
 
     beforeEach(() => {
       App.subscriptionReceiptRegistry.entries.clear();
@@ -1106,7 +1136,9 @@ describe("Client", () => {
       originalDataLayer = Hologram.dataLayer;
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
 
       originalSync = globalThis.Hologram.sync;
     });
@@ -1114,6 +1146,7 @@ describe("Client", () => {
     afterEach(() => {
       Hologram.dataLayer = originalDataLayer;
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
       globalThis.Hologram.sync = originalSync;
     });
 
@@ -1128,6 +1161,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.atom("data_model_digest"), Type.bitstring("model-1")],
         [Type.atom("protocol_version"), Type.integer(3)],
       ]);
@@ -1143,6 +1180,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -1157,6 +1198,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.bitstring("replica_id"), Type.bitstring("replica-1")],
       ]);
 
@@ -1172,6 +1217,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -1185,6 +1234,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.bitstring("prefetch?"), Type.boolean(true)],
       ]);
 
@@ -1200,6 +1253,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.bitstring("switch_number"), Type.integer(1_001)],
         [Type.bitstring("last_grant_id"), Type.integer(0)],
         [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
@@ -1219,6 +1276,10 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.bitstring("switch_number"), Type.integer(1_001)],
         [Type.bitstring("last_grant_id"), Type.integer(7)],
         [
@@ -1487,6 +1548,7 @@ describe("Client", () => {
       onNotPageStub,
       onSuccessStub,
       originalInstanceId,
+      originalInstanceToken,
       originalSwitchNumber,
       originalSync;
 
@@ -1506,7 +1568,9 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.releaseClaims();
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
 
       // The request names the tab's build, read from here. These tests pin a build that has no
       // data model, so there are no sync settings.
@@ -1525,6 +1589,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
       Client.switchNumber = originalSwitchNumber;
       globalThis.Hologram.sync = originalSync;
 
@@ -1979,7 +2044,11 @@ describe("Client", () => {
     const OPS = [["release", "my_key"]];
     const REQUEST = {number: 3, replaces: [1, 2]};
 
-    let fetching, originalDataLayer, originalHologram, originalInstanceId;
+    let fetching,
+      originalDataLayer,
+      originalHologram,
+      originalInstanceId,
+      originalInstanceToken;
 
     beforeEach(() => {
       originalHologram = globalThis.Hologram;
@@ -1989,7 +2058,9 @@ describe("Client", () => {
       Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
 
       fetching = sinon
         .stub(globalThis, "fetch")
@@ -2002,6 +2073,7 @@ describe("Client", () => {
       globalThis.Hologram = originalHologram;
       Hologram.dataLayer = originalDataLayer;
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
@@ -2027,6 +2099,7 @@ describe("Client", () => {
 
       assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(opts.body)), {
         instance_id: "test-instance-id",
+        instance_token: "test-instance-token",
         number: 3,
         ops: OPS,
         replaces: [1, 2],
@@ -2468,6 +2541,7 @@ describe("Client", () => {
       schedulePushedActionStub,
       originalHologram,
       originalInstanceId,
+      originalInstanceToken,
       originalRegistryEpoch;
 
     const module = Type.alias("MyComponent");
@@ -2498,7 +2572,9 @@ describe("Client", () => {
       globalThis.Hologram = {csrfToken: "test-csrf-token-123"};
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
 
       // A value another test is unlikely to leave behind, so that the stamp the reply's actions
       // carry is visibly this describe's.
@@ -2513,6 +2589,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       globalThis.Hologram = originalHologram;
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
       PageEpochs.registryEpoch = originalRegistryEpoch;
 
       IdentityTracker.documentPeriod = null;
@@ -2560,6 +2637,10 @@ describe("Client", () => {
             [Type.atom("params"), params],
             [Type.atom("sub_receipts"), Type.list([])],
             [Type.atom("target"), target],
+            [
+              Type.bitstring("instance_token"),
+              Type.bitstring("test-instance-token"),
+            ],
           ]),
           "server",
         ),

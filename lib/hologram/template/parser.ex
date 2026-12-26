@@ -477,6 +477,30 @@ defmodule Hologram.Template.Parser do
     raise_error(details, context, :expression, nil, [])
   end
 
+  # Inside a string, backslashes pair up from the left, so the second backslash of a pair doesn't
+  # escape what follows it. The tokenizer can't tell, because it doesn't know what is a string.
+  def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
+        {:symbol, "\\"} = token,
+        {:symbol, "\\"} = next_token | rest
+      ])
+      when delimiter in [:double_quote, :single_quote] do
+    context
+    |> buffer_token(token)
+    |> add_processed_token(token)
+    |> parse_expression(next_token, rest)
+  end
+
+  def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
+        {:symbol, "\\"} = token,
+        {:symbol, "\\" <> char} | rest
+      ])
+      when delimiter in [:double_quote, :single_quote] do
+    context
+    |> buffer_token(token)
+    |> add_processed_token(token)
+    |> parse_expression(token, prepend_unescaped_char(char, rest))
+  end
+
   def parse_tokens(%{delimiter_stack: [delimiter | _tail]} = context, :expression, [
         {:symbol, "\#{"} = token | rest
       ])
@@ -1503,6 +1527,14 @@ defmodule Hologram.Template.Parser do
 
   defp pop_delimiter_stack(%{delimiter_stack: [_head | tail]} = context) do
     %{context | delimiter_stack: tail}
+  end
+
+  defp prepend_unescaped_char("#", [{:symbol, "{"} | rest]) do
+    [{:symbol, "\#{"} | rest]
+  end
+
+  defp prepend_unescaped_char(char, rest) do
+    [{:symbol, char} | rest]
   end
 
   defp push_delimiter_stack(context, delimiter) do

@@ -37,6 +37,7 @@ export default class Writes {
       copy: batch.copy,
       data_model_digest: dataModelDigest,
       instance_id: App.instanceId,
+      instance_token: App.instanceToken,
       replica_id: replica.id,
       replica_token: replica.token,
       seq: batch.seq,

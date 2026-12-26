@@ -2278,6 +2278,36 @@ defmodule Hologram.Template.ParserTest do
       markup = "{'abc\"xyz'}"
       assert parse_markup(markup) == [expression: markup]
     end
+
+    test "ending with escaped backslash" do
+      markup = ~S({"C:\\"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with multiple escaped backslashes" do
+      markup = ~S({"C:\\\\"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by escaped quote" do
+      markup = ~S({"a\\\"b}"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash in the middle" do
+      markup = ~S({"a\\b"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by other type of quote" do
+      markup = ~S({"a\\'b}"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with escaped backslash, followed by another group" do
+      markup = ~S|{String.replace(@path, "\\", "/")}|
+      assert parse_markup(markup) == [expression: markup]
+    end
   end
 
   describe "double quotes in script" do
@@ -2340,6 +2370,114 @@ defmodule Hologram.Template.ParserTest do
 
     test "nested in double quotes" do
       markup = "{\"abc'xyz\"}"
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with escaped backslash" do
+      markup = ~S({'C:\\'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with multiple escaped backslashes" do
+      markup = ~S({'C:\\\\'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by escaped quote" do
+      markup = ~S({'a\\\'b}'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash in the middle" do
+      markup = ~S({'a\\b'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by other type of quote" do
+      markup = ~S({'a\\"b}'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with escaped backslash, followed by another group" do
+      markup = ~S|{String.replace(@path, '\\', '/')}|
+      assert parse_markup(markup) == [expression: markup]
+    end
+  end
+
+  describe "escaped backslash in expression" do
+    test "in attribute value" do
+      assert parse_markup(~S(<div my_attr={"C:\\"}>)) == [
+               start_tag: {"div", [{"my_attr", [expression: ~S({"C:\\"})]}]}
+             ]
+    end
+
+    test "in expression part of quoted attribute value" do
+      assert parse_markup(~S(<div my_attr="abc{"C:\\"}xyz">)) == [
+               start_tag:
+                 {"div", [{"my_attr", [text: "abc", expression: ~S({"C:\\"}), text: "xyz"]}]}
+             ]
+    end
+
+    test "in spread" do
+      assert parse_markup(~S(<div ...{%{my_key: "C:\\"}}>)) == [
+               start_tag: {"div", [spread: ~S({%{my_key: "C:\\"}})]}
+             ]
+    end
+
+    test "in block start" do
+      assert parse_markup(~S({%if @path == "C:\\"}abc{/if})) == [
+               block_start: {"if", ~S({ @path == "C:\\"})},
+               text: "abc",
+               block_end: "if"
+             ]
+    end
+
+    test "in dynamic tag name" do
+      assert parse_markup(~S(<{"a\\"}>x</{"a\\"}>)) == [
+               start_tag: {{:expression, ~S({"a\\"})}, []},
+               text: "x",
+               end_tag: {:expression, ~S({"a\\"})}
+             ]
+    end
+
+    test "in public comment" do
+      assert parse_markup(~S(<!--{"C:\\"}-->)) == [
+               :public_comment_start,
+               {:expression, ~S({"C:\\"})},
+               :public_comment_end
+             ]
+    end
+
+    test "in script content" do
+      assert parse_markup(~S(<script>{"C:\\"}</script>)) == [
+               start_tag: {"script", []},
+               expression: ~S({"C:\\"}),
+               end_tag: "script"
+             ]
+    end
+
+    test "in script attribute value" do
+      assert parse_markup(~S(<script my_attr={"C:\\"}></script>)) == [
+               start_tag: {"script", [{"my_attr", [expression: ~S({"C:\\"})]}]},
+               end_tag: "script"
+             ]
+    end
+
+    test "in style content" do
+      assert parse_markup(~S(<style>{"C:\\"}</style>)) == [
+               start_tag: {"style", []},
+               expression: ~S({"C:\\"}),
+               end_tag: "style"
+             ]
+    end
+
+    test "before double quote in regex sigil" do
+      markup = ~S({~r/\\"/})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "before closing curly bracket in regex sigil" do
+      markup = ~S({~r/\\}/})
       assert parse_markup(markup) == [expression: markup]
     end
   end
@@ -2578,6 +2716,21 @@ defmodule Hologram.Template.ParserTest do
 
     test "in expression, nested inside single quotes and then inside double quotes" do
       markup = "{'aaa\#{\"bbb\#{123}ccc\"}ddd'}"
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "in expression, after escaped backslash inside double quotes" do
+      markup = ~S|{"\\#{f("}")}"}|
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "in expression, after escaped backslash inside single quotes" do
+      markup = ~S|{'\\#{f('}')}'}|
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "in expression, escaped after escaped backslash" do
+      markup = ~S({"\\\#{"})
       assert parse_markup(markup) == [expression: markup]
     end
 

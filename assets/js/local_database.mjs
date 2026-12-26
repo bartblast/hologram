@@ -12,6 +12,8 @@
 
 import Model from "./model.mjs";
 import Overlay from "./overlay.mjs";
+import PageAnswers from "./page_answers.mjs";
+import SyncStream from "./sync_stream.mjs";
 
 // What joins a type and an id into one carried-mark key. A NUL cannot occur in either half, so
 // the two can never be told apart wrongly - and it is spelled as an escape rather than written
@@ -192,6 +194,9 @@ export default class LocalDatabase {
   // All the batches those places were told with are kept beside them the same way (ownBatches), since
   // one that changed no place can have made or deleted a row another's change is judged by.
   //
+  // The eager queries a page answered are here too, as carried ones, while the page's answer lasts (see
+  // PageAnswers).
+  //
   // Not stored and not part of the identity's rows: a refill keeps it, since the rows the render
   // carried stay held, and a reset wipes it with them.
   static #queries = new Map();
@@ -310,7 +315,13 @@ export default class LocalDatabase {
 
     LocalDatabase.#filings += 1;
     LocalDatabase.#forgetLogSeq(type, sourceId);
-    LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
+
+    const targetIds = LocalDatabase.#targetIds(type, relationship, sourceId);
+
+    if (!targetIds.has(targetId)) {
+      PageAnswers.forgetUnchanged(type, sourceId);
+      targetIds.add(targetId);
+    }
 
     LocalDatabase.#addToInverses(
       type,
@@ -391,15 +402,22 @@ export default class LocalDatabase {
 
   // Marks the given lazy queries carried, the ones a page's render answered in full, given as
   // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
-  // count from before goes, since the render's is the newer.
-  static carryQueries(queries) {
+  // count from before goes, since the render's is the newer. The number is that of the last of this
+  // client's own batches the render is known to have read, or null for none: what those changed is in
+  // the answer already.
+  static carryQueries(queries, appliedSeq = null) {
     for (const [key, rootIds] of Object.entries(queries)) {
       LocalDatabase.#liveCounts.delete(key);
 
+      const query = LocalDatabase.#queries.get(key);
+
       LocalDatabase.#queries.set(key, {
-        appliedSeq: null,
-        own: LocalDatabase.#queries.get(key)?.own ?? new Map(),
-        ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
+        appliedSeq,
+        own: LocalDatabase.#uncoveredOwn(query?.own ?? new Map(), appliedSeq),
+        ownBatches: LocalDatabase.#uncovered(
+          query?.ownBatches ?? [],
+          appliedSeq,
+        ),
         rootIds: rootIds ?? null,
         state: "carried",
       });
@@ -606,6 +624,7 @@ export default class LocalDatabase {
       LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId)
     ) {
       LocalDatabase.#forgetLogSeq(type, sourceId);
+      PageAnswers.forgetUnchanged(type, sourceId);
     }
 
     LocalDatabase.#deleteFromInverses(type, relationship, sourceId, targetId);
@@ -654,6 +673,8 @@ export default class LocalDatabase {
 
   // A number counted for one user must never answer for another.
   static dropCounts() {
+    PageAnswers.dropCounts();
+
     LocalDatabase.syncCountTypes = {};
     LocalDatabase.syncCounts = {};
   }
@@ -817,7 +838,7 @@ export default class LocalDatabase {
     for (const field of SEQUENCE_FIELDS) {
       if (
         !Object.hasOwn(row, field) ||
-        LocalDatabase.#isFinal(type, row[field])
+        LocalDatabase.isFinal(type, row[field])
       ) {
         continue;
       }
@@ -850,6 +871,9 @@ export default class LocalDatabase {
   // are noted only under the digest held, so none is known before one is adopted (see
   // DataLayer.ingestMountData).
   //
+  // The answers of a page that named another digest go here rather than in forgetFinal, since they hold
+  // through a refill under the same one (see PageAnswers).
+  //
   // Null or undefined names no digest, so nothing is adopted.
   static adoptSyncTokensDigest(syncTokensDigest) {
     if (
@@ -871,6 +895,8 @@ export default class LocalDatabase {
       LocalDatabase.forgetFinal();
     }
 
+    PageAnswers.keepUnder(syncTokensDigest);
+
     LocalDatabase.#syncTokensDigest = syncTokensDigest;
   }
 
@@ -887,7 +913,12 @@ export default class LocalDatabase {
   // older one, so a number taken under the old digest left in a row would stay there past the
   // refill. A wrong number or point would stay the same way, so a rebuild forgets them too. Each
   // row goes on a copy, since readers hold the rows they were handed.
+  //
+  // The pages whose answers are kept take the seqs over, since each was read under the same digest as
+  // its seqs, and the rows stay held through the refill (see PageAnswers).
   static forgetFinal() {
+    PageAnswers.keepLogSeqs(LocalDatabase.#logSeqs);
+
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#syncTokensDigest = null;
     LocalDatabase.#dropTypeFinals();
@@ -914,12 +945,14 @@ export default class LocalDatabase {
   }
 
   // The copy of the row a page brought goes, for another copy or for none, and with it what the page
-  // said of the batches it includes. A patch leaves the copy standing, so it doesn't come here: it
-  // takes back only what was said of the counters it names (see Deltas.apply).
+  // said of the batches it includes, and that the server sent it again as it was (see
+  // PageAnswers.noteTold). A patch leaves the copy standing, so it doesn't come here: it takes back
+  // only what was said of the counters it names (see Deltas.apply).
   static forgetPageCopy(type, id) {
     LocalDatabase.#carriedApplied.delete(`${type} ${id}`);
 
     Overlay.forgetIncluded(type, id);
+    PageAnswers.forgetUnchanged(type, id);
   }
 
   // Forgets the verdicts every held row carries: they were, or can have been, worked out under rules
@@ -976,7 +1009,7 @@ export default class LocalDatabase {
         continue;
       }
 
-      if (!LocalDatabase.#isFinal(type, item[field])) {
+      if (!LocalDatabase.isFinal(type, item[field])) {
         entry.numbers[field] = item[field];
         filed[field] = held?.[field] ?? null;
       }
@@ -1024,7 +1057,7 @@ export default class LocalDatabase {
     }
 
     for (const type of types) {
-      if (!LocalDatabase.#isFinal(type, finalSeq)) {
+      if (!LocalDatabase.isFinal(type, finalSeq)) {
         LocalDatabase.#typeFinalSeqs[type] = finalSeq;
       }
     }
@@ -1170,7 +1203,17 @@ export default class LocalDatabase {
   // Notes that an answer to one of this client's own batches is about to change the given row, or a
   // set of it (see #answeredRows).
   static markAnswered(type, id) {
+    PageAnswers.noteAnswered(type, id);
+
     LocalDatabase.#answeredRows.add(`${type}${SEPARATOR}${id}`);
+  }
+
+  // The rows an answer to one of this client's own batches changed that still await a refill's word,
+  // as `[type, id]` pairs (see #answeredRows and #carried).
+  static answeredCarriedRows() {
+    return LocalDatabase.carriedEntries().filter(([type, id]) =>
+      LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`),
+    );
   }
 
   // Answers a number that moves whenever a row or a pair is filed, so a caller holding what it read
@@ -1300,6 +1343,18 @@ export default class LocalDatabase {
     return LocalDatabase.#lazyTypes().has(type);
   }
 
+  // Whether the client holds every row of the given entity type it may read, as of the place it's at:
+  // the type has been marked complete, or the place held is a whole pot, which a tab that resumed from
+  // the store can hold before it hears any marker (see noteHeldPlace).
+  static isTypeWhole(type) {
+    return (
+      LocalDatabase.wasTypeSynced(type) ||
+      (!LocalDatabase.isLazyType(type) &&
+        SyncStream.syncCursor !== null &&
+        SyncStream.placeIsWhole)
+    );
+  }
+
   static isTypeSynced(type) {
     return (
       !LocalDatabase.isLazyType(type) &&
@@ -1354,6 +1409,20 @@ export default class LocalDatabase {
   // Whether the given row is held only on an earlier word of the server's (see #carried).
   static isCarried(type, id) {
     return LocalDatabase.#carried.has(`${type}${SEPARATOR}${id}`);
+  }
+
+  // Whether a number of the given type is final here: at or below the point every type has, or the
+  // one its type's marker gave it in the fill running now. With a null type, only the point every type
+  // has counts.
+  static isFinal(type, number) {
+    if (number === null || number === undefined) {
+      return true;
+    }
+
+    return [
+      LocalDatabase.#finalSeq,
+      LocalDatabase.#typeFinalSeqs[type] ?? null,
+    ].some((point) => point !== null && BigInt(number) <= BigInt(point));
   }
 
   // Whether the given row is presented to the session with no number (see #refilled).
@@ -1422,8 +1491,11 @@ export default class LocalDatabase {
   }
 
   // A row no longer carried has been vouched for or is gone, so an answer's record of it has
-  // nothing left to spare from a sweep (see #promotedSeqs).
+  // nothing left to spare from a sweep (see #promotedSeqs). The seq a page kept of it goes too, since
+  // it's of an earlier copy (see PageAnswers.keepLogSeqs).
   static unmarkCarried(type, id) {
+    PageAnswers.forgetLogSeq(type, id);
+
     const key = `${type}${SEPARATOR}${id}`;
 
     LocalDatabase.#carried.delete(key);
@@ -1569,6 +1641,11 @@ export default class LocalDatabase {
   // A set waiting for the marker of its source type is left out: it can be wrong until then, and the tab
   // can close before. Whoever takes the record works the set out, and the marker has the row stored again
   // (see #workOutWaiting).
+  //
+  // What each inverse set among the facts reverses here rides beside them as `inverses`, name ->
+  // [source type, forward relationship], left out when there is none. A tab of another build can take the
+  // record, or a later page load, and an inverse of the same name can reverse something else there (see
+  // ownRecords).
   static records(rowKeys) {
     return Array.from(rowKeys, (rowKey) => {
       const separator = rowKey.indexOf(" ");
@@ -1580,14 +1657,15 @@ export default class LocalDatabase {
         return {id, row: null, type};
       }
 
-      const record = {
-        facts: LocalDatabase.#toManyFacts(type, id),
-        id,
-        row,
-        type,
-      };
+      const facts = LocalDatabase.#toManyFacts(type, id);
+      const record = {facts, id, row, type};
+      const inverses = LocalDatabase.#factMeanings(type, facts);
       const logSeq = LocalDatabase.logSeq(type, id);
       const waiting = LocalDatabase.waitingNumbers(type, id);
+
+      if (Object.keys(inverses).length > 0) {
+        record.inverses = inverses;
+      }
 
       if (logSeq !== null) {
         record.logSeq = logSeq;
@@ -1598,6 +1676,51 @@ export default class LocalDatabase {
       }
 
       return record;
+    });
+  }
+
+  // The given records without the inverse sets that can't be read as this build's: one the record says
+  // reverses something else than this build's inverse of the name (see Model.isForeignInverse), and one it
+  // says nothing of, as in a record of a build from before records said it, when the rows in the set are
+  // of a type synced whole. What is left out is then unstated, and worked out from the pairs of the
+  // to-many the inverse reverses, once the records are filed (see restore, workOutRecordInverses and
+  // workOutHeldRecordInverses). A set of rows of a lazy type, or of one the server doesn't send, would lose
+  // members that way, so it's trusted when the record says nothing of it.
+  //
+  // For every record read, from the store or from another tab, before anything is made of its sets. The
+  // given records stay as they are.
+  static ownRecords(records) {
+    const wholeByType = new Map();
+
+    return records.map((record) => {
+      if (record.row === null) {
+        return record;
+      }
+
+      const {facts, inverses = {}, type} = record;
+
+      if (!wholeByType.has(type)) {
+        wholeByType.set(
+          type,
+          new Set(
+            LocalDatabase.#workableInverses(type)
+              .filter(({isLazy}) => !isLazy)
+              .map(({name}) => name),
+          ),
+        );
+      }
+
+      const dropped = Object.keys(facts).filter((name) => {
+        const meaning = Model.own(inverses, name);
+
+        return meaning === undefined
+          ? wholeByType.get(type).has(name)
+          : Model.isForeignInverse(type, name, meaning);
+      });
+
+      return dropped.length === 0
+        ? record
+        : LocalDatabase.withoutSets(record, new Set(dropped));
     });
   }
 
@@ -1800,13 +1923,18 @@ export default class LocalDatabase {
   // by the point taken under their own digest, and those of rows a page naming another digest
   // brought go (see adoptSyncTokensDigest).
   //
-  // A row only the store holds is filed as stored. A row held already is one a page carried, and
-  // which of the two copies stays depends on what the tab is told after this. A copy is safe to
-  // keep when every change it lacks reaches the tab again. The stored record always is: it
-  // holds every frame up to the stored place, and what follows comes from the server to a leader,
-  // and as frames to a follower. A follower joins before it reads the store, and a frame is posted
-  // only once it is stored, so each is in what it read or held for it (see DataLayer.boot). The
-  // page's copy can lack changes the store holds, and is safe only when those come again:
+  // A row only the store holds is filed as stored, also one a page's render left out because it was
+  // deleted or changed since. The queries the page answered don't show such a row, since they are
+  // answered with the page's own rows until this tab has caught up with the render (see PageAnswers).
+  // A query no page answered does, until the stream brings the change.
+  //
+  // A row held already is one a page carried, and which of the two copies stays depends on what the
+  // tab is told after this. A copy is safe to keep when every change it lacks reaches the tab again.
+  // The stored record always is: it holds every frame up to the stored place, and what follows comes
+  // from the server to a leader, and as frames to a follower. A follower joins before it reads the
+  // store, and a frame is posted only once it is stored, so each is in what it read or held for it
+  // (see DataLayer.boot). The page's copy can lack changes the store holds, and is safe only when
+  // those come again:
   //
   // - a tab that leads from the stored place greets the server from it, and the server reads again
   //   every row that moved after it. Every save numbered at or below the point the page's render
@@ -1893,7 +2021,8 @@ export default class LocalDatabase {
   //
   // A set of an inverse that neither the record nor a page's row states is worked out from the other
   // side (see #workOutInverses): another build's bundle of the same model can have written the store,
-  // naming the inverse another way, or the set can have waited for a marker (see records). So is one a
+  // naming the inverse another way or reversing something else by it (see ownRecords, which the given
+  // records have been through), or the set can have waited for a marker (see records). So is one a
   // page's row states when the stored row goes over it, but for a set of rows of a lazy type, which a
   // record of this build can lack too. The store can hold a part of the rows such a set is worked out
   // from, as after a deploy that started to sync their type, so the page's set stays until the marker
@@ -2090,17 +2219,29 @@ export default class LocalDatabase {
         continue;
       }
 
-      const copy = Object.assign({}, record, {
-        facts: Object.fromEntries(
-          Object.entries(facts).filter(([name]) => !names.has(name)),
-        ),
-      });
+      const copy = LocalDatabase.withoutSets(record, names);
 
       kept.push(copy);
       rewritten.push(copy);
     }
 
     return {kept, removed, rewritten};
+  }
+
+  // A copy of the given record without the sets of the given names, nor what they reverse.
+  static withoutSets(record, names) {
+    const without = (object) =>
+      Object.fromEntries(
+        Object.entries(object).filter(([name]) => !names.has(name)),
+      );
+
+    const copy = Object.assign({}, record, {facts: without(record.facts)});
+
+    if (record.inverses !== undefined) {
+      copy.inverses = without(record.inverses);
+    }
+
+    return copy;
   }
 
   // Files a row the store holds as the store holds it, over anything held under its id, with the
@@ -2184,7 +2325,7 @@ export default class LocalDatabase {
       const above = SEQUENCE_FIELDS.filter(
         (field) =>
           (held[field] ?? null) !== null &&
-          !LocalDatabase.#isFinal(type, held[field]),
+          !LocalDatabase.isFinal(type, held[field]),
       );
 
       if (above.length === 0) {
@@ -2231,18 +2372,51 @@ export default class LocalDatabase {
     LocalDatabase.#workOutInverses(unstated);
   }
 
+  // Works out the sets a page stated under the rows it just filed, keyed "<type> <id>", but which reverse
+  // something else here, given as type -> names (see Model.foreignInverses). Only one whose source type
+  // is synced, since what is held of any other type can be a part of the set, which would then pass for
+  // the whole one, in `restore` and in a tab handed the row. What the stream tells of the row later
+  // fills such a set (see workOutPutInverses and addFact).
+  static workOutPageInverses(rowKeys, foreignInverses) {
+    const unstated = new Map();
+
+    for (const [type, names] of foreignInverses) {
+      const prefix = `${type} `;
+
+      const ids = Array.from(rowKeys)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length));
+
+      for (const {name, sourceType} of LocalDatabase.#workableInverses(type)) {
+        if (names.has(name) && LocalDatabase.isTypeSynced(sourceType)) {
+          LocalDatabase.#noteUnstated(unstated, type, name, ids);
+        }
+      }
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
+  }
+
   // Works out the sets the rows the stream just put, given as type -> rows, don't state, which a server
   // of another build names another way (see addFact). Until the marker of an inverse's source type the
   // rows held of it can be a part of them, so the set stays as it was and the marker works it out.
   //
   // Not a set of rows of a lazy type: a fill leaves it out under any name, so its absence says nothing
-  // of another build. Its pairs start it instead (see #addToInverses).
+  // of another build. Its pairs start it instead (see #addToInverses), and it only loses the members
+  // put with the row that don't name it (see #dropUnnamedSources).
   static workOutPutInverses(rowsByType) {
     const unstated = new Map();
 
     for (const [type, rows] of Object.entries(rowsByType)) {
       for (const inverse of LocalDatabase.#workableInverses(type)) {
         if (inverse.isLazy) {
+          LocalDatabase.#dropUnnamedSources(
+            type,
+            inverse,
+            rows,
+            rowsByType[inverse.sourceType] ?? [],
+          );
+
           continue;
         }
 
@@ -2327,6 +2501,7 @@ export default class LocalDatabase {
   // copies goes with them (see forgetPageCopy).
   static reset() {
     Overlay.forgetAllIncluded();
+    PageAnswers.reset();
 
     LocalDatabase.dropCounts();
     LocalDatabase.syncCountsPeriod = null;
@@ -2404,6 +2579,7 @@ export default class LocalDatabase {
       if (!sources.has(sourceId)) {
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
+        PageAnswers.forgetUnchanged(inverse.type, targetId);
         sources.add(sourceId);
       } else if (LocalDatabase.#isAnswered(inverse.type, targetId)) {
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
@@ -2421,12 +2597,57 @@ export default class LocalDatabase {
       if (sources?.delete(sourceId)) {
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
+        PageAnswers.forgetUnchanged(inverse.type, targetId);
       } else if (
         sources !== undefined &&
         LocalDatabase.#isAnswered(inverse.type, targetId)
       ) {
         LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
       }
+    }
+  }
+
+  // Takes out of the given inverse's set, one of rows of a lazy type, under each of the given rows that
+  // doesn't state it, the given sources whose to-many doesn't name the row. The rows and the sources are
+  // the ones one frame put. The server tells no pair between two rows it puts, since their sets say it:
+  // a source's set leaves out only rows this client isn't known to hold, and a row put with it is known
+  // to be held. A source put without its to-many says nothing, so it stays.
+  //
+  // Unless one frame puts both rows, a member whose pair is gone stays until its row is presented to the
+  // session again (see SyncStream.#relink).
+  static #dropUnnamedSources(type, {forward, name, sourceType}, rows, sources) {
+    const statingIds = sources
+      .filter((source) => Object.hasOwn(source, forward))
+      .map(({id}) => id);
+
+    if (statingIds.length === 0) {
+      return;
+    }
+
+    for (const row of rows) {
+      const held = LocalDatabase.#facts[type]?.[name]?.[row.id];
+
+      if (held === undefined || Object.hasOwn(row, name)) {
+        continue;
+      }
+
+      const lost = statingIds.filter(
+        (id) =>
+          held.has(id) &&
+          !LocalDatabase.baseTargetIds(sourceType, forward, id).has(row.id),
+      );
+
+      if (lost.length === 0) {
+        continue;
+      }
+
+      for (const id of lost) {
+        held.delete(id);
+      }
+
+      LocalDatabase.#removals += 1;
+      LocalDatabase.#forgetLogSeq(type, row.id);
+      LocalDatabase.#movedInverseKeys.add(`${type} ${row.id}`);
     }
   }
 
@@ -2521,7 +2742,8 @@ export default class LocalDatabase {
   //
   // Only a part of a lazy type is held, and the to-many of a held row can be partly known: an answer
   // starts it from one pair, and the server leaves out the targets this client doesn't hold. So a source
-  // that doesn't name the row proves nothing, and the set of such a type only gains members.
+  // that doesn't name the row proves nothing, and the set of such a type only gains members here (see
+  // #dropUnnamedSources for the ones it loses).
   static #workOutInverses(unstated) {
     const setsBySource = new Map();
 
@@ -2638,6 +2860,7 @@ export default class LocalDatabase {
     if (added.length > 0 || lost.length > 0) {
       LocalDatabase.#forgetLogSeq(type, id);
       LocalDatabase.#movedInverseKeys.add(`${type} ${id}`);
+      PageAnswers.forgetUnchanged(type, id);
     }
   }
 
@@ -3154,7 +3377,7 @@ export default class LocalDatabase {
       for (const numbers of [entry.numbers, entry.shown ?? {}]) {
         const number = numbers[field];
 
-        if (number !== undefined && LocalDatabase.#isFinal(type, number)) {
+        if (number !== undefined && LocalDatabase.isFinal(type, number)) {
           delete numbers[field];
 
           if (filed === null || BigInt(number) > BigInt(filed)) {
@@ -3196,7 +3419,7 @@ export default class LocalDatabase {
     const above = SEQUENCE_FIELDS.filter(
       (field) =>
         (held[field] ?? null) !== null &&
-        !LocalDatabase.#isFinal(type, held[field]),
+        !LocalDatabase.isFinal(type, held[field]),
     );
 
     if (above.length === 0) {
@@ -3231,7 +3454,7 @@ export default class LocalDatabase {
         continue;
       }
 
-      if (LocalDatabase.#isFinal(type, number)) {
+      if (LocalDatabase.isFinal(type, number)) {
         filed[field] = number;
         continue;
       }
@@ -3272,19 +3495,6 @@ export default class LocalDatabase {
       b !== undefined &&
       BigInt(a) === BigInt(b)
     );
-  }
-
-  // Whether a number of the given type is final here: at or below the point every type has, or the
-  // one its type's marker gave it in the fill running now.
-  static #isFinal(type, number) {
-    if (number === null || number === undefined) {
-      return true;
-    }
-
-    return [
-      LocalDatabase.#finalSeq,
-      LocalDatabase.#typeFinalSeqs[type] ?? null,
-    ].some((point) => point !== null && BigInt(number) <= BigInt(point));
   }
 
   // A row whose created number is final is numbered, so it is no longer anybody's own, and an entry
@@ -3388,6 +3598,19 @@ export default class LocalDatabase {
     entries[id] ??= {numbers: {}, own: false};
 
     return entries[id];
+  }
+
+  // What the inverse sets among the given facts of a row of the given type reverse here, as name ->
+  // [source type, forward relationship].
+  static #factMeanings(type, facts) {
+    return Object.fromEntries(
+      Object.entries(Model.inverses(type))
+        .filter(([name]) => Object.hasOwn(facts, name))
+        .map(([name, {forward, type: sourceType}]) => [
+          name,
+          [sourceType, forward],
+        ]),
+    );
   }
 
   // The facts a row is filed with: its to-many relationships', and its inverses' of a to-many.

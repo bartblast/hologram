@@ -6353,6 +6353,31 @@ describe("Elixir_Hologram_Query_Stage", () => {
     });
   });
 
+  describe("pinned_value/1", () => {
+    const pinnedValue = Elixir_Hologram_Query_Stage["pinned_value/1"];
+
+    it("returns a value that is no tuple", () => {
+      for (const value of [
+        Type.nil(),
+        Type.bitstring("my_value"),
+        Type.integer(7),
+        Type.atom("my_value"),
+        Type.list([Type.integer(1)]),
+      ]) {
+        assert.strictEqual(pinnedValue(value), value);
+      }
+    });
+
+    it("raises on a tuple", () => {
+      assertBoxedError(
+        () =>
+          pinnedValue(Type.tuple([Type.atom("attribute"), Type.atom("title")])),
+        "Hologram.MisuseError",
+        "a pinned value can't be a tuple, got: {:attribute, :title} - to compare with another attribute, write its name without the pin",
+      );
+    });
+  });
+
   describe("skip/2", () => {
     it("sets how many results it skips", () => {
       assert.deepStrictEqual(skip(task, Type.integer(20)), {

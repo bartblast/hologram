@@ -5,6 +5,7 @@ defmodule Hologram.Test.SyncClientTest do
 
   alias Hologram.Entity
   alias Hologram.Entity.Model
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Sync.Frame
   alias Hologram.Sync.Request
   alias Hologram.Test.SyncClient
@@ -323,7 +324,14 @@ defmodule Hologram.Test.SyncClientTest do
     end
 
     test "names the query and the session asked", %{client: client} do
-      assert subscribe_body(client, "my_key", "MyApp.BoardPage", "cards", [:open, 2]) == %{
+      {instance_token, body} =
+        client
+        |> subscribe_body("my_key", "MyApp.BoardPage", "cards", [:open, 2])
+        |> Map.pop!(:instance_token)
+
+      assert InstanceToken.valid?(instance_token, "my_instance")
+
+      assert body == %{
                instance_id: "my_instance",
                number: 3,
                ops: [
@@ -341,8 +349,8 @@ defmodule Hologram.Test.SyncClientTest do
     end
 
     test "spells a module and a field given as atoms the way the browser does", %{client: client} do
-      assert subscribe_body(client, "my_key", MyApp.BoardPage, :cards, []) ==
-               subscribe_body(client, "my_key", "MyApp.BoardPage", "cards", [])
+      assert subscribe_body(client, "my_key", MyApp.BoardPage, :cards, []).ops ==
+               subscribe_body(client, "my_key", "MyApp.BoardPage", "cards", []).ops
     end
 
     test "is a request the server reads", %{client: client} do
@@ -368,6 +376,7 @@ defmodule Hologram.Test.SyncClientTest do
           "actorKey" => "u0123",
           "csrfToken" => "my_csrf_token",
           "instanceId" => "my_page_instance",
+          "instanceToken" => "my_page_instance_token",
           "replicaId" => "my_replica_id",
           "replicaToken" => "my_replica_token"
         },
@@ -391,7 +400,14 @@ defmodule Hologram.Test.SyncClientTest do
         writes: writes
       }
 
-      assert write_batch_body(session, batch) == %{
+      {instance_token, body} =
+        session
+        |> write_batch_body(batch)
+        |> Map.pop!("instance_token")
+
+      assert InstanceToken.valid?(instance_token, "my_stream_instance")
+
+      assert body == %{
                "actor_key" => "u0123",
                "batch_id" => "my_batch_id",
                "data_model_digest" => Model.digest(),
@@ -409,7 +425,10 @@ defmodule Hologram.Test.SyncClientTest do
     } do
       batch = %{batch_id: "my_batch_id", seq: 1, writes: writes}
 
-      assert write_batch_body(session, batch)["instance_id"] == "my_page_instance"
+      body = write_batch_body(session, batch)
+
+      assert body["instance_id"] == "my_page_instance"
+      assert body["instance_token"] == "my_page_instance_token"
     end
 
     test "speaks as a stale client when told to", %{session: session, writes: writes} do

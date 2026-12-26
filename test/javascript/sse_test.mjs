@@ -54,7 +54,7 @@ describe("Sse", () => {
   let animationFrames;
   let fetchStub;
   let mockEventSource;
-  let originalInstanceId;
+  let originalInstanceId, originalInstanceToken;
   let originalSwitchNumber;
   let originalWindow;
 
@@ -183,7 +183,9 @@ describe("Sse", () => {
     };
 
     originalInstanceId = App.instanceId;
+    originalInstanceToken = App.instanceToken;
     App.instanceId = "test-instance-id";
+    App.instanceToken = "test-instance-token";
 
     originalSwitchNumber = Client.switchNumber;
     Client.switchNumber = 1_000;
@@ -197,6 +199,7 @@ describe("Sse", () => {
     Hologram.dataLayer = null;
 
     App.instanceId = originalInstanceId;
+    App.instanceToken = originalInstanceToken;
     Client.switchNumber = originalSwitchNumber;
 
     ComponentRegistry.clear();
@@ -468,6 +471,10 @@ describe("Sse", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.atom("receipts"), Type.list()],
       ]);
 
@@ -482,6 +489,10 @@ describe("Sse", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [
           Type.atom("receipts"),
           Type.list([Type.bitstring("token-a"), Type.bitstring("token-b")]),
@@ -500,6 +511,10 @@ describe("Sse", () => {
 
       const expected = Type.map([
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
         [Type.atom("receipts"), Type.list()],
         [Type.atom("replica_id"), Type.bitstring("replica-held")],
         [Type.atom("replica_token"), Type.bitstring("token-held")],

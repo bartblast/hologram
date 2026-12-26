@@ -50,14 +50,16 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @table_name :hologram_subscriptions
 
   @typedoc """
-  The part of an entry that goes to the node its tab moved to (see `hand_over/2`).
+  The part of an entry that goes to the node its tab moved to (see `hand_over/3`).
   """
   @type handed_over :: %{
           optional(:asked_at) => integer,
           bindings: %{{any, String.t()} => term | nil},
           replaced_at: integer | nil,
+          session_id: term | nil,
           switch_number: integer | nil,
           unheard: %{{any, String.t()} => integer},
+          user_id: term | nil,
           withheld: %{{any, String.t()} => integer}
         }
 
@@ -185,20 +187,20 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   pairs (map-compatible). The function monitors `sse_pid` so the entry is
   cleaned up when the connection dies, and returns the deduped list of
   channels in the resulting binding set so the caller can subscribe the SSE
-  process to PubSub topics.
+  process to PubSub topics, or `:stale` when it refuses the connection.
 
-  `handed_over` is what `hand_over/2` gave of the tab's entry on another node, or
+  `handed_over` is what `hand_over/3` gave of the tab's entry on another node, or
   `nil`. It is treated as a prior entry, except that its stream isn't told to close,
   since it ends on its own. An entry on this node wins over it. The caller puts the
   time it asked for the entry in it, as `asked_at`, in system time milliseconds.
 
-  Two paths:
+  Four paths:
 
     * **No prior entry** (initial attach, or reconnect after the prior entry
       was garbage-collected): create a fresh entry whose `bindings` field
       equals exactly the supplied `validated_bindings`.
 
-    * **Prior entry exists** (newest-attach-wins): demonitor the prior
+    * **Prior entry of the same session and user** (newest-attach-wins): demonitor the prior
       `sse_pid`, send it `{:close, :superseded}` for graceful shutdown, and
       swap the entry to the new pid + monitor. The prior canonical binding
       set (including each binding's `authorizing_user_id`) is preserved so
@@ -206,8 +208,26 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       new client's `validated_bindings` is intentionally ignored in this
       path because the live registry's state is the source of truth.
 
-  The bindings authorized by a user other than `user_id` are withheld: they stay in
-  the entry, but no broadcast is delivered on them (see `deliverable_bindings_of/1`).
+    * **Prior entry of the same session but another user**, when the session's
+      user changed without the prior connection hearing of it, or the new connection
+      is the one that hasn't: supersede the prior `sse_pid` the same way and keep the
+      prior bindings, with those of the other user withheld (see below). The
+      `validated_bindings` are added to them, unless the prior entry's last switch is
+      newer than `switch_number`, since they then belong to a page the tab left. The
+      time of that switch carries over, and so does the higher of the two numbers.
+
+    * **Prior entry of another session**: supersede the prior `sse_pid` with
+      `{:close, {:superseded, handed_over}}`, which holds what its own entry held,
+      and create an entry with the supplied `validated_bindings` and `switch_number`. The prior bindings were granted to the other session, so
+      they don't carry over. The time of the prior entry's last switch does, so
+      that a command which started before it is still refused. When that switch is
+      newer than `switch_number`, the `validated_bindings` belong to a page the tab
+      left, and those of its current page aren't known here. The connection is then
+      refused with `:stale`, and the prior entry and its `sse_pid` stay as they are.
+      The client then does another handshake, with the receipts it holds by then.
+
+  Within one session, the bindings authorized by a user other than `user_id` are withheld:
+  they stay in the entry, but no broadcast is delivered on them (see `deliverable_bindings_of/1`).
   Either stream can be the outdated one. The prior one can have missed a logout, and
   then those bindings must not deliver to the new one. Or the new one was made before
   a login whose command already added bindings to the entry, and then they have to
@@ -222,10 +242,11 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   doesn't look at tombstones.
 
   `switch_number` is the latest number the client gave to a request that switches
-  its subscriptions, or `nil` when it gave none. A fresh entry records it, so that
-  after a reconnect `replace_bindings/5` still refuses the switch of a page the tab
-  left before the stream dropped. An entry attached onto a prior one keeps the
-  prior number, which goes with the prior bindings, and takes the given one only
+  its subscriptions, or `nil` when it gave none. An entry with no prior one, or with
+  one of another session, records it, so that after a reconnect `replace_bindings/5`
+  still refuses the switch of a page the tab left before the stream dropped. When it's
+  `nil`, the number of the other session's entry stays. An entry attached onto a prior
+  one of the same session and user keeps the prior number and takes the given one only
   when the prior has none.
 
   The entry starts with no recorded grants, also when attached onto a prior one:
@@ -239,7 +260,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
           [{{any, String.t()}, term | nil}],
           integer | nil,
           handed_over | nil
-        ) :: [any]
+        ) :: [any] | :stale
   def attach_connection(
         instance_id,
         session_id,
@@ -418,15 +439,16 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @doc """
   Removes the entry for `instance_id` and returns what of it goes to the node where
   the tab's new stream attaches (see `attach_connection/7`), or `nil`, with nothing
-  removed, when no entry exists or `sse_pid` isn't the connection that owns it.
+  removed, when no entry exists, `sse_pid` isn't the connection that owns it, or the entry is
+  of a session other than `session_id`, the new stream's (see `same_session?/2`).
 
   All the bindings are returned, along with the times of the withheld and the unheard ones
   (see `register_connection/2`). The attach works out for its own user which of them stay
   withheld.
   """
-  @spec hand_over(String.t(), pid) :: handed_over | nil
-  def hand_over(instance_id, sse_pid) do
-    GenServer.call(__MODULE__, {:hand_over, instance_id, sse_pid})
+  @spec hand_over(String.t(), pid, term | nil) :: handed_over | nil
+  def hand_over(instance_id, sse_pid, session_id) do
+    GenServer.call(__MODULE__, {:hand_over, instance_id, sse_pid, session_id})
   end
 
   @doc """
@@ -438,6 +460,22 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, entry}] -> {entry.session_id, entry.user_id}
       [] -> nil
+    end
+  end
+
+  @doc """
+  Whether the entry for `instance_id` belongs to a connection other than `sse_pid` and to
+  a session other than `session_id`. Reads ETS directly to bypass the registry's GenServer
+  mailbox.
+  """
+  @spec of_another_session?(String.t(), pid, term | nil) :: boolean
+  def of_another_session?(instance_id, sse_pid, session_id) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, entry}] ->
+        entry.sse_pid != sse_pid and not same_session?(entry, session_id)
+
+      [] ->
+        false
     end
   end
 
@@ -551,6 +589,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
+  Whether a connection of the given session may take over the given entry, or what was
+  handed over of one: only when the entry is of that session. The one rule for an attach
+  onto an entry on this node (see `attach_connection/7`) and for one handed over from
+  another node (see `hand_over/3`).
+  """
+  @spec same_session?(%{:session_id => term | nil, optional(any) => any}, term | nil) :: boolean
+  def same_session?(entry, session_id), do: entry.session_id == session_id
+
+  @doc """
   Starts the subscription registry process.
 
   ## Options
@@ -580,7 +627,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
-  Returns the withheld and the unheard bindings of an entry or of what `hand_over/2` gave
+  Returns the withheld and the unheard bindings of an entry or of what `hand_over/3` gave
   (see `register_connection/2`), each key with the user who authorized it and its time.
   A kick of that user since then may have reached no stream that acts on it.
   """
@@ -691,83 +738,16 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   @impl GenServer
   def handle_call(
-        {:attach_connection, instance_id, session_id, user_id, sse_pid, validated_bindings,
-         given_switch_number, handed_over},
+        {:attach_connection, instance_id, session_id, _user_id, _sse_pid, _validated_bindings,
+         given_switch_number, _handed_over} = message,
         _from,
         state
       ) do
-    {prior, refs_without_prior, prior_pid} =
-      case :ets.lookup(@table_name, instance_id) do
-        [] ->
-          {handed_over, state.refs, nil}
-
-        [{^instance_id, %{sse_pid: prior_pid, sse_ref: prior_ref} = prior_entry}] ->
-          Process.demonitor(prior_ref, [:flush])
-
-          {prior_entry, Map.delete(state.refs, prior_ref), prior_pid}
-      end
-
-    # A fresh entry has no replaced_at, so commands parked during page boot drain
-    # normally. One attached onto a prior entry keeps the prior page's swap time, since
-    # it keeps the prior bindings too. The same goes for the prior switch number.
-    {bindings, replaced_at, switch_number} =
-      if prior do
-        {
-          prior.bindings,
-          Map.get(prior, :replaced_at),
-          Map.get(prior, :switch_number) || given_switch_number
-        }
-      else
-        {Map.new(validated_bindings), nil, given_switch_number}
-      end
-
-    # One that was withheld or unheard before this attach keeps its time, since a revocation since
-    # then was missed as well, and one before then is older than the binding. Any other that was
-    # handed over counts from when the new stream asked for it, as the old one may not have acted on
-    # a revocation it got after the ask.
-    prior_times = if prior, do: unwatched_times(prior), else: %{}
-    now = System.system_time(:millisecond)
-    withheld_from = if prior, do: Map.get(prior, :asked_at, now), else: now
-
-    withheld =
-      bindings
-      |> other_users_keys(user_id)
-      |> Map.new(&{&1, Map.get(prior_times, &1, withheld_from)})
-
-    sse_ref = Process.monitor(sse_pid)
-
-    entry = %{
-      bindings: bindings,
-      grants: %{},
-      replaced_at: replaced_at,
-      session_id: session_id,
-      sse_pid: sse_pid,
-      sse_ref: sse_ref,
-      switch_number: switch_number,
-      unheard: %{},
-      user_id: user_id,
-      withheld: withheld
-    }
-
-    :ets.insert(@table_name, {instance_id, entry})
-
-    # Sent after the insert, as the prior stream goes on delivering by what the entry holds. Told
-    # earlier, it could still deliver on a binding that is about to be withheld.
-    if prior_pid, do: send(prior_pid, {:close, :superseded})
-
-    validated_channels =
-      bindings
-      |> channels_of()
-      |> MapSet.to_list()
-
-    new_refs = Map.put(refs_without_prior, sse_ref, instance_id)
-
-    # Drained after the insert so the parked deltas fold into the entry this attach
-    # just established. Channels they newly bind reach the SSE process as ordinary
-    # zero-crossing messages, so they need no place in validated_channels.
-    new_waiters = drain_waiters(state.waiters, instance_id)
-
-    {:reply, validated_channels, %{state | refs: new_refs, waiters: new_waiters}}
+    if stale_attach?(instance_id, session_id, given_switch_number) do
+      {:reply, :stale, state}
+    else
+      attach(message, state)
+    end
   end
 
   @impl GenServer
@@ -879,22 +859,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @impl GenServer
-  def handle_call({:hand_over, instance_id, sse_pid}, _from, state) do
+  def handle_call({:hand_over, instance_id, sse_pid, session_id}, _from, state) do
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, %{sse_pid: ^sse_pid, sse_ref: sse_ref} = entry}] ->
-        Process.demonitor(sse_ref, [:flush])
-        :ets.delete(@table_name, instance_id)
+        if same_session?(entry, session_id) do
+          Process.demonitor(sse_ref, [:flush])
+          :ets.delete(@table_name, instance_id)
 
-        # An entry made by register_connection/2 has neither number, nor any times.
-        handed_over = %{
-          bindings: entry.bindings,
-          replaced_at: Map.get(entry, :replaced_at),
-          switch_number: Map.get(entry, :switch_number),
-          unheard: unheard_of(entry),
-          withheld: withheld_of(entry)
-        }
-
-        {:reply, handed_over, %{state | refs: Map.delete(state.refs, sse_ref)}}
+          {:reply, handed_over_of(entry), %{state | refs: Map.delete(state.refs, sse_ref)}}
+        else
+          {:reply, nil, state}
+        end
 
       _no_entry_or_not_owned ->
         {:reply, nil, state}
@@ -1096,8 +1071,113 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end
   end
 
+  defp attach(
+         {:attach_connection, instance_id, session_id, user_id, sse_pid, validated_bindings,
+          given_switch_number, handed_over},
+         state
+       ) do
+    {local_prior, refs_without_prior} = release_prior(instance_id, state.refs)
+    prior = local_prior || handed_over
+
+    {bindings, replaced_at, switch_number} =
+      attached_state(prior, session_id, user_id, validated_bindings, given_switch_number)
+
+    # One that was withheld or unheard before this attach keeps its time, since a revocation since
+    # then was missed as well, and one before then is older than the binding. Any other that was
+    # handed over counts from when the new stream asked for it, as the old one may not have acted on
+    # a revocation it got after the ask.
+    prior_times = if prior, do: unwatched_times(prior), else: %{}
+    now = System.system_time(:millisecond)
+    withheld_from = if prior, do: Map.get(prior, :asked_at, now), else: now
+
+    # None with a prior entry of another session, as the handshake only validates the bindings of
+    # its own user.
+    withheld =
+      bindings
+      |> other_users_keys(user_id)
+      |> Map.new(&{&1, Map.get(prior_times, &1, withheld_from)})
+
+    sse_ref = Process.monitor(sse_pid)
+
+    entry = %{
+      bindings: bindings,
+      grants: %{},
+      replaced_at: replaced_at,
+      session_id: session_id,
+      sse_pid: sse_pid,
+      sse_ref: sse_ref,
+      switch_number: switch_number,
+      unheard: %{},
+      user_id: user_id,
+      withheld: withheld
+    }
+
+    :ets.insert(@table_name, {instance_id, entry})
+
+    # Sent after the insert, as the prior stream goes on delivering by what the entry holds. Told
+    # earlier, it could still deliver on a binding that is about to be withheld.
+    if local_prior, do: send(local_prior.sse_pid, close_message(local_prior, session_id))
+
+    validated_channels =
+      bindings
+      |> channels_of()
+      |> MapSet.to_list()
+
+    new_refs = Map.put(refs_without_prior, sse_ref, instance_id)
+
+    # Drained after the insert so the parked deltas fold into the entry this attach
+    # just established. Channels they newly bind reach the SSE process as ordinary
+    # zero-crossing messages, so they need no place in validated_channels.
+    new_waiters = drain_waiters(state.waiters, instance_id)
+
+    {:reply, validated_channels, %{state | refs: new_refs, waiters: new_waiters}}
+  end
+
+  # What a new stream's entry takes over from the prior one: its bindings, the time of its
+  # last switch and that switch's number. An entry with no prior one has no replaced_at, so
+  # commands parked during page boot drain normally.
+  defp attached_state(nil, _session_id, _user_id, validated_bindings, switch_number) do
+    {Map.new(validated_bindings), nil, switch_number}
+  end
+
+  defp attached_state(prior, session_id, user_id, validated_bindings, given_switch_number) do
+    replaced_at = Map.get(prior, :replaced_at)
+    prior_number = Map.get(prior, :switch_number)
+
+    cond do
+      # The time of the switch carries over from another session's entry too, so that a command which
+      # started on a page the tab left before its session changed is still refused. A given number is
+      # at least the prior one here, since an older one is refused before (see stale_attach?/3).
+      not same_session?(prior, session_id) ->
+        {Map.new(validated_bindings), replaced_at, given_switch_number || prior_number}
+
+      prior.user_id == user_id ->
+        {prior.bindings, replaced_at, prior_number || given_switch_number}
+
+      switched_past?(prior, given_switch_number) ->
+        {prior.bindings, replaced_at, prior_number}
+
+      true ->
+        {
+          Map.merge(prior.bindings, Map.new(validated_bindings)),
+          replaced_at,
+          given_switch_number || prior_number
+        }
+    end
+  end
+
   defp channels_of(bindings) do
     MapSet.new(bindings, fn {{channel, _cid}, _user_id} -> channel end)
+  end
+
+  # A prior stream of the same session goes on by the new entry. One of another session gets what its
+  # own entry held, as it has no part in the new one.
+  defp close_message(prior_entry, session_id) do
+    if same_session?(prior_entry, session_id) do
+      {:close, :superseded}
+    else
+      {:close, {:superseded, handed_over_of(prior_entry)}}
+    end
   end
 
   defp drain_waiters(waiters, instance_id) do
@@ -1134,6 +1214,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     waiters
     |> Map.get(instance_id, [])
     |> Enum.find(fn {_from, ref, _adds, _drops, _user_id, _started_at} -> ref == waiter_ref end)
+  end
+
+  defp handed_over_of(entry) do
+    # An entry made by register_connection/2 has neither number, nor any times.
+    %{
+      bindings: entry.bindings,
+      replaced_at: Map.get(entry, :replaced_at),
+      session_id: entry.session_id,
+      switch_number: Map.get(entry, :switch_number),
+      unheard: unheard_of(entry),
+      user_id: entry.user_id,
+      withheld: withheld_of(entry)
+    }
   end
 
   # Entries made by register_connection/2 have no grants key.
@@ -1357,6 +1450,20 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end
   end
 
+  # Detaches the stream the instance's entry holds, telling it to close, and returns that entry, or nil
+  # when there is none, with the refs left without the stream's monitor.
+  defp release_prior(instance_id, refs) do
+    case :ets.lookup(@table_name, instance_id) do
+      [] ->
+        {nil, refs}
+
+      [{^instance_id, %{sse_ref: prior_ref} = prior_entry}] ->
+        Process.demonitor(prior_ref, [:flush])
+
+        {prior_entry, Map.delete(refs, prior_ref)}
+    end
+  end
+
   # Whether the entry already took a switch with a higher number. Strictly higher, so a tie
   # applies.
   defp switched_past?(_entry, nil), do: false
@@ -1370,6 +1477,18 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   # An entry made by register_connection/2 has no unheard key.
   defp unheard_of(entry), do: Map.get(entry, :unheard, %{})
+
+  # Whether the connection comes from a handshake made before the last switch of an entry of another
+  # session. With the same session the prior bindings are kept instead (see attached_state/5).
+  defp stale_attach?(instance_id, session_id, switch_number) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, prior_entry}] ->
+        not same_session?(prior_entry, session_id) and switched_past?(prior_entry, switch_number)
+
+      [] ->
+        false
+    end
+  end
 
   defp unsub_channels(prior_channels, new_channels) do
     prior_channels

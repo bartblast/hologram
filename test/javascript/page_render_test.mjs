@@ -301,6 +301,7 @@ describe("PageRender", () => {
           assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
           chunks: ["CCCCCCCC"],
           instanceId: instanceId,
+          instanceToken: `${instanceId}-token`,
           pageDigest: "my_page_digest",
         });
 
@@ -478,6 +479,7 @@ describe("PageRender", () => {
         "initialChunkDigests",
         "initialPageDigest",
         "instanceId",
+        "instanceToken",
       ];
 
       const serialized = (term) =>
@@ -574,6 +576,7 @@ describe("PageRender", () => {
           csrfToken: "my_csrf_token",
           identityTag: "my_identity_tag",
           instanceId: "my_instance_id",
+          instanceToken: "my_instance_id-token",
           pageDigest: "my_page_digest",
           pageModule: serialized(servedPageModule),
           pageParams: serialized(servedPageParams),

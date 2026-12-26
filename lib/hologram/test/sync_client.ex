@@ -11,6 +11,7 @@ defmodule Hologram.Test.SyncClient do
 
   alias Hologram.DB.Codec
   alias Hologram.Migration.History
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
@@ -341,6 +342,7 @@ defmodule Hologram.Test.SyncClient do
 
     %{
       instance_id: client.instance_id,
+      instance_token: InstanceToken.issue(client.instance_id),
       number: client.request_number,
       ops: [["subscribe", key, label(module), to_string(field), spelled_args]],
       replaces: [],
@@ -364,11 +366,18 @@ defmodule Hologram.Test.SyncClient do
   end
 
   def write_batch_body(%{boot_data: boot_data}, batch) do
+    {instance_id, instance_token} =
+      case Map.get(batch, :instance_id) do
+        nil -> {boot_data["instanceId"], boot_data["instanceToken"]}
+        instance_id -> {instance_id, InstanceToken.issue(instance_id)}
+      end
+
     %{
       "actor_key" => boot_data["actorKey"],
       "batch_id" => Map.fetch!(batch, :batch_id),
       "data_model_digest" => Map.get_lazy(batch, :data_model_digest, &History.client_digest/0),
-      "instance_id" => Map.get(batch, :instance_id) || boot_data["instanceId"],
+      "instance_id" => instance_id,
+      "instance_token" => instance_token,
       "replica_id" => boot_data["replicaId"],
       "replica_token" => boot_data["replicaToken"],
       "seq" => Map.fetch!(batch, :seq),
@@ -410,7 +419,7 @@ defmodule Hologram.Test.SyncClient do
   end
 
   defp redeem_handshake(base_url, cookie, instance_id) do
-    instance_id_hex = Base.encode16(instance_id, case: :lower)
+    instance_token = InstanceToken.issue(instance_id)
 
     body =
       Jason.encode!([
@@ -418,8 +427,9 @@ defmodule Hologram.Test.SyncClient do
         %{
           "t" => "m",
           "d" => [
-            ["ainstance_id", "b0#{instance_id_hex}"],
-            ["areceipts", %{"t" => "l", "d" => []}]
+            ["ainstance_id", serialize_string(instance_id)],
+            ["areceipts", %{"t" => "l", "d" => []}],
+            [serialize_string("instance_token"), serialize_string(instance_token)]
           ]
         }
       ])
@@ -439,6 +449,9 @@ defmodule Hologram.Test.SyncClient do
     |> Jason.decode!()
     |> Map.fetch!("handshakeId")
   end
+
+  # A string in Hologram's term format.
+  defp serialize_string(string), do: "b0" <> Base.encode16(string, case: :lower)
 
   defp take_frame(%{frames: [frame | rest]} = client, event_name, deadline) do
     next_client = keep_session_token(%{client | frames: rest}, frame)

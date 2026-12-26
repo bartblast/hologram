@@ -1125,12 +1125,14 @@ describe("PageTransition", () => {
     // and the restore, superseded, does nothing about it.
     it("end the navigation when one a superseded restore waited for too fails to load", async () => {
       const instanceId = App.instanceId;
+      const instanceToken = App.instanceToken;
 
       const pageSnapshot = {
         chunkDigests: ["AAAAAAAA"],
         componentRegistryEntries: Type.map(),
         identityPeriod: IdentityTracker.period,
         instanceId: "superseded-restore-instance",
+        instanceToken: "superseded-restore-instance-token",
         pageDigest: "superseded-1",
         pageModule: Type.atom(
           "Elixir.Hologram.Test.Fixtures.SupersededRestore",
@@ -1186,6 +1188,7 @@ describe("PageTransition", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
+        App.instanceToken = instanceToken;
       }
     });
 
@@ -1193,12 +1196,14 @@ describe("PageTransition", () => {
     // saved then is that page's, and the entry the browser went to keeps its own.
     it("leave the snapshot of an entry whose restore still waits for them as it was", async () => {
       const instanceId = App.instanceId;
+      const instanceToken = App.instanceToken;
 
       const pageSnapshot = {
         chunkDigests: ["AAAAAAAA"],
         componentRegistryEntries: Type.map(),
         identityPeriod: IdentityTracker.period,
         instanceId: "waiting-restore-instance",
+        instanceToken: "waiting-restore-instance-token",
         pageModule: Type.atom("Elixir.Hologram.Test.Fixtures.WaitingRestore"),
         pageParams: Type.map(),
         scrollPosition: [0, 0],
@@ -1235,6 +1240,7 @@ describe("PageTransition", () => {
         sessionStorage.clear();
         ComponentRegistry.clear();
         App.instanceId = instanceId;
+        App.instanceToken = instanceToken;
       }
     });
 

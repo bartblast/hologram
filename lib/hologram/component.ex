@@ -7,6 +7,7 @@ defmodule Hologram.Component do
   alias Hologram.Component.Metadata
   alias Hologram.Component.ReadyCheck
   alias Hologram.Realtime.Channel
+  alias Hologram.Realtime.RemovalNotes
   alias Hologram.Server
   alias Hologram.Server.Broadcast
 
@@ -228,7 +229,13 @@ defmodule Hologram.Component do
     new_subscriptions = List.delete(server.subscriptions, key)
 
     new_subscription_ops = Map.put(server.__meta__.subscription_ops, key, :delete)
-    new_meta = %{server.__meta__ | subscription_ops: new_subscription_ops}
+    new_own_removals = Map.delete(server.__meta__.own_subscription_removals, key)
+
+    new_meta = %{
+      server.__meta__
+      | own_subscription_removals: new_own_removals,
+        subscription_ops: new_subscription_ops
+    }
 
     %{server | subscriptions: new_subscriptions, __meta__: new_meta}
   end
@@ -589,6 +596,10 @@ defmodule Hologram.Component do
   # after a successful handler return to drive the SubscriptionRegistry. cid
   # comes from server.cid, set by the framework at handler entry ("page" /
   # "layout" / component cid).
+  #
+  # A removal the handler made itself with Hologram.Realtime before it subscribes
+  # doesn't count against the subscription, so its own removals are recorded for
+  # the key (see put_own_removals/2).
   @spec put_subscription(Server.t(), atom | tuple) :: Server.t()
   def put_subscription(server, channel) do
     Channel.validate!(channel)
@@ -603,7 +614,12 @@ defmodule Hologram.Component do
       end
 
     new_subscription_ops = Map.put(server.__meta__.subscription_ops, key, :put)
-    new_meta = %{server.__meta__ | subscription_ops: new_subscription_ops}
+
+    new_meta = %{
+      server.__meta__
+      | own_subscription_removals: put_own_removals(server, key),
+        subscription_ops: new_subscription_ops
+    }
 
     %{server | subscriptions: new_subscriptions, __meta__: new_meta}
   end
@@ -695,6 +711,29 @@ defmodule Hologram.Component do
   defp normalize_except({_kind, _id} = identity), do: [identity]
 
   defp normalize_except(list) when is_list(list), do: list
+
+  # The recorded own removals, with the ones of the given key the handler made before this subscribe.
+  # They are kept under every identity, since the handler can still change the user, and the check
+  # looks up only the identities the request ends with.
+  defp put_own_removals(server, key) do
+    recorded_removals = server.__meta__.own_subscription_removals
+    own_removals = RemovalNotes.get(key)
+
+    if own_removals == %{} do
+      recorded_removals
+    else
+      newest_removed_at =
+        own_removals
+        |> Map.values()
+        |> Enum.max()
+
+      # Without the wait, a removal made right after this subscribe could get the same
+      # millisecond as the one before it, and wouldn't count.
+      if System.system_time(:millisecond) <= newest_removed_at, do: Process.sleep(1)
+
+      Map.put(recorded_removals, key, own_removals)
+    end
+  end
 
   # Without this, the missing next_page field is all the author would hear about. The server struct
   # is what a command, middleware and init/3 hold, so the message covers each of them.

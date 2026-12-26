@@ -6,6 +6,7 @@ defmodule HologramFeatureTests.Realtime.Page30 do
   alias HologramFeatureTests.Realtime.Page32
   alias HologramFeatureTests.Realtime.Page34
   alias HologramFeatureTests.Realtime.Page35
+  alias HologramFeatureTests.Realtime.Page36
 
   route "/realtime/30"
 
@@ -25,6 +26,7 @@ defmodule HologramFeatureTests.Realtime.Page30 do
     <button $click="put_page_32">Put Page 32</button>
     <button $click="put_page_34">Put Page 34</button>
     <button $click="put_page_35">Put Page 35</button>
+    <button $click="put_page_36">Put Page 36</button>
     <Link to={Page31}>Go to Page 31</Link>
     <Link to={Page32}>Go to Page 32</Link>
     """
@@ -44,6 +46,10 @@ defmodule HologramFeatureTests.Realtime.Page30 do
 
   def action(:put_page_35, _params, component) do
     put_page(component, Page35)
+  end
+
+  def action(:put_page_36, _params, component) do
+    put_page(component, Page36)
   end
 
   def action(:show, params, component) do

@@ -11,6 +11,7 @@ defmodule Hologram.ControllerPageAppliedTest do
   alias Hologram.Commons.ETS
   alias Hologram.DB.Connection
   alias Hologram.Entity
+  alias Hologram.Realtime.InstanceToken
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Test.Fixtures.Controller.Module33
   alias Hologram.WriteBatch.Record
@@ -87,7 +88,11 @@ defmodule Hologram.ControllerPageAppliedTest do
         "d" =>
           [
             ["aclient_claimed_sub_keys", %{"t" => "l", "d" => []}],
-            ["ainstance_id", serialized_binary("test-instance-id")]
+            ["ainstance_id", serialized_binary("test-instance-id")],
+            [
+              serialized_binary("instance_token"),
+              serialized_binary(InstanceToken.issue("test-instance-id"))
+            ]
           ] ++ extra_entries
       }
     ]

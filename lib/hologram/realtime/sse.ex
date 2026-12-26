@@ -320,6 +320,42 @@ defmodule Hologram.Realtime.SSE do
     |> Plug.Conn.send_chunked(200)
   end
 
+  # Hands the tab's entry over to the stream that asked for it, and drains by what it handed over.
+  # Goes on as before when there's nothing to hand over to that stream.
+  defp answer_hand_over(initial_conn, {reply_to, ref}, identity, new_identity, sync_session) do
+    conn = Plug.Conn.fetch_query_params(initial_conn)
+    instance_id = conn.query_params["instance_id"]
+    {new_session_id, new_user_id} = new_identity
+
+    case SubscriptionRegistry.hand_over(instance_id, self(), new_session_id) do
+      nil ->
+        {:cont, conn}
+
+      handed_over ->
+        send(reply_to, {:handed_over, ref, handed_over})
+        follow_pending_channel_changes()
+
+        if is_pid(sync_session), do: stop_sync_session(sync_session)
+
+        # The bindings handed over can be the new user's, so a kick of that user has to reach
+        # this stream too. Joined before the check for the kicks already made.
+        join_announce_topics_of(identity, new_identity)
+
+        {%{bindings: bindings, switch_number: switch_number}, _revoked_keys} =
+          drop_missed_kicks(handed_over, instance_id, new_session_id, new_user_id)
+
+        withheld_keys = SubscriptionRegistry.other_users_keys(bindings, new_user_id)
+
+        {:drain, conn,
+         %{
+           bindings: Map.drop(bindings, withheld_keys),
+           session_id: new_session_id,
+           switch_number: switch_number,
+           user_id: new_user_id
+         }}
+    end
+  end
+
   defp close_after_stream(conn) do
     if Plug.Conn.get_http_protocol(conn) in [:"HTTP/1.0", :"HTTP/1.1"] do
       Plug.Conn.put_resp_header(conn, "connection", "close")
@@ -327,6 +363,11 @@ defmodule Hologram.Realtime.SSE do
       conn
     end
   end
+
+  defp command_started_at({_waiter_ref, started_at}), do: started_at
+
+  # A bare ref, from a node on an earlier release.
+  defp command_started_at(_waiter_ref), do: nil
 
   # What a draining stream leaves out of what it delivers, as nothing was dropped yet (see
   # process_drain_message/4):
@@ -380,12 +421,20 @@ defmodule Hologram.Realtime.SSE do
           {:cont, Plug.Conn.t()}
           | {:cont, Plug.Conn.t(), term | nil, term | nil, map}
           | {:halt, Plug.Conn.t()}
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def process_drain_message(conn, session_id, user_id, opts \\ []) do
     adapter = Keyword.get(opts, :adapter, Adapters.Passive)
     filter = Keyword.get_lazy(opts, :drain_filter, &new_drain_filter/0)
     handed_over = Keyword.get(opts, :handed_over)
 
-    receive do
+    # The first message can be one that the pump took already (see leave_taken_entry/5).
+    message =
+      case Keyword.fetch(opts, :first_message) do
+        {:ok, first_message} -> first_message
+        :error -> receive(do: (message -> message))
+      end
+
+    case message do
       {:broadcast_action, channel, action_name, params, excluded_identities} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
@@ -393,8 +442,7 @@ defmodule Hologram.Realtime.SSE do
         {bindings, new_identities} =
           case handed_over do
             nil ->
-              {SubscriptionRegistry.deliverable_bindings_of(instance_id),
-               entry_identities(instance_id)}
+              entry_bindings_and_identities(conn, instance_id, session_id)
 
             %{bindings: bindings, session_id: new_session_id, user_id: new_user_id} ->
               {bindings, own_identities(instance_id, new_session_id, new_user_id)}
@@ -416,14 +464,14 @@ defmodule Hologram.Realtime.SSE do
         dropped_channels = MapSet.put(filter.dropped_channels, channel)
 
         with {:cont, conn} <-
-               drop_kicked_withheld(conn, handed_over, fn {ch, _cid} -> ch == channel end) do
+               drop_kicked_withheld(conn, handed_over, session_id, &match?({^channel, _cid}, &1)) do
           {:cont, conn, session_id, user_id, %{filter | dropped_channels: dropped_channels}}
         end
 
       {:drop_sub_receipts, keys} ->
         dropped_keys = Enum.into(keys, filter.dropped_keys)
 
-        with {:cont, conn} <- drop_kicked_withheld(conn, handed_over, &(&1 in keys)) do
+        with {:cont, conn} <- drop_kicked_withheld(conn, handed_over, session_id, &(&1 in keys)) do
           {:cont, conn, session_id, user_id, %{filter | dropped_keys: dropped_keys}}
         end
 
@@ -480,9 +528,20 @@ defmodule Hologram.Realtime.SSE do
           | {:cont, Plug.Conn.t(), term | nil, term | nil, pid | {:held, boolean} | nil}
           | {:drain, Plug.Conn.t()}
           | {:drain, Plug.Conn.t(), map}
+          | {:drain, Plug.Conn.t(), map | nil, term}
           | {:halt, Plug.Conn.t()}
-  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def process_message(conn, session_id, user_id, opts \\ []) do
+    message = receive(do: (message -> message))
+
+    if uses_entry?(message) and entry_taken?(conn, session_id) do
+      leave_taken_entry(message, conn, session_id, user_id, opts)
+    else
+      handle_message(message, conn, session_id, user_id, opts)
+    end
+  end
+
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
+  defp handle_message(message, conn, session_id, user_id, opts) do
     heartbeat_interval_ms =
       Keyword.get(opts, :heartbeat_interval_ms, @heartbeat_interval_ms)
 
@@ -492,7 +551,7 @@ defmodule Hologram.Realtime.SSE do
     adapter = Keyword.get(opts, :adapter, Adapters.Passive)
     sync_session = Keyword.get(opts, :sync_session)
 
-    receive do
+    case message do
       # A frame or marker of the sync session, encoded by the session (see `Hologram.Sync.Outbox`)
       # and written as it came. The session is told once it is written, since it sends no more than
       # a few ahead of what this stream has written.
@@ -608,19 +667,13 @@ defmodule Hologram.Realtime.SSE do
       # that's what the asker finds its waiter by.
       {:apply_deltas_remote, instance_id, adds, drops, authorizing_user_id, reply_to, slot} ->
         if SubscriptionRegistry.bindings_of(instance_id) do
-          started_at =
-            case slot do
-              {_waiter_ref, started_at} -> started_at
-              _waiter_ref -> nil
-            end
-
           result =
             SubscriptionRegistry.apply_deltas(
               instance_id,
               adds,
               drops,
               authorizing_user_id,
-              started_at
+              command_started_at(slot)
             )
 
           send(reply_to, {:apply_deltas_remote_reply, instance_id, slot, result})
@@ -635,15 +688,20 @@ defmodule Hologram.Realtime.SSE do
         identities = own_identities(instance_id, session_id, user_id)
         bindings = SubscriptionRegistry.deliverable_bindings_of(instance_id)
 
-        deliver_broadcast(
-          conn,
-          identities,
-          bindings,
-          channel,
-          action_name,
-          params,
-          excluded_identities
-        )
+        # Checked again after the read, as the entry can be taken over between the two.
+        if entry_taken?(conn, session_id) do
+          leave_taken_entry(message, conn, session_id, user_id, opts)
+        else
+          deliver_broadcast(
+            conn,
+            identities,
+            bindings,
+            channel,
+            action_name,
+            params,
+            excluded_identities
+          )
+        end
 
       # Another stream of the same tab attached. This one still delivers broadcasts for a moment,
       # as the new one isn't subscribed to the channels yet (see drain/4). It syncs no more: the new
@@ -652,53 +710,45 @@ defmodule Hologram.Realtime.SSE do
         if is_pid(sync_session), do: stop_sync_session(sync_session)
 
         # The entry can hold bindings of the new stream's user, so a kick of that user has to reach
-        # this stream too.
+        # this stream too. Not when a stream of another session took the entry over since, as this
+        # one delivers nothing by it then.
         instance_id = Plug.Conn.fetch_query_params(conn).query_params["instance_id"]
+        new_identity = SubscriptionRegistry.identity_of(instance_id)
 
-        if new_identity = SubscriptionRegistry.identity_of(instance_id) do
+        if new_identity && !entry_taken?(conn, session_id) do
           join_announce_topics_of({session_id, user_id}, new_identity)
         end
 
         {:drain, conn}
 
+      # The same, but the stream that attached is of another session, and the entry holds only what
+      # is its own. So this one ends by what its own entry held.
+      {:close, {:superseded, own_entry}} ->
+        follow_pending_channel_changes()
+
+        if is_pid(sync_session), do: stop_sync_session(sync_session)
+
+        withheld_keys = SubscriptionRegistry.other_users_keys(own_entry.bindings, user_id)
+
+        {:drain, conn,
+         %{
+           bindings: Map.drop(own_entry.bindings, withheld_keys),
+           session_id: session_id,
+           switch_number: own_entry.switch_number,
+           user_id: user_id
+         }}
+
       {:close, _reason} ->
         {:halt, conn}
 
       # The tab's new stream attaches on another node and asks for the entry (see
-      # ask_for_hand_over/2). Only the stream that owns the entry answers. The others stay silent
-      # and go on. Once handed over, the entry is the new stream's, so this one ends the way a
-      # superseded one does, leaving out the bindings that the new stream's attach withholds.
+      # ask_for_hand_over/2). Only the stream that owns the entry answers, and only to a stream of
+      # the entry's session. The others stay silent and go on. Once handed over, the entry is the new
+      # stream's, so this one ends the way a superseded one does, leaving out the bindings that the
+      # new stream's attach withholds.
       {:hand_over, reply_to, ref, new_session_id, new_user_id} ->
-        conn = Plug.Conn.fetch_query_params(conn)
-        instance_id = conn.query_params["instance_id"]
-
-        case SubscriptionRegistry.hand_over(instance_id, self()) do
-          nil ->
-            {:cont, conn}
-
-          handed_over ->
-            send(reply_to, {:handed_over, ref, handed_over})
-            follow_pending_channel_changes()
-
-            if is_pid(sync_session), do: stop_sync_session(sync_session)
-
-            # The bindings handed over can be the new user's, so a kick of that user has to reach
-            # this stream too. Joined before the check for the kicks already made.
-            join_announce_topics_of({session_id, user_id}, {new_session_id, new_user_id})
-
-            {%{bindings: bindings, switch_number: switch_number}, _revoked_keys} =
-              drop_missed_kicks(handed_over, instance_id, new_session_id, new_user_id)
-
-            withheld_keys = SubscriptionRegistry.other_users_keys(bindings, new_user_id)
-
-            {:drain, conn,
-             %{
-               bindings: Map.drop(bindings, withheld_keys),
-               session_id: new_session_id,
-               switch_number: switch_number,
-               user_id: new_user_id
-             }}
-        end
+        new_identity = {new_session_id, new_user_id}
+        answer_hand_over(conn, {reply_to, ref}, {session_id, user_id}, new_identity, sync_session)
 
       # The sync session ended, cut for a client it can no longer speak for. The link takes the
       # stream down with it, but a server whose connection process traps exits, as Bandit's does,
@@ -807,9 +857,17 @@ defmodule Hologram.Realtime.SSE do
       # keeps its receipt.
       {:missed_kicks, keys} ->
         conn = Plug.Conn.fetch_query_params(conn)
-        bindings = SubscriptionRegistry.bindings_of(conn.query_params["instance_id"]) || %{}
 
-        emit_sub_receipt_drops(conn, Enum.reject(keys, &is_map_key(bindings, &1)))
+        emit_sub_receipt_drops(conn, unbound_keys(conn.query_params["instance_id"], keys))
+
+      # The keys left out of the attach because they were removed while this stream opened (see
+      # split_removed_bindings/3). The client counts on them, so it's told. Not of one that is bound
+      # by now, by the stream this one took over from or by a message handled since, whose receipt the
+      # client has to keep.
+      {:emit_removed_while_opening, keys} ->
+        conn = Plug.Conn.fetch_query_params(conn)
+
+        emit_sub_receipt_drops(conn, unbound_keys(conn.query_params["instance_id"], keys))
 
       :heartbeat ->
         case Plug.Conn.chunk(conn, encode_heartbeat_envelope()) do
@@ -850,7 +908,7 @@ defmodule Hologram.Realtime.SSE do
         end
 
       :refresh_receipts ->
-        case dispatch_receipts_refresh(conn) do
+        case dispatch_receipts_refresh(conn, session_id) do
           {:cont, conn} ->
             schedule_receipts_refresh(receipts_refresh_interval_ms)
             {:cont, conn}
@@ -881,27 +939,42 @@ defmodule Hologram.Realtime.SSE do
       #
       # The last grant is what the client had heard of when it sent the request. A subscription
       # granted later is kept, which the client expects. So it's told only of the ones that were
-      # refused, since they were made for another user than the page was requested as.
-      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number, last_grant} ->
+      # refused, since they were made for another user than the page was requested as, and of
+      # the page's own that were removed.
+      {:replace_subscriptions, subscriptions, authorizing_user_id, switch_number, last_grant} ->
+        conn
+        |> Plug.Conn.fetch_query_params()
+        |> switch_subscriptions(
+          session_id,
+          subscriptions,
+          authorizing_user_id,
+          switch_number,
+          last_grant
+        )
+
+      # The copies of a numbered switch, sent during a rolling deploy for connections on an
+      # earlier release, which don't know the message the sender's own release has. That one came
+      # for this connection too, and applying a copy would go around its checks. The keys being a
+      # MapSet is what tells a copy from the switches below.
+      {:replace_subscriptions, %MapSet{}, _authorizing_user_id, _switch_number} ->
+        {:cont, conn}
+
+      {:replace_subscriptions, %MapSet{}, _authorizing_user_id} ->
+        {:cont, conn}
+
+      # A numbered switch sent by a node on v0.13.4. It names neither the last grant nor the
+      # times the subscriptions are valid from.
+      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
 
-        refused_keys =
-          SubscriptionRegistry.replace_bindings(
-            instance_id,
-            new_sub_keys,
-            authorizing_user_id,
-            switch_number,
-            own_last_grant_id(conn, last_grant)
-          )
+        SubscriptionRegistry.replace_bindings(
+          instance_id,
+          new_sub_keys,
+          authorizing_user_id,
+          switch_number
+        )
 
-        emit_sub_receipt_drops(conn, refused_keys)
-
-      # The copy of a numbered switch, sent during a rolling deploy for connections on an
-      # earlier release, which don't know the numbered message. The numbered one came for this
-      # connection, and applying the copy would go around its number. The keys being a MapSet
-      # is what tells the copy from a switch with no number.
-      {:replace_subscriptions, %MapSet{}, _authorizing_user_id} ->
         {:cont, conn}
 
       # A switch with no number, asked for by a client or sent by a node on an earlier
@@ -1200,7 +1273,7 @@ defmodule Hologram.Realtime.SSE do
     claimed = claimed_identity(conn)
 
     case Handshake.redeem(handshake_id, server_wait_ms) do
-      {:ok, validated_bindings, ^claimed} ->
+      {:ok, validated_bindings, ^claimed, checked_at} ->
         configure_backpressure_safety_net()
 
         heartbeat_interval_ms =
@@ -1228,25 +1301,44 @@ defmodule Hologram.Realtime.SSE do
         # exist. Anything published in the meantime waits in the mailbox and is applied
         # once the pump starts, by which point the attach has folded in the handshake's
         # own bindings.
-        {conn, sync_session} =
+        listening_conn =
           conn
           |> maybe_subscribe_to_live_reload()
           |> maybe_delay_subscribe()
           |> subscribe_to_announce_topics()
           |> maybe_delay_attach()
-          |> attach_validated_subscriptions(validated_bindings, opts)
-          |> prepare()
-          |> watch_client(adapter)
-          |> start_syncing(user_id)
 
-        message_pump(conn, session_id, user_id, [
-          {:sync_session, sync_session} | message_pump_opts
-        ])
+        # A removal published before the topics were joined is in no mailbox, so it's looked up,
+        # which has to come after the joining.
+        {kept_bindings, removed_keys} =
+          split_removed_bindings(validated_bindings, claimed, checked_at)
+
+        case attach_validated_subscriptions(listening_conn, kept_bindings, opts) do
+          # The client does a new handshake then, with the receipts of the page it shows now. The
+          # process has joined topics by now, so it doesn't serve the connection's next request.
+          :stale ->
+            listening_conn
+            |> close_after_stream()
+            |> reject_4xx("Handshake older than the last page switch")
+
+          attached_conn ->
+            {conn, sync_session} =
+              attached_conn
+              |> prepare()
+              |> watch_client(adapter)
+              |> start_syncing(user_id)
+
+            maybe_send_removed_while_opening(removed_keys)
+
+            message_pump(conn, session_id, user_id, [
+              {:sync_session, sync_session} | message_pump_opts
+            ])
+        end
 
       :error ->
         reject_4xx(conn, "Handshake redemption failed")
 
-      {:ok, _bindings, _stashed} ->
+      {:ok, _bindings, _stashed, _checked_at} ->
         reject_4xx(conn, "Handshake identity mismatch")
     end
   end
@@ -1258,7 +1350,7 @@ defmodule Hologram.Realtime.SSE do
           Plug.Conn.t(),
           [{{any, String.t()}, term | nil}],
           keyword
-        ) :: Plug.Conn.t()
+        ) :: Plug.Conn.t() | :stale
   def attach_validated_subscriptions(initial_conn, validated_bindings, opts \\ []) do
     conn = Plug.Conn.fetch_query_params(initial_conn)
 
@@ -1279,7 +1371,7 @@ defmodule Hologram.Realtime.SSE do
 
     if revoked_keys != [], do: send(self(), {:missed_kicks, revoked_keys})
 
-    validated_channels =
+    attach_result =
       SubscriptionRegistry.attach_connection(
         instance_id,
         session_id,
@@ -1290,12 +1382,18 @@ defmodule Hologram.Realtime.SSE do
         handed_over
       )
 
-    Enum.each(validated_channels, fn channel ->
-      topic = Realtime.channel_topic(channel)
-      Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
-    end)
+    case attach_result do
+      :stale ->
+        :stale
 
-    conn
+      validated_channels ->
+        Enum.each(validated_channels, fn channel ->
+          topic = Realtime.channel_topic(channel)
+          Phoenix.PubSub.subscribe(Hologram.PubSub, topic)
+        end)
+
+        conn
+    end
   end
 
   # Public so tests can exercise the pure refresh-list build without entering
@@ -1441,7 +1539,8 @@ defmodule Hologram.Realtime.SSE do
   # The registry is local to a node, so when the client says this stream replaces another one and
   # there is no entry here, the other one can be on another node. It is asked for its entry, which
   # holds what the handshake's bindings may miss: a subscription added or dropped since the
-  # handshake. Nil when there is nobody to ask or no answer came in time.
+  # handshake. Nil when there is nobody to ask, when no answer came in time, or when the entry is of
+  # another session, which the other stream stays silent about.
   #
   # Asked after joining the announce topics, so that a change published from then on reaches this
   # stream too. An answer that comes too late is ignored by the pump, like any unknown message.
@@ -1450,6 +1549,7 @@ defmodule Hologram.Realtime.SSE do
   # kick waiting behind the ask, which it won't act on in the entry any more.
   defp ask_for_hand_over(conn, wait_ms) do
     instance_id = conn.query_params["instance_id"]
+    session_id = Session.get_session_id(conn)
 
     if conn.query_params["replaces"] == "1" and
          SubscriptionRegistry.bindings_of(instance_id) == nil do
@@ -1457,13 +1557,16 @@ defmodule Hologram.Realtime.SSE do
       topic = Realtime.instance_announce_topic(instance_id)
 
       message =
-        {:hand_over, self(), ref, Session.get_session_id(conn), Session.get_user_id(conn)}
+        {:hand_over, self(), ref, session_id, Session.get_user_id(conn)}
 
       asked_at = System.system_time(:millisecond)
       Phoenix.PubSub.broadcast_from(Hologram.PubSub, self(), topic, message)
 
       receive do
-        {:handed_over, ^ref, handed_over} -> Map.put(handed_over, :asked_at, asked_at)
+        {:handed_over, ^ref, handed_over} ->
+          if SubscriptionRegistry.same_session?(handed_over, session_id) do
+            Map.put(handed_over, :asked_at, asked_at)
+          end
       after
         wait_ms -> nil
       end
@@ -1548,7 +1651,7 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  defp dispatch_receipts_refresh(initial_conn) do
+  defp dispatch_receipts_refresh(initial_conn, session_id) do
     conn = Plug.Conn.fetch_query_params(initial_conn)
     instance_id = conn.query_params["instance_id"]
 
@@ -1561,7 +1664,8 @@ defmodule Hologram.Realtime.SSE do
 
     bindings = Map.drop(SubscriptionRegistry.bindings_of(instance_id) || %{}, unwatched_keys)
 
-    if map_size(bindings) == 0 do
+    # Checked after the reads, as a stream of another session can take the entry over between them.
+    if map_size(bindings) == 0 or entry_taken?(conn, session_id) do
       {:cont, conn}
     else
       receipts = build_refresh_receipts(instance_id, bindings)
@@ -1577,7 +1681,10 @@ defmodule Hologram.Realtime.SSE do
   # The loop a superseded stream ends with, until `:superseded_drain_over` arrives or the client
   # goes (see process_drain_message/4).
   defp drain(conn, session_id, user_id, opts) do
-    case process_drain_message(conn, session_id, user_id, opts) do
+    result = process_drain_message(conn, session_id, user_id, opts)
+    opts = Keyword.delete(opts, :first_message)
+
+    case result do
       {:cont, conn} ->
         drain(conn, session_id, user_id, opts)
 
@@ -1606,19 +1713,23 @@ defmodule Hologram.Realtime.SSE do
   # Drops the withheld bindings whose keys match, for a stream that drains with the entry still on
   # this node, and has the client drop their receipts (see process_drain_message/4). What it handed
   # over is with the new stream, which finds the kick by itself (see ask_for_hand_over/2).
-  defp drop_kicked_withheld(conn, nil = _handed_over, matches?) do
+  defp drop_kicked_withheld(conn, nil = _handed_over, session_id, matches?) do
     conn = Plug.Conn.fetch_query_params(conn)
     instance_id = conn.query_params["instance_id"]
 
-    kicked =
-      instance_id
-      |> SubscriptionRegistry.withheld_bindings_of()
-      |> Map.filter(fn {key, _owner_and_time} -> matches?.(key) end)
+    if entry_taken?(conn, session_id) do
+      {:cont, conn}
+    else
+      kicked =
+        instance_id
+        |> SubscriptionRegistry.withheld_bindings_of()
+        |> Map.filter(fn {key, _owner_and_time} -> matches?.(key) end)
 
-    emit_sub_receipt_drops(conn, drop_revoked(instance_id, kicked))
+      emit_sub_receipt_drops(conn, drop_revoked(instance_id, kicked))
+    end
   end
 
-  defp drop_kicked_withheld(conn, _handed_over, _matches?), do: {:cont, conn}
+  defp drop_kicked_withheld(conn, _handed_over, _session_id, _matches?), do: {:cont, conn}
 
   # Drops the bindings of the given user that were revoked while no stream was told of it, from the
   # entry here, and returns their keys. A stream isn't on the announce topic of a user it doesn't
@@ -1630,13 +1741,19 @@ defmodule Hologram.Realtime.SSE do
   # was made. An older tombstone says nothing, as a subscribe made by a command doesn't remove it.
   # Checked in the stream's process rather than the registry's, as the tombstone keys are of the
   # calling process's database instance.
+  #
+  # An entry of another session is left alone, as nothing of it goes to the given user's stream.
   defp drop_missed_kicks(instance_id, session_id, user_id) do
-    revoked =
-      instance_id
-      |> SubscriptionRegistry.unwatched_bindings_of()
-      |> filter_revoked(instance_id, session_id, user_id)
+    if SubscriptionRegistry.of_another_session?(instance_id, self(), session_id) do
+      []
+    else
+      revoked =
+        instance_id
+        |> SubscriptionRegistry.unwatched_bindings_of()
+        |> filter_revoked(instance_id, session_id, user_id)
 
-    drop_revoked(instance_id, revoked)
+      drop_revoked(instance_id, revoked)
+    end
   end
 
   # The same for what another node hands over. Returns it without the revoked bindings, and their
@@ -1672,6 +1789,15 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Nothing when a stream of another session took the entry over. Checked after the reads, as that can
+  # happen between them.
+  defp entry_bindings_and_identities(conn, instance_id, session_id) do
+    bindings = SubscriptionRegistry.deliverable_bindings_of(instance_id)
+    identities = entry_identities(instance_id)
+
+    if entry_taken?(conn, session_id), do: {%{}, []}, else: {bindings, identities}
+  end
+
   defp entry_identities(instance_id) do
     case SubscriptionRegistry.identity_of(instance_id) do
       {session_id, user_id} -> own_identities(instance_id, session_id, user_id)
@@ -1679,15 +1805,24 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  # Whether a stream of another session took the tab's entry over, so nothing in it is this stream's.
+  defp entry_taken?(initial_conn, session_id) do
+    conn = Plug.Conn.fetch_query_params(initial_conn)
+
+    SubscriptionRegistry.of_another_session?(conn.query_params["instance_id"], self(), session_id)
+  end
+
   # Those of the given user that were revoked since their times. One older than a tombstone lives
   # counts as revoked too: nobody can tell any more, and a receipt that old is refused as well.
   defp filter_revoked(unwatched_bindings, instance_id, session_id, user_id) do
-    identities = [instance: instance_id, session: session_id, user: user_id]
+    identities = own_identities(instance_id, session_id, user_id)
     oldest_tombstone_at = System.system_time(:millisecond) - Tombstone.tombstone_ttl_ms()
 
     Map.filter(unwatched_bindings, fn {key, {owner_id, since}} ->
+      removed_at = Tombstone.newest(key, identities)
+
       owner_id == user_id and
-        (since < oldest_tombstone_at or Tombstone.revoked_since?(key, identities, since))
+        (since < oldest_tombstone_at or (removed_at != nil and removed_at >= since))
     end)
   end
 
@@ -1754,6 +1889,19 @@ defmodule Hologram.Realtime.SSE do
     do: SubscriptionRegistry.switch_number_of(instance_id)
 
   defp known_switch_number(_instance_id, handed_over), do: handed_over.switch_number
+
+  # A stream of another session took the entry over, and the message that tells this stream of it is
+  # further back in the mailbox, or about to come. It's acted on now, and the message at hand is the
+  # first one of the drain, so a removal that came before a broadcast still counts for it.
+  defp leave_taken_entry(message, conn, session_id, user_id, opts) do
+    close_message = receive(do: ({:close, _reason} = close_message -> close_message))
+
+    case handle_message(close_message, conn, session_id, user_id, opts) do
+      {:drain, conn} -> {:drain, conn, nil, message}
+      {:drain, conn, handed_over} -> {:drain, conn, handed_over, message}
+      {:halt, conn} -> {:halt, conn}
+    end
+  end
 
   # Test-only seam. Holds the stream open before it attaches, so a test can put a
   # command on the wire while the instance still has no registry entry - the boot-time
@@ -1876,6 +2024,11 @@ defmodule Hologram.Realtime.SSE do
       {:drain, conn, handed_over} ->
         start_drain(conn, session_id, user_id, [{:handed_over, handed_over} | opts])
 
+      {:drain, conn, handed_over, message} ->
+        opts = [{:handed_over, handed_over}, {:first_message, message} | opts]
+
+        start_drain(conn, session_id, user_id, opts)
+
       {:halt, conn} ->
         conn
     end
@@ -1962,6 +2115,16 @@ defmodule Hologram.Realtime.SSE do
       end
 
     Plug.Conn.assign(conn, :hologram_sync_waiting, {session, waiting_size + added_size})
+  end
+
+  defp maybe_send_removed_while_opening([]), do: :ok
+
+  # Called this late so that the message is handled after everything queued while the stream opened.
+  # A switch or a grant among that can bind a removed key again, with a receipt the client has to
+  # keep.
+  defp maybe_send_removed_while_opening(removed_keys) do
+    send(self(), {:emit_removed_while_opening, removed_keys})
+    :ok
   end
 
   # sobelow_skip ["XSS.SendResp"]
@@ -2062,6 +2225,30 @@ defmodule Hologram.Realtime.SSE do
       |> SyncSession.start_link()
 
     {conn, session}
+  end
+
+  # Splits the handshake's bindings into the ones to attach and the keys of the ones removed since the
+  # handshake began to check their receipts. The handshake judged the removals it had heard of before
+  # that itself.
+  #
+  # The plain tombstones count here, unlike in switch_subscriptions/6: what the handshake checked is
+  # for the page the tab shows, so a command's delete is about it too. A removal of the user counts
+  # for a binding authorized with no user as well, as the drop it asks for does once the stream listens.
+  defp split_removed_bindings(
+         validated_bindings,
+         {instance_id, session_id, user_id},
+         checked_at
+       ) do
+    identities = own_identities(instance_id, session_id, user_id)
+
+    {removed, kept} =
+      Enum.split_with(validated_bindings, fn {sub_key, _authorizing_user_id} ->
+        removed_at = Tombstone.newest(sub_key, identities)
+
+        removed_at != nil and removed_at >= checked_at
+      end)
+
+    {kept, Enum.map(removed, fn {sub_key, _authorizing_user_id} -> sub_key end)}
   end
 
   # The session is linked, and it watches the stream as well, so it goes when the connection does -
@@ -2192,6 +2379,49 @@ defmodule Hologram.Realtime.SSE do
     Jason.Fragment.new(serialized)
   end
 
+  # Replaces the bindings with the given `{sub_key, valid_from}` pairs, without the keys removed since
+  # their time. The node that handled the request checked them too, but a removal can come after that
+  # check, or be one that node hadn't heard of yet. A key it refused itself comes with nil for the time.
+  #
+  # A removal stores its tombstone before it asks for the drop. So one made on this node whose drop was
+  # handled before this switch is found here. The tombstone of one made on another node can arrive after
+  # its drop, and is missed then.
+  #
+  # The client counts on the removed keys, so it's told of them. Not of one that is bound all the same,
+  # granted after the removal or declared by a newer page, whose receipt the client has to keep.
+  defp switch_subscriptions(
+         conn,
+         session_id,
+         subscriptions,
+         authorizing_user_id,
+         switch_number,
+         last_grant
+       ) do
+    instance_id = conn.query_params["instance_id"]
+    identities = own_identities(instance_id, session_id, authorizing_user_id)
+
+    {removed, kept} =
+      Enum.split_with(subscriptions, fn {sub_key, valid_from} ->
+        valid_from == nil or Tombstone.revoked?(sub_key, identities, valid_from)
+      end)
+
+    refused_keys =
+      SubscriptionRegistry.replace_bindings(
+        instance_id,
+        Enum.map(kept, fn {sub_key, _valid_from} -> sub_key end),
+        authorizing_user_id,
+        switch_number,
+        own_last_grant_id(conn, last_grant)
+      )
+
+    removed_keys = Enum.map(removed, fn {sub_key, _valid_from} -> sub_key end)
+
+    # A removed key granted to another user before the switch is among the refused ones too.
+    dropped_keys = Enum.uniq(refused_keys ++ unbound_keys(instance_id, removed_keys))
+
+    emit_sub_receipt_drops(conn, dropped_keys)
+  end
+
   # Tells the client who its session is now, on every stream whether or not it syncs, so that each
   # tab hears it from its own stream, whichever tab of its group leads. Written ahead of the resync
   # restart_syncing/5 sends itself, so a client that follows it can tell that resync is the same
@@ -2199,11 +2429,18 @@ defmodule Hologram.Realtime.SSE do
   defp tell_identity(conn, user_id, identity_tag) do
     id = System.unique_integer([:positive, :monotonic])
 
-    {user_rows, sync_tokens_digest} =
+    {user_rows, sync_tokens_digest, inverses} =
       Renderer.try_session_user_rows(user_id, fn -> of_current_model?(conn) end)
 
     chunk_data =
-      Frame.encode_identity_envelope(id, user_id, identity_tag, user_rows, sync_tokens_digest)
+      Frame.encode_identity_envelope(
+        id,
+        user_id,
+        identity_tag,
+        user_rows,
+        sync_tokens_digest,
+        inverses
+      )
 
     case Plug.Conn.chunk(conn, chunk_data) do
       {:ok, conn} -> {:cont, conn}
@@ -2219,6 +2456,12 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
+  defp unbound_keys(instance_id, sub_keys) do
+    bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
+
+    Enum.reject(sub_keys, &is_map_key(bindings, &1))
+  end
+
   defp warn_unowned do
     Logger.warning(
       "Hologram: a live stream that belongs to no test doesn't sync, since it has no database to " <>
@@ -2232,4 +2475,10 @@ defmodule Hologram.Realtime.SSE do
     :ok = adapter.watch(conn)
     conn
   end
+
+  # A channel change is followed as it came, since the drain leaves it out. A close needs no look at
+  # the entry first.
+  defp uses_entry?({kind, _channel_or_reason}) when kind in [:close, :sub, :unsub], do: false
+
+  defp uses_entry?(_message), do: true
 end

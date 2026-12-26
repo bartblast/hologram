@@ -7,6 +7,8 @@ defmodule Hologram.Realtime.TombstoneTest do
   alias Hologram.DB.Instance.Store
   alias Hologram.Realtime.Tombstone
 
+  @identities [user: 7, session: "session-1", instance: "instance-1"]
+  @sub_key {:notifications, "c1"}
   @timestamp 1_700_000_000_000
 
   setup do
@@ -329,45 +331,222 @@ defmodule Hologram.Realtime.TombstoneTest do
     end
   end
 
-  describe "revoked_since?/3" do
-    setup do
-      [identities: [instance: "my-instance", session: "my-session", user: "my-user"]]
+  describe "newest/2" do
+    test "returns nil when there is no tombstone" do
+      assert newest(@sub_key, @identities) == nil
     end
 
-    test "finds a tombstone of each identity, on the component or the whole channel", %{
-      identities: identities
-    } do
-      for {identity, index} <- Enum.with_index(identities) do
-        component_channel = {:component, index}
-        whole_channel = {:whole, index}
+    test "returns the time of a tombstone under any of the identities" do
+      for identity <- @identities,
+          key <- [{identity, :notifications, "c1"}, {identity, :notifications}] do
+        insert(key, @timestamp)
+        assert newest(@sub_key, @identities) == @timestamp
 
-        insert(key({identity, component_channel, "c1"}), @timestamp)
-        insert(key({identity, whole_channel}), @timestamp)
-
-        assert revoked_since?({component_channel, "c1"}, identities, @timestamp)
-        assert revoked_since?({whole_channel, "c1"}, identities, @timestamp)
-
-        refute revoked_since?({component_channel, "c2"}, identities, @timestamp)
+        :ets.delete(ets_table_name(), key)
       end
     end
 
-    test "passes over a tombstone older than the given time", %{identities: identities} do
-      insert(key({{:user, "my-user"}, :notifications}), @timestamp)
+    test "returns the newest time when there are several tombstones" do
+      insert({{:user, 7}, :notifications, "c1"}, @timestamp)
+      insert({{:session, "session-1"}, :notifications}, @timestamp + 2)
+      insert({{:instance, "instance-1"}, :notifications, "c1"}, @timestamp + 1)
 
-      refute revoked_since?({:notifications, "c1"}, identities, @timestamp + 1)
+      assert newest(@sub_key, @identities) == @timestamp + 2
     end
 
-    test "passes over a tombstone of another identity", %{identities: identities} do
-      insert(key({{:user, "other-user"}, :notifications}), @timestamp)
+    test "ignores tombstones under other identities, channels and cids" do
+      insert({{:user, 8}, :notifications, "c1"}, @timestamp)
+      insert({{:user, 7}, :alerts}, @timestamp)
+      insert({{:user, 7}, :notifications, "c2"}, @timestamp)
 
-      refute revoked_since?({:notifications, "c1"}, identities, @timestamp)
+      assert newest(@sub_key, @identities) == nil
     end
 
-    test "passes over an identity with a nil id" do
-      insert(key({{:user, nil}, :notifications}), @timestamp)
+    test "reads the tombstones of the calling process's instance only" do
+      start_supervised!(Store)
 
-      refute revoked_since?({:notifications, "c1"}, [user: nil], @timestamp)
+      insert({{:user, 7}, :notifications, "c1"}, @timestamp)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      assert newest(@sub_key, @identities) == nil
+
+      own_key = key({{:user, 7}, :notifications, "c1"})
+      insert(own_key, @timestamp + 1)
+      assert newest(@sub_key, @identities) == @timestamp + 1
     end
+  end
+
+  describe "revoked?/4" do
+    test "returns false when there is no tombstone" do
+      refute revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "returns true for a removal at or after the given time, under any of the identities" do
+      keys = [
+        {{:user, 7}, :notifications, "c1"},
+        {{:user, 7}, :notifications},
+        {{:session, "session-1"}, :notifications, "c1"},
+        {{:session, "session-1"}, :notifications},
+        {{:instance, "instance-1"}, :notifications}
+      ]
+
+      for key <- keys do
+        insert(key, @timestamp)
+
+        assert revoked?(@sub_key, @identities, @timestamp - 1)
+        assert revoked?(@sub_key, @identities, @timestamp)
+        refute revoked?(@sub_key, @identities, @timestamp + 1)
+
+        :ets.delete(ets_table_name(), key)
+      end
+    end
+
+    test "returns true for a removal of the instance's binding at or after the given time" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+
+      assert revoked?(@sub_key, @identities, @timestamp - 1)
+      assert revoked?(@sub_key, @identities, @timestamp)
+      refute revoked?(@sub_key, @identities, @timestamp + 1)
+    end
+
+    test "goes by the time of the instance's removal when the plain tombstone is newer" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp + 5)
+
+      assert revoked?(@sub_key, @identities, @timestamp)
+      refute revoked?(@sub_key, @identities, @timestamp + 1)
+    end
+
+    # A node on an earlier release leaves it behind when the subscription is made again.
+    test "ignores the tombstone of the instance's removal when the plain one is gone" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+      assert revoked?(@sub_key, @identities, @timestamp)
+
+      send(Tombstone, {:purge, key, @timestamp})
+      :sys.get_state(Tombstone)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "ignores the instance's cancelled removal when a command's delete came after" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+
+      send(Tombstone, {:purge, key, @timestamp + 1})
+      :sys.get_state(Tombstone)
+
+      insert(key, @timestamp + 2)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "counts the instance's removal made after an earlier one was cancelled" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      send(Tombstone, {:purge, key, @timestamp})
+      :sys.get_state(Tombstone)
+
+      insert(revoked_key(key), @timestamp + 1)
+      insert(key, @timestamp + 1)
+
+      assert revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "doesn't count an own removal, but counts a later one under the same key" do
+      keys = [
+        {{:user, 7}, :notifications, "c1"},
+        {{:session, "session-1"}, :notifications}
+      ]
+
+      for key <- keys do
+        own_removals = %{key => @timestamp}
+
+        insert(key, @timestamp)
+        refute revoked?(@sub_key, @identities, @timestamp - 1, own_removals)
+
+        insert(key, @timestamp + 1)
+        assert revoked?(@sub_key, @identities, @timestamp - 1, own_removals)
+
+        :ets.delete(ets_table_name(), key)
+      end
+    end
+
+    test "matches an own removal of the instance's binding with the tombstone it's told by" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+      own_removals = %{key => @timestamp}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+      refute revoked?(@sub_key, @identities, @timestamp, own_removals)
+
+      insert(revoked_key(key), @timestamp + 1)
+      insert(key, @timestamp + 1)
+      assert revoked?(@sub_key, @identities, @timestamp, own_removals)
+    end
+
+    test "counts a removal under another key than the own one, also an earlier one" do
+      own_removals = %{{{:user, 7}, :notifications, "c1"} => @timestamp + 5}
+
+      insert({{:user, 7}, :notifications, "c1"}, @timestamp + 5)
+      refute revoked?(@sub_key, @identities, @timestamp, own_removals)
+
+      insert({{:user, 7}, :notifications}, @timestamp + 1)
+      assert revoked?(@sub_key, @identities, @timestamp, own_removals)
+    end
+
+    test "doesn't count a removal before the given time when the own one is older still" do
+      key = {{:user, 7}, :notifications, "c1"}
+      insert(key, @timestamp - 1)
+
+      refute revoked?(@sub_key, @identities, @timestamp, %{key => @timestamp - 5})
+    end
+
+    test "ignores the instance's plain binding-level tombstone" do
+      insert({{:instance, "instance-1"}, :notifications, "c1"}, @timestamp)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "ignores removals under other identities, channels and cids" do
+      insert({{:user, 8}, :notifications, "c1"}, @timestamp)
+      insert({{:user, 7}, :alerts}, @timestamp)
+      insert({{:user, 7}, :notifications, "c2"}, @timestamp)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "reads the tombstones of the calling process's instance only" do
+      start_supervised!(Store)
+
+      insert({{:user, 7}, :notifications, "c1"}, @timestamp)
+
+      instance = Instance.new("my_db")
+      Instance.put_current(instance)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
+
+      own_key = key({{:user, 7}, :notifications, "c1"})
+      insert(own_key, @timestamp)
+      assert revoked?(@sub_key, @identities, @timestamp)
+    end
+  end
+
+  test "revoked_key/1" do
+    binding_key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+    assert revoked_key(binding_key) == {:revoked, binding_key}
   end
 
   describe "start_link/1" do

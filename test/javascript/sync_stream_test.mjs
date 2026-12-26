@@ -18,9 +18,11 @@ import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageAnswers from "../../assets/js/page_answers.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import QueryKernel from "../../assets/js/query_kernel.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -705,6 +707,34 @@ describe("SyncStream", () => {
       assert.isFalse(refilling.called);
     });
 
+    // The refill takes the marks that say the tab has caught up with a page, so an answer not asked for
+    // since would count as current again.
+    it("drops the answers a cut fill has caught up with, before the marks go", () => {
+      globalThis.Hologram.sync = {model: {"MyApp.Task": {}}};
+      SyncStream.syncCursor = null;
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      LocalDatabase.markAllSynced();
+
+      const file = (key, syncPoint) =>
+        PageAnswers.file({
+          syncAnswers: {[key]: []},
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncTokensDigest: "digest-1",
+        });
+
+      file("reached", "50");
+      file("later", "51");
+      LocalDatabase.raiseFinal(50);
+
+      SyncStream.buildGreeting(pageModule);
+
+      assert.isNull(LocalDatabase.queryState("reached"));
+      assert.equal(LocalDatabase.queryState("later"), "carried");
+    });
+
     it("says nothing before the page has mounted", () => {
       globalThis.Hologram.sync = {
         dataModelDigest: "a3f9c2",
@@ -878,13 +908,17 @@ describe("SyncStream", () => {
         applied_seq: 7,
         cursor: "Nzc4LjA",
         deltas: {put_entity: {}},
+        inverses: {"MyApp.Tag": {tasks: ["MyApp.Task", "tags"]}},
         log_seq: 9,
       });
 
       sinon.assert.calledOnceWithExactly(
         applying,
         {put_entity: {}},
-        {logSeq: 9},
+        {
+          inverses: {"MyApp.Tag": {tasks: ["MyApp.Task", "tags"]}},
+          logSeq: 9,
+        },
       );
 
       sinon.assert.calledOnceWithExactly(landing, 7, written);
@@ -892,6 +926,38 @@ describe("SyncStream", () => {
       assert.equal(SyncStream.syncCursor, "Nzc4LjA");
       assert.equal(animationFrames.length, 1);
       assert.strictEqual(answered, written);
+    });
+
+    // A place that isn't a whole pot doesn't end them, so they would count as current again.
+    it("drops the answers of a page a whole place has reached before a frame makes it a partial one", () => {
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      SyncStream.syncCursor = null;
+
+      PageAnswers.file({
+        syncAnswers: {reached: []},
+        syncLogSeq: null,
+        syncPoint: "50",
+        syncRebuildSeq: 0,
+        syncTokensDigest: "digest-1",
+      });
+
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.receiveFrame(
+        "sync_deltas",
+        {
+          applied_seq: null,
+          cursor: null,
+          deltas: {},
+          final_seq: null,
+          sync_tokens_digest: "digest-1",
+        },
+        false,
+      );
+
+      assert.isFalse(SyncStream.placeIsWhole);
+      assert.isNull(LocalDatabase.queryState("reached"));
     });
 
     it("keeps the cursor a mid-fill deltas frame does not name", () => {
@@ -1586,6 +1652,28 @@ describe("SyncStream", () => {
         LocalDatabase.putRow(TASK, {id: "t1"});
         LocalDatabase.putRow(PROJECT, {id: "p1"});
         LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t9"]);
+      });
+
+      it("passes over the set when it reverses something else on the server, and relays the frame as it came", () => {
+        const telling = sinon.stub(SyncStream, "tell");
+
+        const data = frame({
+          deltas: {
+            put_relationship: {
+              [PROJECT]: [{id: "p1", relationship: "holders", target_id: "t1"}],
+            },
+          },
+          inverses: {[PROJECT]: {holders: [TASK, "draft_projects"]}},
+        });
+
+        eventSource.listeners.sync_deltas({data});
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+          new Set(["t9"]),
+        );
+
+        assert.deepStrictEqual(telling.firstCall.args[1], JSON.parse(data));
       });
 
       it("writes the row holding the set, and lands no write on it", () => {
@@ -2549,6 +2637,32 @@ describe("SyncStream", () => {
         assert.isNull(cursor);
       });
 
+      it("leaves a page's answer standing for them when they are as the page brought them", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
+        LocalDatabase.noteLogSeq(TASK, "t1", 50);
+
+        PageAnswers.file({
+          syncAnswers: {a_query: ["t1"]},
+          syncLogSeq: 50,
+          syncPoint: "50",
+          syncRebuildSeq: 0,
+          syncRows: {put_entity: {[TASK]: [{id: "t1"}]}},
+          syncTokensDigest: "digest-1",
+        });
+
+        const [page] = PageAnswers.copyRead(TASK, "t1").pages;
+
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {},
+          log_seq: 60,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 60);
+        assert.isTrue(page.isAnswered(TASK, "t1"));
+      });
+
       it("drops the pairs naming them, here and in the store", () => {
         query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
 
@@ -2680,6 +2794,64 @@ describe("SyncStream", () => {
           );
 
           assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+        });
+
+        describe("that reverses something else on the server, with the type lazy", () => {
+          const ids = {[TASK]: ["t1"]};
+          const inverses = {[TASK]: {holders: [PROJECT, "draft_tasks"]}};
+
+          const links = {
+            [PROJECT]: {tasks: {p1: ["t1"]}},
+            [TASK]: {holders: {t1: ["p2"]}},
+          };
+
+          // Lazy, since a set of a type synced whole is worked out afresh from the pairs either way.
+          beforeEach(() => {
+            globalThis.Hologram.sync.lazyTypes = [PROJECT];
+            LocalDatabase.putRow(PROJECT, {id: "p2"});
+            LocalDatabase.replaceFacts(TASK, "holders", "t1", ["p1"]);
+          });
+
+          it("passes over its links, and tells the group of them as they came", () => {
+            const telling = sinon.stub(Tabs, "post");
+
+            query({ids, inverses, links, log_seq: 7, scope: "held"});
+
+            const [record] = persisting.firstCall.args[0];
+            const [message] = telling.firstCall.args;
+
+            assert.deepStrictEqual(record.facts, {holders: ["p1"]});
+            assert.equal(record.logSeq, 7);
+            assert.deepStrictEqual(message.inverses, inverses);
+            assert.deepStrictEqual(message.links, links);
+          });
+
+          it("passes over its links in a tab that follows", () => {
+            SyncStream.receiveGroupHeld(ids, links, [], undefined, inverses);
+
+            assert.deepStrictEqual(
+              LocalDatabase.baseTargetIds(TASK, "holders", "t1"),
+              new Set(["p1"]),
+            );
+          });
+
+          it("keeps no pair by its links", () => {
+            LocalDatabase.putRow(TASK, {id: "t2"});
+            LocalDatabase.replaceFacts(TASK, "holders", "t2", ["p1", "p2"]);
+
+            SyncStream.receiveGroupHeld(
+              {[PROJECT]: ["p2"]},
+              {[TASK]: {holders: {t2: ["p2"]}}},
+              [],
+              undefined,
+              inverses,
+            );
+
+            assert.deepStrictEqual(
+              LocalDatabase.baseTargetIds(TASK, "holders", "t2"),
+              new Set(["p1"]),
+            );
+          });
         });
 
         // Such a tab replays what it held before it asks its group what is complete.
@@ -2932,6 +3104,14 @@ describe("SyncStream", () => {
           LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
           new Set(["t1", "t3"]),
         );
+      });
+
+      it("tells the group nothing of what the inverse sets reverse when the session doesn't say", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        assert.notProperty(telling.firstCall.args[0], "inverses");
       });
 
       it("tells the group of them once they are written down, with the rows a page carried", () => {
@@ -3497,6 +3677,7 @@ describe("SyncStream", () => {
       actor_entity_id: "entity-2",
       actor_key: "u2",
       identity_tag: "2.tag-2",
+      inverses: {"MyApp.User": {teams: ["MyApp.Team", "members"]}},
       sync_tokens_digest: "digest-1",
       user_row: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
     };
@@ -3531,6 +3712,7 @@ describe("SyncStream", () => {
         actorEntityId: "entity-2",
         actorKey: "u2",
         identityTag: "2.tag-2",
+        inverses: frame.inverses,
         syncTokensDigest: "digest-1",
         userRow: frame.user_row,
       });
@@ -3873,6 +4055,30 @@ describe("SyncStream", () => {
 
       assert.isNull(SyncStream.syncCursor);
       assert.deepStrictEqual(LocalDatabase.syncCounts, {"a/count/": 42});
+    });
+
+    // The place is what says the tab has caught up with a page.
+    it("drops the answers of a page the place has reached, and keeps a later one's", () => {
+      const file = (key, syncPoint) =>
+        PageAnswers.file({
+          syncAnswers: {[key]: []},
+          syncLogSeq: null,
+          syncPoint,
+          syncRebuildSeq: 0,
+          syncTokensDigest: "digest-1",
+        });
+
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      SyncStream.syncCursor = null;
+      file("reached", "50");
+      file("later", "51");
+      SyncStream.syncCursor = "50.0.0.0.0.0.0";
+      SyncStream.placeIsWhole = true;
+
+      SyncStream.giveUpPlace();
+
+      assert.isNull(LocalDatabase.queryState("reached"));
+      assert.equal(LocalDatabase.queryState("later"), "carried");
     });
 
     it("notes nothing when no place is held", () => {
@@ -4269,6 +4475,247 @@ describe("SyncStream", () => {
       eventSource.listeners.sync_rules({data: envelope()});
 
       assert.equal(animationFrames.length, 1);
+    });
+
+    // A deploy can define a derived field the rules read another way with the model left the same,
+    // while the pages of this tab go by its own definition, and by its own inverses.
+    describe("with a derived field the server defines another way", () => {
+      const TAG = "MyApp.Tag";
+
+      const count = (chain, entity) => ({
+        definition: {
+          query: {
+            cardinality: "count",
+            entity,
+            filter: [],
+            include: {},
+            skip: null,
+            sort: [["id", "asc"]],
+            source: {chain, owner: TAG},
+            take: null,
+          },
+        },
+        kind: "scalar",
+        type: "integer",
+        values: null,
+      });
+
+      const inverse = (type) => ({
+        forward: "tags",
+        reference: false,
+        sort: [],
+        toMany: true,
+        type,
+      });
+
+      const label = (value) => ({
+        definition: {value},
+        kind: "scalar",
+        type: "string",
+        values: null,
+      });
+
+      const handOver = (entry) =>
+        eventSource.listeners.sync_rules({
+          data: JSON.stringify({
+            policy_digest: "fedcba9876543210",
+            protocol_version: 1,
+            rules: {
+              [DOC]: {derived: {}, inverses: {}, operations: [], policy},
+              [TAG]: {
+                derived: {},
+                inverses: {},
+                operations: [],
+                policy: {},
+                ...entry,
+              },
+            },
+          }),
+        });
+
+      const term = (entity, include) => ({
+        cardinality: "set",
+        entity,
+        filter: [],
+        include,
+        skip: null,
+        sort: [["id", "asc"]],
+        take: null,
+      });
+
+      const included = (include) =>
+        QueryKernel.run(term(TAG, include))[0].includes;
+
+      beforeEach(() => {
+        const model = globalThis.Hologram.sync.model;
+
+        model[DOC].relationships = {tags: {toMany: true, type: TAG}};
+
+        model[TAG] = {
+          attributes: {id: "id"},
+          derived: {doc_count: count(["docs"], DOC), label: label("own")},
+          inverses: {docs: inverse(DOC)},
+          operations: [],
+          policy: {},
+          relationships: {
+            parts: {toMany: true, type: DOC},
+            tags: {toMany: true, type: TAG},
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(TAG, {id: "g1"});
+        LocalDatabase.putRow(DOC, {id: "d1"});
+        LocalDatabase.replaceFacts(DOC, "tags", "d1", ["g1"]);
+        LocalDatabase.replaceFacts(TAG, "docs", "g1", ["d1"]);
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      // The server's definition goes on through a relationship only the type its inverse leads to
+      // has.
+      it("computes the page's by its own when the server's reads through an inverse leading elsewhere", () => {
+        handOver({
+          derived: {doc_count: count(["docs", "parts"], DOC)},
+          inverses: {docs: inverse(TAG)},
+        });
+
+        assert.deepStrictEqual(included({doc_count: null}), {doc_count: 1});
+      });
+
+      it("shows the page an inverse the server has a derived field in place of", () => {
+        handOver({derived: {docs: label("handed")}});
+
+        const {docs} = included({docs: term(DOC, {})});
+
+        assert.deepStrictEqual(
+          docs.map(({row}) => row.id),
+          ["d1"],
+        );
+      });
+
+      it("shows the page a derived field the server has an inverse in place of", () => {
+        handOver({inverses: {label: inverse(DOC)}});
+
+        assert.deepStrictEqual(included({label: null}), {label: "own"});
+        assert.isFalse(LocalDatabase.knowsSet(TAG, "label"));
+      });
+    });
+
+    // A deploy can repoint an inverse the rules read, while the sets this tab filed under its name,
+    // and the pages reading them, go by its own.
+    describe("with an inverse that reverses something else on the server", () => {
+      const TAG = "MyApp.Tag";
+
+      const inverse = (forward) => ({
+        forward,
+        reference: false,
+        sort: [],
+        toMany: true,
+        type: DOC,
+      });
+
+      const handOver = (docs) =>
+        eventSource.listeners.sync_rules({
+          data: JSON.stringify({
+            policy_digest: "fedcba9876543210",
+            protocol_version: 1,
+            rules: {
+              [DOC]: {derived: {}, inverses: {}, operations: [], policy},
+              [TAG]: {
+                derived: {},
+                inverses: {docs},
+                operations: [],
+                policy: {},
+              },
+            },
+          }),
+        });
+
+      const docIds = () => LocalDatabase.baseTargetIds(TAG, "docs", "g1");
+
+      beforeEach(() => {
+        const model = globalThis.Hologram.sync.model;
+
+        model[DOC].relationships = {
+          old_tags: {toMany: true, type: TAG},
+          tags: {toMany: true, type: TAG},
+        };
+
+        model[TAG] = {
+          attributes: {id: "id"},
+          derived: {},
+          inverses: {docs: inverse("tags")},
+          operations: [],
+          policy: {},
+          relationships: {},
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow(TAG, {id: "g1"});
+        LocalDatabase.putRow(DOC, {id: "d1"});
+        LocalDatabase.putRow(DOC, {id: "d2"});
+        LocalDatabase.replaceFacts(DOC, "tags", "d1", ["g1"]);
+        LocalDatabase.replaceFacts(DOC, "old_tags", "d2", ["g1"]);
+        LocalDatabase.replaceFacts(TAG, "docs", "g1", ["d1"]);
+
+        handOver(inverse("old_tags"));
+      });
+
+      afterEach(() => {
+        Model.reset();
+      });
+
+      it("shows the page the set it showed, whatever type the server's leads to", () => {
+        handOver({...inverse("tags"), type: TAG});
+
+        const term = (entity, include) => ({
+          cardinality: "set",
+          entity,
+          filter: [],
+          include,
+          skip: null,
+          sort: [["id", "asc"]],
+          take: null,
+        });
+
+        const [{includes}] = QueryKernel.run(term(TAG, {docs: term(DOC, {})}));
+
+        assert.deepStrictEqual(
+          includes.docs.map(({row}) => row.id),
+          ["d1"],
+        );
+      });
+
+      it("writes the set down as what this tab's inverse reverses", () => {
+        const [record] = LocalDatabase.records([`${TAG} g1`]);
+
+        assert.deepStrictEqual(record.facts, {docs: ["d1"]});
+        assert.deepStrictEqual(record.inverses, {docs: [DOC, "tags"]});
+      });
+
+      it("moves the set with the pairs this tab's inverse reverses alone", () => {
+        eventSource.listeners.sync_deltas({
+          data: JSON.stringify({
+            cursor: "place-2",
+            deltas: {
+              put_relationship: {
+                [DOC]: [{id: "d2", relationship: "tags", target_id: "g1"}],
+                [TAG]: [{id: "g1", relationship: "docs", target_id: "d3"}],
+              },
+            },
+            inverses: {[TAG]: {docs: [DOC, "old_tags"]}},
+            log_seq: 9,
+            protocol_version: 1,
+          }),
+        });
+
+        assert.deepStrictEqual(docIds(), new Set(["d1", "d2"]));
+      });
     });
 
     it("leaves the page where it is", () => {

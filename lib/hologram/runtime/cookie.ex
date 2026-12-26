@@ -34,7 +34,8 @@ defmodule Hologram.Runtime.Cookie do
   original Elixir term using binary_to_term/2 with the :safe option. The browser can forge the
   value, so the term then goes through ClientTerm.sanitize_deep/1: an entity in it carries no
   trust claim or stamp, and a query, a file, trusted HTML, a function or a stream over something
-  the server holds, like a `%File.Stream{}`, raises.
+  the server holds, like a `%File.Stream{}`, raises. So does a compressed term, which encode/1 never
+  writes.
 
   If the input string does not have the "%H" prefix, it returns the string unchanged,
   treating it as a plain cookie value.
@@ -57,6 +58,7 @@ defmodule Hologram.Runtime.Cookie do
   def decode("%H" <> encoded) do
     encoded
     |> Base.decode64!(padding: false)
+    |> refuse_compressed!()
     |> :erlang.binary_to_term([:safe])
     |> ClientTerm.sanitize_deep()
   end
@@ -86,4 +88,13 @@ defmodule Hologram.Runtime.Cookie do
     |> Base.encode64(padding: false)
     |> StringUtils.prepend("%H")
   end
+
+  # The size of a compressed term tells nothing about the size of the term it holds, so it's refused
+  # before it's unpacked. In the Erlang external term format, 131 is the version number and 80 marks
+  # the rest as compressed. Only a whole term can be compressed, never a part of one.
+  defp refuse_compressed!(<<131, 80, _rest::binary>>) do
+    raise ArgumentError, message: "a cookie can't hold a compressed term"
+  end
+
+  defp refuse_compressed!(binary), do: binary
 end

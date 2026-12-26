@@ -15,7 +15,7 @@ import Writes from "../../assets/js/writes.mjs";
 
 describe("Writes", () => {
   describe("send()", () => {
-    let fetchStub, originalHologram, originalInstanceId;
+    let fetchStub, originalHologram, originalInstanceId, originalInstanceToken;
 
     const batch = {
       actorKey: "i42",
@@ -76,13 +76,16 @@ describe("Writes", () => {
       Replica.adopt({id: "test-replica-id", token: "test-replica-token"});
 
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       App.instanceId = "test-instance-id";
+      App.instanceToken = "test-instance-token";
     });
 
     afterEach(() => {
       sinon.restore();
       globalThis.Hologram = originalHologram;
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
       Replica.reset();
     });
 
@@ -126,6 +129,7 @@ describe("Writes", () => {
         copy: "cursor-1",
         data_model_digest: "test-data-model-digest",
         instance_id: "test-instance-id",
+        instance_token: "test-instance-token",
         replica_id: "test-replica-id",
         replica_token: "test-replica-token",
         seq: 7,

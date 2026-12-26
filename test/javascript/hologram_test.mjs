@@ -162,6 +162,7 @@ describe("Hologram", () => {
       csrfToken: "my_csrf_token",
       identityTag: "1.tag-1",
       instanceId: "my_instance_id",
+      instanceToken: "my_instance_id-token",
       pageDigest: "document-error-page",
       pageModule: serialized(errorPageModule),
       pageParams: serialized(errorPageParams),
@@ -184,6 +185,7 @@ describe("Hologram", () => {
       "initialChunkDigests",
       "initialPageDigest",
       "instanceId",
+      "instanceToken",
       "pageUserSeal",
       "userSeal",
     ];
@@ -197,6 +199,7 @@ describe("Hologram", () => {
       originalGlobalFields,
       originalHistoryId,
       originalInstanceId,
+      originalInstanceToken,
       originalPagePath,
       sandbox;
 
@@ -215,6 +218,7 @@ describe("Hologram", () => {
       consoleInspect = console.inspect;
       originalHistoryId = BackForward.historyId;
       originalInstanceId = App.instanceId;
+      originalInstanceToken = App.instanceToken;
       originalPagePath = BackForward.pagePath;
 
       BackForward.isSessionSnapshotMoveStarted = true;
@@ -277,6 +281,7 @@ describe("Hologram", () => {
       history.replaceState(null, null);
       sessionStorage.clear();
       App.instanceId = originalInstanceId;
+      App.instanceToken = originalInstanceToken;
       AssetPathRegistry.entries = assetPathEntries;
       ComponentRegistry.clear();
       BootState.state = "pending";
@@ -338,6 +343,7 @@ describe("Hologram", () => {
             identityPeriod: "ended-period",
             identityTag: "1.tag-1",
             instanceId: "restored-instance",
+            instanceToken: "restored-instance-token",
             pageDigest: "document-error-page",
             pageModule: errorPageModule,
             pageParams: errorPageParams,
@@ -356,6 +362,7 @@ describe("Hologram", () => {
       await runDocument();
 
       assert.equal(App.instanceId, "restored-instance");
+      assert.equal(App.instanceToken, "restored-instance-token");
       assert.isFalse(PageMount.isServedStateMounted);
       assert.equal(
         overlay().lastChild.textContent,
