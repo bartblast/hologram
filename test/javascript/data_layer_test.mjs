@@ -273,6 +273,7 @@ describe("DataLayer", () => {
 
     it("answers rows with the ones the page answered with, until the tab has caught up", () => {
       sinon.stub(SyncStream, "syncCursor").value(null);
+      sinon.stub(SyncStream, "placeIsWhole").value(true);
 
       const titles = () =>
         boxedTasks(
@@ -389,6 +390,7 @@ describe("DataLayer", () => {
 
       beforeEach(() => {
         sinon.stub(SyncStream, "syncCursor").value(place(40));
+        sinon.stub(SyncStream, "placeIsWhole").value(true);
         LocalDatabase.markTypesSynced([TASK]);
         LocalDatabase.markAllSynced();
       });

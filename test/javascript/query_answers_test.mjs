@@ -375,6 +375,7 @@ describe("QueryAnswers", () => {
     it("reads every held row once the place reaches the point", () => {
       mount(60, [row("b")], [[open, ["b"]]]);
       SyncStream.syncCursor = place(60);
+      SyncStream.placeIsWhole = true;
 
       assert.deepStrictEqual(shown(), ["a", "b"]);
     });
@@ -814,6 +815,7 @@ describe("QueryAnswers", () => {
       mountLazy(byId);
       store();
       SyncStream.syncCursor = place(50);
+      SyncStream.placeIsWhole = true;
 
       const node = QueryAnswers.heldById(byId);
 

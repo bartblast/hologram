@@ -484,6 +484,21 @@ export default class PageAnswers {
     );
   }
 
+  // Whether a fill has brought every type the given answer reads up to the page's point (see #lasts).
+  static #isFilled({page, types}) {
+    if (types === null || types === undefined) {
+      return (
+        LocalDatabase.isAllSynced() && LocalDatabase.isFinal(null, page.point)
+      );
+    }
+
+    return types.every(
+      (type) =>
+        (LocalDatabase.isLazyType(type) || LocalDatabase.isTypeSynced(type)) &&
+        LocalDatabase.isFinal(type, page.point),
+    );
+  }
+
   // Whether the render that gave the given count isn't known to have read the given batch of this
   // client's own. A batch keeps its number when the tab takes up another replica, so the replica is
   // compared as it is now. One with no number has not been sent. The exception is a pair another load
@@ -506,17 +521,18 @@ export default class PageAnswers {
   // page's node knew, since the rebuild can have repaired what the render read. One of an earlier
   // rebuild counts as below it, since the held rows can be ones the rebuild repaired.
   //
-  // A tab with no place is being filled, or is about to be. It has caught up with a query once the
-  // numbers of every type the query reads are final up to the point: the marker that says so comes
-  // after all the type's rows, and sweeps the ones the server didn't send. With the types not known
-  // yet, only the point of every type tells.
+  // A tab with no place is being filled, or is about to be. So is one whose place isn't a whole pot
+  // (see SyncStream.placeIsWhole): the rows stored under other lazy types can be part of a type this
+  // bundle syncs whole. It has caught up with a query once every type the query reads is marked
+  // complete and its numbers are final up to the point: the marker comes after all the type's rows,
+  // and sweeps the ones the server didn't send. The numbers alone don't tell, since a refill keeps how
+  // far they were final. A lazy type is never marked, so there they have to. With the types not known
+  // yet, only the marker and the point of every type tell.
   static #lasts({page, types}) {
     const place = SyncStream.syncCursor;
 
     if (place === null) {
-      return !(types ?? [null]).every((type) =>
-        LocalDatabase.isFinal(type, page.point),
-      );
+      return !$.#isFilled({page, types});
     }
 
     const seq = String(place).split(".", 1)[0];
@@ -526,10 +542,15 @@ export default class PageAnswers {
       return false;
     }
 
-    return (
-      rebuildSeq < page.rebuildSeq ||
-      (BigInt(seq) < page.point && !LocalDatabase.isFinal(null, page.point))
-    );
+    if (rebuildSeq < page.rebuildSeq) {
+      return true;
+    }
+
+    if (!SyncStream.placeIsWhole) {
+      return !$.#isFilled({page, types});
+    }
+
+    return BigInt(seq) < page.point && !LocalDatabase.isFinal(null, page.point);
   }
 
   // What the page with the given mount data says of the held rows, shared by all its answers: the

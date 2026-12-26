@@ -193,6 +193,10 @@ export default class SyncStream {
       // Only here, past the return above: a tab that does not lead and a page that has not mounted
       // greet with nothing, and marking rows for a fill that never arrives would have the leader's
       // own completeness sweep take away rows this browser rightly holds.
+      //
+      // The pages' answers the cut fill has caught up with go first, while the marks that say so are
+      // still there (see PageAnswers.settle).
+      PageAnswers.settle();
       LocalDatabase.beginRefill();
 
       // The stored rows go too, the way a resync takes them: a row the cut fill stored and the new
@@ -501,9 +505,14 @@ export default class SyncStream {
   // bundle, or names none: its rows can be partial here, so the place held stops being a whole pot
   // before the frame is applied, and one the frame names isn't one either (see placeIsWhole). Only
   // the frames that bring rows or a place do that: a start-over, the rules or a reload leave the
-  // place held as whole as the frames before them left it.
+  // place held as whole as the frames before them left it. The pages' answers the whole place has
+  // caught up with go first, since a place that isn't one doesn't end them (see PageAnswers.settle).
   static receiveFrame(event, frame, ownLazyTypes = true) {
     if (!ownLazyTypes && (event === "sync_deltas" || event === "synced")) {
+      if ($.placeIsWhole) {
+        PageAnswers.settle();
+      }
+
       $.placeIsWhole = false;
     }
 

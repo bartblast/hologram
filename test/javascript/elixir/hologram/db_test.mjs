@@ -4529,6 +4529,7 @@ describe("Elixir_Hologram_DB", () => {
 
       assert.deepStrictEqual(ids(read(task)), [Type.bitstring(ID_2)]);
 
+      LocalDatabase.markTypesSynced([TASK]);
       LocalDatabase.raiseTypeFinal([TASK], 50);
 
       assert.equal(read(task).data.length, 2);

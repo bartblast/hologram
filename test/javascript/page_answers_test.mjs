@@ -18,7 +18,7 @@ describe("PageAnswers", () => {
   const COMMENT = "MyApp.Comment";
   const TASK = "MyApp.Task";
 
-  let originalPlace, originalSync;
+  let originalPlace, originalPlaceIsWhole, originalSync;
 
   const entry = (relationships = {}) => ({
     attributes: {id: "id", title: "string"},
@@ -70,6 +70,7 @@ describe("PageAnswers", () => {
 
   beforeEach(() => {
     originalPlace = SyncStream.syncCursor;
+    originalPlaceIsWhole = SyncStream.placeIsWhole;
     originalSync = globalThis.Hologram.sync;
 
     globalThis.Hologram.sync = {
@@ -81,6 +82,7 @@ describe("PageAnswers", () => {
     };
 
     SyncStream.syncCursor = null;
+    SyncStream.placeIsWhole = true;
 
     Model.reset();
     Overlay.reset();
@@ -91,6 +93,7 @@ describe("PageAnswers", () => {
   afterEach(() => {
     globalThis.Hologram.sync = originalSync;
     SyncStream.syncCursor = originalPlace;
+    SyncStream.placeIsWhole = originalPlaceIsWhole;
 
     Model.reset();
     Overlay.reset();
@@ -318,7 +321,8 @@ describe("PageAnswers", () => {
       );
     });
 
-    it("ends once every type the query reads is final at the point", () => {
+    it("ends once every type the query reads is complete and final at the point", () => {
+      LocalDatabase.markTypesSynced([COMMENT, TASK]);
       LocalDatabase.raiseTypeFinal([TASK], 50);
 
       assert.deepStrictEqual(rootIds(withComments), ["t1"]);
@@ -329,12 +333,49 @@ describe("PageAnswers", () => {
     });
 
     it("lasts while a type is final only below the point", () => {
+      LocalDatabase.markTypesSynced([COMMENT, TASK]);
       LocalDatabase.raiseTypeFinal([COMMENT, TASK], 49);
 
       assert.deepStrictEqual(rootIds(withComments), ["t1"]);
     });
 
-    it("ends once everything is final at the point", () => {
+    it("ends once everything is complete and final at the point", () => {
+      LocalDatabase.markAllSynced();
+      LocalDatabase.raiseFinal(50);
+
+      assert.isNull(rootIds(withComments));
+    });
+
+    // A refill keeps how far the numbers were final, but its rows are still on their way.
+    it("lasts while a refill hasn't marked every type the query reads", () => {
+      LocalDatabase.markAllSynced();
+      LocalDatabase.raiseFinal(50);
+      LocalDatabase.beginRefill();
+      LocalDatabase.markTypesSynced([TASK]);
+
+      assert.deepStrictEqual(rootIds(withComments), ["t1"]);
+
+      LocalDatabase.markTypesSynced([COMMENT]);
+
+      assert.isNull(rootIds(withComments));
+    });
+
+    // The rows stored under other lazy types can be part of a type this bundle syncs whole.
+    it("lasts past the point at a place that isn't a whole pot, until the types are complete", () => {
+      SyncStream.syncCursor = place(60);
+      SyncStream.placeIsWhole = false;
+      LocalDatabase.raiseFinal(60);
+
+      assert.deepStrictEqual(rootIds(withComments), ["t1"]);
+
+      LocalDatabase.markTypesSynced([COMMENT, TASK]);
+
+      assert.isNull(rootIds(withComments));
+    });
+
+    it("needs no marker of a lazy type", () => {
+      globalThis.Hologram.sync.lazyTypes = [COMMENT];
+      LocalDatabase.markTypesSynced([TASK]);
       LocalDatabase.raiseFinal(50);
 
       assert.isNull(rootIds(withComments));
@@ -366,6 +407,7 @@ describe("PageAnswers", () => {
     it("drops an answer asked for before whose types are all final", () => {
       PageAnswers.file(page());
       PageAnswers.answer(tasks);
+      LocalDatabase.markTypesSynced([TASK]);
       LocalDatabase.raiseTypeFinal([TASK], 50);
 
       PageAnswers.settle();
@@ -497,8 +539,9 @@ describe("PageAnswers", () => {
       assert.isNull(count());
     });
 
-    it("ends with no place once every type it reads is final at the point", () => {
+    it("ends with no place once every type it reads is complete and final at the point", () => {
       PageAnswers.file(counting());
+      LocalDatabase.markTypesSynced([COMMENT, TASK]);
       LocalDatabase.raiseTypeFinal([TASK], 50);
 
       assert.equal(count(), 3);

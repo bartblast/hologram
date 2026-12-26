@@ -1306,6 +1306,7 @@ describe("Tabs", () => {
       fileAnswer();
       repairing.resolves("lazyTypes");
       SyncStream.syncCursor = "50.0.0.0.0.0.0";
+      SyncStream.placeIsWhole = true;
 
       await succeed(nextGroup());
 
@@ -4619,6 +4620,7 @@ describe("Tabs", () => {
             SyncStream.syncCursor = null;
             fileAnswer();
             SyncStream.syncCursor = `${place}.0.0.0.0.0.0`;
+            SyncStream.placeIsWhole = true;
 
             Tabs.receive(
               frame("sync_deltas", {
