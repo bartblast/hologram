@@ -243,6 +243,40 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # ets:match_spec_run/2 has no port, OTP writes it in Erlang over ets:match_spec_run_r/3.
+  test "runs compiled ETS match specs", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_match_spec_runs).
+    -export([run/2, run_copy/2, run_not_compiled/2]).
+
+    run(List, Spec) -> ets:match_spec_run(List, ets:match_spec_compile(Spec)).
+
+    run_copy(List, Spec) ->
+        Compiled = ets:match_spec_compile(Spec),
+        ets:match_spec_run(List, binary_to_term(term_to_binary(Compiled))).
+
+    run_not_compiled(List, Term) -> ets:match_spec_run(List, Term).
+    """
+
+    spec = [{{:"$1", :"$2"}, [{:>, :"$1", 1}], [:"$2"]}, {:"$1", [{:is_atom, :"$1"}], [:"$_"]}]
+    lists = [[], [{2, :a}, {1, :b}, :c, {3, :d}, "e"], [{2, :a} | :b], :a]
+
+    calls =
+      for(function <- [:run, :run_copy], list <- lists, do: {function, [list, spec]}) ++
+        for(list <- lists, term <- [spec, [], :a], do: {:run_not_compiled, [list, term]})
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
   # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
   # true for any value, so that it fails only when the call does. With three operands, the forms take

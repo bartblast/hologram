@@ -2454,6 +2454,84 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "match_spec_run_r/3" do
+    setup do
+      # Gives the second element of the pairs whose first element is above 1.
+      compiled = :ets.match_spec_compile([{{:"$1", :"$2"}, [{:>, :"$1", 1}], [:"$2"]}])
+
+      [compiled: compiled, pairs: [{2, :a}, {1, :b}, {3, :c}]]
+    end
+
+    test "puts the results in front of the accumulator in reverse order, without the elements that don't match",
+         %{compiled: compiled, pairs: pairs} do
+      assert :ets.match_spec_run_r(pairs, compiled, [:d]) === [:c, :a, :d]
+    end
+
+    test "gives the accumulator if no element matches", %{compiled: compiled} do
+      assert :ets.match_spec_run_r([{1, :b}, {2}, :x], compiled, [:d]) === [:d]
+    end
+
+    test "gives the accumulator for an empty list", %{compiled: compiled} do
+      for acc <- [[], [:d], :d] do
+        assert :ets.match_spec_run_r([], compiled, acc) === acc
+      end
+    end
+
+    test "runs on elements that aren't tuples" do
+      terms = [:a, 1, [:b], "c", %{d: 1}]
+      compiled = :ets.match_spec_compile([{:"$1", [], [:"$1"]}])
+
+      assert :ets.match_spec_run_r(terms, compiled, []) === Enum.reverse(terms)
+    end
+
+    test "keeps a result that is false" do
+      compiled = :ets.match_spec_compile([{:"$1", [], [{:is_atom, :"$1"}]}])
+
+      assert :ets.match_spec_run_r([:a, 1], compiled, []) === [false, true]
+    end
+
+    test "gives an improper list if the accumulator isn't a list", %{
+      compiled: compiled,
+      pairs: pairs
+    } do
+      assert :ets.match_spec_run_r(pairs, compiled, :d) === [:c, :a | :d]
+    end
+
+    test "runs the same compiled match spec more than once", %{compiled: compiled, pairs: pairs} do
+      for _index <- 1..2 do
+        assert :ets.match_spec_run_r(pairs, compiled, []) === [:c, :a]
+      end
+    end
+
+    test "runs a copy of a compiled match spec", %{compiled: compiled, pairs: pairs} do
+      copy =
+        compiled
+        |> :erlang.term_to_binary()
+        |> :erlang.binary_to_term()
+
+      assert :ets.match_spec_run_r(pairs, copy, []) === [:c, :a]
+    end
+
+    test "raises ArgumentError if the first argument is not a proper list", %{compiled: compiled} do
+      for list <- [:x, {2, :a}, [{2, :a} | :x]] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, :match_spec_run_r, [list, compiled, []]}
+      end
+    end
+
+    test "raises ArgumentError if the second argument is not a compiled match spec", %{
+      pairs: pairs
+    } do
+      for not_compiled <- [make_ref(), [{:"$1", [], [:"$1"]}], [], :x],
+          list <- [pairs, []] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:ets, :match_spec_run_r, [list, not_compiled, []]}
+      end
+    end
+  end
+
   describe "member/2" do
     test "tells whether the table has an object with the key" do
       for type <- @table_types do

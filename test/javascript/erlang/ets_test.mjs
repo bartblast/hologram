@@ -53,6 +53,7 @@ describe("Erlang_Ets", () => {
   const ets_match = Erlang_Ets["match/2"];
   const ets_match_object = Erlang_Ets["match_object/2"];
   const ets_match_spec_compile = Erlang_Ets["match_spec_compile/1"];
+  const ets_match_spec_run_r = Erlang_Ets["match_spec_run_r/3"];
   const ets_member = Erlang_Ets["member/2"];
   const ets_new = Erlang_Ets["new/2"];
   const ets_next = Erlang_Ets["next/2"];
@@ -3391,6 +3392,147 @@ describe("Erlang_Ets", () => {
 
       assert.equal(ERTS.matchSpecRegistry.size, 1);
       assertBoxedTrue(ets_is_compiled_ms(held));
+    });
+  });
+
+  describe("match_spec_run_r/3", () => {
+    const [c, d, x] = ["c", "d", "x"].map((name) => atom(name));
+    const [one, two, three] = [1, 2, 3].map((value) => integer(value));
+    const var1 = atom("$1");
+
+    const compile = (head, guards, result) =>
+      ets_match_spec_compile(
+        Type.list([tuple([head, Type.list(guards), Type.list([result])])]),
+      );
+
+    // Gives the second element of the pairs whose first element is above 1.
+    const compilePairs = () =>
+      compile(
+        tuple([var1, atom("$2")]),
+        [tuple([atom(">"), var1, one])],
+        atom("$2"),
+      );
+
+    const pairs = Type.list([
+      tuple([two, a]),
+      tuple([one, b]),
+      tuple([three, c]),
+    ]);
+
+    it("puts the results in front of the accumulator in reverse order, without the elements that don't match", () => {
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(pairs, compilePairs(), Type.list([d])),
+        Type.list([c, a, d]),
+      );
+    });
+
+    it("gives the accumulator if no element matches", () => {
+      const acc = Type.list([d]);
+      const noMatches = Type.list([tuple([one, b]), tuple([two]), x]);
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(noMatches, compilePairs(), acc),
+        acc,
+      );
+    });
+
+    it("gives the accumulator for an empty list", () => {
+      for (const acc of [Type.list(), Type.list([d]), d]) {
+        assert.deepStrictEqual(
+          ets_match_spec_run_r(Type.list(), compilePairs(), acc),
+          acc,
+        );
+      }
+    });
+
+    it("runs on elements that aren't tuples", () => {
+      const terms = [
+        a,
+        one,
+        Type.list([b]),
+        Type.bitstring("c"),
+        Type.map([[d, one]]),
+      ];
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(
+          Type.list(terms),
+          compile(var1, [], var1),
+          Type.list(),
+        ),
+        Type.list([...terms].reverse()),
+      );
+    });
+
+    it("keeps a result that is false", () => {
+      const compiled = compile(var1, [], tuple([atom("is_atom"), var1]));
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(Type.list([a, one]), compiled, Type.list()),
+        Type.list([Type.boolean(false), Type.boolean(true)]),
+      );
+    });
+
+    it("gives an improper list if the accumulator isn't a list", () => {
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(pairs, compilePairs(), d),
+        Type.improperList([c, a, d]),
+      );
+    });
+
+    it("runs the same compiled match spec more than once", () => {
+      const compiled = compilePairs();
+
+      for (let i = 0; i < 2; ++i) {
+        assert.deepStrictEqual(
+          ets_match_spec_run_r(pairs, compiled, Type.list()),
+          Type.list([c, a]),
+        );
+      }
+    });
+
+    it("runs a copy of a compiled match spec", () => {
+      const compiled = compilePairs();
+
+      const copy = Erlang["binary_to_term/1"](
+        Erlang["term_to_binary/1"](compiled),
+      );
+
+      assert.deepStrictEqual(
+        ets_match_spec_run_r(pairs, copy, Type.list()),
+        Type.list([c, a]),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not a proper list", () => {
+      const improperList = Type.improperList([tuple([two, a]), x]);
+
+      for (const list of [x, tuple([two, a]), improperList]) {
+        assertBoxedError(
+          () => ets_match_spec_run_r(list, compilePairs(), Type.list()),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises ArgumentError if the second argument is not a compiled match spec", () => {
+      const spec = Type.list([tuple([var1, Type.list(), Type.list([var1])])]);
+
+      for (const notCompiled of [
+        Erlang["make_ref/0"](),
+        spec,
+        Type.list(),
+        x,
+      ]) {
+        for (const list of [pairs, Type.list()]) {
+          assertBoxedError(
+            () => ets_match_spec_run_r(list, notCompiled, Type.list()),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      }
     });
   });
 

@@ -2878,6 +2878,38 @@ const Erlang_Ets = {
   // End match_spec_compile/1
   // Deps: [:erlang.make_ref/0, :ets._ms_compile/1]
 
+  // Start match_spec_run_r/3
+  "match_spec_run_r/3": (list, compiledSpec, acc) => {
+    const program = Type.isReference(compiledSpec)
+      ? ERTS.matchSpecRegistry.get(compiledSpec)
+      : null;
+
+    // The BEAM pauses after every 4,000 elements, so for an improper list longer than that its error
+    // has the rest of the list and the results so far as the args. The client always gives the args
+    // of the call.
+    if (program === null || !Type.isProperList(list)) {
+      Interpreter.raiseBifError("badarg", "ets", "match_spec_run_r", [
+        list,
+        compiledSpec,
+        acc,
+      ]);
+    }
+
+    let results = acc;
+
+    for (const term of Type.listItems(list)) {
+      const result = program.run(term);
+
+      if (result !== undefined) {
+        results = Type.cons(result, results);
+      }
+    }
+
+    return results;
+  },
+  // End match_spec_run_r/3
+  // Deps: []
+
   // Start member/2
   "member/2": (tableId, key) => {
     const table = ERTS.etsTables.find(tableId, "read");
