@@ -20,7 +20,30 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
 
   @file_path ~c"lib/my_module.ex"
 
+  # Compares the message without the attempted clauses, which the JavaScript twin
+  # doesn't have.
+  defp assert_no_clause(frame, fun_name, args) do
+    error =
+      try do
+        format([wrap_term(frame)])
+      rescue
+        error in FunctionClauseError ->
+          {blamed_error, _stacktrace} = Exception.blame(:error, error, __STACKTRACE__)
+          blamed_error
+      end
+
+    assert Exception.message(%{error | clauses: nil}) ==
+             build_function_clause_error_msg(fun_name, args)
+  end
+
   defp format(frames), do: Exception.format_stacktrace(frames)
+
+  # The location part of a rendered frame.
+  defp format_location(location) do
+    "    " <> rest = format([{MyModule, :my_fun, 1, wrap_term(location)}])
+
+    String.replace_suffix(rest, "MyModule.my_fun/1\n", "")
+  end
 
   describe "format_stacktrace/1" do
     test "indents each frame and ends the line it is on" do
@@ -80,6 +103,119 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
       frames = [{MyModule, :my_fun, 1, []}]
 
       assert format(frames) == "    MyModule.my_fun/1\n"
+    end
+
+    # The BEAM writes a frame's file as a charlist and its line as an integer,
+    # but a frame an app builds can hold other terms.
+    test "location values the BEAM doesn't write, binary file" do
+      assert format_location(file: "lib/my_module.ex", line: 11) == "lib/my_module.ex:11: "
+    end
+
+    test "location values the BEAM doesn't write, nil file" do
+      assert format_location(file: nil, line: 11) == ""
+    end
+
+    test "location values the BEAM doesn't write, nil line" do
+      assert format_location(file: @file_path, line: nil) == "lib/my_module.ex: "
+    end
+
+    test "location values the BEAM doesn't write, nil column" do
+      assert format_location(file: @file_path, line: 11, column: nil) == "lib/my_module.ex:11: "
+    end
+
+    test "location values the BEAM doesn't write, atom file and binary line" do
+      assert format_location(file: :abc, line: "7") == "abc:7: "
+    end
+
+    test "location values the BEAM doesn't write, float zero line" do
+      assert format_location(file: @file_path, line: 0.0) == "lib/my_module.ex: "
+    end
+
+    test "location values the BEAM doesn't write, file with invalid UTF-8" do
+      assert format_location(file: <<97, 255>>, line: 11) == <<97, 255, ":11: ">>
+    end
+
+    test "location values the BEAM doesn't write, entry that isn't a tuple" do
+      assert format_location([:abc, {:file, @file_path}]) == "lib/my_module.ex: "
+    end
+
+    test "malformed frames, no tuple" do
+      assert_no_clause(:abc, "Exception.format_stacktrace_entry/1", [:abc])
+    end
+
+    test "malformed frames, tuple of another size" do
+      frame = {MyModule, :my_fun}
+
+      assert_no_clause(frame, "Exception.format_stacktrace_entry/1", [frame])
+    end
+
+    test "malformed frames, location that's no list" do
+      assert_no_clause({MyModule, :my_fun, 1, :abc}, "Exception.format_location/1", [:abc])
+    end
+
+    test "malformed frames, function name that's no atom" do
+      assert_no_clause(
+        {MyModule, "my_fun", 1, []},
+        "Exception.format_mfa/3",
+        [MyModule, "my_fun", 1]
+      )
+    end
+
+    test "malformed frames, PID as the module" do
+      assert_no_clause({self(), :my_fun, 1, []}, "Exception.format_mfa/3", [self(), :my_fun, 1])
+    end
+
+    test "malformed frames, arity that's no integer or list" do
+      assert_no_clause({MyModule, :my_fun, :abc, []}, "Exception.format_arity/1", [:abc])
+    end
+
+    test "malformed frames, three elements with no function" do
+      assert_no_clause({MyModule, 1, []}, "Exception.format_fa/2", [MyModule, 1])
+    end
+
+    # The args hold a function of Elixir's own, so only the name is compared.
+    test "malformed frames, improper list of args" do
+      expected_msg = ~s'no function clause matching in Enum."-map/2-lists^map/1-1-"/2'
+
+      assert_error FunctionClauseError, ~r/^#{Regex.escape(expected_msg)}/, fn ->
+        format([{MyModule, :my_fun, wrap_term([1 | 2]), []}])
+      end
+    end
+
+    test "malformed frames, location entry that's no pair" do
+      assert_error CaseClauseError, "no case clause matching:\n\n    {:file}\n", fn ->
+        format_location([{:file}])
+      end
+    end
+
+    test "malformed frames, surrogate in the file" do
+      assert_error UnicodeConversionError, "invalid code point 55296", fn ->
+        format_location(file: [0xD800])
+      end
+    end
+
+    test "malformed frames, module that's no atom" do
+      assert_no_clause(
+        {"my_fun", :my_fun, 1, []},
+        ":application.get_application/1",
+        ["my_fun"]
+      )
+    end
+
+    test "malformed frames, module that's no atom and location that's no list" do
+      assert_no_clause(
+        {"my_fun", :my_fun, 1, :abc},
+        ":application.get_application/1",
+        ["my_fun"]
+      )
+    end
+
+    test "malformed frames, module that's no atom and file with no text form" do
+      assert_no_clause(
+        {"my_fun", :my_fun, 1, [file: {1}]},
+        ":application.get_application/1",
+        ["my_fun"]
+      )
     end
 
     test "names the arguments a frame kept in place of its arity" do

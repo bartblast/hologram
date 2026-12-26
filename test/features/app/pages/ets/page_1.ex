@@ -7,6 +7,9 @@ defmodule HologramFeatureTests.Ets.Page1 do
   alias Hologram.UI.Link
   alias HologramFeatureTests.Ets.Page2
 
+  # Calls ETS functions with args that their specs don't allow, to test the errors.
+  @dialyzer {:nowarn_function, test_match_errors: 0}
+
   # OTP's spec of :ets.setopts/2 leaves out the :protection option.
   @dialyzer {:no_return, use_table_settings: 1}
 
@@ -36,6 +39,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <button $click="test_give_away_errors"> Test give away errors </button>
       <button $click="select_objects"> Select objects </button>
       <button $click="test_select_errors"> Test select errors </button>
+      <button $click="match_objects"> Match objects </button>
+      <button $click="test_match_errors"> Test match errors </button>
+      <button $click="delete_and_replace_objects"> Delete and replace objects </button>
+      <button $click="test_delete_and_replace_errors"> Test delete and replace errors </button>
       <Link to={Page2}>Page 2 link</Link>
     </p>
     <p>
@@ -51,16 +58,32 @@ defmodule HologramFeatureTests.Ets.Page1 do
     put_state(component, :result, table)
   end
 
+  def action(:delete_and_replace_objects, _params, component) do
+    put_state(component, :result, delete_and_replace_objects())
+  end
+
   def action(:look_up_in_missing_table, _params, component) do
     put_state(component, :result, missing_table_message())
+  end
+
+  def action(:match_objects, _params, component) do
+    put_state(component, :result, match_objects())
   end
 
   def action(:select_objects, _params, component) do
     put_state(component, :result, select_objects())
   end
 
+  def action(:test_delete_and_replace_errors, _params, component) do
+    put_state(component, :result, test_delete_and_replace_errors())
+  end
+
   def action(:test_give_away_errors, _params, component) do
     put_state(component, :result, test_give_away_errors())
+  end
+
+  def action(:test_match_errors, _params, component) do
+    put_state(component, :result, test_match_errors())
   end
 
   def action(:test_match_spec_errors, _params, component) do
@@ -100,6 +123,16 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def delete_and_replace_objects do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &delete_and_replace_objects/1)
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def match_objects do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &match_objects/1)
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def missing_counter_message do
     table = :ets.new(:my_table, [:set])
 
@@ -125,9 +158,66 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def test_delete_and_replace_errors do
+    set = :ets.new(:my_table, [:set])
+    bag = :ets.new(:my_table, [:bag])
+
+    bad_spec = [{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]
+    same_key_spec = [{{:"$1", :"$2"}, [], [{{:"$1", :b}}]}]
+    changed_key_spec = [{{:"$1", :"$2"}, [], [{{:"$2", :"$1"}}]}]
+
+    result = [
+      error_message(fn -> :ets.delete_all_objects(:missing_table) end),
+      error_message(fn -> :ets.match_delete(:missing_table, {:a, :_}) end),
+      error_message(fn -> :ets.select_delete(:missing_table, [{{:a, :_}, [], [true]}]) end),
+      error_message(fn -> :ets.select_replace(:missing_table, same_key_spec) end),
+      error_message(fn -> :ets.select_delete(set, bad_spec) end),
+      error_message(fn -> :ets.select_replace(set, bad_spec) end),
+      error_message(fn -> :ets.select_replace(set, changed_key_spec) end),
+      error_message(fn -> :ets.select_replace(bag, same_key_spec) end)
+    ]
+
+    :ets.delete(set)
+    :ets.delete(bag)
+
+    result
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def test_give_away_errors do
     table = :ets.new(:my_table, [:set])
     result = Enum.map([self(), :not_a_pid], &give_away_message(table, &1))
+    :ets.delete(table)
+
+    result
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def test_match_errors do
+    table = :ets.new(:my_table, [:set])
+    match_spec = [{{:a, :"$1"}, [], [:"$1"]}]
+    compiled_spec = :ets.match_spec_compile(match_spec)
+
+    # A variable can't be a map key.
+    bad_pattern = {:_, %{:"$1" => 1}}
+
+    result = [
+      error_message(fn -> :ets.match(:missing_table, {:a, :_}) end),
+      error_message(fn -> :ets.match_object(:missing_table, {:a, :_}) end),
+      error_message(fn -> :ets.tab2list(:missing_table) end),
+      error_message(fn -> :ets.match(table, bad_pattern) end),
+      error_message(fn -> :ets.match_object(table, bad_pattern) end),
+      error_message(fn -> :ets.match_spec_compile([]) end),
+      error_message(fn -> :ets.match_spec_compile([{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]) end),
+      error_message(fn -> :ets.select(table, compiled_spec) end),
+      # Not a compiled spec
+      error_message(fn -> :ets.match_spec_run([{:a, 1}], match_spec) end),
+      error_message(fn -> :ets.match_spec_run([], make_ref()) end),
+      # Not a proper list
+      error_message(fn -> :ets.match_spec_run(:a, compiled_spec) end),
+      error_message(fn -> :ets.match_spec_run([{:a, 1} | :b], compiled_spec) end)
+    ]
+
     :ets.delete(table)
 
     result
@@ -252,10 +342,113 @@ defmodule HologramFeatureTests.Ets.Page1 do
     Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &walk_table/1)
   end
 
+  # Gives the result of the function and the objects it leaves in a new table.
+  defp change_table(type, fun) do
+    table = :ets.new(:my_table, [type])
+
+    :ets.insert(table, [
+      {{:user, 2}, "Bob", 25},
+      {{:user, 1}, "Alice", 30},
+      {{:user, 1}, "Alicia", 31},
+      {{:user, 1}, "Alice", 30},
+      {{:user, 3}, "Carol", 41},
+      {{:post, 1}, "Hello", nil}
+    ])
+
+    result = fun.(table)
+    objects = :ets.select(table, [{:_, [], [:"$_"]}])
+    size = :ets.info(table, :size)
+
+    # The order of a key's objects is the same on the client and the server.
+    user_objects = :ets.lookup(table, {:user, 1})
+
+    :ets.delete(table)
+
+    {result, maybe_sort(objects, type), size, user_objects}
+  end
+
+  defp delete_and_replace_objects(type) do
+    deleted = [
+      # A guard
+      change_table(type, &:ets.select_delete(&1, [{{:_, :_, :"$1"}, [{:>, :"$1", 30}], [true]}])),
+      # A body that gives true for some objects and false for others
+      change_table(type, &:ets.select_delete(&1, [{{:_, :_, :"$1"}, [], [{:<, :"$1", 31}]}])),
+      # A pattern
+      change_table(type, &:ets.match_delete(&1, {{:user, :_}, "Alice", :_})),
+      # All objects
+      change_table(type, &:ets.match_delete(&1, :_)),
+      change_table(type, &:ets.delete_all_objects/1),
+      # A walk
+      change_table(type, &walk_and_delete(&1, type))
+    ]
+
+    {type, deleted, replace_objects(type)}
+  end
+
+  defp error_message(fun) do
+    fun.()
+  rescue
+    error -> Exception.message(error)
+  end
+
   defp give_away_message(table, pid) do
     :ets.give_away(table, pid, :my_gift)
   rescue
     error -> Exception.message(error)
+  end
+
+  defp match_objects(type) do
+    table = :ets.new(:my_table, [type])
+
+    :ets.insert(table, [
+      {{:user, 2}, "Bob", 25},
+      {{:user, 1}, "Alice", 30},
+      {{:user, 1}, "Alicia", 31},
+      {{:user, 3}, "Carol", 3},
+      {{:post, 1}, "Hello", nil}
+    ])
+
+    patterns = [
+      # All objects
+      :_,
+      # Variables out of order
+      {{:user, :"$2"}, :"$1", :_},
+      # A repeated variable
+      {{:user, :"$1"}, :_, :"$1"},
+      # A whole key
+      {{:user, 1}, :"$1", :"$2"},
+      # No match
+      {{:comment, :_}, :"$1", :_}
+    ]
+
+    matches =
+      Enum.map(patterns, fn pattern ->
+        {
+          maybe_sort(:ets.match(table, pattern), type),
+          maybe_sort(:ets.match_object(table, pattern), type)
+        }
+      end)
+
+    objects = maybe_sort(:ets.tab2list(table), type)
+    :ets.delete(table)
+
+    # A guard and a built result
+    compiled_spec =
+      :ets.match_spec_compile([
+        {{{:user, :"$1"}, :"$2", :"$3"}, [{:>, :"$3", 20}], [{{:"$1", :"$2"}}]}
+      ])
+
+    copied_spec =
+      compiled_spec
+      |> :erlang.term_to_binary()
+      |> :erlang.binary_to_term()
+
+    runs =
+      Enum.map([compiled_spec, copied_spec], fn spec ->
+        [:ets.is_compiled_ms(spec), :ets.match_spec_run(objects, spec)]
+      end)
+
+    {type, matches, objects, runs}
   end
 
   # The keys of the other types come in an order of their own, which differs between the client and the server.
@@ -268,6 +461,26 @@ defmodule HologramFeatureTests.Ets.Page1 do
       :"$end_of_table" -> []
       objects -> [objects | read_slots(table, index + 1)]
     end
+  end
+
+  # Bags don't take select_replace.
+  defp replace_objects(:bag), do: []
+
+  defp replace_objects(type) do
+    match_specs = [
+      # A guard and a built object, whose sum fails for one of the objects
+      [{{:"$1", :"$2", :"$3"}, [{:>, :"$3", 30}], [{{:"$1", :"$2", {:+, :"$3", 1}}}]}],
+      # A built key and an object of another size
+      [{{{:user, :"$1"}, "Alice", :_}, [], [{{{{:user, :"$1"}}, :replaced}}]}],
+      # The same objects
+      [{:_, [], [:"$_"]}],
+      # No match
+      [{{{:comment, :"$1"}, :_, :_}, [], [:"$_"]}]
+    ]
+
+    Enum.map(match_specs, fn match_spec ->
+      change_table(type, &:ets.select_replace(&1, match_spec))
+    end)
   end
 
   defp select_message(fun, table, match_spec) do
@@ -425,6 +638,22 @@ defmodule HologramFeatureTests.Ets.Page1 do
     :ets.delete(table)
 
     {type, result, :ets.info(table), :ets.info(table, :size)}
+  end
+
+  defp walk_and_delete(table, type) do
+    :ets.safe_fixtable(table, true)
+    keys = walk_and_delete_keys(table, :ets.first(table))
+    :ets.safe_fixtable(table, false)
+
+    maybe_sort(keys, type)
+  end
+
+  defp walk_and_delete_keys(_table, :"$end_of_table"), do: []
+
+  # Deletes each key's objects before the walk moves on from it, except for the one with nil.
+  defp walk_and_delete_keys(table, key) do
+    count = :ets.select_delete(table, [{{key, :_, :"$1"}, [{:is_integer, :"$1"}], [true]}])
+    [{key, count} | walk_and_delete_keys(table, :ets.next(table, key))]
   end
 
   defp walk_table(type) do

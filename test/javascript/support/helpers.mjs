@@ -907,6 +907,7 @@ export function resetNodeTable() {
   ERTS.nodeTable.reset();
 
   ERTS.binaryPatternRegistry.clear();
+  ERTS.matchSpecRegistry.clear();
   ERTS.nativeObjectRegistry.clear();
   ERTS.promiseRegistry.clear();
   ERTS.regexPatternRegistry.clear();

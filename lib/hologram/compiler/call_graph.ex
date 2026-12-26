@@ -179,7 +179,7 @@ defmodule Hologram.Compiler.CallGraph do
   # nothing printed meaning 0). It isn't enough for data a compile reads from the dump before it
   # rebuilds it, like the Erlang infos: a checkout built from an earlier commit of the same branch
   # would raise on every compile.
-  @dump_version 9
+  @dump_version 10
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -696,16 +696,23 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :_ms_compile, 1}, {:erlang, :tuple_size, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :xor, 2}},
     {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
-    {{:ets, :_select, 2}, {:ets, :_ms_compile, 1}},
+    {{:ets, :_select, 4}, {:ets, :_ms_compile, 1}},
     {{:ets, :info, 1}, {:ets, :_info_item, 2}},
     {{:ets, :info, 2}, {:ets, :_info_item, 2}},
+    {{:ets, :internal_select_delete, 2}, {:ets, :_select, 4}},
     {{:ets, :lookup_element, 3}, {:ets, :_lookup_element, 1}},
     {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
+    {{:ets, :match, 2}, {:ets, :_select, 4}},
+    {{:ets, :match_object, 2}, {:ets, :_select, 4}},
+    {{:ets, :match_spec_compile, 1}, {:erlang, :make_ref, 0}},
+    {{:ets, :match_spec_compile, 1}, {:ets, :_ms_compile, 1}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :monotonic_time, 0}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :timestamp, 0}},
-    {{:ets, :select, 2}, {:ets, :_select, 2}},
-    {{:ets, :select_count, 2}, {:ets, :_select, 2}},
-    {{:ets, :select_reverse, 2}, {:ets, :_select, 2}},
+    {{:ets, :select, 2}, {:ets, :_select, 4}},
+    {{:ets, :select_count, 2}, {:ets, :_select, 4}},
+    {{:ets, :select_replace, 2}, {:ets, :_ms_keeps_key, 2}},
+    {{:ets, :select_replace, 2}, {:ets, :_select, 4}},
+    {{:ets, :select_reverse, 2}, {:ets, :_select, 4}},
     {{:ets, :update_counter, 3}, {:ets, :_update_counter, 1}},
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
@@ -5669,7 +5676,7 @@ defmodule Hologram.Compiler.CallGraph do
   # A module built from its BEAM file gets an entry even with no beam, so it is asked for once. Only a
   # BEAM-built Elixir module (see start/1) can have an entry and no definition in the graph: one whose
   # BEAM file is gone. Its entry's digest changes once the file is back (see
-  # Hologram.Compiler.list_changed_erlang_modules/1), which builds it again.
+  # Hologram.Compiler.check_erlang_modules/1), which builds it again.
   defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
     if Reflection.alias?(module) do
       not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
