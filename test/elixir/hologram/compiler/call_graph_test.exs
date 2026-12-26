@@ -7,6 +7,8 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
@@ -19,6 +21,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Realtime
   alias Hologram.Reflection
 
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1, as: BytecodeModule1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module10
@@ -72,7 +75,13 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module66
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module67
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module68
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module69
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module70
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module71
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module72
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
@@ -125,6 +134,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture(roots, [], []))
 
     call_graph
+  end
+
+  # Builds the module from its BEAM file alone, without the edges only its IR shows.
+  defp build_compiled_module(call_graph, module) do
+    build_beam_module(call_graph, module, CompiledErlang.info(module, @erlang_js_dir), nil)
   end
 
   defp call_without_copying_graph(fun) do
@@ -328,6 +342,23 @@ defmodule Hologram.Compiler.CallGraphTest do
         not String.starts_with?(file_path, @erlang_js_dir <> "/") do
       {Path.relative_to(file_path, js_dir), File.read!(file_path)}
     end
+  end
+
+  # The vertices each function of the module has an edge to, by the function's name, without the
+  # reflection functions and the functions that have no edges.
+  defp function_targets(call_graph, module) do
+    targets =
+      for {{^module, name, _arity}, to_vertex} <- sorted_edges(call_graph),
+          name not in [:__info__, :module_info] do
+        {name, to_vertex}
+      end
+
+    Enum.group_by(targets, &elem(&1, 0), &elem(&1, 1))
+  end
+
+  # The vertices the module's own vertex has an edge to.
+  defp module_targets(call_graph, module) do
+    for {^module, to_vertex} <- sorted_edges(call_graph), do: to_vertex
   end
 
   # The edges of the given call graph that lead to an OTP vertex or from the given module's one.
@@ -4133,23 +4164,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {:io_lib, :do_format_prompt, 2} in from_vertices
     end
 
-    test "adds the same edges to the option vertices as the IR build", %{
-      empty_call_graph: ir_call_graph
+    test "adds the edges of an Elixir module's functions to the option vertices", %{
+      empty_call_graph: call_graph
     } do
-      beam_call_graph =
-        start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([Module59]))
+      build_compiled_module(call_graph, Module59)
 
-      info = CompiledErlang.info(Module59, @erlang_js_dir)
-      build_beam_module(beam_call_graph, Module59, info, nil)
-      build(ir_call_graph, IR.for_module(Module59))
-
-      expected = [
-        {{Module59, :by_name, 2}, option_by_name_vertex(:pretty_print)},
-        {{Module59, :heavy_format, 1}, option_vertex(:pretty_print)}
-      ]
-
-      assert option_edges(ir_call_graph) == expected
-      assert option_edges(beam_call_graph) == expected
+      assert option_edges(call_graph) == [
+               {{Module59, :by_name, 2}, option_by_name_vertex(:pretty_print)},
+               {{Module59, :heavy_format, 1}, option_vertex(:pretty_print)}
+             ]
     end
 
     test "adds the edge of a function that starts a server to the OTP vertex of its module",
@@ -4221,20 +4244,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {:base64, :decode_binary, 6}, {:base64, :format_error, 2})
     end
 
-    test "adds the same edge as the IR to the formatter an error_info map built at runtime names",
-         %{empty_call_graph: ir_call_graph} do
-      beam_call_graph =
-        start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([BytecodeModule1]))
+    test "adds an edge to the formatter an error_info map built at runtime names",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, BytecodeModule1)
 
-      info = CompiledErlang.info(BytecodeModule1, @erlang_js_dir)
-      build_beam_module(beam_call_graph, BytecodeModule1, info, nil)
-      build(ir_call_graph, IR.for_module(BytecodeModule1))
-
-      from_vertex = {BytecodeModule1, :runtime_map_formatter, 1}
-      to_vertex = {:my_formatter_module, :fmt, 2}
-
-      assert has_edge?(ir_call_graph, from_vertex, to_vertex)
-      assert has_edge?(beam_call_graph, from_vertex, to_vertex)
+      assert function_targets(call_graph, BytecodeModule1).runtime_map_formatter == [
+               {:erlang, :error, 3},
+               {:my_formatter_module, :fmt, 2}
+             ]
     end
 
     test "adds an edge to the function a spelled-out spawn/3 names",
@@ -4595,28 +4612,486 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert indirect_calls(call_graph) == []
     end
 
-    test "adds the same edges of the OTP vertex as the IR, only with pausable execution on",
+    test "adds the edges of the OTP vertex of a module with an OTP behaviour, only with pausable execution on",
          %{module_info_plt: module_info_plt} do
-      start_call_graph = fn ->
-        start(
-          beam_elixir_modules: MapSet.new([Module61]),
-          erlang_info_plt: PLT.start(),
-          module_info_plt: module_info_plt
-        )
-      end
+      otp_vertex = otp_vertex(Module61)
 
-      info = CompiledErlang.info(Module61, @erlang_js_dir)
+      pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
+      build_compiled_module(pausable_call_graph, Module61)
 
-      pausable_call_graph = %{start_call_graph.() | pausable_execution?: true}
-      build_beam_module(pausable_call_graph, Module61, info, nil)
+      assert otp_edges(pausable_call_graph, Module61) == [
+               {Module61, otp_vertex},
+               {otp_vertex, {Module61, :child_spec, 1}},
+               {otp_vertex, {Module61, :handle_call, 3}},
+               {otp_vertex, {Module61, :handle_cast, 2}},
+               {otp_vertex, {Module61, :handle_info, 2}},
+               {otp_vertex, {Module61, :init, 1}},
+               {otp_vertex, {Module61, :terminate, 2}}
+             ]
 
-      ir_edges = otp_edges(otp_call_graph_fixture(), Module61)
-      assert otp_edges(pausable_call_graph, Module61) == ir_edges
-
-      plain_call_graph = %{start_call_graph.() | pausable_execution?: false}
-      build_beam_module(plain_call_graph, Module61, info, nil)
+      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
+      build_compiled_module(plain_call_graph, Module61)
 
       assert otp_edges(plain_call_graph, Module61) == []
+      refute has_vertex?(plain_call_graph, otp_vertex)
+    end
+
+    test "adds the edge of the OTP vertex of a module with child_spec/1 and no OTP behaviour, with pausable execution on",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(%{call_graph | pausable_execution?: true}, Task)
+
+      assert {otp_vertex(Task), {Task, :child_spec, 1}} in otp_edges(call_graph, Task)
+      refute has_edge?(call_graph, Task, otp_vertex(Task))
+    end
+
+    test "adds no OTP vertex of a module with neither child_spec/1 nor an OTP behaviour, with pausable execution on",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(%{call_graph | pausable_execution?: true}, Module9)
+
+      refute has_vertex?(call_graph, otp_vertex(Module9))
+    end
+
+    test "adds the edges of a function that gives a supervisor its children, only with pausable execution on",
+         %{module_info_plt: module_info_plt} do
+      info = CompiledErlang.info(Module62, @erlang_js_dir)
+      module_def = IR.for_module(Module62)
+
+      child_edges = [
+        {{Module62, :init, 1}, otp_vertex(Module61)},
+        {{Module62, :init, 1}, otp_vertex(Module63)},
+        {{Module62, :init, 1}, otp_vertex(Module66)},
+        {{Module62, :init, 1}, {Module64, :start, 2}}
+      ]
+
+      pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module62, info, module_def)
+
+      assert child_edges -- edges(pausable_call_graph) == []
+
+      plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module62, info, module_def)
+
+      assert child_edges -- edges(plain_call_graph) == child_edges
+    end
+
+    test "adds the children a protocol's function gives a supervisor, but none of its metadata functions",
+         %{empty_call_graph: call_graph} do
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{
+          expressions: [%IR.ListType{data: [%IR.AtomType{value: Module63}]}]
+        }
+      }
+
+      function_defs =
+        for name <- [:__protocol__, :my_fun] do
+          %IR.FunctionDefinition{name: name, arity: 1, clause: clause}
+        end
+
+      module_def = %IR.ModuleDefinition{
+        module: %IR.AtomType{value: Protocol1},
+        body: %IR.Block{expressions: function_defs}
+      }
+
+      info = erlang_info(%{{:__protocol__, 1} => [], {:my_fun, 1} => []})
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Protocol1, info, module_def)
+
+      assert otp_edges(call_graph, Module63) == [
+               {{Protocol1, :my_fun, 1}, otp_vertex(Module63)}
+             ]
+    end
+
+    test "adds no module vertex edges for a module absent from the module infos" do
+      call_graph = start()
+
+      build_compiled_module(call_graph, Module14)
+
+      assert Module14 in modules(call_graph)
+      assert module_targets(call_graph, Module14) == []
+    end
+
+    test "adds the edges of a page's module vertex", %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module2)
+
+      assert module_targets(call_graph, Module2) == [
+               {Module2, :__params__, 0},
+               {Module2, :__route__, 0}
+             ]
+    end
+
+    test "adds no edge from an error page to its route" do
+      error_page = Hologram.Test.Fixtures.Compiler.CallGraph.NoSuchErrorPage
+      module_info = %{page?: true, error_statuses: [404]}
+      module_info_plt = PLT.put(PLT.start(), error_page, module_info)
+      call_graph = start(module_info_plt: module_info_plt)
+
+      build_beam_module(call_graph, error_page, erlang_info(%{}), nil)
+
+      assert module_targets(call_graph, error_page) == [{error_page, :__params__, 0}]
+    end
+
+    test "adds the edges of the module vertices of a layout and a component",
+         %{empty_call_graph: call_graph} do
+      for module <- [Module3, Module4] do
+        build_compiled_module(call_graph, module)
+
+        assert module_targets(call_graph, module) == [
+                 {module, :__derived__, 0},
+                 {module, :__props__, 0},
+                 {module, :__state__, 0},
+                 {module, :action, 3},
+                 {module, :init, 2},
+                 {module, :template, 0}
+               ]
+      end
+    end
+
+    test "adds the edges of a component's derived field reflection to each field's function",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, ComponentModule36)
+
+      from_vertex = {ComponentModule36, :__derived__, 0}
+
+      for {name, arity} <- [
+            __derived_full_name__: 2,
+            __derived_greeting__: 2,
+            __derived_motto__: 0
+          ] do
+        assert has_edge?(call_graph, from_vertex, {ComponentModule36, name, arity})
+      end
+    end
+
+    test "adds the edges of a struct's module vertex", %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module25)
+
+      assert module_targets(call_graph, Module25) == [
+               {Module25, :__struct__, 0},
+               {Module25, :__struct__, 1}
+             ]
+    end
+
+    test "adds the edges of an Ecto schema's module vertex", %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module21)
+
+      assert module_targets(call_graph, Module21) == [
+               {Module21, :__changeset__, 0},
+               {Module21, :__schema__, 1},
+               {Module21, :__schema__, 2},
+               {Module21, :__struct__, 0},
+               {Module21, :__struct__, 1}
+             ]
+    end
+
+    test "adds the edges of an exception's module vertex", %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, ArgumentError)
+
+      assert module_targets(call_graph, ArgumentError) == [
+               {ArgumentError, :__struct__, 0},
+               {ArgumentError, :__struct__, 1},
+               {ArgumentError, :exception, 1},
+               {ArgumentError, :message, 1}
+             ]
+    end
+
+    test "adds the edges of a protocol's function to its implementations",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, String.Chars)
+
+      from_vertex = {String.Chars, :to_string, 1}
+
+      for impl <- [String.Chars.Atom, StringCharsModule12] do
+        assert has_edge?(call_graph, from_vertex, {impl, :__impl__, 1})
+        assert has_edge?(call_graph, from_vertex, {impl, :to_string, 1})
+      end
+    end
+
+    test "takes a protocol's function list from the module infos", %{
+      module_info_plt: module_info_plt
+    } do
+      info = PLT.get!(module_info_plt, String.Chars)
+
+      changed_module_info_plt =
+        module_info_plt
+        |> PLT.clone()
+        |> PLT.put(String.Chars, %{info | protocol_functions: [fake_fun: 7]})
+
+      call_graph = start(module_info_plt: changed_module_info_plt)
+      build_compiled_module(call_graph, String.Chars)
+
+      impl_vertex = {String.Chars.Atom, :__impl__, 1}
+
+      assert has_edge?(call_graph, {String.Chars, :fake_fun, 7}, impl_vertex)
+      refute has_edge?(call_graph, {String.Chars, :to_string, 1}, impl_vertex)
+    end
+
+    test "takes a protocol's implementations from the module infos", %{
+      module_info_plt: module_info_plt
+    } do
+      impl = Hologram.Test.Fixtures.Compiler.CallGraph.NoSuchImpl
+
+      changed_module_info_plt =
+        module_info_plt
+        |> PLT.clone()
+        |> PLT.put(impl, %{
+          protocol_implementation?: true,
+          implementation_for: Integer,
+          implemented_protocol: String.Chars
+        })
+
+      PLT.delete(changed_module_info_plt, StringCharsModule12)
+
+      call_graph = start(module_info_plt: changed_module_info_plt)
+      build_compiled_module(call_graph, String.Chars)
+
+      from_vertex = {String.Chars, :to_string, 1}
+
+      assert has_edge?(call_graph, from_vertex, {impl, :__impl__, 1})
+      assert has_edge?(call_graph, from_vertex, {impl, :to_string, 1})
+      assert has_edge?(call_graph, from_vertex, {String.Chars.Atom, :__impl__, 1})
+      refute has_edge?(call_graph, from_vertex, {StringCharsModule12, :__impl__, 1})
+    end
+
+    test "adds no edge to the modules an implementation's __impl__/1 names",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(StringCharsModule12, @erlang_js_dir)
+      assert {:module, Module12} in info.compiled[{:__impl__, 1}]
+
+      build_beam_module(call_graph, StringCharsModule12, info, nil)
+
+      refute has_vertex?(call_graph, Module12)
+      refute has_vertex?(call_graph, String.Chars)
+    end
+
+    test "adds an edge to the module a protocol's own function names",
+         %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:to_string, 1} => [{:module, Module1}]})
+
+      build_beam_module(call_graph, String.Chars, info, nil)
+
+      assert has_edge?(call_graph, {String.Chars, :to_string, 1}, Module1)
+    end
+
+    test "adds an edge to the module that impl_for/1 of a module that is no protocol names",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module71)
+
+      assert function_targets(call_graph, Module71) == %{impl_for: [Module1]}
+    end
+
+    test "adds the edges of calls that name the function they run",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module67)
+
+      # Agent and Registry put an argument in front of the given ones.
+      assert function_targets(call_graph, Module67) == %{
+               agent: [Module46, {Agent, :update, 4}, {Module46, :my_fun, 2}],
+               agent_with_unknown_args: [Module46, {Agent, :update, 4}],
+               dispatch: [Module46, {Module46, :my_fun, 2}, {Registry, :dispatch, 3}],
+               dispatch_with_fun: [{Registry, :dispatch, 3}],
+               rpc: [Module46, {Module46, :my_fun, 1}, {:erlang, :node, 0}, {:rpc, :call, 4}],
+               spawned: [Module46, {Module46, :my_fun, 1}, {:erlang, :spawn, 3}],
+               spawned_with_unknown_args: [Module46, {:erlang, :spawn, 3}],
+               spawned_with_unknown_function: [Module46, {:erlang, :spawn, 3}],
+               spawned_with_unknown_module: [{:erlang, :spawn, 3}],
+               task: [Module46, {Module46, :my_fun, 1}, {Task, :async, 3}]
+             }
+    end
+
+    test "adds the edges of every function that runs the one its args name",
+         %{empty_call_graph: call_graph} do
+      module_first = [
+        {:erlang, [hibernate: 3, spawn: 3, spawn_link: 3, spawn_monitor: 3, spawn_opt: 4]},
+        {:erlang, [spawn_request: 3, spawn_request: 4]},
+        {:net, [broadcast: 3]},
+        {:pool, [pspawn: 3, pspawn_link: 3]},
+        {:proc_lib, [hibernate: 3, spawn: 3, spawn_link: 3, spawn_opt: 4]},
+        {:proc_lib, [start: 3, start: 4, start: 5, start_link: 3, start_link: 4, start_link: 5]},
+        {:proc_lib, [start_monitor: 3, start_monitor: 4, start_monitor: 5]},
+        {:rpc, [eval_everywhere: 3, multicall: 3, multicall: 4]},
+        {:timer, [tc: 3, tc: 4]},
+        {Agent, [start: 3, start: 4, start_link: 3, start_link: 4]},
+        {Kernel, [apply: 3, spawn: 3, spawn_link: 3, spawn_monitor: 3]},
+        {Process, [hibernate: 3, spawn: 4]},
+        {Task, [async: 3, start: 3, start_link: 3]}
+      ]
+
+      module_second = [
+        {:erlang, [spawn: 4, spawn_link: 4, spawn_monitor: 4, spawn_opt: 5]},
+        {:erlang, [spawn_request: 4, spawn_request: 5]},
+        {:erpc, [call: 4, call: 5, cast: 4, multicall: 4, multicall: 5, multicast: 4]},
+        {:erpc, [send_request: 4, send_request: 6]},
+        {:net, [call: 4, cast: 4]},
+        {:proc_lib, [spawn: 4, spawn_link: 4, spawn_opt: 5]},
+        {:rpc, [async_call: 4, block_call: 4, block_call: 5, call: 4, call: 5, cast: 4]},
+        {:rpc, [eval_everywhere: 4, multicall: 4, multicall: 5]},
+        {:timer, [apply_after: 4, apply_interval: 4, apply_repeatedly: 4]},
+        {Node, [spawn: 4, spawn: 5, spawn_link: 4, spawn_monitor: 4]},
+        {Task.Supervisor, [async: 4, async: 5, async_nolink: 4, async_nolink: 5]},
+        {Task.Supervisor, [start_child: 4, start_child: 5]}
+      ]
+
+      # These put an argument in front of the given ones.
+      module_second_with_front_arg = [
+        {Agent, [cast: 4, get: 4, get: 5, get_and_update: 4, get_and_update: 5]},
+        {Agent, [update: 4, update: 5]},
+        {Task, [async_stream: 4, async_stream: 5]}
+      ]
+
+      module_third_with_front_arg = [
+        {Task.Supervisor, [async_stream: 5, async_stream: 6]},
+        {Task.Supervisor, [async_stream_nolink: 5, async_stream_nolink: 6]}
+      ]
+
+      list_calls =
+        for {before, target_arity, groups} <- [
+              {[], 1, module_first},
+              {["O"], 1, module_second},
+              {["O"], 2, module_second_with_front_arg},
+              {["O", "O"], 2, module_third_with_front_arg}
+            ],
+            {runner_module, runners} <- groups,
+            {runner_function, arity} <- runners do
+          named = before ++ ["m", "w", "[X]"]
+          rest = List.duplicate("O", arity - length(named))
+
+          {{runner_module, runner_function, arity}, named ++ rest, target_arity}
+        end
+
+      tuple_calls = [
+        {{:rpc, :parallel_eval, 1}, ["[{m, w, [X]}]"], 1},
+        {{:rpc, :pmap, 3}, ["{m, w}", "[X]", "O"], 2},
+        {{Registry, :dispatch, 3}, ["O", "O", "{m, w, [X]}"], 2},
+        {{Registry, :dispatch, 4}, ["O", "O", "{m, w, [X]}", "O"], 2}
+      ]
+
+      calls = Enum.with_index(list_calls ++ tuple_calls)
+
+      tested_mfas =
+        calls
+        |> Enum.map(fn {{mfa, _args, _target_arity}, _index} -> mfa end)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      assert tested_mfas == MFARunners.functions()
+
+      # One function per call, so that each has edges of its own.
+      functions =
+        Enum.map_join(calls, "\n", fn {{{module, function, _arity}, args, _target_arity}, index} ->
+          "f#{index}(X, O) -> '#{module}':#{function}(#{Enum.join(args, ", ")})."
+        end)
+
+      source = "-module(mfa_runners).\n-compile([export_all, nowarn_export_all]).\n" <> functions
+
+      info =
+        source
+        |> BytecodeRunner.compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.list_calls()
+        |> erlang_info()
+
+      build_beam_module(call_graph, :mfa_runners, info, nil)
+      targets = function_targets(call_graph, :mfa_runners)
+
+      for {{runner_mfa, _args, target_arity}, index} <- calls do
+        assert {runner_mfa, targets[String.to_existing_atom("f#{index}")]} ==
+                 {runner_mfa, Enum.sort([{:m, :w, target_arity}, runner_mfa])}
+      end
+    end
+
+    test "adds the edges of calls and captures, by name or not",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module68)
+
+      callback_call = callback_call_vertex()
+      closure = :"-fun_call_in_closure/1-fun-0-"
+
+      assert function_targets(call_graph, Module68) == %{
+               closure => [callback_call],
+               applied: [{Module46, :my_fun, 1}],
+               applied_with_unknown_args: [Module46, callback_call, {:erlang, :apply, 3}],
+               applied_with_unknown_function: [Module46, callback_call, {:erlang, :apply, 3}],
+               applied_with_unknown_module: [callback_call, {:erlang, :apply, 3}],
+               captured: [{Module46, :my_fun, 1}],
+               captured_by_name: [{Module46, :my_fun, 1}],
+               captured_with_unknown_arity: [Module46, {:erlang, :make_fun, 3}],
+               captured_with_unknown_function: [Module46, {:erlang, :make_fun, 3}],
+               captured_with_unknown_module: [{:erlang, :make_fun, 3}],
+               fun_call: [callback_call],
+               fun_call_in_closure: [Module68, {Module68, closure, 2}],
+               remote_call: [{Module46, :my_fun, 1}]
+             }
+    end
+
+    test "adds the edges of a gated call of a compiled module", %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, :io_lib_format)
+
+      from = {:io_lib_format, :print, 12}
+      gated_call = gated_call_vertex(:pretty_print, from, @pretty_print)
+
+      assert has_edge?(call_graph, from, gated_call)
+      assert has_edge?(call_graph, gated_call, @pretty_print)
+      refute has_edge?(call_graph, from, @pretty_print)
+    end
+
+    test "adds the edges to the option vertices of functions called by name, in closures and as values",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module69)
+
+      by_name = option_by_name_vertex(:pretty_print)
+      heavy = option_vertex(:pretty_print)
+
+      # A spawn/3 and a dispatch/3 take the rule's module as a value, whatever the format.
+      assert option_edges(call_graph) ==
+               Enum.sort([
+                 {{Module69, :"-heavy_in_closure/0-fun-0-", 1}, heavy},
+                 {{Module69, :applied_heavy, 1}, heavy},
+                 {{Module69, :applied_name_in_variable, 2}, by_name},
+                 {{Module69, :dispatched_heavy, 1}, by_name},
+                 {{Module69, :dispatched_heavy, 1}, heavy},
+                 {{Module69, :dispatched_light, 1}, by_name},
+                 {{Module69, :rule_module, 0}, by_name},
+                 {{Module69, :spawned_heavy, 0}, by_name},
+                 {{Module69, :spawned_heavy, 0}, heavy},
+                 {{Module69, :spawned_light, 0}, by_name}
+               ])
+
+      # The registered entries come first, so the format is the second arg of io:format/3.
+      assert has_edge?(call_graph, {Module69, :dispatched_light, 1}, {:io, :format, 3})
+    end
+
+    test "adds the edges to the error_info formatters of an Elixir module's functions",
+         %{empty_call_graph: call_graph} do
+      build_compiled_module(call_graph, Module70)
+
+      error = {:erlang, :error, 3}
+
+      assert function_targets(call_graph, Module70) == %{
+               default_formatter: [{Module70, :format_error, 2}, error],
+               named_function: [error, {:my_formatter, :my_format, 2}],
+               named_module: [error, {:my_formatter, :format_error, 2}],
+               no_error_info: [error],
+               unknown_module: [error],
+               unknown_options: [error]
+             }
+    end
+
+    test "adds the edge of a function that starts a server written in Erlang, only with pausable execution on" do
+      info = CompiledErlang.info(Module72, @erlang_js_dir)
+      module_def = IR.for_module(Module72)
+      from_vertex = {Module72, :start_link, 1}
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module72, info, module_def)
+
+      assert otp_edges(pausable_call_graph, :my_server) == [{from_vertex, otp_vertex(:my_server)}]
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module72, info, module_def)
+
+      assert has_edge?(plain_call_graph, from_vertex, {GenServer, :start_link, 2})
+      refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
     end
   end
 
