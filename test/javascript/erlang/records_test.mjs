@@ -42,12 +42,34 @@ const emptyRecord = freeze(
   nativeRecordFixture([], {name: "empty", fieldNames: []}),
 );
 
+const EXPORTED = freeze(
+  Type.map([[Type.atom("is_exported"), Type.boolean(true)]]),
+);
+
+const updatableRecord = freeze(
+  nativeRecordFixture([integer1, integer2], {fieldNames: ["x", "y"]}),
+);
+
 function assertArgumentError(callable) {
   assertBoxedError(callable, "ArgumentError", "argument error");
 }
 
 function assertBadrecordError(callable) {
   assertBoxedError(callable, "ErlangError", "Erlang error: {:badrecord, 1}");
+}
+
+function assertErlangError(callable, reason) {
+  assertBoxedError(callable, "ErlangError", `Erlang error: ${reason}`);
+}
+
+function assertBadmapError(callable) {
+  assertBoxedError(callable, "BadMapError", "expected a map, got:\n\n    3\n");
+}
+
+function buildFields(pairs) {
+  return Type.list(
+    pairs.map(([name, value]) => Type.tuple([Type.atom(name), value])),
+  );
 }
 
 function assertErrorFrame(functionName, args) {
@@ -90,6 +112,197 @@ describe("Erlang_Records", () => {
 
     define("hidden", false, [["b", Type.atom("undefined")], ["a"]]);
     define("empty", false, []);
+  });
+
+  describe("create/4", () => {
+    const create = Erlang_Records["create/4"];
+    const nr = Type.atom("nr");
+    const point = Type.atom("point");
+    const integer3 = Type.integer(3);
+
+    const badField = Type.tuple([integer1, integer2]);
+    const goodField = Type.tuple([Type.atom("x"), integer1]);
+
+    const createPoint = (fields, options = EXPORTED) =>
+      create(nr, point, fields, options);
+
+    it("exported record, with the fields in the given order", () => {
+      assert.deepStrictEqual(
+        createPoint(
+          buildFields([
+            ["y", integer1],
+            ["x", integer2],
+          ]),
+        ),
+        record,
+      );
+    });
+
+    it("record that isn't exported", () => {
+      assert.deepStrictEqual(
+        create(
+          nr,
+          Type.atom("hidden"),
+          buildFields([["a", integer1]]),
+          Type.map([[Type.atom("is_exported"), Type.boolean(false)]]),
+        ),
+        hiddenRecord,
+      );
+    });
+
+    it("record without fields", () => {
+      assert.deepStrictEqual(
+        create(nr, Type.atom("empty"), Type.list(), EXPORTED),
+        emptyRecord,
+      );
+    });
+
+    it("doesn't use the module's own definition", () => {
+      const result = create(
+        definitionsModule,
+        Type.atom("point"),
+        buildFields([["other", integer1]]),
+        EXPORTED,
+      );
+
+      assert.deepStrictEqual(
+        Erlang_Records["get_field_names/1"](result),
+        Type.list([Type.atom("other")]),
+      );
+    });
+
+    it("gives a record strictly equal to the one the module makes", () => {
+      const made = Interpreter.createNativeRecord(
+        DEFINITIONS_MODULE,
+        "point",
+        true,
+        ["y"],
+        [integer1],
+        true,
+      );
+
+      const result = create(
+        definitionsModule,
+        Type.atom("point"),
+        buildFields([
+          ["y", integer1],
+          ["x", Type.integer(5)],
+          ["tag", Type.tuple([Type.atom("a"), integer1])],
+        ]),
+        EXPORTED,
+      );
+
+      assert.isTrue(Interpreter.isStrictlyEqual(result, made));
+    });
+
+    it("raises ErlangError if the name is not an atom", () => {
+      assertErlangError(
+        () => create(nr, integer2, Type.list(), EXPORTED),
+        "{:badrecord, 2}",
+      );
+
+      assertErlangError(
+        () => create(integer1, integer2, Type.list(), integer3),
+        "{:badrecord, 2}",
+      );
+    });
+
+    it("raises ErlangError with the name if the module is not an atom, before it checks the options", () => {
+      assertErlangError(
+        () => create(integer1, point, Type.list(), integer3),
+        "{:badrecord, :point}",
+      );
+    });
+
+    it("raises BadMapError if the options are not a map, before it checks the fields", () => {
+      assertBadmapError(() => createPoint(Type.list([badField]), integer3));
+    });
+
+    it("raises ArgumentError if the options have no is_exported, before it checks the fields", () => {
+      assertArgumentError(() => createPoint(Type.list([badField]), Type.map()));
+
+      assertArgumentError(() =>
+        createPoint(
+          Type.list([badField]),
+          Type.map([[Type.atom("a"), integer1]]),
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the options have an extra key", () => {
+      assertArgumentError(() =>
+        createPoint(
+          Type.list(),
+          Type.map([
+            [Type.atom("is_exported"), Type.boolean(true)],
+            [Type.atom("a"), integer1],
+          ]),
+        ),
+      );
+    });
+
+    it("raises ArgumentError if is_exported is not a boolean", () => {
+      assertArgumentError(() =>
+        createPoint(
+          Type.list(),
+          Type.map([[Type.atom("is_exported"), integer1]]),
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the fields are not a list", () => {
+      assertArgumentError(() => createPoint(Type.atom("foo")));
+    });
+
+    it("raises ArgumentError if the fields are an improper list, before it checks each of them", () => {
+      assertArgumentError(() =>
+        createPoint(Type.improperList([badField, Type.atom("z")])),
+      );
+    });
+
+    it("raises ArgumentError if a field is not a pair", () => {
+      assertArgumentError(() =>
+        createPoint(Type.list([Type.atom("z"), badField])),
+      );
+
+      assertArgumentError(() =>
+        createPoint(
+          Type.list([Type.tuple([Type.atom("x"), integer1, integer2])]),
+        ),
+      );
+    });
+
+    it("raises ErlangError if a field's name is not an atom", () => {
+      assertErlangError(
+        () => createPoint(Type.list([badField, Type.atom("z")])),
+        "{:badfield, {{:nr, :point}, 1}}",
+      );
+    });
+
+    it("raises ArgumentError if a field is given twice", () => {
+      assertArgumentError(() =>
+        createPoint(
+          buildFields([
+            ["x", integer1],
+            ["x", integer2],
+          ]),
+        ),
+      );
+    });
+
+    it("checks all the fields before it looks for one given twice", () => {
+      assertErlangError(
+        () =>
+          createPoint(
+            Type.list([goodField, goodField, Type.tuple([integer3, integer3])]),
+          ),
+        "{:badfield, {{:nr, :point}, 3}}",
+      );
+    });
+
+    it("error frame carries args", () => {
+      assertErrorFrame("create", [nr, point, Type.atom("foo"), EXPORTED]);
+    });
   });
 
   describe("get/2", () => {
@@ -267,6 +480,176 @@ describe("Erlang_Records", () => {
 
     it("error frame carries args", () => {
       assertErrorFrame("is_exported", [integer1]);
+    });
+  });
+
+  describe("update/4", () => {
+    const update = Erlang_Records["update/4"];
+    const nr = Type.atom("nr");
+    const point = Type.atom("point");
+    const integer3 = Type.integer(3);
+    const integer9 = Type.integer(9);
+
+    const updatePoint = (pairs) =>
+      update(
+        updatableRecord,
+        nr,
+        point,
+        Type.map(pairs.map((key) => [key, integer9])),
+      );
+
+    const assertBadKey = (keys, expected) =>
+      assertErlangError(
+        () => updatePoint(keys),
+        `{:badfield, {{:nr, :point}, ${expected}}}`,
+      );
+
+    it("sets one field and leaves the given record as it was", () => {
+      assert.deepStrictEqual(
+        updatePoint([Type.atom("y")]),
+        nativeRecordFixture([integer1, integer9]),
+      );
+
+      assert.deepStrictEqual(
+        updatableRecord,
+        nativeRecordFixture([integer1, integer2]),
+      );
+    });
+
+    it("sets all the fields", () => {
+      assert.deepStrictEqual(
+        updatePoint([Type.atom("y"), Type.atom("x")]),
+        nativeRecordFixture([integer9, integer9]),
+      );
+    });
+
+    it("record that isn't exported", () => {
+      assert.deepStrictEqual(
+        update(
+          hiddenRecord,
+          nr,
+          Type.atom("hidden"),
+          Type.map([[Type.atom("a"), integer9]]),
+        ),
+        nativeRecordFixture([integer9], {
+          name: "hidden",
+          isExported: false,
+          fieldNames: ["a"],
+        }),
+      );
+    });
+
+    it("empty map", () => {
+      assert.deepStrictEqual(updatePoint([]), updatableRecord);
+    });
+
+    it("takes any record and module if the name is _", () => {
+      const updates = Type.map([[Type.atom("x"), integer9]]);
+      const expected = nativeRecordFixture([integer9, integer2]);
+
+      assert.deepStrictEqual(
+        update(updatableRecord, Type.atom("other"), Type.atom("_"), updates),
+        expected,
+      );
+
+      assert.deepStrictEqual(
+        update(updatableRecord, integer1, Type.atom("_"), updates),
+        expected,
+      );
+    });
+
+    it("names the record's own module and name in the error if the name is _", () => {
+      assertErlangError(
+        () =>
+          update(
+            updatableRecord,
+            Type.atom("other"),
+            Type.atom("_"),
+            Type.map([[Type.atom("z"), integer1]]),
+          ),
+        "{:badfield, {{:nr, :point}, :z}}",
+      );
+    });
+
+    it("raises ErlangError if the first argument is not a native record, before it checks the map", () => {
+      assertErlangError(
+        () => update(integer1, nr, point, integer3),
+        "{:badrecord, 1}",
+      );
+    });
+
+    it("raises ErlangError with the given name if the module is not the record's, before it checks the map", () => {
+      for (const module of [Type.atom("z"), Type.atom("_"), integer1]) {
+        assertErlangError(
+          () => update(updatableRecord, module, point, integer3),
+          "{:badrecord, :point}",
+        );
+      }
+    });
+
+    it("raises ErlangError with the given name if it is not the record's", () => {
+      assertErlangError(
+        () => update(updatableRecord, nr, Type.atom("c"), Type.map()),
+        "{:badrecord, :c}",
+      );
+
+      assertErlangError(
+        () => update(updatableRecord, nr, integer1, Type.map()),
+        "{:badrecord, 1}",
+      );
+    });
+
+    it("raises BadMapError if the last argument is not a map", () => {
+      assertBadmapError(() => update(updatableRecord, nr, point, integer3));
+    });
+
+    it("raises ErlangError if the record doesn't have a field", () => {
+      assertBadKey([Type.atom("x"), Type.atom("z")], ":z");
+    });
+
+    it("raises ErlangError if a key is a binary with a field's name", () => {
+      assertBadKey([Type.atom("x"), Type.bitstring("x")], '"x"');
+    });
+
+    it("names false, then true, before the other atoms", () => {
+      const aa = Type.atom("aa");
+
+      assertBadKey([aa, Type.boolean(false)], "false");
+      assertBadKey([aa, Type.boolean(true)], "true");
+      assertBadKey([Type.boolean(true), Type.boolean(false)], "false");
+    });
+
+    it("names the smallest key across types", () => {
+      const falseAtom = Type.boolean(false);
+      const tuple = Type.tuple([integer1]);
+
+      assertBadKey([falseAtom, integer1], "1");
+      assertBadKey([falseAtom, Type.float(1.5)], "1.5");
+      assertBadKey([tuple, Type.atom("zz")], ":zz");
+      assertBadKey(
+        [Type.bitstring("a"), Type.list(), Type.map(), tuple],
+        "{1}",
+      );
+    });
+
+    it("names an integer before a float", () => {
+      assertBadKey([Type.float(1.0), integer2], "2");
+    });
+
+    it("names -0.0 before 0.0", () => {
+      assertBadKey([Type.float(0.0), Type.float(-0.0)], "-0.0");
+    });
+
+    it("names the smallest key of a map with more than 32 keys", () => {
+      const integers = Array.from({length: 40}, (_item, index) =>
+        Type.integer(index + 1),
+      );
+
+      assertBadKey([Type.float(0.5), Type.atom("zz"), ...integers], "1");
+    });
+
+    it("error frame carries args", () => {
+      assertErrorFrame("update", [updatableRecord, nr, point, integer3]);
     });
   });
 });
