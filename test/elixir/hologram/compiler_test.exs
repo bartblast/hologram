@@ -399,6 +399,20 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
+  # The graph build_reach!/3 grows from the page, whose template calls the given function.
+  defp grow_page_graph(page, callee, module_info_plt) do
+    call_graph = CallGraph.start(module_info_plt: module_info_plt)
+    ir_plt = build_missing_ir!(PLT.start(), [page])
+
+    CallGraph.build_for_module(call_graph, ir_plt, page)
+    CallGraph.add_edge(call_graph, {page, :template, 0}, callee)
+
+    diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+    build_reach!(call_graph, ir_plt, diff)
+
+    call_graph
+  end
+
   # What every page of the test build reaches on the given graph, as the compile task lists it for
   # the data layer.
   defp page_reach(call_graph) do
@@ -554,6 +568,7 @@ defmodule Hologram.CompilerTest do
       beam_elixir_modules: MapSet.new(),
       held_types: MapSet.new(),
       ir_plt: PLT.start(),
+      pausable_execution?: false,
       runtime: %{
         exception_message_callers: [],
         exposed: %{},
@@ -771,9 +786,9 @@ defmodule Hologram.CompilerTest do
     Map.drop(entry, ["constraints", "defaults"])
   end
 
-  # The vertices the walk that grows the graph reached.
+  # The vertices the walk that grows the graph reached, in client code and in server code.
   defp reached_vertices(call_graph) do
-    Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+    Agent.get(call_graph.pid, &MapSet.union(&1.reach.reached_vertices, &1.reach.server_vertices))
   end
 
   defp update_page_state(pages_plt, page_module, changes) do
@@ -1718,7 +1733,7 @@ defmodule Hologram.CompilerTest do
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     refute CallGraph.has_vertex?(call_graph, {Enum, :into, 2})
 
-    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt} = gate
+    assert %{held_types: %MapSet{}, ir_plt: ^ir_plt, pausable_execution?: false} = gate
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
@@ -2177,6 +2192,25 @@ defmodule Hologram.CompilerTest do
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         validate_server_only_mfas!(page_reach(graph))
+      end
+    end
+
+    # The walk that grows the graph stops at the function, so the module of what it calls isn't
+    # built, but the page still reaches the function itself.
+    test "raises for a page on a graph build_reach!/3 grew", %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+      call_graph = grow_page_graph(page, {Hologram.DB, :sql, 3}, module_info_plt)
+
+      expected_msg =
+        "page Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1 reaches " <>
+          "Hologram.DB.sql/3 in its client code - the SQL surface runs only on the server, so " <>
+          "the browser could not answer it. Call it from a command or a job instead, and send " <>
+          "the client what it needs through an action."
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        [page]
+        |> list_reach_by_page(call_graph)
+        |> validate_server_only_mfas!()
       end
     end
   end
@@ -7339,6 +7373,22 @@ defmodule Hologram.CompilerTest do
       assert ir_modules == Enum.sort([page | built_modules])
     end
 
+    # has_role?/2 is ported to JavaScript. Its Elixir body calls Hologram.DB, whose callbacks, which a
+    # walk follows with pausable execution on, start the migrator.
+    test "doesn't build what only the Elixir body of a ported function reaches", %{
+      module_info_plt: module_info_plt
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      modules =
+        Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+        |> grow_page_graph({Hologram.Auth, :has_role?, 2}, module_info_plt)
+        |> CallGraph.modules()
+
+      refute Hologram.Migrator in modules
+    end
+
     test "builds nothing on a walk with an empty diff", %{call_graph: call_graph, ir_plt: ir_plt} do
       diff = %{added_modules: [], edited_modules: [], removed_modules: []}
 
@@ -7426,7 +7476,7 @@ defmodule Hologram.CompilerTest do
       info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
 
       assert info.beam_path == consolidated_beam_path
-      assert list_changed_erlang_modules(call_graph) == []
+      assert check_erlang_modules(call_graph) == []
     end
 
     test "gives a module in the set the dynamic calls of its IR", %{build_reach: build_reach} do
@@ -9421,6 +9471,58 @@ defmodule Hologram.CompilerTest do
                    end
 
       assert File.ls!(opts[:static_dir]) == []
+    end
+  end
+
+  describe "check_erlang_modules/1" do
+    test "lists the edited, the removed and the returned modules, sorted" do
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      missing_module = :compiler_test_nonexistent_1
+      removed_module = :compiler_test_nonexistent_2
+
+      for {module, digest} <- [
+            {:lists, "edited"},
+            {:maps, CompiledErlang.digest(:maps, [], @erlang_js_dir)},
+            {:sets, :missing},
+            {missing_module, :missing},
+            {removed_module, "my_digest"}
+          ] do
+        info = CompiledErlang.info(module, @erlang_js_dir)
+        PLT.put(erlang_info_plt, module, %{info | digest: digest})
+      end
+
+      assert check_erlang_modules(call_graph) == [removed_module, :lists, :sets]
+    end
+
+    @tag :skip_on_windows
+    test "puts the new stamps of the unchanged modules into their infos" do
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
+
+      [lists_info, maps_info] =
+        for module <- [:lists, :maps], do: CompiledErlang.info(module, @erlang_js_dir)
+
+      edited_info = %{maps_info | beam_stamp: nil, digest: "edited"}
+
+      PLT.put(erlang_info_plt, :lists, %{lists_info | beam_stamp: nil})
+      PLT.put(erlang_info_plt, :maps, edited_info)
+
+      assert check_erlang_modules(call_graph) == [:maps]
+
+      assert lists_info.beam_stamp != nil
+      assert PLT.get_all(erlang_info_plt) == %{lists: lists_info, maps: edited_info}
+    end
+
+    test "no Erlang modules" do
+      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
+
+      assert check_erlang_modules(call_graph) == []
     end
   end
 
@@ -13160,6 +13262,7 @@ defmodule Hologram.CompilerTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -13308,6 +13411,7 @@ defmodule Hologram.CompilerTest do
           beam_elixir_modules: MapSet.new(),
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
+          pausable_execution?: false,
           runtime: %{
             exception_message_callers: [],
             exposed: %{},
@@ -13353,37 +13457,6 @@ defmodule Hologram.CompilerTest do
         end)
 
       assert count == 0
-    end
-  end
-
-  describe "list_changed_erlang_modules/1" do
-    test "lists the edited, the removed and the returned modules, sorted" do
-      erlang_info_plt = PLT.start()
-
-      call_graph =
-        CallGraph.start(erlang_info_plt: erlang_info_plt, erlang_js_dir: @erlang_js_dir)
-
-      missing_module = :compiler_test_nonexistent_1
-      removed_module = :compiler_test_nonexistent_2
-
-      for {module, digest} <- [
-            {:lists, "edited"},
-            {:maps, CompiledErlang.digest(:maps, [], @erlang_js_dir)},
-            {:sets, :missing},
-            {missing_module, :missing},
-            {removed_module, "my_digest"}
-          ] do
-        info = CompiledErlang.info(module, @erlang_js_dir)
-        PLT.put(erlang_info_plt, module, %{info | digest: digest})
-      end
-
-      assert list_changed_erlang_modules(call_graph) == [removed_module, :lists, :sets]
-    end
-
-    test "no Erlang modules" do
-      call_graph = CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
-
-      assert list_changed_erlang_modules(call_graph) == []
     end
   end
 
@@ -13681,9 +13754,15 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_erlang_digests/1" do
-    test "gives the digest and the named types in each entry" do
-      entry_1 = %{digest: "my_digest", named_types: [Module1]}
-      entry_2 = %{digest: :missing, named_types: []}
+    test "gives what the digest is worked out again from in each entry" do
+      entry_1 = %{
+        beam_md5: "my_beam_md5",
+        beam_stamp: {1, 2, 3, 4},
+        digest: "my_digest",
+        named_types: [Module1]
+      }
+
+      entry_2 = %{beam_md5: nil, beam_stamp: nil, digest: :missing, named_types: []}
 
       plt =
         PLT.start(items: [module_1: Map.put(entry_1, :records?, false), module_2: entry_2])
@@ -15050,8 +15129,13 @@ defmodule Hologram.CompilerTest do
       assert {{Module1, :my_fun, 0}, {module, :run, 1}} in edges
       assert {{module, :run, 1}, {:lists, :reverse, 1}} in edges
 
-      assert PLT.get!(erlang_info_plt, module) == CompiledErlang.info(module, @erlang_js_dir)
-      assert list_changed_erlang_modules(call_graph) == []
+      kept_info = PLT.get!(erlang_info_plt, module)
+      info = CompiledErlang.info(module, @erlang_js_dir)
+
+      # The stamp goes from nil to a value as the file ages.
+      assert %{kept_info | beam_stamp: nil} == %{info | beam_stamp: nil}
+
+      assert check_erlang_modules(call_graph) == []
     end
 
     @tag :tmp_dir

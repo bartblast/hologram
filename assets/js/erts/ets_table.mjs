@@ -115,6 +115,23 @@ export default class EtsTable {
     }
   }
 
+  // Deletes all objects. The table's settings and fixations stay.
+  deleteAllObjects() {
+    if (this.deletedKeys !== null) {
+      for (const key of HashMap.keys(this.objects)) {
+        this.deletedKeys = HashMap.put(this.deletedKeys, key, true);
+      }
+    }
+
+    if (this.type === "ordered_set") {
+      this.chunks = [];
+    } else {
+      this.objects = HashMap.EMPTY;
+    }
+
+    this.size = 0;
+  }
+
   // Deletes all objects that are =:= to the given one, which a duplicate_bag can have many of. In an
   // ordered_set an object whose key is only == to the given one's stays.
   deleteObject(object) {
@@ -135,6 +152,35 @@ export default class EtsTable {
       // Only the bags can have other objects with the key.
       this.objects = HashMap.put(this.objects, key, left);
       this.size -= stored.length - left.length;
+    }
+  }
+
+  // Deletes the objects in the given JS array, which must be the same JS objects the table has, not
+  // equal ones. A duplicate_bag can have one JS object in several places, and all of them go.
+  deleteObjects(objects) {
+    const keys = objects.map((object) => this.keyOf(object));
+
+    if (this.type === "set" || this.type === "ordered_set") {
+      for (const key of keys) {
+        this.delete(key);
+      }
+
+      return;
+    }
+
+    // Each key's array is gone through once, so a key with many objects takes linear time.
+    const deleted = new Set(objects);
+
+    for (const key of this.#uniqueHashedKeys(keys)) {
+      const stored = HashMap.get(this.objects, key);
+      const left = stored.filter((object) => !deleted.has(object));
+
+      if (left.length === 0) {
+        this.#deleteHashed(key);
+      } else {
+        this.objects = HashMap.put(this.objects, key, left);
+        this.size -= stored.length - left.length;
+      }
     }
   }
 
@@ -341,6 +387,33 @@ export default class EtsTable {
     if (this.fixations.size === 0) {
       this.fixedAt = null;
       this.deletedKeys = null;
+    }
+  }
+
+  // Takes a JS Map from objects in the table, the same JS objects, not equal ones, to the ones that take
+  // their places. The key of the new object must be =:= to the old one's. A duplicate_bag can have one
+  // JS object in several places, and it's replaced in all of them. Not for a bag, where two objects
+  // could become equal.
+  replaceObjects(replacements) {
+    if (this.type === "duplicate_bag") {
+      const keys = Array.from(replacements.keys(), (object) =>
+        this.keyOf(object),
+      );
+
+      // Each key's array is gone through once, so a key with many objects takes linear time.
+      for (const key of this.#uniqueHashedKeys(keys)) {
+        const replaced = HashMap.get(this.objects, key).map(
+          (object) => replacements.get(object) ?? object,
+        );
+
+        this.objects = HashMap.put(this.objects, key, replaced);
+      }
+
+      return;
+    }
+
+    for (const object of replacements.values()) {
+      this.insert(object);
     }
   }
 

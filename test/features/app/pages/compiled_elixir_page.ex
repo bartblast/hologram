@@ -28,6 +28,7 @@ defmodule HologramFeatureTests.CompiledElixirPage do
       <button $click="run_downcase"> Run downcase/1 </button>
       <button $click="run_trim"> Run trim/1 </button>
       <button $click="run_uri_encode"> Run URI encode </button>
+      <button $click="run_uri_parse"> Run URI parse </button>
       <button $click="run_binary_comprehensions"> Run binary comprehensions </button>
       <button $click="read_field"> Read field </button>
       <button $click="read_missing_field"> Read missing field </button>
@@ -58,6 +59,10 @@ defmodule HologramFeatureTests.CompiledElixirPage do
   # URI.encode/1 runs a binary comprehension of the standard library.
   def action(:run_uri_encode, _params, component) do
     put_state(component, :result, URI.encode("a é/ż"))
+  end
+
+  def action(:run_uri_parse, _params, component) do
+    put_state(component, :result, uri_parse_result())
   end
 
   def action(:run_binary_comprehensions, _params, component) do
@@ -126,6 +131,18 @@ defmodule HologramFeatureTests.CompiledElixirPage do
   def upcase_modes_result do
     for mode <- [:default, :ascii, :greek, :turkic] do
       {mode, String.upcase("ας όσος iı é ß", mode)}
+    end
+  end
+
+  # The ports of the first two URLs are the default ones of their schemes.
+  def uri_parse_result do
+    for url <- [
+          "https://example.com/a?b=1#c",
+          "ftp://example.com",
+          "http://example.com:8080"
+        ] do
+      uri = URI.parse(url)
+      {uri.scheme, uri.host, uri.path, uri.port}
     end
   end
 end

@@ -3,7 +3,10 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
   import Hologram.Compiler.MFARunners
 
+  alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
+
+  defp ir_list(data), do: %IR.ListType{data: data}
 
   defp shape(arg) when is_atom(arg), do: {:atom, arg}
 
@@ -207,6 +210,225 @@ defmodule Hologram.Compiler.MFARunnersTest do
     end
   end
 
+  describe "might_run?/3" do
+    defp might_run_code?(module, function, args) do
+      [module_ir, function_ir, args_ir] =
+        Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+      might_run?(module_ir, function_ir, args_ir)
+    end
+
+    test "module, function or args list not written out" do
+      assert might_run_code?("x", ":start_link", "[MyModule, :run, [y]]")
+      assert might_run_code?(":proc_lib", "x", "[MyModule, :run, [y]]")
+      assert might_run_code?(":proc_lib", ":start_link", "x")
+      assert might_run_code?(":proc_lib", ":start_link", "[x | y]")
+      assert might_run_code?("x", "y", "z")
+    end
+
+    test "function to run not written out" do
+      assert might_run_code?("x", ":start_link", "[y, z, args]")
+      assert might_run_code?("x", ":dispatch", "[y, z, target]")
+    end
+
+    test "module or function that isn't one of a runner" do
+      refute might_run_code?("MyModule", "x", "[MyModule, :run, [y]]")
+      refute might_run_code?("x", ":my_fun", "[MyModule, :run, [y]]")
+      refute might_run_code?(":proc_lib", ":init_p", "x")
+      refute might_run_code?("[x]", ":start_link", "y")
+    end
+
+    test "args that no runner with the written name takes" do
+      refute might_run_code?("x", ":start_link", "[y]")
+      refute might_run_code?("x", ":start_link", "[y, 1, [z]]")
+      refute might_run_code?("x", ":start_link", "[y, :run, :no_list]")
+      refute might_run_code?("x", ":start_link", "%{y: z}")
+      refute might_run_code?("x", ":dispatch", "[y, z, fn entries -> entries end]")
+    end
+  end
+
+  describe "run_calls/3" do
+    defp run_calls_of_code(module, function, args) do
+      [module_ir, function_ir, args_ir] =
+        Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+      run_calls(module_ir, function_ir, args_ir)
+    end
+
+    test "function that runs the one its args name, written out" do
+      assert run_calls_of_code(":proc_lib", ":start_link", "[:m, :f, [:a]]") == [
+               {%IR.AtomType{value: :m}, %IR.AtomType{value: :f},
+                %IR.ListType{data: [%IR.AtomType{value: :a}]}, 0}
+             ]
+    end
+
+    test "other function, written out" do
+      assert run_calls_of_code(":proc_lib", ":start_link", "[:m, :f]") == []
+      assert run_calls_of_code("MyModule", ":start_link", "[:m, :f, [:a]]") == []
+    end
+
+    test "module, function or args list not written out" do
+      assert run_calls_of_code("x", ":start_link", "[:m, :f, [:a]]") == [:unknown]
+      assert run_calls_of_code(":proc_lib", "x", "[:m, :f, [:a]]") == [:unknown]
+      assert run_calls_of_code(":proc_lib", ":start_link", "x") == [:unknown]
+      assert run_calls_of_code("x", ":my_fun", "[:m, :f, [:a]]") == []
+    end
+
+    test ":erlang.apply/3" do
+      assert run_calls_of_code(":erlang", ":apply", "[:m, :f, [:a]]") == [
+               {%IR.AtomType{value: :m}, %IR.AtomType{value: :f},
+                %IR.ListType{data: [%IR.AtomType{value: :a}]}, 0}
+             ]
+
+      assert run_calls_of_code(":erlang", ":apply", "x") == [:unknown]
+      assert run_calls_of_code(":erlang", ":apply", "[:m | x]") == [:unknown]
+      assert run_calls_of_code(":erlang", ":apply", "[x, [:a]]") == []
+      assert run_calls_of_code("x", ":apply", "[:m, :f, [:a]]") == [:unknown]
+    end
+  end
+
+  describe "possible_calls/3" do
+    @module %IR.AtomType{value: :m}
+    @function %IR.AtomType{value: :f}
+    @args_list %IR.ListType{data: [%IR.AtomType{value: :a}]}
+    @other %IR.Variable{name: :other}
+
+    test "function with one form" do
+      assert possible_calls(:erlang, :spawn, [@module, @other, @args_list]) ==
+               [{@module, @other, @args_list, 0}]
+    end
+
+    test "function with two forms, with an atom or a list as the third argument" do
+      for {module, function} <- [{:erlang, :spawn_request}, {:rpc, :multicall}] do
+        assert possible_calls(module, function, [@other, @module, @function, @args_list]) ==
+                 [{@module, @function, @args_list, 0}]
+
+        assert possible_calls(module, function, [@module, @function, @args_list, @other]) ==
+                 [{@module, @function, @args_list, 0}]
+      end
+    end
+
+    test "function with two forms, with anything else as the third argument" do
+      for {module, function} <- [{:erlang, :spawn_request}, {:rpc, :multicall}] do
+        node = %IR.Variable{name: :node}
+
+        assert possible_calls(module, function, [node, @module, @other, @args_list]) == [
+                 {node, @module, @other, 0},
+                 {@module, @other, @args_list, 0}
+               ]
+      end
+    end
+
+    test "function that takes a tuple" do
+      tuple = %IR.TupleType{data: [@module, @other, @args_list]}
+      function = %IR.AnonymousFunctionType{arity: 1, clauses: []}
+
+      assert possible_calls(Registry, :dispatch, [@other, @other, tuple]) ==
+               [{@module, @other, @args_list, 1}]
+
+      assert possible_calls(Registry, :dispatch, [@other, @other, @other]) == [:unknown]
+      assert possible_calls(Registry, :dispatch, [@other, @other, function]) == []
+      assert possible_calls(:rpc, :pmap, [@other, @args_list, @other]) == [:unknown]
+    end
+
+    test "function that takes a list of tuples" do
+      tuple = %IR.TupleType{data: [@module, @function, @args_list]}
+
+      assert possible_calls(:rpc, :parallel_eval, [%IR.ListType{data: [tuple, @other]}]) ==
+               [{@module, @function, @args_list, 0}, :unknown]
+
+      assert possible_calls(:rpc, :parallel_eval, [@other]) == [:unknown]
+    end
+  end
+
+  describe "named_functions/5" do
+    defp named(module, function, args),
+      do: named_functions(module, function, args, &shape/1, "front")
+
+    test "one level" do
+      assert named(Task, :start, [:m, :f, [1, 2]]) == {[{:m, :f, 2}], [1, 2]}
+      assert named(:rpc, :call, [:n, :m, :f, [1]]) == {[{:m, :f, 1}], [:n, 1]}
+    end
+
+    test "two levels" do
+      assert named(Task, :start, [:timer, :tc, [:m, :f, [1]]]) ==
+               {[{:timer, :tc, 3}, {:m, :f, 1}], [1]}
+    end
+
+    test "three levels" do
+      assert named(Task, :start, [:timer, :tc, [:proc_lib, :spawn, [:n, :m, :f, [1]]]]) ==
+               {[{:timer, :tc, 3}, {:proc_lib, :spawn, 4}, {:m, :f, 1}], [:n, 1]}
+    end
+
+    test ":erlang.apply/3" do
+      assert named(:erlang, :apply, [:m, :f, [1]]) == {[{:m, :f, 1}], [1]}
+
+      assert named(:erlang, :apply, [:timer, :tc, [:m, :f, [1]]]) ==
+               {[{:timer, :tc, 3}, {:m, :f, 1}], [1]}
+
+      assert named(Task, :start, [:erlang, :apply, [:m, :f, [1]]]) ==
+               {[{:erlang, :apply, 3}, {:m, :f, 1}], [1]}
+    end
+
+    test "front args at the first level" do
+      assert named(Registry, :dispatch, [1, 2, {:m, :f, [3]}]) == {[{:m, :f, 2}], [1, 2, 3]}
+
+      # The agent's state is the module that apply/3 gets.
+      assert named(Agent, :get, [1, :erlang, :apply, [:f, [2]]]) ==
+               {[{:erlang, :apply, 3}], [1, :f, [2]]}
+    end
+
+    test "front args at an inner level" do
+      assert named(Task, :start, [Registry, :dispatch, [1, 2, {:m, :f, [3]}]]) ==
+               {[{Registry, :dispatch, 3}, {:m, :f, 2}], [1, 2, 3]}
+
+      # The agent's state is the time that apply_after/4 gets.
+      assert named(Agent, :get, [1, :timer, :apply_after, [:m, :f, [2]]]) ==
+               {[{:timer, :apply_after, 4}, {:m, :f, 1}], [1, 2]}
+    end
+
+    test "several named calls" do
+      calls = [{:timer, :tc, [:m1, :f1, []]}, 1, {:m2, :f2, [2]}]
+
+      assert named(:rpc, :parallel_eval, [calls]) ==
+               {[{:timer, :tc, 3}, {:m1, :f1, 0}, {:m2, :f2, 1}], [1, 2]}
+    end
+
+    test "level that isn't written out" do
+      assert named(Task, :start, [1, :f, [2]]) == {[], [1, :f, [2]]}
+      assert named(Task, :start, [:timer, :tc, 1]) == {[], [:timer, :tc, 1]}
+
+      assert named(Task, :start, [:timer, :tc, [1, :f, [2]]]) ==
+               {[{:timer, :tc, 3}], [1, :f, [2]]}
+
+      assert named(Task, :start, [:timer, :tc, [:m, 1, [2]]]) ==
+               {[{:timer, :tc, 3}], [:m, 1, [2]]}
+
+      assert named(Task, :start, [:timer, :tc, [:m, :f, 1]]) == {[{:timer, :tc, 3}], [:m, :f, 1]}
+    end
+
+    test "any other function" do
+      assert named(:my_module, :spawn, [:m, :f, [1]]) == {[], [:m, :f, [1]]}
+
+      # No function that runs another one has this arity.
+      assert named(Task, :start, [:timer, :tc, [:m, :f]]) == {[{:timer, :tc, 2}], [:m, :f]}
+    end
+  end
+
+  test "named_functions_ir/3" do
+    x = %IR.Variable{name: :x}
+    tuple = %IR.TupleType{data: [%IR.AtomType{value: :m}, %IR.AtomType{value: :f}, ir_list([x])]}
+
+    args = [
+      %IR.AtomType{value: Registry},
+      %IR.AtomType{value: :dispatch},
+      ir_list([x, x, tuple])
+    ]
+
+    assert named_functions_ir(Task, :start, args) ==
+             {[{Registry, :dispatch, 3}, {:m, :f, 2}], [x, x, x]}
+  end
+
   describe "split_ir/3" do
     @args_list %IR.ListType{data: [%IR.Variable{name: :x}]}
     @function %IR.AtomType{value: :f}
@@ -230,6 +452,32 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
     test "other functions" do
       assert split_ir(:erlang, :apply, [@module, @function, @args_list]) == nil
+    end
+  end
+
+  test "put_front_args/2" do
+    arg = %IR.AtomType{value: :a}
+    list = %IR.ListType{data: [arg]}
+    variable = %IR.Variable{name: :x}
+
+    assert put_front_args(list, 0) == list
+
+    assert put_front_args(list, 2) == %IR.ListType{
+             data: [%IR.Variable{}, %IR.Variable{}, arg]
+           }
+
+    assert put_front_args(variable, 2) == variable
+  end
+
+  test "written_value?/1" do
+    for code <- [":a", "1", "1.0", ~s("a"), "[x]", "%{a: x}", "{x, y}", "fn -> x end"] do
+      ir = IR.for_code(code, %Context{})
+      assert {code, written_value?(ir)} == {code, true}
+    end
+
+    for code <- ["x", "x.a", "my_fun(x)", "MyModule.my_fun(x)", "[x | y]", "case x do y -> y end"] do
+      ir = IR.for_code(code, %Context{})
+      assert {code, written_value?(ir)} == {code, false}
     end
   end
 end

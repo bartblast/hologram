@@ -708,6 +708,24 @@ export default class Type {
     return term.type === "atom";
   }
 
+  // Whether a text has more characters than an atom's name can have on the BEAM, which counts code
+  // points. A text has at least as many UTF-16 units, so most texts need only one comparison.
+  static isAtomTextTooLong(text) {
+    if (text.length <= 255) {
+      return false;
+    }
+
+    let codePointCount = 0;
+
+    for (const _codePoint of text) {
+      if (++codePointCount > 255) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   static isBinary(term) {
     return Type.isBitstring(term) && term.leftoverBitCount === 0;
   }

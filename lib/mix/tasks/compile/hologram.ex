@@ -487,7 +487,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The Erlang modules of the graph whose digests changed since it was built: with their BEAM files,
       # their hand ports or what compiles them (see Hologram.Compiler.CompiledErlang.digest/4). The
       # module infos hold no Erlang module, so the diff of the beams has none of these.
-      changed_erlang_modules = Compiler.list_changed_erlang_modules(call_graph)
+      changed_erlang_modules = Compiler.check_erlang_modules(call_graph)
 
       # The graph holds the modules the pages, the runtime and the broadcast callers reach and the
       # struct types, no more (see Hologram.Compiler.build_reach!/3 and
@@ -817,6 +817,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         beam_elixir_modules: call_graph.beam_elixir_modules,
         held_types: gate_held_types,
         ir_plt: ir_plt,
+        pausable_execution?: call_graph.pausable_execution?,
         runtime: runtime_dynamic_calls
       }
 
@@ -1772,7 +1773,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # load_before_state/3). While both dumps on disk are the ones this VM wrote or loaded (the module
   # info dump's stamp is the given one), the graph dump describes this graph when the graph is
   # unchanged, and the module info dump these infos when the scan changed no entry; each is written
-  # only when it would say something else. The graph changes only with the infos or with an Erlang
+  # only when it would say something else. Only the stamps of the Erlang modules' BEAM files can be
+  # newer than the graph dump's (see Hologram.Compiler.check_erlang_modules/1), and another VM then
+  # reads those files once more. The graph changes only with the infos or with an Erlang
   # module, which the infos hold none of. A changed Erlang module counts as a change of the infos, so
   # a graph dump is never written without the module info dump, whose stamp tells another VM that the
   # dumps aren't its own any more. Another VM's dump written meanwhile (the stamp moved), or a
@@ -3356,11 +3359,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A check spells the entity operation it asks about, and a name no allow line on any entity type
-  # declares is a typo or a rename - refused here rather than answered no forever. Judged on every
-  # compile whose diff is not empty, whether or not the data layer is kept: an edit of a module no
-  # page uses can add an ask. And on every compile that keeps no data layer, since no compile judged
-  # the asks for it. Asked of the UNSPLIT graph: the ask functions are hand-ported, so the runtime
-  # graph no longer holds the vertices whose callers this reads.
+  # declares is a typo or a rename - refused here rather than answered no forever. Only the asks in
+  # modules the call graph holds are judged, the others when they run (see
+  # Hologram.Policy.validate_operation!/2). Judged on every compile whose diff is not empty, whether
+  # or not the data layer is kept: an edit of any module the graph holds can add an ask, server code
+  # included. And on every compile that keeps no data layer, since no compile judged the asks for it.
+  # Asked of the UNSPLIT graph: the ask functions are hand-ported, so the runtime graph no longer
+  # holds the vertices whose callers this reads.
   defp maybe_validate_operations!(entity_types, call_graph, ir_plt, inputs) do
     %{
       data_model_changed?: data_model_changed?,

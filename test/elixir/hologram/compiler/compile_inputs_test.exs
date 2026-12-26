@@ -84,7 +84,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
   defp erlang_digest(module) do
     module
     |> CompiledErlang.info(Path.join(@js_dir, "erlang"))
-    |> Map.take([:digest, :named_types])
+    |> Map.take([:beam_md5, :beam_stamp, :digest, :named_types])
   end
 
   defp unload(module) do
@@ -129,9 +129,17 @@ defmodule Hologram.Compiler.CompileInputsTest do
   end
 
   describe "dump/2 and load/1" do
-    test "a record of another version is not loaded" do
+    # The entries of a version 2 record have no MD5 and no stamp of the BEAM file.
+    test "a record of another version is not loaded", %{opts: opts} do
       path = Path.join(@test_dir, "other_version.bin")
-      File.write!(path, SerializationUtils.serialize({0, %{}}))
+
+      record =
+        opts
+        |> build()
+        |> Map.put(:erlang_digests, %{lists: %{digest: "my_digest", named_types: []}})
+        |> Map.put(:js_inputs, [])
+
+      File.write!(path, SerializationUtils.serialize({2, record}))
 
       assert load(path) == nil
     end
@@ -147,8 +155,13 @@ defmodule Hologram.Compiler.CompileInputsTest do
         opts
         |> build()
         |> Map.put(:erlang_digests, %{
-          lists: %{digest: "my_digest", named_types: [Module1]},
-          my_module: %{digest: :missing, named_types: []}
+          lists: %{
+            beam_md5: "my_beam_md5",
+            beam_stamp: {1, 2, 3, 4},
+            digest: "my_digest",
+            named_types: [Module1]
+          },
+          my_module: %{beam_md5: nil, beam_stamp: nil, digest: :missing, named_types: []}
         })
         |> Map.put(:js_inputs, [{"/app/assets/js/hooks.mjs", {:digest, 123}}])
 
@@ -276,6 +289,13 @@ defmodule Hologram.Compiler.CompileInputsTest do
       File.write!(@imported_js_path, "export const a = 2;\n")
 
       refute unchanged?(record, opts)
+    end
+
+    test "an Erlang module's BEAM file has another stamp but the same content", %{
+      opts: opts,
+      record: record
+    } do
+      assert unchanged?(put_in(record.erlang_digests[:lists].beam_stamp, {0, 0, 0, 0}), opts)
     end
 
     test "nothing changed", %{opts: opts, record: record} do

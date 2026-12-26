@@ -48,6 +48,17 @@ defmodule HologramFeatureTests.CompiledElixirTest do
     |> assert_text(css("#result"), ~s/"a%20%C3%A9\/%C5%BC"/)
   end
 
+  feature "URI.parse/1 gives the server's results, with the default port of the scheme", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledElixirPage.uri_parse_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run URI parse"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "comprehensions that build a binary and a bitstring", %{session: session} do
     expected = KernelUtils.inspect(CompiledElixirPage.binary_comprehensions_result())
 

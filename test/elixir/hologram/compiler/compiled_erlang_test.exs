@@ -59,6 +59,31 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     on_exit(fn -> :code.del_path(path) end)
   end
 
+  # The source of an Erlang module with a function that returns the given integer. The BEAM files of
+  # two one-digit integers have the same size.
+  defp run_source(module, result) do
+    """
+    -module(#{module}).
+    -export([run/0]).
+    run() -> #{result}.
+    """
+  end
+
+  defp file_md5(path) do
+    path
+    |> File.read!()
+    |> :erlang.md5()
+  end
+
+  # What the info keeps of a file it can tell is still the same one.
+  defp file_stamp(path) do
+    %{ctime: ctime, inode: inode, mtime: mtime, size: size} = File.stat!(path, time: :posix)
+    {ctime, inode, mtime, size}
+  end
+
+  # Gives the file an mtime in the future, so that no stamp can be kept for it.
+  defp make_too_new(path), do: File.touch!(path, System.os_time(:second) + 3_600)
+
   # Compiles the source of an entity type with a server-only attribute, see compile_type/2.
   defp compile_entity_type(type, token_opts, other_attributes \\ "") do
     compile_type(type, """
@@ -68,6 +93,15 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     attribute :token, :string, #{token_opts}
     #{other_attributes}
     """)
+  end
+
+  # Waits until a file changed now gets a later ctime than the given one. The clock that file times
+  # are taken from can be slightly behind the system clock, so one second later isn't enough.
+  defp wait_for_later_ctime(ctime) do
+    if System.os_time(:second) <= ctime + 1 do
+      Process.sleep(50)
+      wait_for_later_ctime(ctime)
+    end
   end
 
   # Compiles a struct type that isn't an entity type, with the fields compile_struct_builder/2
@@ -1314,9 +1348,32 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert info(:lists, @erlang_js_dir).otp_callbacks == []
     end
 
+    @tag :skip_on_windows
+    test "MD5 and stamp of an old BEAM file" do
+      info = info(:lists, @erlang_js_dir)
+
+      assert info.beam_md5 == file_md5(info.beam_path)
+      assert info.beam_stamp == file_stamp(info.beam_path)
+    end
+
+    @tag :tmp_dir
+    test "no stamp of a BEAM file just written", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_info_new_file
+      write_beam(run_source(module, 1), module, tmp_dir)
+      path = Path.join(tmp_dir, "#{module}.beam")
+      make_too_new(path)
+
+      info = info(module, @erlang_js_dir)
+
+      assert info.beam_md5 == file_md5(path)
+      assert info.beam_stamp == nil
+    end
+
     test "missing module" do
       assert info(:compiled_erlang_test_nonexistent, @erlang_js_dir) == %{
+               beam_md5: nil,
                beam_path: nil,
+               beam_stamp: nil,
                compiled: %{},
                digest: :missing,
                named_types: [],
@@ -1391,8 +1448,11 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     test "falls back to the code path when the given consolidated BEAM file is gone" do
       consolidated_beams = %{Protocol1 => ~c"/nonexistent/protocol.beam"}
 
-      assert info(Protocol1, @erlang_js_dir, consolidated_beams) ==
-               info(Protocol1, @erlang_js_dir)
+      info = info(Protocol1, @erlang_js_dir, consolidated_beams)
+      code_path_info = info(Protocol1, @erlang_js_dir)
+
+      # The stamp goes from nil to a value as the file ages.
+      assert %{info | beam_stamp: nil} == %{code_path_info | beam_stamp: nil}
     end
   end
 
@@ -1419,7 +1479,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         )
 
       assert type in entries[module].named_types
-      assert list_changed(entries, @erlang_js_dir) == []
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
     end
 
     @tag :tmp_dir
@@ -1428,28 +1488,20 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       removed = :compiled_erlang_test_list_changed_a_removed
       returned = :compiled_erlang_test_list_changed_z_returned
 
-      source = fn module, result ->
-        """
-        -module(#{module}).
-        -export([run/0]).
-        run() -> #{result}.
-        """
-      end
-
-      for module <- [edited, removed], do: write_beam(source.(module, 1), module, tmp_dir)
+      for module <- [edited, removed], do: write_beam(run_source(module, 1), module, tmp_dir)
 
       entries = Map.new([returned, edited, removed, :lists], &{&1, info(&1, tmp_dir)})
 
       assert entries[returned].digest == :missing
 
-      write_beam(source.(edited, 2), edited, tmp_dir)
-      write_beam(source.(returned, 1), returned, tmp_dir)
+      write_beam(run_source(edited, 2), edited, tmp_dir)
+      write_beam(run_source(returned, 1), returned, tmp_dir)
 
       tmp_dir
       |> Path.join("#{removed}.beam")
       |> File.rm!()
 
-      assert list_changed(entries, tmp_dir) == [removed, edited, returned]
+      assert {[^removed, ^edited, ^returned], _new_stamps} = list_changed(entries, tmp_dir)
     end
 
     @tag :tmp_dir
@@ -1472,7 +1524,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       write_binary(other_binary, module, tmp_dir)
 
-      assert list_changed(entries, @erlang_js_dir) == [module]
+      assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
     end
 
     @tag :tmp_dir
@@ -1492,7 +1544,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       compile_entity_type(type, ~s/default: "other-default", server_only: true/)
 
-      assert list_changed(entries, @erlang_js_dir) == [module]
+      assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
     end
 
     test "lists the modules a changed setting counts for" do
@@ -1503,7 +1555,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       Application.put_env(:hologram, :client_stacktraces, false)
 
-      assert list_changed(entries, @erlang_js_dir) == [Protocol1]
+      assert {[Protocol1], _new_stamps} = list_changed(entries, @erlang_js_dir)
     end
 
     @tag :tmp_dir
@@ -1518,7 +1570,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       {:ok, {^module, stripped_binary}} = :beam_lib.strip(binary)
       write_binary(stripped_binary, module, tmp_dir)
 
-      assert list_changed(entries, @erlang_js_dir) == [module]
+      assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
 
       assert_raise Hologram.CompileError, ~r/has no debug info/, fn ->
         info(module, @erlang_js_dir)
@@ -1530,11 +1582,93 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       take_consolidated_protocol_off_code_path(Protocol1)
 
       assert beam_path(Protocol1) == own_beam_path(Protocol1)
-      assert list_changed(entries, @erlang_js_dir) == []
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
+    @tag :skip_on_windows
+    test "doesn't read a BEAM file whose stamp is the kept one" do
+      info = info(:lists, @erlang_js_dir)
+
+      assert list_changed(%{lists: info}, @erlang_js_dir) == {[], %{}}
+
+      # Listed only when the kept MD5 is used.
+      entries = %{lists: %{info | beam_md5: "other_md5"}}
+      assert list_changed(entries, @erlang_js_dir) == {[:lists], %{}}
+    end
+
+    @tag :skip_on_windows
+    test "gives the new stamp of an unchanged module whose stamp moved or that had none" do
+      info = info(:lists, @erlang_js_dir)
+      {ctime, inode, mtime, size} = info.beam_stamp
+
+      for kept_stamp <- [{ctime - 1, inode, mtime, size}, nil] do
+        entries = %{lists: %{info | beam_stamp: kept_stamp}}
+
+        assert list_changed(entries, @erlang_js_dir) == {[], %{lists: info.beam_stamp}}
+      end
+    end
+
+    @tag :tmp_dir
+    test "gives no stamp of a BEAM file that is too new", %{module: module, tmp_dir: tmp_dir} do
+      write_beam(run_source(module, 1), module, tmp_dir)
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> make_too_new()
+
+      entries = %{module => %{info(module, @erlang_js_dir) | beam_stamp: nil}}
+
+      assert list_changed(entries, @erlang_js_dir) == {[], %{}}
+    end
+
+    @tag :skip_on_windows
+    @tag :tmp_dir
+    test "lists a module edited with its size kept and its mtime set back", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "#{module}.beam")
+      [binary, other_binary] = Enum.map([1, 2], &compile_erlang(run_source(module, &1)))
+      assert byte_size(binary) == byte_size(other_binary)
+
+      write_binary(binary, module, tmp_dir)
+      {ctime, _inode, mtime, _size} = stamp = file_stamp(path)
+      entries = %{module => %{info(module, @erlang_js_dir) | beam_stamp: stamp}}
+
+      wait_for_later_ctime(ctime)
+      write_binary(other_binary, module, tmp_dir)
+      File.touch!(path, mtime)
+
+      assert list_changed(entries, @erlang_js_dir) == {[module], %{}}
+    end
+
+    @tag :skip_on_windows
+    @tag :tmp_dir
+    test "lists a module whose BEAM file was replaced by a rename", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "#{module}.beam")
+      other_path = Path.join(tmp_dir, "other.beam")
+      [binary, other_binary] = Enum.map([1, 2], &compile_erlang(run_source(module, &1)))
+
+      write_binary(binary, module, tmp_dir)
+      File.write!(other_path, other_binary)
+      {_ctime, inode, mtime, size} = file_stamp(path)
+      info = info(module, @erlang_js_dir)
+
+      File.rename!(other_path, path)
+      File.touch!(path, mtime)
+
+      # The ctime a rename in the same second leaves, so that only the inode tells the files apart.
+      {ctime, _inode, ^mtime, ^size} = file_stamp(path)
+      entries = %{module => %{info | beam_stamp: {ctime, inode, mtime, size}}}
+
+      assert list_changed(entries, @erlang_js_dir) == {[module], %{}}
     end
 
     test "no modules" do
-      assert list_changed(%{}, "/nonexistent") == []
+      assert list_changed(%{}, "/nonexistent") == {[], %{}}
     end
 
     @tag :tmp_dir
@@ -1549,7 +1683,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       # The first lookup lists the directory.
       entries = %{module => info(module, tmp_dir)}
-      assert list_changed(entries, tmp_dir) == []
+      assert {[], _new_stamps} = list_changed(entries, tmp_dir)
       assert digest(module, [], tmp_dir) == :missing
 
       binary =
@@ -1564,7 +1698,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       |> File.write!(binary)
 
       assert digest(module, [], tmp_dir) == :missing
-      assert list_changed(entries, tmp_dir) == [module]
+      assert {[^module], _new_stamps} = list_changed(entries, tmp_dir)
     end
   end
 end

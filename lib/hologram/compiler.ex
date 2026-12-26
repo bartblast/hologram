@@ -483,6 +483,7 @@ defmodule Hologram.Compiler do
           CallGraph.module_info_plt(call_graph)
         ),
       ir_plt: ir_plt,
+      pausable_execution?: call_graph.pausable_execution?,
       runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
     }
 
@@ -505,10 +506,11 @@ defmodule Hologram.Compiler do
   @doc """
   Returns every place the build spells an entity operation at, sorted by the calling function:
   each call of `Hologram.Auth.can?/3` or `can?/4` found in the IR of the functions the call graph names as
-  its callers, with the line of the call and the operation it names - a literal atom, a literal
-  `{name, role}` tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or
-  `{:dynamic}` when the operation is computed and the build cannot read it - a tuple rather than an
-  atom, so a name an allow line carries, `:dynamic` included, is never mistaken for it.
+  its callers, which are only the ones in modules the graph holds (see `CallGraph.build_reach/3`),
+  with the line of the call and the operation it names - a literal atom, a literal `{name, role}`
+  tuple of atoms, a literal `{:update, field}` or `{:update, fields}` tuple, or `{:dynamic}` when
+  the operation is computed and the build cannot read it - a tuple rather than an atom, so a name an
+  allow line carries, `:dynamic` included, is never mistaken for it.
 
   Takes the UNSPLIT call graph - `can?/3` and `can?/4` are hand-ported, so the runtime graph no longer holds the
   vertices whose callers this reads. The IR of a caller whose module the call graph's module info
@@ -1716,6 +1718,29 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
+  entry any more (see `CompiledErlang.list_changed/2`), sorted: the edited ones, the ones whose BEAM
+  file is gone, and the ones that have one now and had none.
+
+  Puts the new stamps of the unchanged modules' BEAM files into their entries, so that the next
+  compile doesn't read those files.
+  """
+  @spec check_erlang_modules(CallGraph.t()) :: [module]
+  def check_erlang_modules(%{erlang_info_plt: erlang_info_plt} = call_graph) do
+    {changed_modules, new_stamps} =
+      erlang_info_plt
+      |> list_erlang_digests()
+      |> CompiledErlang.list_changed(call_graph.erlang_js_dir)
+
+    Enum.each(new_stamps, fn {module, beam_stamp} ->
+      info = PLT.get!(erlang_info_plt, module)
+      PLT.put(erlang_info_plt, module, %{info | beam_stamp: beam_stamp})
+    end)
+
+    changed_modules
+  end
+
+  @doc """
   Checks the literal refs the given templates declare, as `list_template_refs/1` summarizes them,
   and raises `Hologram.CompileError` for the first mistake it finds. An atom ref names one
   element, so one that renders twice, inside a `{%for}` or in a component that renders itself is a
@@ -2600,18 +2625,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
-  entry any more (see `CompiledErlang.list_changed/2`), sorted: the edited ones, the ones whose BEAM
-  file is gone, and the ones that have one now and had none.
-  """
-  @spec list_changed_erlang_modules(CallGraph.t()) :: [module]
-  def list_changed_erlang_modules(call_graph) do
-    call_graph.erlang_info_plt
-    |> list_erlang_digests()
-    |> CompiledErlang.list_changed(call_graph.erlang_js_dir)
-  end
-
-  @doc """
   Returns every component usage found in the given IR, as `{component_module, props, has_spread?}`
   tuples, in the order they appear in the template.
 
@@ -2644,16 +2657,17 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the digest in each entry of the given Erlang info PLT, by module, with the types the module
-  names, which `CompiledErlang.list_changed/2` needs to work out the digest again.
+  Returns the digest in each entry of the given Erlang info PLT, by module, with what
+  `CompiledErlang.list_changed/2` needs to work out the digest again: the types the module names and
+  the MD5 and the stamp of its BEAM file.
   """
-  @spec list_erlang_digests(PLT.t()) :: %{
-          module => %{digest: binary | :missing, named_types: [module]}
-        }
+  @spec list_erlang_digests(PLT.t()) :: %{module => CompiledErlang.entry()}
   def list_erlang_digests(erlang_info_plt) do
     erlang_info_plt
     |> PLT.get_all()
-    |> Map.new(fn {module, info} -> {module, Map.take(info, [:digest, :named_types])} end)
+    |> Map.new(fn {module, info} ->
+      {module, Map.take(info, [:beam_md5, :beam_stamp, :digest, :named_types])}
+    end)
   end
 
   @doc """
@@ -3430,7 +3444,7 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found
+  Brings the given Erlang modules of the call graph, the ones `check_erlang_modules/1` found
   and the edited and added BEAM-built Elixir modules, in line with their BEAM files as they are now,
   the BEAM-built Elixir modules among them with their definition IR, built into the given IR PLT
   first when it doesn't hold it (see `CallGraph.patch_erlang_modules/3`).
@@ -3780,7 +3794,8 @@ defmodule Hologram.Compiler do
   def validate_operations!(entity_types, call_graph, ir_plt, opts \\ []) do
     # Seeded with the framework's own rather than left to the types to carry: every type's
     # operations include them, but an app with NO entity type contributes nothing at all, and the
-    # framework's own asks (Diff.carried/2 asks :read) are in every build's call graph.
+    # framework's own asks (Diff.carried/2 asks :read) are judged whenever the call graph holds the
+    # modules that make them.
     vocabulary =
       entity_types
       |> Enum.flat_map(&Policy.operations/1)

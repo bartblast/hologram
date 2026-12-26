@@ -1086,6 +1086,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.write!(@manifest_path, "manifest #{System.unique_integer([:positive])}")
   end
 
+  # What an Erlang module's info keeps of a BEAM file it can tell is still the same one.
+  defp file_stamp(path) do
+    %{ctime: ctime, inode: inode, mtime: mtime, size: size} = File.stat!(path, time: :posix)
+    {ctime, inode, mtime, size}
+  end
+
   defp find_editable_runtime_module do
     %{editable_modules: editable_modules, module_infos: module_infos, runtime: runtime} =
       cache_state()
@@ -2237,11 +2243,25 @@ defmodule Mix.Tasks.Compile.HologramTest do
          "Page1",
          "{IncrementalBuild.DroppedHelper.text()}{IncrementalBuild.SplitHelper.text_1()}{IncrementalBuild.LateHelper.text()}{Enum.map_join([1], &IncrementalBuild.LateHelper.suffix/1)}<IncrementalBuild.Shared />"
        )},
-      {IncrementalBuild.Page2,
-       page_source(
-         "Page2",
-         "{IncrementalBuild.SplitHelper.text_2()}<IncrementalBuild.Shared />"
-       )}
+      {IncrementalBuild.InitHelper,
+       """
+       defmodule Hologram.Test.IncrementalBuild.InitHelper do
+         def text, do: "init"
+       end
+       """},
+      {IncrementalBuild.InitProtocol,
+       """
+       defprotocol Hologram.Test.IncrementalBuild.InitProtocol do
+         def text(value)
+       end
+       """},
+      {IncrementalBuild.InitProtocol.Integer,
+       """
+       defimpl Hologram.Test.IncrementalBuild.InitProtocol, for: Integer do
+         def text(_value), do: Hologram.Test.IncrementalBuild.InitHelper.text()
+       end
+       """},
+      {IncrementalBuild.Page2, page_2_source()}
     ]
   end
 
@@ -2316,6 +2336,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
         end
         """)
       end,
+      # The template calls a protocol only the page's init/3 has called, on the server, so the client
+      # gets the implementation and the module only the implementation calls.
+      call_init_code_from_template: fn ->
+        edit_incremental_source(
+          IncrementalBuild.Page2,
+          page_2_source("{IncrementalBuild.InitProtocol.text(1)}")
+        )
+      end,
       # A new exception and a module that becomes a struct, which nothing names, so that only their
       # chunks hold them.
       add_struct_types: fn ->
@@ -2332,6 +2360,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
           defstruct [:text]
         end
         """)
+      end,
+      # Only init/3 calls the protocol again.
+      drop_init_code_from_template: fn ->
+        edit_incremental_source(IncrementalBuild.Page2, page_2_source())
       end
     ]
   end
@@ -2368,7 +2400,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
-  defp page_source(name, markup) do
+  # A page whose init/3 calls a protocol, which its template calls only with the markup given.
+  defp page_2_source(markup \\ "") do
+    page_source(
+      "Page2",
+      "{IncrementalBuild.SplitHelper.text_2()}<IncrementalBuild.Shared />#{markup}",
+      """
+      def init(_params, component, _server) do
+        put_state(component, :text, IncrementalBuild.InitProtocol.text(1))
+      end
+      """
+    )
+  end
+
+  defp page_source(name, markup, init_code \\ "") do
     """
     defmodule Hologram.Test.IncrementalBuild.#{name} do
       use Hologram.Page
@@ -2381,6 +2426,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       layout IncrementalBuild.Layout
 
+      #{init_code}
       def template do
         ~HOLO"#{markup}"
       end
@@ -5360,6 +5406,28 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
     end
 
+    @tag :skip_on_windows
+    test "a run with nothing changed reads only the BEAM files whose stamp isn't kept", %{
+      opts: opts
+    } do
+      run(opts)
+
+      infos = PLT.get_all(cache_state().call_graph.erlang_info_plt)
+
+      # A file another test has just written has no stamp yet, or an old one.
+      num_not_kept =
+        Enum.count(infos, fn {_module, info} ->
+          info.digest != :missing and info.beam_stamp != file_stamp(info.beam_path)
+        end)
+
+      Code.ensure_loaded!(CompiledErlang)
+
+      assert count_calls({CompiledErlang, :read_beam, 2}, fn -> run(opts) end) ==
+               num_not_kept
+
+      assert num_not_kept < map_size(infos)
+    end
+
     test "a run into an empty build dir holds only the reached modules in the graph", %{
       opts: opts
     } do
@@ -7192,16 +7260,25 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> Enum.sort()
       end
 
-      assert server_mfas.(Module23) == [
-               {Module20, :child_spec, 1},
-               {Module20, :handle_call, 3},
-               {Module20, :handle_cast, 2},
-               {Module20, :handle_info, 2},
-               {Module20, :init, 1},
-               {Module20, :start_link, 1},
-               {Module20, :terminate, 2},
-               {Module22, :next, 1}
-             ]
+      # A supervisor can add args to the ones in the child spec. Only start_link/1 exists, so the bundle
+      # gets no code for the others.
+      start_functions = for arity <- 1..8, do: {Module20, :start_link, arity}
+
+      expected_mfas =
+        Enum.sort(
+          start_functions ++
+            [
+              {Module20, :child_spec, 1},
+              {Module20, :handle_call, 3},
+              {Module20, :handle_cast, 2},
+              {Module20, :handle_info, 2},
+              {Module20, :init, 1},
+              {Module20, :terminate, 2},
+              {Module22, :next, 1}
+            ]
+        )
+
+      assert server_mfas.(Module23) == expected_mfas
 
       assert server_mfas.(Module24) == []
 
@@ -10089,11 +10166,33 @@ defmodule Mix.Tasks.Compile.HologramTest do
                ],
                remove_called_module: [{:page, IncrementalBuild.Page2}],
                restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
+               call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
                add_struct_types: [
                  {:chunk, [IncrementalBuild.Plain]},
                  {:chunk, [IncrementalBuild.QuotaError]}
-               ]
+               ],
+               drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
              ]
+
+      # Page2 ships the implementation and what only it calls while its template calls the protocol,
+      # not while only its init/3 does.
+      init_mfas = [
+        {IncrementalBuild.InitHelper, :text, 0},
+        {IncrementalBuild.InitProtocol.Integer, :text, 1}
+      ]
+
+      shipped_init_mfas =
+        for {step, record} <- [{:initial, initial_record} | scratch_records],
+            mfa <- init_mfas,
+            mfa in record.mfas_by_bundle[{:page, IncrementalBuild.Page2}],
+            do: {step, mfa}
+
+      assert shipped_init_mfas ==
+               for(
+                 step <- [:call_init_code_from_template, :add_struct_types],
+                 mfa <- init_mfas,
+                 do: {step, mfa}
+               )
 
       incremental_records = running_vm_records ++ [restarted_vm_record] ++ new_vm_records
 
@@ -10389,6 +10488,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after a protocol implementation starts or stops waiting for a task",
          %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.AwaitingPage) end)
+
+      # It waits all along and calls a protocol, as WaitingPage does. Otherwise the edits would start
+      # and stop the only waiting in the app, which adds and removes the waiting copies of the shared
+      # code a protocol call leads to, so every bundle holding one would be rebuilt.
+      edit_incremental_source(
+        IncrementalBuild.AwaitingPage,
+        waiting_page_source(
+          "AwaitingPage",
+          "awaiting",
+          "{Task.await(params.task), IncrementalBuild.InitProtocol.text(params.value)}"
+        )
+      )
+
       write_waiting_sources("IncrementalBuild.WaitingProtocol.text(params.value, params.task)")
       opts = put_incremental_pages(opts)
 

@@ -3463,12 +3463,24 @@ const Erlang = {
       ]);
     };
 
+    const raiseSystemLimit = () => {
+      Interpreter.raiseBifError("system_limit", "erlang", "binary_to_atom", [
+        binary,
+        encoding,
+      ]);
+    };
+
     if (!Type.isBinary(binary)) {
       raiseBadarg();
     }
 
     switch (Type.atomText(encoding)) {
       case "latin1": {
+        // Each byte is one character
+        if (Bitstring.byteCount(binary) > 255) {
+          raiseSystemLimit();
+        }
+
         // TextDecoder("latin1") is windows-1252, which remaps 0x80-0x9F.
         const chars = Array.from(Bitstring.toBytes(binary), (byte) =>
           String.fromCharCode(byte),
@@ -3482,7 +3494,26 @@ const Erlang = {
         const text = Bitstring.toText(binary);
 
         if (text === false) {
+          // The BEAM refuses a binary over 1020 bytes (255 characters of 4 bytes) without reading
+          // it, and stops reading a shorter one after 255 characters when any byte follows them.
+          if (Bitstring.byteCount(binary) > 1020) {
+            raiseSystemLimit();
+          }
+
+          const firstRun = Bitstring.toUtf8Runs(binary)[0];
+
+          if (
+            typeof firstRun === "string" &&
+            Array.from(firstRun).length >= 255
+          ) {
+            raiseSystemLimit();
+          }
+
           raiseBadarg();
+        }
+
+        if (Type.isAtomTextTooLong(text)) {
+          raiseSystemLimit();
         }
 
         return Type.atom(text);
@@ -6442,13 +6473,23 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (!Type.isProperList(codePoints)) {
-      raiseBadarg();
-    }
-
+    const isProper = Type.isProperList(codePoints);
+    const headCount = Type.listLength(codePoints) - (isProper ? 0 : 1);
     const codePointNumbers = [];
 
     for (const item of Type.listItems(codePoints)) {
+      // What's left is the tail of an improper list
+      if (codePointNumbers.length === headCount) {
+        break;
+      }
+
+      // The BEAM raises at the 256th item, whatever it is
+      if (codePointNumbers.length === 255) {
+        Interpreter.raiseBifError("system_limit", "erlang", "list_to_atom", [
+          codePoints,
+        ]);
+      }
+
       if (
         !Type.isInteger(item) ||
         !Bitstring.isUnicodeScalarValue(Type.integerToBigInt(item))
@@ -6457,6 +6498,10 @@ const Erlang = {
       }
 
       codePointNumbers.push(Type.integerToNumber(item));
+    }
+
+    if (!isProper) {
+      raiseBadarg();
     }
 
     const text = String.fromCodePoint(...codePointNumbers);

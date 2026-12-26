@@ -4,7 +4,9 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   # Finds the functions a compiled function names in its calls of the functions that run the function
   # their args name, like a spawn or a hibernate/3 (see Hologram.Compiler.MFARunners). erlc turns an
   # apply/3 with the module, the function and the args list written out into a call of the function,
-  # but leaves a call of any of these a call with its args in registers.
+  # but leaves a call of any of these a call with its args in registers. A function named that way can
+  # run the function its own args name, like in Task.start(:timer, :tc, [MyModule, :run, [x]]), and so
+  # can an apply/3, which stays data here, so what a call names is followed to any depth.
   #
   # The scan goes through the instructions in order, keeping what each register is known to hold (see
   # Hologram.Compiler.Bytecode.RegisterValues). erlc usually sets the atoms and builds the list and
@@ -30,7 +32,8 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
 
   @doc """
   Returns the functions the given instructions name in their calls of `naming_mfas/0`, for the calls
-  whose module, function and number of args are known.
+  whose module, function and number of args are known, and the functions those run in turn when they
+  run the function their args name.
   """
   @spec list([BeamFile.instruction()]) :: [mfa]
   def list(instructions) do
@@ -51,20 +54,16 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   defp named_targets({runner_module, runner_function, runner_arity}, known) do
     args = for index <- 0..(runner_arity - 1), do: {:x, index}
 
-    {named_calls, _other_args} =
-      MFARunners.split(
+    {functions, _values} =
+      MFARunners.named_functions(
         runner_module,
         runner_function,
         args,
-        &RegisterValues.value(&1, known)
+        &RegisterValues.value(&1, known),
+        :unknown
       )
 
-    for {module, function, named_args, front_args} <- named_calls,
-        {:atom, module_name} <- [RegisterValues.value(module, known)],
-        {:atom, function_name} <- [RegisterValues.value(function, known)],
-        {:list, elements} <- [RegisterValues.value(named_args, known)] do
-      {module_name, function_name, front_args + length(elements)}
-    end
+    functions
   end
 
   defp targets({opcode, _arity, {:extfunc, module, function, arity}}, known)
