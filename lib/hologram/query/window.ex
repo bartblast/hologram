@@ -265,16 +265,18 @@ defmodule Hologram.Query.Window do
 
   # A render's authored includes as written, beside what it embeds - an authored include of an
   # embedded relationship stays whole, in its declared order, and gains what the embedded one
-  # includes.
+  # includes. A narrowed set on the authored side is one a derived field in an include embedded, so
+  # it joins the narrowing the embedded side has: a whole set wins, two narrowings join with `or`.
   defp merged_includes(authored_include, embedded_include) do
     Map.merge(embedded_include, authored_include, fn
       _name, _embedded_sub_term, nil ->
         nil
 
       _name, embedded_sub_term, authored_sub_term ->
+        joined = joined_narrowing([authored_sub_term.filter, embedded_sub_term.filter])
         nested = merged_includes(authored_sub_term.include, embedded_sub_term.include)
 
-        %{authored_sub_term | include: nested}
+        %{authored_sub_term | filter: joined || [], include: nested}
     end)
   end
 
@@ -479,7 +481,7 @@ defmodule Hologram.Query.Window do
   # Includes read from the row a chain leads to: a relationship embedded with what it includes, and
   # a derived field by the rows it is computed from, what it includes read off those rows. The rows
   # an include holds are the ones a template reads, so a client checking permissions gets the rows
-  # their rules read with them.
+  # their rules read with them. A set an include asks for is whole, whatever narrowed it before.
   defp put_included_terms(include, root, chain, included, permission_checking?) do
     entity_type = Entity.path_target(root, chain)
 
@@ -489,7 +491,7 @@ defmodule Hologram.Query.Window do
           name_chain = List.insert_at(chain, -1, name)
 
           acc
-          |> put_path_include(root, name_chain)
+          |> put_quantified_set(root, name_chain, nil)
           |> put_policy_includes(root, name_chain, permission_checking?)
           |> put_included_terms(root, name_chain, sub_term.include, permission_checking?)
 
@@ -601,6 +603,8 @@ defmodule Hologram.Query.Window do
     end)
   end
 
+  # A derived field's source reads every row along its chain: a set before its last one is the
+  # rows every path reaches, flattened, so it is embedded whole whatever else narrows it.
   defp put_source_set(include, entity_type, [name], narrowing),
     do: put_quantified_set(include, entity_type, [name], narrowing)
 
@@ -647,8 +651,6 @@ defmodule Hologram.Query.Window do
     Map.put(include, name, %{whole | include: nested})
   end
 
-  # A derived field's source reads every row along its chain: a set before its last one is the
-  # rows every path reaches, flattened, so it is embedded whole whatever else narrows it.
   # Each quantifier's set as the chain of relationships to it from the queried row, paired with what
   # narrows it - nil for the whole set.
   #

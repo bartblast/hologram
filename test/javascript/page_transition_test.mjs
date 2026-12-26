@@ -623,14 +623,16 @@ describe("PageTransition", () => {
     });
 
     // The widest window a dispatch can outlive its page in is the one its own delay gives it -
-    // the timer survives the navigation and only meets the settle rule once the delay is up.
-    it("drops an action whose delay outlives the page that armed it", async () => {
+    // the timer survives the navigation. No page is mounted here, so none is saved when it's left, and
+    // the action is dropped once the delay is up, rather than wait for its page to be restored.
+    it("doesn't run an action whose delay outlives the page that armed it", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
       const executeActionStub = sinon
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
+      const pageModuleStub = sinon.stub(MountedPage, "module").returns(null);
       const warnStub = sinon.stub(console, "warn");
 
       try {
@@ -655,19 +657,21 @@ describe("PageTransition", () => {
       } finally {
         clock.restore();
         executeActionStub.restore();
+        pageModuleStub.restore();
         warnStub.restore();
       }
     });
 
-    // Nothing about the rule is per-action: everything the page being left had in flight goes,
-    // whatever delay each was given.
-    it("drops every action the page being left had pending", async () => {
+    // Nothing about the rule is per-action: nothing the page being left had in flight runs, whatever
+    // delay each was given. No page is mounted here either.
+    it("doesn't run any action the page being left had pending", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
       const executeActionStub = sinon
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
+      const pageModuleStub = sinon.stub(MountedPage, "module").returns(null);
       const warnStub = sinon.stub(console, "warn");
 
       const pending = (name, delay) =>
@@ -692,6 +696,7 @@ describe("PageTransition", () => {
       } finally {
         clock.restore();
         executeActionStub.restore();
+        pageModuleStub.restore();
         warnStub.restore();
       }
     });

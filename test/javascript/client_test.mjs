@@ -63,6 +63,8 @@ describe("Client", () => {
             Type.list(tokens.map((token) => Type.bitstring(token))),
           ],
           [Type.bitstring("switch_number"), Type.integer(switchNumber)],
+          [Type.bitstring("last_grant_id"), Type.integer(0)],
+          [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
         ]),
         "server",
       );
@@ -128,6 +130,38 @@ describe("Client", () => {
       IdentityTracker.period = null;
       IdentityTracker.periods = new Set();
       IdentityTracker.tag = null;
+    });
+
+    it("tells the last grant the tab had heard of", async () => {
+      App.subscriptionReceiptRegistry.startStream("test-handshake-id");
+      App.subscriptionReceiptRegistry.lastGrantId = 7;
+
+      try {
+        const run = Client.bindSubscriptions(epoch);
+        await waitForEventLoop();
+
+        const expected = Type.map([
+          [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+          [Type.atom("receipts"), Type.list()],
+          [Type.bitstring("switch_number"), Type.integer(1_001)],
+          [Type.bitstring("last_grant_id"), Type.integer(7)],
+          [
+            Type.bitstring("stream_handshake_id"),
+            Type.bitstring("test-handshake-id"),
+          ],
+        ]);
+
+        assert.equal(
+          fetchStub.firstCall.args[1].body,
+          Serializer.serialize(expected, "server"),
+        );
+
+        answers[0].resolve({ok: true});
+        await run;
+      } finally {
+        App.subscriptionReceiptRegistry.lastGrantId = 0;
+        App.subscriptionReceiptRegistry.streamHandshakeId = null;
+      }
     });
 
     it("posts the receipts the tab holds", async () => {
@@ -642,10 +676,12 @@ describe("Client", () => {
         const run = Client.bindSubscriptions(epoch);
         const onSuccess = sinon.stub();
         const onNotPage = sinon.stub();
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
         let isTakenOver = false;
 
         const fetching = Client.fetchPage(pageModule, onSuccess, onNotPage, {
           isTakenOver: () => isTakenOver,
+          previousClaim,
         });
 
         isTakenOver = true;
@@ -1155,7 +1191,8 @@ describe("Client", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("carries the number of the subscription switch when given one", () => {
+    // Before the tab's first stream opens. The server keeps whatever it granted since.
+    it("names no stream when it carries the number of the subscription switch and no last grant", () => {
       globalThis.Hologram.sync = null;
 
       const result = Client.buildPageRequestPayload(false, 1_001);
@@ -1164,6 +1201,30 @@ describe("Client", () => {
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
         [Type.bitstring("switch_number"), Type.integer(1_001)],
+        [Type.bitstring("last_grant_id"), Type.integer(0)],
+        [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("carries the last grant the tab had heard of when given one", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload(false, 1_001, {
+        handshakeId: "test-handshake-id",
+        id: 7,
+      });
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.bitstring("switch_number"), Type.integer(1_001)],
+        [Type.bitstring("last_grant_id"), Type.integer(7)],
+        [
+          Type.bitstring("stream_handshake_id"),
+          Type.bitstring("test-handshake-id"),
+        ],
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -1689,6 +1750,70 @@ describe("Client", () => {
       );
     });
 
+    describe("telling the last grant the tab had heard of", () => {
+      const lastGrant = {handshakeId: "test-handshake-id", id: 7};
+
+      const sentBody = () => globalThis.fetch.lastCall.args[1].body;
+
+      beforeEach(() => {
+        App.subscriptionReceiptRegistry.startStream("test-handshake-id");
+        App.subscriptionReceiptRegistry.lastGrantId = 7;
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(pageDataResponse({type: "page"}));
+      });
+
+      afterEach(() => {
+        App.subscriptionReceiptRegistry.lastGrantId = 0;
+        App.subscriptionReceiptRegistry.streamHandshakeId = null;
+      });
+
+      it("sends the current one", async () => {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+        assert.equal(
+          sentBody(),
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, 1_001, lastGrant),
+            "server",
+          ),
+        );
+      });
+
+      it("sends none with a prefetch", async () => {
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          isPrefetch: true,
+        });
+
+        assert.equal(
+          sentBody(),
+          Serializer.serialize(Client.buildPageRequestPayload(true), "server"),
+        );
+      });
+
+      it("sends the one of the earlier request whose navigation it goes on with", async () => {
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
+        App.subscriptionReceiptRegistry.lastGrantId = 9;
+
+        await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+          previousClaim,
+        });
+
+        assert.equal(
+          sentBody(),
+          Serializer.serialize(
+            Client.buildPageRequestPayload(false, 1_001, lastGrant),
+            "server",
+          ),
+        );
+
+        assert.isFalse(
+          App.subscriptionReceiptRegistry.claims.has(previousClaim),
+        );
+      });
+    });
+
     it("lets go of the claimed receipts when the answer isn't a page", async () => {
       sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers({}),
@@ -1895,11 +2020,12 @@ describe("Client", () => {
       assert.equal(opts.method, "POST");
 
       assert.deepStrictEqual(opts.headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
       });
 
-      assert.deepStrictEqual(JSON.parse(opts.body), {
+      assert.instanceOf(opts.body, Uint8Array);
+
+      assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(opts.body)), {
         instance_id: "test-instance-id",
         number: 3,
         ops: OPS,
@@ -1911,9 +2037,9 @@ describe("Client", () => {
     it("spells half of a surrogate pair as its bytes are", async () => {
       await Client.sendSyncOps("my_token", REQUEST, [["release", "\ud800"]]);
 
-      assert.deepStrictEqual(JSON.parse(fetching.firstCall.args[1].body).ops, [
-        ["release", "\ufffd"],
-      ]);
+      const body = new TextDecoder().decode(fetching.firstCall.args[1].body);
+
+      assert.deepStrictEqual(JSON.parse(body).ops, [["release", "\ufffd"]]);
     });
 
     it("answers the status of a reply that refused it", async () => {
@@ -1971,7 +2097,6 @@ describe("Client", () => {
       await Client.sendSyncOps("my_token", REQUEST, OPS);
 
       assert.deepStrictEqual(fetching.firstCall.args[1].headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
         "X-Hologram-User-Seal": "seal-1",
       });
@@ -2420,12 +2545,13 @@ describe("Client", () => {
       assert.equal(options.method, "POST");
 
       assert.deepStrictEqual(options.headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
       });
 
+      assert.instanceOf(options.body, Uint8Array);
+
       assert.deepStrictEqual(
-        options.body,
+        new TextDecoder().decode(options.body),
         Serializer.serialize(
           Type.map([
             [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
@@ -2556,6 +2682,33 @@ describe("Client", () => {
       sinon.assert.notCalled(schedulePushedActionStub);
     });
 
+    it("command fails with the server's text when it goes over one of the server's limits", async () => {
+      const text = "the command takes more than the limit of 8000000 bytes";
+
+      sinon.stub(globalThis, "fetch").resolves(
+        new Response(text, {
+          headers: {"hologram-command-too-large": "true"},
+          status: 413,
+        }),
+      );
+
+      const error = await Client.sendCommand(command).catch((error) => error);
+
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.equal(error.message, `command failed: ${text}`);
+    });
+
+    it("command fails with the status when a 413 is not the server's own", async () => {
+      sinon
+        .stub(globalThis, "fetch")
+        .resolves(new Response("<html></html>", {status: 413}));
+
+      const error = await Client.sendCommand(command).catch((error) => error);
+
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.equal(error.message, "command failed: 413");
+    });
+
     it("takes in the identity tag the reply carries", async () => {
       sinon.stub(globalThis, "fetch").resolves({
         headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
@@ -2639,7 +2792,6 @@ describe("Client", () => {
         await Client.sendCommand(command);
 
         assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
-          "Content-Type": "application/json",
           "X-Csrf-Token": "test-csrf-token-123",
           "X-Hologram-User-Seal": "seal-1",
         });
@@ -2847,10 +2999,10 @@ describe("Client", () => {
 
         const [first, second] = fetchStub.args.map(([, opts]) => opts);
 
-        assert.equal(second.body, first.body);
+        assert.instanceOf(second.body, Uint8Array);
+        assert.deepStrictEqual(second.body, first.body);
 
         assert.deepStrictEqual(second.headers, {
-          "Content-Type": "application/json",
           "X-Csrf-Token": "token-2",
           "X-Hologram-User-Seal": "seal-1",
         });

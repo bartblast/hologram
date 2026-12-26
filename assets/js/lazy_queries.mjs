@@ -47,9 +47,10 @@ export default class LazyQueries {
   // times the characters of a spelling and has the page of rows beside it. A longer one goes alone.
   static MAX_LENGTH = 200_000;
 
-  // The longest query a tab asks for, as it is spelled. A server takes no body near it, whatever is
-  // in it: 1,000,000 bytes is the limit in its own format, and a spelling takes at most 6 characters
-  // a byte of that. One over the limit but not this long is sent, and refused by the server.
+  // The longest query a tab asks for, as it is spelled. The server takes no longer body (see
+  // Hologram.Sync.Request.max_body_size/0), and no body near it either: 1,000,000 bytes is the limit
+  // in its own format, and a spelling takes at most 6 characters a byte of that. One over that limit
+  // but not this long is sent, and refused by the server.
   static MAX_QUERY_LENGTH = 8_000_000;
 
   // The most failed POSTs the next one names. The ones that failed first are left out: they were made
@@ -298,6 +299,7 @@ export default class LazyQueries {
   // the rows, taken once the marks of the copies replaced here are gone (see
   // LocalDatabase.forgetPageCopy).
   static takeHeldRecords(records, landed) {
+    const filed = [];
     const taken = new Set();
 
     for (const record of records) {
@@ -311,11 +313,13 @@ export default class LazyQueries {
         // Before it's filed, since its log seq is of a copy the session checked rather than a page's
         // (see LocalDatabase.noteLogSeq).
         LocalDatabase.unmarkCarried(type, id);
-        $.#fileRecord(record);
+        $.#fileRecord(record, true);
+        filed.push(record);
         taken.add(`${type} ${id}`);
       }
     }
 
+    LocalDatabase.workOutHeldRecordInverses(filed);
     Batches.takeLandedOn(taken, landed);
   }
 
@@ -656,8 +660,10 @@ export default class LazyQueries {
     );
   }
 
-  // Files a row as another tab of the group holds it.
-  static #fileRecord({facts, id, logSeq, row, type, waiting}) {
+  // Files a row as another tab of the group holds it. `movesInverses` is for one the stream vouched for
+  // there (see LocalDatabase.replaceFacts), whose pairs also start the inverse set of a held row that has
+  // none, as the ones the stream tells do.
+  static #fileRecord({facts, id, logSeq, row, type, waiting}, movesInverses) {
     // Its revisions are seen, as a frame's are (see Deltas): the next stamp this tab hands out has to
     // be above them.
     for (const revision of Object.values(row["$revisions"] ?? {})) {
@@ -667,7 +673,13 @@ export default class LazyQueries {
     LocalDatabase.putStored(type, row, waiting);
 
     for (const [relationship, targetIds] of Object.entries(facts)) {
-      LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+      LocalDatabase.replaceFacts(type, relationship, id, targetIds, {
+        movesInverses,
+        startsInverseOf: movesInverses
+          ? (targetType, targetId) =>
+              LocalDatabase.baseRow(targetType, targetId) !== null
+          : null,
+      });
     }
 
     LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
@@ -1005,6 +1017,7 @@ export default class LazyQueries {
   // are presented with no number, as the ones that tab marked refilled are.
   static #takeRows(records, rebuildSeq, landed) {
     const current = [];
+    const filed = [];
     const taken = new Set();
 
     const isBehind =
@@ -1021,8 +1034,9 @@ export default class LazyQueries {
       if (LocalDatabase.baseRow(type, id) === null) {
         // Without its log seq, since that tab can hold another digest of the sync tokens than this
         // one. The session's answer about the row brings one, or else the next frame that puts it.
-        $.#fileRecord(Object.assign({}, record, {logSeq: null}));
+        $.#fileRecord(Object.assign({}, record, {logSeq: null}), false);
         LocalDatabase.markCarried(type, id);
+        filed.push(record);
         taken.add(`${type} ${id}`);
 
         if (record.refilled || isBehind) {
@@ -1046,6 +1060,7 @@ export default class LazyQueries {
       }
     }
 
+    LocalDatabase.workOutRecordInverses(filed);
     Batches.takeLandedOn(taken, landed, {carried: true});
 
     if (current.length > 0) {

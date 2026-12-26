@@ -25,12 +25,15 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
+  alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.PlugConnUtils
+  alias Hologram.Runtime.RegexLimitError
   alias Hologram.Runtime.ReplicaIdentity
+  alias Hologram.Runtime.RequestBody
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
   alias Hologram.Server
@@ -61,16 +64,24 @@ defmodule Hologram.Controller do
     "repr-digest"
   ]
 
-  @typedoc """
-  A connection with parsed JSON body_params containing Hologram command data.
-  The body_params should contain %{"_json" => [version, data]} directly.
-  """
-  @type command_conn :: %Plug.Conn{body_params: map}
+  # A body of a command or a sync request smaller than this is decoded in the request's process, since
+  # even the densest JSON of its size takes only a few MB.
+  @max_inline_body_size 100_000
+
+  # How many bytes the body of a command may take.
+  @max_command_size 8_000_000
 
   @typedoc """
-  A connection with a parsed JSON body carrying what a client asks of its sync session.
+  A connection carrying a Hologram command. Its body is unread, or, when it came with a JSON content
+  type, already parsed by `Plug.Parsers` into body_params of `%{"_json" => [version, data]}`.
   """
-  @type sync_conn :: %Plug.Conn{body_params: map}
+  @type command_conn :: %Plug.Conn{body_params: map | Plug.Conn.Unfetched.t()}
+
+  @typedoc """
+  A connection carrying what a client asks of its sync session. Its body is unread, or, when it came
+  with a JSON content type, already parsed by `Plug.Parsers` into body_params.
+  """
+  @type sync_conn :: %Plug.Conn{body_params: map | Plug.Conn.Unfetched.t()}
 
   @doc """
   Applies a map of cookie operations to the given Plug.Conn struct.
@@ -294,9 +305,19 @@ defmodule Hologram.Controller do
   @doc """
   Handles HTTP POST command requests by building JSON response.
 
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread, and decodes it only once the CSRF token checks out. A tab opened before a deploy that
+  brought this sends a content type, so its body comes parsed and isn't read again. Answers 413 when
+  the body is over the limit, takes too much memory to decode or holds too many regexes or too many
+  bytes of them, with a header that tells it from a proxy's 413 and a text that names the limit, 408
+  when the body stopped arriving (unless the web server raises or closes the connection first), and
+  400 when it isn't JSON or doesn't spell a command the client can send. In dev, answers 503 while the dev database isn't in step with the code (see
+  `Hologram.Migrator.DevNotice.paused?/0`), which takes precedence over the CSRF check and those body
+  errors.
+
   ## Parameters
 
-    * `conn` - The Plug.Conn struct representing the HTTP request with parsed JSON body_params
+    * `initial_conn` - The Plug.Conn struct representing the HTTP request
 
   ## Returns
 
@@ -313,29 +334,43 @@ defmodule Hologram.Controller do
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
-    # Read first, so that a command whose tab moved to another page after this point is refused
-    # its subscription changes (see apply_subscription_deltas/2). It rides the conn to where the
-    # server struct is built, and the struct's metadata from there.
+    # The body is read, and the data model waited for, before anything else, for the reasons
+    # handle_write_request/1 gives.
+    {outcome, body_or_reason, conn_after_read} = read_command_body(initial_conn)
+
+    maybe_await_model()
+
+    # Read before the session, so that a command whose tab moved to another page after this point is
+    # refused its subscription changes (see apply_subscription_deltas/2). It rides the conn to where
+    # the server struct is built, and the struct's metadata from there.
     started_at = System.system_time(:millisecond)
 
     initialized_conn =
-      initial_conn
+      conn_after_read
       |> PlugConnUtils.init_conn()
       |> Plug.Conn.put_private(:hologram_command_started_at, started_at)
 
     conn = Session.init(initialized_conn)
 
-    if validate_csrf_token(conn) do
-      with {:ok, payload} <- read_payload(conn, :sub_receipts, &is_binary/1),
-           true <- command_payload?(payload) do
-        handle_command_payload(conn, payload)
-      else
-        _malformed -> send_text(conn, 400, "Bad Request")
-      end
-    else
+    cond do
+      # Checked once the wait is over, since a live reload pass changes the status.
+      DevNotice.paused?() ->
+        DevNotice.refuse(conn)
+
       # A session that was reset fails the check, since the token went with it, and Session.init/1
       # has minted a new session ID by now: the client learns of the new identity here.
-      refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
+      not validate_csrf_token(conn) ->
+        refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
+
+      outcome == :error ->
+        send_command_body_error(conn, body_or_reason)
+
+      # Decoded last, so that a request with no valid token costs only its bytes.
+      true ->
+        case read_command_payload(body_or_reason) do
+          {:ok, payload} -> handle_command_payload(conn, payload)
+          {:error, reason} -> send_command_body_error(conn, reason)
+        end
     end
   end
 
@@ -378,16 +413,68 @@ defmodule Hologram.Controller do
         client_identity
       )
     else
-      Logger.warning("instance_id cross-check failed")
-
       # The tab's instance was established under another identity than the caller's, so this
       # reply can be where the client learns the user changed.
       conn
       |> put_identity_tag_header()
-      |> Plug.Conn.put_status(403)
-      |> Controller.text("Forbidden")
-      |> Plug.Conn.halt()
+      |> forbid("instance_id cross-check failed")
     end
+  end
+
+  defp read_command_body(%{body_params: %{"_json" => parsed_json}} = conn) do
+    {:ok, {:parsed, parsed_json}, conn}
+  end
+
+  defp read_command_body(conn) do
+    case RequestBody.read(conn, @max_command_size) do
+      {:ok, body, new_conn} -> {:ok, {:raw, body}, new_conn}
+      {:error, reason, new_conn} -> {:error, reason, new_conn}
+    end
+  end
+
+  # A body that spells no term, or holds a value the client can't send, is malformed, and so is a
+  # payload that doesn't have a command's shape.
+  defp read_command_payload(source) do
+    with {:ok, payload} <- decode_command(source),
+         true <- client_payload?(payload, :sub_receipts, &is_binary/1),
+         true <- command_payload?(payload) do
+      {:ok, payload}
+    else
+      {:error, reason} -> {:error, reason}
+      false -> {:error, :malformed}
+    end
+  rescue
+    error in RegexLimitError ->
+      {:error, error.reason}
+
+    exception ->
+      log_undecodable_body(exception, __STACKTRACE__)
+      {:error, :malformed}
+  end
+
+  defp decode_command({:raw, body} = source) when byte_size(body) < @max_inline_body_size do
+    deserialize_command(source)
+  end
+
+  # How big a body Plug.Parsers parsed was isn't known, so it always gets the memory cap.
+  defp decode_command(source) do
+    max_memory = CappedProcess.max_decode_memory()
+
+    case CappedProcess.run(fn -> deserialize_command(source) end, max_memory) do
+      {:ok, result} -> result
+      {:error, :memory_limit} -> {:error, :memory_limit}
+    end
+  end
+
+  defp deserialize_command({:raw, body}) do
+    case Jason.decode(body) do
+      {:ok, parsed_json} -> deserialize_command({:parsed, parsed_json})
+      {:error, _reason} -> {:error, :invalid}
+    end
+  end
+
+  defp deserialize_command({:parsed, parsed_json}) do
+    {:ok, Deserializer.deserialize(parsed_json)}
   end
 
   # Returns true when the registry has no entry for the `instance_id` (the
@@ -825,7 +912,7 @@ defmodule Hologram.Controller do
 
   defp handle_page_request_payload(conn, page_module, payload) do
     {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id,
-     switch_number} =
+     switch_number, last_grant} =
       extract_page_request_payload(payload)
 
     if other_build?(client_build) do
@@ -838,7 +925,8 @@ defmodule Hologram.Controller do
         client_claimed_sub_keys,
         prefetch?,
         client_replica_id,
-        switch_number
+        switch_number,
+        last_grant
       )
     end
   end
@@ -850,7 +938,8 @@ defmodule Hologram.Controller do
          client_claimed_sub_keys,
          prefetch?,
          client_replica_id,
-         switch_number
+         switch_number,
+         last_grant
        ) do
     # The route params travel in the query string here too, since the client asks for the page by
     # its module, not by its URL.
@@ -863,6 +952,7 @@ defmodule Hologram.Controller do
       client_replica_id: client_replica_id,
       initial_page?: false,
       instance_id: instance_id,
+      last_grant: last_grant,
       prefetch?: prefetch?,
       switch_number: switch_number
     ]
@@ -892,6 +982,9 @@ defmodule Hologram.Controller do
   that switches the tab's subscriptions. The connection refuses the replacement when it already knows
   a higher number, from another replacement or from its own start. A client on an earlier release
   sends none, and its replacement always applies.
+
+  Next to the number it can carry the last subscription granted from outside a handler that the client
+  had heard of. The connection keeps the ones granted later, which the client couldn't name.
 
   There is no CSRF check, as the SSE handshake and the page request have none: the receipts are signed
   for the instance, so the request can bind only what they name, and clearing the bindings takes an
@@ -928,7 +1021,8 @@ defmodule Hologram.Controller do
         receipts,
         session_id,
         Session.get_user_id(conn),
-        extract_switch_number(payload)
+        extract_switch_number(payload),
+        extract_last_grant(payload)
       )
 
       conn
@@ -941,6 +1035,12 @@ defmodule Hologram.Controller do
   Handles an HTTP POST carrying what a client asks of its sync session (see
   `Hologram.Sync.Request`).
 
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread, and decodes it only once the CSRF token checks out. A tab opened before a deploy that
+  brought this sends a content type, so its body comes parsed and isn't read again. Answers 413 when
+  the body is over the limit or takes too much memory to decode, 408 when it stopped arriving (unless
+  the web server raises or closes the connection first), and 400 when it isn't a sync request.
+
   Checks the CSRF token and the instance cross-check exactly as a command request does, and passes
   the ops on to the stream of the client's instance, whichever node holds it, which hands them to
   its session. The token names the session they are for, as the client heard it. Answers with no
@@ -948,7 +1048,10 @@ defmodule Hologram.Controller do
   """
   @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
   def handle_sync_request(initial_conn) do
-    initialized_conn = PlugConnUtils.init_conn(initial_conn)
+    # The body is read before anything else, for the reasons handle_write_request/1 gives.
+    {outcome, body_or_reason, conn_after_read} = read_sync_body(initial_conn)
+
+    initialized_conn = PlugConnUtils.init_conn(conn_after_read)
 
     # Every reply names the identity, as a write request's does.
     conn =
@@ -960,27 +1063,79 @@ defmodule Hologram.Controller do
       not validate_csrf_token(conn) ->
         refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
 
-      SyncRequest.too_big?(conn.body_params) ->
-        send_text(conn, 413, "Content Too Large")
+      outcome == :error ->
+        send_sync_body_error(conn, body_or_reason)
 
-      not caller_owns_instance_id?(conn, conn.body_params["instance_id"]) ->
-        forbid(conn, "instance_id cross-check failed")
-
+      # Decoded last, so that a request with no valid token costs only its bytes.
       true ->
-        route_sync_request(conn)
+        case decode_sync_body(body_or_reason) do
+          {:ok, payload} -> handle_decoded_sync_request(%{conn | body_params: payload})
+          {:error, reason} -> send_sync_body_error(conn, reason)
+        end
     end
+  end
+
+  defp decode_sync_body({:parsed, payload}), do: validate_sync_size(payload)
+
+  defp decode_sync_body({:raw, body}) when byte_size(body) < @max_inline_body_size do
+    decode_sync_json(body)
+  end
+
+  # A request within the limit that Hologram.Sync.Request.too_big?/1 checks can reach the memory cap
+  # when most of its characters are escaped in JSON, and is refused as too big.
+  defp decode_sync_body({:raw, body}) do
+    max_memory = CappedProcess.max_decode_memory()
+
+    case CappedProcess.run(fn -> decode_sync_json(body) end, max_memory) do
+      {:ok, result} -> result
+      {:error, :memory_limit} -> {:error, :too_large}
+    end
+  end
+
+  # The size is checked here, in the capped process for a big body, so that a payload that is too big
+  # isn't copied to the request's process.
+  defp decode_sync_json(body) do
+    case Jason.decode(body) do
+      {:ok, payload} when is_map(payload) -> validate_sync_size(payload)
+      _fallback -> {:error, :invalid}
+    end
+  end
+
+  defp handle_decoded_sync_request(conn) do
+    if caller_owns_instance_id?(conn, conn.body_params["instance_id"]) do
+      route_sync_request(conn)
+    else
+      forbid(conn, "instance_id cross-check failed")
+    end
+  end
+
+  # An empty map is what Plug.Parsers leaves for a body it didn't parse.
+  defp read_sync_body(%{body_params: body_params} = conn)
+       when not is_struct(body_params) and body_params != %{} do
+    {:ok, {:parsed, body_params}, conn}
+  end
+
+  defp read_sync_body(conn) do
+    case RequestBody.read(conn, SyncRequest.max_body_size()) do
+      {:ok, body, new_conn} -> {:ok, {:raw, body}, new_conn}
+      {:error, reason, new_conn} -> {:error, reason, new_conn}
+    end
+  end
+
+  defp validate_sync_size(payload) do
+    if SyncRequest.too_big?(payload), do: {:error, :too_large}, else: {:ok, payload}
   end
 
   @doc """
   Handles an HTTP POST carrying a batch of client writes.
 
   Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
-  unread. Answers 413 when it's over the limit, 408 when it stopped arriving (unless the web server
-  raises or closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503
-  while the dev database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`),
-  and the client sends the batch again later. The 503 comes once the body is read and the wait for
-  the data model is over, so a slow upload delays it, and it takes precedence over the CSRF check
-  and those body errors.
+  unread, and decodes it only once the CSRF token checks out. Answers 413 when it's over the limit or
+  takes too much memory to decode, 408 when it stopped arriving (unless the web server raises or
+  closes the connection first), and 400 when it isn't a JSON object. In dev, answers 503 while the dev
+  database isn't in step with the code (see `Hologram.Migrator.DevNotice.paused?/0`), and the client
+  sends the batch again later. The 503 comes once the body is read and the wait for the data model is
+  over, so a slow upload delays it, and it takes precedence over the CSRF check and those body errors.
 
   Checks the CSRF token and the instance cross-check exactly as a command request does, checks that
   the batch was made for the session's user and that its replica id is one the session presenting
@@ -1001,7 +1156,7 @@ defmodule Hologram.Controller do
     # the browser as a reset connection, and before the session is fetched, since the upload can
     # take minutes and a session kept on the server may change meanwhile. The wait for the data model
     # goes between them, since a save can come during the upload, and the wait can be long too.
-    {outcome, value, conn_after_read} = WriteBatchBody.read(initial_conn)
+    {outcome, body_or_reason, conn_after_read} = WriteBatchBody.read(initial_conn)
 
     maybe_await_model()
 
@@ -1022,11 +1177,15 @@ defmodule Hologram.Controller do
       not validate_csrf_token(conn) ->
         forbid(conn, "CSRF token validation failed")
 
-      outcome == :ok ->
-        handle_validated_write_request(%{conn | body_params: value})
-
       outcome == :error ->
-        send_write_body_error(conn, value)
+        send_write_body_error(conn, body_or_reason)
+
+      # Decoded last, so that a request with no valid token costs only its bytes.
+      true ->
+        case WriteBatchBody.decode(body_or_reason) do
+          {:ok, payload} -> handle_validated_write_request(%{conn | body_params: payload})
+          {:error, reason} -> send_write_body_error(conn, reason)
+        end
     end
   end
 
@@ -1380,17 +1539,26 @@ defmodule Hologram.Controller do
   # behind the replacements can be handled in any order, so each carries the number the client gave to
   # its request, and the connection refuses one lower than the number it already knows. A request of a
   # client on an earlier release has no number, and its replacement always applies. Nothing is awaited.
-  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, nil) do
+  #
+  # The last grant goes along for the connection to tell which subscriptions the client hadn't heard of
+  # (see `extract_last_grant/1`).
+  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, nil, _last_grant) do
     broadcast_to_instance(instance_id, {:replace_subscriptions, sub_keys, user_id})
   end
 
   # The second message is a copy for a rolling deploy: a connection on an earlier release ignores the
   # numbered message and applies the copy. A connection on this release ignores the copy, which it
   # tells from a replacement with no number by the keys being a MapSet.
-  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number) do
+  defp broadcast_subscription_replacement(
+         instance_id,
+         sub_keys,
+         user_id,
+         switch_number,
+         last_grant
+       ) do
     broadcast_to_instance(
       instance_id,
-      {:replace_subscriptions, sub_keys, user_id, switch_number}
+      {:replace_subscriptions, sub_keys, user_id, switch_number, last_grant}
     )
 
     broadcast_to_instance(
@@ -1421,7 +1589,12 @@ defmodule Hologram.Controller do
     case run_result do
       {:rendered, conn, %{server_struct: rendered_server_struct}} ->
         if !renderer_opts[:prefetch?],
-          do: publish_subscriptions(rendered_server_struct, renderer_opts[:switch_number])
+          do:
+            publish_subscriptions(
+              rendered_server_struct,
+              renderer_opts[:switch_number],
+              renderer_opts[:last_grant]
+            )
 
         publish_identity_change(conn, server_struct, rendered_server_struct)
         Realtime.flush_broadcasts(rendered_server_struct)
@@ -1576,6 +1749,20 @@ defmodule Hologram.Controller do
 
   defp build_subsequent_page_response({:terminal, conn, server_struct}) do
     put_terminal_page_data(conn, server_struct)
+  end
+
+  # The code past the payload's reading enumerates the list under the given key and names topics by
+  # the instance ID, so a payload where either is anything else, or where an item of the list isn't
+  # valid, doesn't have the shape the client sends.
+  defp client_payload?(payload, list_key, valid_item?) do
+    case payload do
+      %{^list_key => list, instance_id: instance_id}
+      when is_list(list) and is_binary(instance_id) ->
+        not List.improper?(list) and Enum.all?(list, valid_item?)
+
+      _malformed ->
+        false
+    end
   end
 
   # The replica the request names, or nil when it names none or by anything but the spelling the server
@@ -1842,8 +2029,9 @@ defmodule Hologram.Controller do
   # keys the client claims to currently hold in its subscription receipt registry, the build the
   # tab runs, which a tab with no data layer doesn't send, whether the page is only prefetched,
   # which a client sends just for a prefetch, the replica whose batches the page says it includes,
-  # which a client sends just while it has some queued, and the number of the subscription switch
-  # (see `extract_switch_number/1`). The last three come under string keys (see
+  # which a client sends just while it has some queued, the number of the subscription switch (see
+  # `extract_switch_number/1`), and the last grant the client had heard of (see
+  # `extract_last_grant/1`). The last four come under string keys (see
   # `Client.buildPageRequestPayload`).
   defp extract_page_request_payload(payload) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} = payload
@@ -1856,9 +2044,26 @@ defmodule Hologram.Controller do
     prefetch? = Map.get(payload, "prefetch?", false)
     client_replica_id = client_replica_id(payload["replica_id"])
     switch_number = extract_switch_number(payload)
+    last_grant = extract_last_grant(payload)
 
     {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id,
-     switch_number}
+     switch_number, last_grant}
+  end
+
+  # The last subscription granted from outside a handler that the client had heard of when it sent a
+  # request that switches its subscriptions, as `{handshake_id, last_grant_id}`. The ids are comparable
+  # only within one stream, so the handshake id names the stream it heard them on, and is empty when no
+  # stream has opened yet. Nil when either is missing or malformed, as from a client on an earlier
+  # release. Under string keys, for the reason `extract_switch_number/1` gives.
+  defp extract_last_grant(payload) do
+    case payload do
+      %{"last_grant_id" => last_grant_id, "stream_handshake_id" => handshake_id}
+      when is_integer(last_grant_id) and is_binary(handshake_id) ->
+        {handshake_id, last_grant_id}
+
+      _no_last_grant ->
+        nil
+    end
   end
 
   # The number the client gave to a request that switches its subscriptions, nil when it gave none, as
@@ -1998,6 +2203,14 @@ defmodule Hologram.Controller do
     Logger.error(
       "#{message}:\n\n" <> format_exception(kind, normalized_reason, stacktrace),
       crash_reason: crash_reason
+    )
+  end
+
+  # The exception is logged, since its message tells the developer what to send instead and the
+  # response doesn't carry it.
+  defp log_undecodable_body(exception, stacktrace) do
+    Logger.error(
+      "request body can't be decoded: " <> Exception.format(:error, exception, stacktrace)
     )
   end
 
@@ -2299,14 +2512,15 @@ defmodule Hologram.Controller do
   # Replaces the instance's whole set of subscriptions with the ones its new page declares. Not called
   # for a prefetched page, which isn't the tab's page yet. A miss is legitimate on an initial render,
   # where no connection exists yet and the receipts ride the response into the handshake.
-  defp publish_subscriptions(%Server{instance_id: nil}, _switch_number), do: :ok
+  defp publish_subscriptions(%Server{instance_id: nil}, _switch_number, _last_grant), do: :ok
 
-  defp publish_subscriptions(server, switch_number) do
+  defp publish_subscriptions(server, switch_number, last_grant) do
     broadcast_subscription_replacement(
       server.instance_id,
       server.subscriptions,
       server.user_id,
-      switch_number
+      switch_number,
+      last_grant
     )
   end
 
@@ -2341,7 +2555,7 @@ defmodule Hologram.Controller do
       |> Plug.Conn.send_resp(204, "")
       |> Plug.Conn.halt()
     else
-      _malformed -> send_text(conn, 400, "Bad Request")
+      _malformed -> send_sync_body_error(conn, :invalid)
     end
   end
 
@@ -2418,24 +2632,18 @@ defmodule Hologram.Controller do
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
   end
 
-  # Reads the Hologram-serialized JSON body of a client's request. The code past this enumerates the
-  # list under the given key and names topics by the instance ID, so a payload where either is
-  # anything else, or where an item of the list isn't valid, is an error. So is a body that can't be
-  # decoded or holds a value the client can't send.
+  # Reads the Hologram-serialized JSON body of a client's request that Plug.Parsers parsed. A payload
+  # of the wrong shape is an error (see client_payload?/3), and so is a body that can't be decoded or
+  # holds a value the client can't send.
   defp read_payload(conn, list_key, valid_item?) do
     with {:ok, payload} <- deserialize_body(conn),
-         %{^list_key => list, instance_id: instance_id}
-         when is_list(list) and is_binary(instance_id) <- payload,
-         false <- List.improper?(list),
-         true <- Enum.all?(list, valid_item?) do
+         true <- client_payload?(payload, list_key, valid_item?) do
       {:ok, payload}
     else
       _malformed -> :error
     end
   end
 
-  # The exception is logged, since its message tells the developer what to send instead and the
-  # response doesn't carry it.
   defp deserialize_body(conn) do
     payload =
       conn.body_params
@@ -2445,11 +2653,7 @@ defmodule Hologram.Controller do
     {:ok, payload}
   rescue
     exception ->
-      Logger.error(
-        "request body can't be decoded: " <>
-          Exception.format(:error, exception, __STACKTRACE__)
-      )
-
+      log_undecodable_body(exception, __STACKTRACE__)
       :error
   end
 
@@ -2462,13 +2666,20 @@ defmodule Hologram.Controller do
 
   # Every binding is tagged with the current user, the ones of anonymous receipts included, as a page
   # request tags them.
-  defp replace_subscriptions(instance_id, receipts, session_id, user_id, switch_number) do
+  defp replace_subscriptions(
+         instance_id,
+         receipts,
+         session_id,
+         user_id,
+         switch_number,
+         last_grant
+       ) do
     {validated_bindings, _refreshed_receipts} =
       verify_and_refresh_receipts(receipts, instance_id, session_id, user_id)
 
     sub_keys = Enum.map(validated_bindings, fn {sub_key, _authorizing_user_id} -> sub_key end)
 
-    broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number)
+    broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number, last_grant)
   end
 
   # A path param wins over a query param of the same name: the route names it, so the path is
@@ -2694,9 +2905,49 @@ defmodule Hologram.Controller do
     |> Plug.Conn.send_resp()
   end
 
+  defp send_command_body_error(conn, :invalid), do: send_text(conn, 400, "body must be JSON")
+
+  defp send_command_body_error(conn, :malformed), do: send_text(conn, 400, "Bad Request")
+
+  defp send_command_body_error(conn, :timeout), do: send_text(conn, 408, "Request Timeout")
+
+  # The header tells the client that the 413 is Hologram's and not a proxy's, so that it can show the
+  # text.
+  defp send_command_body_error(conn, reason) do
+    message =
+      case reason do
+        :memory_limit ->
+          "decoding the command takes more than the limit of " <>
+            "#{div(CappedProcess.max_decode_memory(), 1_000_000)} MB of memory"
+
+        :too_large ->
+          "the command takes more than the limit of #{@max_command_size} bytes"
+
+        :too_many_regex_bytes ->
+          "the command holds more than the limit of " <>
+            "#{Deserializer.max_client_regex_bytes()} bytes of regexes"
+
+        :too_many_regexes ->
+          "the command holds more than the limit of #{Deserializer.max_client_regexes()} regexes"
+      end
+
+    Logger.warning("Command refused: #{message}")
+
+    conn
+    |> Plug.Conn.put_resp_header("hologram-command-too-large", "true")
+    |> send_text(413, message)
+  end
+
+  defp send_sync_body_error(conn, :invalid), do: send_text(conn, 400, "Bad Request")
+
+  defp send_sync_body_error(conn, :timeout), do: send_text(conn, 408, "Request Timeout")
+
+  defp send_sync_body_error(conn, :too_large), do: send_text(conn, 413, "Content Too Large")
+
   defp send_write_body_error(conn, reason) do
     {status, message} =
       case reason do
+        :memory_limit -> {413, "Content Too Large"}
         :too_large -> {413, "Content Too Large"}
         :timeout -> {408, "Request Timeout"}
         :invalid -> {400, "body must be a JSON object"}
@@ -2709,9 +2960,17 @@ defmodule Hologram.Controller do
     |> Plug.Conn.halt()
   end
 
-  # Names the server's batch limit on its own 413, so a browser can tell it from a proxy's - which
-  # carries none - and say what to change: a tab opened before a deploy lowered the limit still
-  # checks its batches against the old one.
+  # Names the limit the batch went over on the server's own 413, so a browser can tell it from a
+  # proxy's - which carries none - and say what to change.
+  defp put_write_batch_limit_header(conn, :memory_limit) do
+    Plug.Conn.put_resp_header(
+      conn,
+      "hologram-write-batch-memory-limit",
+      Integer.to_string(WriteBatchBody.max_memory())
+    )
+  end
+
+  # A tab opened before a deploy lowered the limit still checks its batches against the old one.
   defp put_write_batch_limit_header(conn, :too_large) do
     Plug.Conn.put_resp_header(
       conn,

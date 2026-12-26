@@ -6,6 +6,7 @@ import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import Deltas from "../../assets/js/deltas.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
@@ -1819,6 +1820,238 @@ describe("LazyQueries", () => {
       LocalDatabase.noteHeldLogSeq(TASK, "t1", 9);
 
       assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
+    });
+
+    describe("with an inverse set reversing a to-many of its rows", () => {
+      beforeEach(() => {
+        globalThis.Hologram.sync.model = {
+          "MyApp.Tag": {
+            attributes: {id: "id"},
+            inverses: {
+              tasks: {
+                forward: "tags",
+                reference: false,
+                sort: [],
+                toMany: true,
+                type: "MyApp.Task",
+              },
+            },
+            relationships: {},
+            serverOnly: [],
+          },
+          "MyApp.Task": {
+            attributes: {id: "id", title: "string"},
+            relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+            serverOnly: [],
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.putRow("MyApp.Tag", {id: "g1"});
+        LocalDatabase.putRow("MyApp.Tag", {id: "g2"});
+        LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t9"]);
+      });
+
+      const tasks = () =>
+        Array.from(LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g1"));
+
+      const record = (...tags) => ({
+        facts: {tags},
+        id: "t1",
+        row: {id: "t1"},
+        type: TASK,
+        waiting: null,
+      });
+
+      it("adds a row it files to the set", () => {
+        LazyQueries.takeHeldRecords([record("g1")]);
+
+        assert.deepStrictEqual(tasks(), ["t9", "t1"]);
+      });
+
+      // The leader hands over a row the session vouched for with no links of its own.
+      it("starts the set of a held row that has none", () => {
+        LazyQueries.takeHeldRecords([record("g2", "g3")]);
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g2"),
+          new Set(["t1"]),
+        );
+
+        assert.isFalse(LocalDatabase.hasFacts("MyApp.Tag", "tasks", "g3"));
+      });
+
+      it("takes a row it files without the pair out of the set", () => {
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.markCarried(TASK, "t1");
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+        LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t1", "t9"]);
+
+        LazyQueries.takeHeldRecords([record()]);
+
+        assert.deepStrictEqual(tasks(), ["t9"]);
+      });
+
+      it("works out the set of a row it files that names it another way", () => {
+        globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
+
+        LazyQueries.takeHeldRecords([
+          record("g3"),
+          {
+            facts: {holders: ["t1"]},
+            id: "g3",
+            row: {id: "g3"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g3"),
+          new Set(["t1"]),
+        );
+      });
+
+      // What is held of a lazy row's pairs can be a part of them.
+      it("keeps the members of a set it works out, whether or not their own pairs are held", () => {
+        globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
+
+        LocalDatabase.markCarried("MyApp.Tag", "g1");
+        LocalDatabase.putRow(TASK, {id: "t8"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t8", []);
+        LocalDatabase.putRow(TASK, {id: "t9"});
+        LocalDatabase.replaceFacts("MyApp.Tag", "tasks", "g1", ["t8", "t9"]);
+
+        LazyQueries.takeHeldRecords([
+          {
+            facts: {},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(tasks(), ["t8", "t9"]);
+      });
+
+      it("keeps a member an answer filed another pair under", () => {
+        globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
+
+        LocalDatabase.markCarried("MyApp.Tag", "g1");
+        LocalDatabase.putRow(TASK, {id: "t9"});
+
+        // As the answer to a write adding the pair does.
+        LocalDatabase.addFact(TASK, "tags", "t9", "g2");
+
+        LazyQueries.takeHeldRecords([
+          {
+            facts: {},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(tasks(), ["t9"]);
+      });
+
+      // The set waits for the marker in the tab the record comes from.
+      it("works out the set another tab's record leaves out", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Tag"];
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+        Deltas.apply({put_entity: {"MyApp.Tag": [{id: "g1"}]}});
+
+        const [held] = LocalDatabase.records(["MyApp.Tag g1"]);
+        assert.deepStrictEqual(held.facts, {});
+
+        LocalDatabase.reset();
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+        LazyQueries.takeHeldRecords([held]);
+
+        assert.deepStrictEqual(tasks(), ["t1"]);
+      });
+
+      // A tab that follows can hear the record before it learns what is complete.
+      it("keeps a set a page filed that the record leaves out until the marker", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Tag"];
+
+        LocalDatabase.markCarried("MyApp.Tag", "g1");
+
+        LazyQueries.takeHeldRecords([
+          {
+            facts: {},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(tasks(), ["t9"]);
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+        LocalDatabase.markAllSynced();
+
+        assert.deepStrictEqual(tasks(), ["t1"]);
+      });
+
+      it("takes a member no pair names out of a set the record leaves out once the source type is synced", () => {
+        globalThis.Hologram.sync.lazyTypes = ["MyApp.Tag"];
+
+        LocalDatabase.markAllSynced();
+        LocalDatabase.markCarried("MyApp.Tag", "g1");
+
+        LazyQueries.takeHeldRecords([
+          {
+            facts: {},
+            id: "g1",
+            row: {id: "g1"},
+            type: "MyApp.Tag",
+            waiting: null,
+          },
+        ]);
+
+        assert.deepStrictEqual(tasks(), []);
+      });
+
+      it("works out the set of another tab's row that names it another way", () => {
+        globalThis.Hologram.sync.lazyTypes = [TASK, "MyApp.Tag"];
+
+        LazyQueries.takeTab(
+          "tab_2",
+          [],
+          [
+            {
+              facts: {holders: ["t1"]},
+              id: "g3",
+              row: {id: "g3"},
+              type: "MyApp.Tag",
+              waiting: null,
+            },
+            record("g3"),
+          ],
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds("MyApp.Tag", "tasks", "g3"),
+          new Set(["t1"]),
+        );
+      });
+
+      // Nothing vouched for the pair yet.
+      it("leaves the set alone for a row another tab's page carried", () => {
+        LazyQueries.takeTab("tab_2", [], [record("g1")]);
+
+        assert.isTrue(LocalDatabase.isCarried(TASK, "t1"));
+        assert.deepStrictEqual(tasks(), ["t9"]);
+      });
     });
 
     it("takes how far the log went with each row it files", () => {

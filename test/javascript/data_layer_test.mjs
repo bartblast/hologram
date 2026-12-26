@@ -983,6 +983,12 @@ describe("DataLayer", () => {
               LocalDatabase.baseTargetIds(TASK, "tags", "t1").has("x");
 
             beforeEach(() => {
+              globalThis.Hologram.sync.model[TASK].relationships = {
+                tags: {toMany: true, type: "MyApp.Tag"},
+              };
+
+              Model.reset();
+
               LocalDatabase.addFact(TASK, "tags", "t1", "x");
 
               ready(sortedByTitle(), ["t1", "t2"]);

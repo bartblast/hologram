@@ -33,6 +33,20 @@ defmodule HologramFeatureTests.ActionsTest do
   alias HologramFeatureTests.Actions.Page8
   alias HologramFeatureTests.Actions.Page9
 
+  defp assert_delayed_actions_ran(session) do
+    session
+    |> assert_text(css("#layout_result"), ~s/"layout_action_ran"/)
+    |> assert_text(css("#component_21_result"), ~s/"component_action_ran"/)
+    |> assert_text(css("#page_result"), ~s/"page_action_ran"/)
+  end
+
+  defp click_delayed_action_buttons(session) do
+    session
+    |> click(button("Run delayed layout action"))
+    |> click(button("Run delayed component action"))
+    |> click(button("Run delayed page action"))
+  end
+
   describe "syntax" do
     feature "text syntax", %{session: session} do
       session
@@ -470,6 +484,67 @@ defmodule HologramFeatureTests.ActionsTest do
       |> assert_page(Page21)
       |> sleep(3_500)
       |> assert_text("Page 21 title")
+    end
+
+    # A snapshot takes along the actions its page still waits for. Back comes well within the delay
+    # here, so they run on the restored page once the rest of it has passed.
+    feature "going back before the delay runs out runs the pending actions on the restored page",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> click_delayed_action_buttons()
+      |> click(link("Page 21 link"))
+      |> assert_page(Page21)
+      |> go_back()
+      |> assert_page(Page20)
+      |> assert_delayed_actions_ran()
+    end
+
+    # The delay keeps running while the user is away, so the actions are overdue by the time of
+    # Back. The nil on the destination shows that the layout action has not run there instead.
+    feature "going back after the delay ran out runs the pending actions on the restored page",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> click_delayed_action_buttons()
+      |> click(link("Page 21 link"))
+      |> assert_page(Page21)
+      |> sleep(3_500)
+      |> assert_text(css("#layout_result"), "nil")
+      |> go_back()
+      |> assert_page(Page20)
+      |> assert_delayed_actions_ran()
+    end
+
+    feature "going forward runs the pending actions on the restored page", %{session: session} do
+      session
+      |> visit(Page21)
+      |> click(link("Page 20 link"))
+      |> assert_page(Page20)
+      |> click_delayed_action_buttons()
+      |> go_back()
+      |> assert_page(Page21)
+      |> go_forward()
+      |> assert_page(Page20)
+      |> assert_delayed_actions_ran()
+    end
+
+    # The test's session runs Chrome with the back/forward cache turned off, so Back loads a new
+    # document, which has none of the old one's timers and finds the actions in the stored snapshot.
+    # The mark makes the test fail if the browser still brings the old document back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "going back from a page outside the app runs the pending actions on the restored page",
+            %{session: session} do
+      session
+      |> visit(Page20)
+      |> mark_document()
+      |> click_delayed_action_buttons()
+      |> click(link("External link"))
+      |> assert_text("External Page")
+      |> go_back()
+      |> assert_page(Page20)
+      |> wait_for_unmarked_document()
+      |> assert_delayed_actions_ran()
     end
 
     # Positive control for the continuation drop below: the same click arms a continuation that

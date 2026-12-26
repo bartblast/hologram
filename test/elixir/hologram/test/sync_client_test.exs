@@ -22,6 +22,24 @@ defmodule Hologram.Test.SyncClientTest do
     %{"data" => ~s({"token":"#{token}"}), "event" => "sync_session", "id" => "1"}
   end
 
+  # Starts a bare socket that hands the one request it gets to the test and gives the answer, and
+  # returns its base URL.
+  defp start_answering_server(answer) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(listener)
+    test_pid = self()
+
+    Task.start_link(fn ->
+      {:ok, socket} = :gen_tcp.accept(listener)
+      send(test_pid, {:request, receive_request(socket, "")})
+
+      :ok = :gen_tcp.send(socket, answer)
+      :gen_tcp.close(socket)
+    end)
+
+    "http://127.0.0.1:#{port}"
+  end
+
   describe "await_frame/3" do
     test "hands over a frame the client has already read" do
       client = client_holding([frame("synced"), frame("sync_deltas")])
@@ -236,26 +254,13 @@ defmodule Hologram.Test.SyncClientTest do
   describe "post_write_batch/4" do
     # A host's JSON parser would read a body sent as JSON before the write route reads it itself,
     # and the route would find none. The browser sends no content type; :httpc always sends one, so
-    # it sends one no parser takes. Answered by a bare socket that hands the request it got to the
-    # test.
+    # it sends one no parser takes.
     test "sends the batch with a content type no host parser reads" do
-      {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
-      {:ok, port} = :inet.port(listener)
-      test_pid = self()
-
-      Task.start_link(fn ->
-        {:ok, socket} = :gen_tcp.accept(listener)
-        send(test_pid, {:request, receive_request(socket, "")})
-
-        :ok =
-          :gen_tcp.send(
-            socket,
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n" <>
-              "content-length: 2\r\nconnection: close\r\n\r\n{}"
-          )
-
-        :gen_tcp.close(socket)
-      end)
+      base_url =
+        start_answering_server(
+          "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n" <>
+            "content-length: 2\r\nconnection: close\r\n\r\n{}"
+        )
 
       session = %{
         boot_data: %{"actorKey" => "u0123", "replicaId" => "r1", "replicaToken" => "t1"},
@@ -265,7 +270,7 @@ defmodule Hologram.Test.SyncClientTest do
 
       batch = %{batch_id: "b1", data_model_digest: "d1", instance_id: "i1", seq: 1, writes: []}
 
-      assert post_write_batch("http://127.0.0.1:#{port}", session, batch, 5_000) ==
+      assert post_write_batch(base_url, session, batch, 5_000) ==
                {:ok, 200, %{}}
 
       assert_received {:request, request}
@@ -282,6 +287,27 @@ defmodule Hologram.Test.SyncClientTest do
       assert_raise RuntimeError,
                    "the client has no CSRF token, since its :cookie_path is no Hologram page",
                    fn -> subscribe(client, "my_key", MyApp.BoardPage, :cards, []) end
+    end
+
+    # The reason is the one post_write_batch/4 has.
+    test "sends the request with a content type no host parser reads" do
+      base_url =
+        start_answering_server("HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+
+      client = %SyncClient{
+        base_url: base_url,
+        cookie: "my_cookie",
+        csrf_token: "my_csrf_token",
+        instance_id: "my_instance",
+        session_token: "my_token"
+      }
+
+      assert subscribe(client, "my_key", "MyApp.BoardPage", :cards, []).request_number == 2
+
+      assert_received {:request, request}
+
+      assert request =~ ~r/^content-type: application\/octet-stream\r$/mi
+      assert request =~ ~r/^x-csrf-token: my_csrf_token\r$/mi
     end
   end
 

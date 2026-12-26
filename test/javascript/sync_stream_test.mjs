@@ -1116,7 +1116,7 @@ describe("SyncStream", () => {
     it("skips a saved count after a resync that follows relayed rules from a tab not known to declare this bundle's lazy types", () => {
       SyncStream.syncCursor = "Nzc4LjA";
       SyncStream.placeIsWhole = true;
-      sinon.stub(Model, "replaceRules");
+      sinon.stub(Model, "replaceRules").returns([]);
       globalThis.Hologram.sync = {};
 
       try {
@@ -1603,6 +1603,457 @@ describe("SyncStream", () => {
       assert.deepStrictEqual(persisting.firstCall.args[4], {
         appliedSeq: 7,
         rowKeys: new Set([`${TASK} t1`]),
+      });
+    });
+
+    describe("with an inverse set the frame moves from its other end", () => {
+      const PROJECT = "MyApp.Project";
+
+      const edge = frame({
+        applied_seq: 7,
+        deltas: {
+          put_relationship: {
+            [TASK]: [{id: "t1", relationship: "projects", target_id: "p1"}],
+          },
+        },
+      });
+
+      let persisting;
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.model[PROJECT] = {
+          attributes: {id: "id"},
+          inverses: {
+            holders: {
+              forward: "projects",
+              reference: false,
+              sort: [],
+              toMany: true,
+              type: TASK,
+            },
+          },
+          relationships: {},
+          serverOnly: [],
+        };
+
+        globalThis.Hologram.sync.model[TASK].relationships = {
+          projects: {toMany: true, type: PROJECT},
+        };
+
+        Model.reset();
+
+        persisting = sinon.stub(Durability, "persistFrame");
+
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t9"]);
+      });
+
+      it("writes the row holding the set, and lands no write on it", () => {
+        const landing = sinon.spy(Batches, "land");
+
+        eventSource.listeners.sync_deltas({data: edge});
+
+        const args = persisting.firstCall.args;
+        const written = new Set([`${TASK} t1`]);
+
+        assert.deepStrictEqual(
+          args[0].map(({facts, id}) => [id, facts]),
+          [
+            ["t1", {projects: ["p1"]}],
+            ["p1", {holders: ["t9", "t1"]}],
+          ],
+        );
+
+        assert.deepStrictEqual(args[4], {appliedSeq: 7, rowKeys: written});
+        sinon.assert.calledOnceWithExactly(landing, 7, written);
+      });
+
+      it("writes the row holding the set once", () => {
+        eventSource.listeners.sync_deltas({data: edge});
+        eventSource.listeners.sync_deltas({data: edge});
+
+        assert.deepStrictEqual(
+          persisting.secondCall.args[0].map(({id}) => id),
+          ["t1"],
+        );
+      });
+
+      it("doesn't write a row a page carried", () => {
+        LocalDatabase.markCarried(PROJECT, "p1");
+
+        eventSource.listeners.sync_deltas({data: edge});
+
+        assert.deepStrictEqual(
+          persisting.firstCall.args[0].map(({id}) => id),
+          ["t1"],
+        );
+      });
+
+      // The answer moves the set, so the frame telling the same pair finds nothing to move. One
+      // that tells of something else leaves the set to that frame, since the row at the pair's
+      // other end isn't stored before it either.
+      for (const [op, delta, holders] of [
+        ["add_relationship", "put_relationship", ["t9", "t1"]],
+        ["delete_relationship", "unsync_relationship", ["t9"]],
+      ]) {
+        it(`writes the row whose set an answer moved with the frame telling the pair: ${op}`, () => {
+          if (op === "delete_relationship") {
+            LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1"]);
+            LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t9", "t1"]);
+          }
+
+          const batch = new Batch("todos");
+
+          batch.append({
+            entity_id: "t1",
+            entity_type: TASK,
+            op,
+            relationship: "projects",
+            stamp: "2026-01-01T00:00:00.000Z",
+            target_id: "p1",
+          });
+
+          Overlay.push(batch);
+          Overlay.promote(batch, {});
+
+          assert.deepStrictEqual(
+            [...LocalDatabase.baseTargetIds(PROJECT, "holders", "p1")],
+            holders,
+          );
+
+          eventSource.listeners.sync_deltas({
+            data: frame({deltas: {put_entity: {[TASK]: [{id: "t5"}]}}}),
+          });
+
+          eventSource.listeners.sync_deltas({
+            data: frame({
+              deltas: {
+                [delta]: {
+                  [TASK]: [
+                    {id: "t1", relationship: "projects", target_id: "p1"},
+                  ],
+                },
+              },
+            }),
+          });
+
+          assert.deepStrictEqual(
+            persisting.firstCall.args[0].map(({id}) => id),
+            ["t5"],
+          );
+
+          const [records] = persisting.secondCall.args;
+
+          assert.deepStrictEqual(
+            records.map(({id}) => id),
+            ["t1", "p1"],
+          );
+
+          assert.deepStrictEqual(records[1].facts.holders, holders);
+        });
+      }
+
+      it("is worked out when new rules add the inverse, and isn't written", () => {
+        const entries = {
+          [PROJECT]: {
+            derived: {},
+            inverses: globalThis.Hologram.sync.model[PROJECT].inverses,
+            operations: [],
+            policy: {},
+          },
+        };
+
+        globalThis.Hologram.sync.model[PROJECT].inverses = {};
+        Model.reset();
+        LocalDatabase.reset();
+        LocalDatabase.putRow(TASK, {id: "t1"});
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1"]);
+
+        SyncStream.receiveFrame(
+          "sync_rules",
+          {policy_digest: "fedcba9876543210", rules: entries},
+          false,
+        );
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+          new Set(["t1"]),
+        );
+
+        eventSource.listeners.sync_deltas({
+          data: frame({deltas: {put_entity: {[TASK]: [{id: "t5"}]}}}),
+        });
+
+        assert.deepStrictEqual(
+          persisting.firstCall.args[0].map(({id}) => id),
+          ["t5"],
+        );
+      });
+
+      it("is written by the marker that works it out", () => {
+        eventSource.listeners.sync_deltas({
+          data: frame({deltas: {put_entity: {[PROJECT]: [{id: "p1"}]}}}),
+        });
+
+        eventSource.listeners.synced({
+          data: JSON.stringify({cursor: null, scope: "types", types: [TASK]}),
+        });
+
+        const [records] = persisting.secondCall.args;
+
+        assert.deepStrictEqual(
+          records.map(({facts, id}) => [id, facts]),
+          [["p1", {holders: []}]],
+        );
+      });
+
+      // The record stored before the marker lacks the set.
+      it("is written by the marker that finds it as it was", () => {
+        LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1"]);
+        LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1"]);
+
+        eventSource.listeners.sync_deltas({
+          data: frame({deltas: {put_entity: {[PROJECT]: [{id: "p1"}]}}}),
+        });
+
+        eventSource.listeners.synced({
+          data: JSON.stringify({cursor: null, scope: "types", types: [TASK]}),
+        });
+
+        const facts = (call) => call.args[0].map(({facts, id}) => [id, facts]);
+
+        assert.deepStrictEqual(facts(persisting.firstCall), [["p1", {}]]);
+
+        assert.deepStrictEqual(facts(persisting.secondCall), [
+          ["p1", {holders: ["t1"]}],
+        ]);
+      });
+
+      // The store holds the pair on one side only, since a frame about something else stored the row
+      // at one end between the answer and the pair's own frame.
+      describe("after a reload with a pair stored on one side only", () => {
+        let store;
+
+        const answer = (op) => {
+          const batch = new Batch("todos");
+
+          batch.append({
+            entity_id: "t1",
+            entity_type: TASK,
+            op,
+            relationship: "projects",
+            stamp: "2026-01-01T00:00:00.000Z",
+            target_id: "p1",
+          });
+
+          Overlay.push(batch);
+          Overlay.promote(batch, {});
+        };
+
+        const send = (deltas) =>
+          eventSource.listeners.sync_deltas({data: frame({deltas})});
+
+        const seed = (projects, holders) =>
+          send({
+            put_entity: {
+              [PROJECT]: [{holders, id: "p1"}],
+              [TASK]: [
+                {id: "t1", projects},
+                {id: "t2", projects: []},
+              ],
+            },
+          });
+
+        const reload = () => {
+          LocalDatabase.reset();
+          LocalDatabase.restore(
+            structuredClone([...store.values()]),
+            null,
+            "1.1",
+            true,
+          );
+        };
+
+        // The pair is gone by now, and the server names the inverse another way.
+        const catchUpRows = () =>
+          send({
+            put_entity: {
+              [PROJECT]: [{articles: [], id: "p1"}],
+              [TASK]: [{id: "t1", projects: []}],
+            },
+          });
+
+        const catchUp = () => {
+          catchUpRows();
+
+          eventSource.listeners.synced({
+            data: JSON.stringify({cursor: null, scope: "all"}),
+          });
+        };
+
+        const storedHolders = () => store.get(`${PROJECT} p1`).facts.holders;
+
+        beforeEach(() => {
+          store = new Map();
+
+          persisting.callsFake((records) => {
+            for (const record of records) {
+              store.set(`${record.type} ${record.id}`, structuredClone(record));
+            }
+
+            return null;
+          });
+
+          LocalDatabase.reset();
+        });
+
+        it("drops one an answer added", () => {
+          seed([], []);
+          answer("add_relationship");
+
+          send({
+            put_relationship: {
+              [TASK]: [{id: "t2", relationship: "projects", target_id: "p1"}],
+            },
+          });
+
+          assert.deepStrictEqual(storedHolders(), ["t1", "t2"]);
+          assert.deepStrictEqual(store.get(`${TASK} t1`).facts.projects, []);
+
+          reload();
+          catchUp();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t2"]),
+          );
+
+          assert.deepStrictEqual(storedHolders(), ["t2"]);
+        });
+
+        it("drops one at the next load when the tab closes before the marker", () => {
+          seed([], ["t1"]);
+          reload();
+          catchUpRows();
+
+          assert.isUndefined(storedHolders());
+
+          reload();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(),
+          );
+        });
+
+        // The refill forgets the sets that waited, and the rows it puts are noted again.
+        it("drops one a page filed at the marker of a refill", () => {
+          seed(["p1"], ["t1"]);
+
+          const records = structuredClone([...store.values()]);
+          delete records.find(({id}) => id === "p1").facts.holders;
+
+          LocalDatabase.reset();
+          LocalDatabase.putRow(PROJECT, {id: "p1"});
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1", "t2"]);
+          LocalDatabase.markCarried(PROJECT, "p1");
+          LocalDatabase.restore(records, null, "1.1", true);
+          LocalDatabase.beginRefill();
+
+          send({
+            put_entity: {
+              [PROJECT]: [{articles: ["t1"], id: "p1"}],
+              [TASK]: [
+                {id: "t1", projects: ["p1"]},
+                {id: "t2", projects: []},
+              ],
+            },
+          });
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t1", "t2"]),
+          );
+
+          eventSource.listeners.synced({
+            data: JSON.stringify({cursor: null, scope: "all"}),
+          });
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t1"]),
+          );
+
+          assert.deepStrictEqual(storedHolders(), ["t1"]);
+        });
+
+        it("drops one an answer removed", () => {
+          seed(["p1"], ["t1"]);
+          answer("delete_relationship");
+          send({patch_entity: {[TASK]: [{id: "t1", title: "a"}]}});
+
+          assert.deepStrictEqual(storedHolders(), ["t1"]);
+          assert.deepStrictEqual(store.get(`${TASK} t1`).facts.projects, []);
+
+          reload();
+          catchUp();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(),
+          );
+
+          assert.deepStrictEqual(storedHolders(), []);
+        });
+      });
+
+      it("is written by a marker that changes nothing else", () => {
+        sinon.stub(LocalDatabase, "markTypesSynced").callsFake(() => {
+          LocalDatabase.addFact(TASK, "projects", "t1", "p1");
+
+          return new Set();
+        });
+
+        eventSource.listeners.synced({
+          data: JSON.stringify({cursor: null, scope: "types", types: []}),
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          persisting,
+          LocalDatabase.records([`${PROJECT} p1`]),
+          null,
+          [],
+          null,
+          null,
+          [],
+        );
+      });
+
+      it("isn't written by a marker when an answer moved it before", () => {
+        LocalDatabase.addFact(TASK, "projects", "t1", "p1");
+
+        eventSource.listeners.synced({
+          data: JSON.stringify({cursor: null, scope: "types", types: []}),
+        });
+
+        sinon.assert.notCalled(persisting);
+      });
+
+      it("is written with the marks standing on the row holding the set", () => {
+        const batch = pageBatch(7, "p1");
+        batch.writes[0].entity_type = PROJECT;
+        batch.include(new Set([`${PROJECT} p1`]));
+
+        Batches.pending = [batch];
+        Overlay.push(batch);
+
+        eventSource.listeners.sync_deltas({data: edge});
+
+        assert.deepStrictEqual(persisting.firstCall.args[5], [
+          {indexes: [0], seq: 7},
+        ]);
       });
     });
 
@@ -2231,6 +2682,260 @@ describe("SyncStream", () => {
         const record = persisting.firstCall.args[0].find(({id}) => id === "p2");
 
         assert.deepStrictEqual(record.facts, {tasks: ["t1"]});
+      });
+
+      // A server of a later build can name an inverse this bundle doesn't have.
+      it("passes over a link under a name the model doesn't have", () => {
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {
+            [PROJECT]: {tasks: {p1: ["t1"]}},
+            [TASK]: {holders: {t1: ["p1"]}},
+          },
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t2"]),
+        );
+
+        assert.deepStrictEqual(persisting.firstCall.args[0], [
+          {facts: {}, id: "t1", logSeq: 7, row: {id: "t1"}, type: TASK},
+        ]);
+      });
+
+      // The session tells such a row's sets alone, and a server of another build names one another way.
+      describe("with an inverse set reversing a to-many of a type synced whole", () => {
+        const confirm = () => {
+          query({
+            ids: {[TASK]: ["t1"]},
+            links: {[PROJECT]: {tasks: {p1: ["t1"]}}},
+            log_seq: 7,
+            scope: "held",
+          });
+
+          return persisting.firstCall.args[0].find(({id}) => id === "t1").facts;
+        };
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[TASK].inverses = {
+            holders: {
+              forward: "tasks",
+              reference: false,
+              sort: [],
+              toMany: true,
+              type: PROJECT,
+            },
+          };
+
+          Model.reset();
+          LocalDatabase.markAllSynced();
+          LocalDatabase.putRow(PROJECT, {id: "p1"});
+          LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1", "t2"]);
+        });
+
+        it("works out the set a row has none for, and stores it", () => {
+          assert.deepStrictEqual(confirm(), {holders: ["p1"]});
+        });
+
+        // A page rendered before p2 lost the pair filed the set.
+        it("takes a member no pair names out of a filed set, and stores it", () => {
+          LocalDatabase.putRow(PROJECT, {id: "p2"});
+          LocalDatabase.replaceFacts(PROJECT, "tasks", "p2", []);
+          LocalDatabase.replaceFacts(TASK, "holders", "t1", ["p1", "p2"]);
+
+          assert.deepStrictEqual(confirm(), {holders: ["p1"]});
+        });
+
+        it("takes one out in a tab that follows, which holds the row already", () => {
+          LocalDatabase.unmarkCarried(TASK, "t1");
+          LocalDatabase.replaceFacts(TASK, "holders", "t1", ["p1", "p2"]);
+
+          SyncStream.receiveGroupHeld(
+            {[TASK]: ["t1"]},
+            {[PROJECT]: {tasks: {p1: ["t1"]}}},
+            [],
+          );
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(TASK, "holders", "t1"),
+            new Set(["p1"]),
+          );
+
+          assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+        });
+
+        // Such a tab replays what it held before it asks its group what is complete.
+        it("takes one out at the marker in a tab that follows and hears the rows before it", () => {
+          LocalDatabase.beginRefill();
+          LocalDatabase.unmarkCarried(PROJECT, "p1");
+          LocalDatabase.unmarkCarried(TASK, "t1");
+          LocalDatabase.replaceFacts(TASK, "holders", "t1", ["p1", "p2"]);
+
+          SyncStream.receiveGroupHeld(
+            {[TASK]: ["t1"]},
+            {[PROJECT]: {tasks: {p1: ["t1"]}}},
+            [],
+          );
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(TASK, "holders", "t1"),
+            new Set(["p1", "p2"]),
+          );
+
+          LocalDatabase.markAllSynced();
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(TASK, "holders", "t1"),
+            new Set(["p1"]),
+          );
+        });
+      });
+
+      describe("with an inverse set reversing a to-many of a lazy type", () => {
+        beforeEach(() => {
+          globalThis.Hologram.sync.model[PROJECT].inverses = {
+            holders: {
+              forward: "projects",
+              reference: false,
+              sort: [],
+              toMany: true,
+              type: TASK,
+            },
+          };
+
+          globalThis.Hologram.sync.model[TASK].relationships = {
+            projects: {toMany: true, type: PROJECT},
+          };
+
+          Model.reset();
+        });
+
+        it("starts the set of a held row from the links", () => {
+          query({
+            ids: {[TASK]: ["t1"]},
+            links: {[TASK]: {projects: {t1: ["p1", "p2"]}}},
+            scope: "held",
+          });
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t1"]),
+          );
+
+          assert.isFalse(LocalDatabase.hasFacts(PROJECT, "holders", "p2"));
+        });
+
+        // No marker comes for a lazy type, so a set left waiting for one would never be stored.
+        it("stores a confirmed row with its set", () => {
+          LocalDatabase.markAllSynced();
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1"]);
+
+          query({
+            ids: {[PROJECT]: ["p1"]},
+            links: {[TASK]: {projects: {t1: ["p1"]}}},
+            scope: "held",
+          });
+
+          const [records] = persisting.firstCall.args;
+
+          assert.deepStrictEqual(
+            records.find(({id}) => id === "p1").facts.holders,
+            ["t1"],
+          );
+        });
+
+        it("stores a row whose set the links changed, beside the ones told", () => {
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", []);
+
+          query({
+            ids: {[TASK]: ["t1"]},
+            links: {[TASK]: {projects: {t1: ["p1"]}}},
+            scope: "held",
+          });
+
+          const [records] = persisting.firstCall.args;
+
+          assert.deepStrictEqual(
+            records.map(({id}) => id),
+            ["t1", "p1"],
+          );
+
+          assert.deepStrictEqual(records[1].facts.holders, ["t1"]);
+        });
+
+        it("doesn't store a row a page carried whose set the links changed", () => {
+          LocalDatabase.markCarried(PROJECT, "p1");
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", []);
+
+          query({
+            ids: {[TASK]: ["t1"]},
+            links: {[TASK]: {projects: {t1: ["p1"]}}},
+            scope: "held",
+          });
+
+          assert.deepStrictEqual(
+            persisting.firstCall.args[0].map(({id}) => id),
+            ["t1"],
+          );
+        });
+
+        it("stores nothing for no rows when an answer moved a set before", () => {
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", []);
+          LocalDatabase.addFact(TASK, "projects", "t1", "p1");
+
+          query({ids: {[TASK]: []}, links: {}, scope: "held"});
+
+          sinon.assert.notCalled(persisting);
+        });
+
+        // The links name the pair under the to-many alone, so the set loses it before it's filed
+        // again.
+        it("keeps a pair that stands in the stored set", () => {
+          LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1"]);
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1", "t2"]);
+
+          query({
+            ids: {[TASK]: ["t1", "t2"]},
+            links: {[TASK]: {projects: {t1: ["p1"]}}},
+            scope: "held",
+          });
+
+          const [records, _cursor, factRemovals] = persisting.firstCall.args;
+
+          assert.deepStrictEqual(
+            records.find(({id}) => id === "p1").facts.holders,
+            ["t1"],
+          );
+
+          assert.deepStrictEqual(
+            factRemovals.filter(({relationship}) => relationship === "holders"),
+            [
+              {
+                id: "p1",
+                relationship: "holders",
+                targetIds: ["t2"],
+                type: PROJECT,
+              },
+            ],
+          );
+        });
+
+        it("takes a row out of the set when its pair stands no longer", () => {
+          LocalDatabase.replaceFacts(TASK, "projects", "t1", ["p1"]);
+          LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t1", "t9"]);
+
+          query({ids: {[PROJECT]: ["p1"]}, links: {}, scope: "held"});
+
+          assert.deepStrictEqual(
+            LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+            new Set(["t9"]),
+          );
+        });
       });
 
       it("keeps the pairs that stand both ways among rows of two types", () => {

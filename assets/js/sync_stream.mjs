@@ -276,20 +276,23 @@ export default class SyncStream {
       // Behind memory, and only what the STREAM delivered: the rows this frame wrote, and the
       // place they are dated at, in one transaction. Rows a page carried are not written - every
       // visit carries them again - and neither are the rows a confirmed batch promoted, since
-      // the server sends its own frame for that change.
+      // the server sends its own frame for that change. The rows whose inverse sets moved with a
+      // pair go down beside them, but land no batch (see #recordsToStore).
       //
       // The marks the frame puts on this browser's own batches go down with them, onto the
       // queue's records (see Durability.persistFrame).
       //
       // Not awaited. What is on screen is already correct, and what this buys is only whether it
       // is still there after a reload. The other tabs are told once it has landed (see tell).
+      const records = $.#recordsToStore(written);
+
       const stored = Durability.persistFrame(
-        LocalDatabase.records(written),
+        records,
         frame.cursor,
         LocalDatabase.takeStoredFactRemovals(),
         LocalDatabase.finalSeq(),
         {appliedSeq: frame.applied_seq, rowKeys: written},
-        Batches.includedOn(written),
+        $.#includedOn(records),
       );
 
       $.tell("sync_deltas", frame, stored);
@@ -397,22 +400,23 @@ export default class SyncStream {
       $.markServedBy(frame.data_model_digest);
 
       const written = $.receiveFrame("synced", frame);
+      const records = $.#recordsToStore(written ?? []);
       const factRemovals = LocalDatabase.takeStoredFactRemovals();
 
       // Written down through the same call a frame's rows go down by. A marker carries no rows, but
       // the sweep can take a row out of a set a stored row holds, and that row or that pair goes
-      // down again - which also takes the clock down beside it. The same truthiness the memory half
-      // tests, for the same reason: a marker naming no place says nothing about where this client
-      // stands.
+      // down again - which also takes the clock down beside it. So does a row whose inverse set
+      // moved with a pair. The same truthiness the memory half tests, for the same reason: a marker
+      // naming no place says nothing about where this client stands.
       const stored =
-        frame.cursor || written?.size > 0 || factRemovals.length > 0
+        frame.cursor || records.length > 0 || factRemovals.length > 0
           ? Durability.persistFrame(
-              LocalDatabase.records(written ?? []),
+              records,
               frame.cursor || null,
               factRemovals,
               LocalDatabase.finalSeq(),
               null,
-              Batches.includedOn(written ?? []),
+              $.#includedOn(records),
             )
           : null;
 
@@ -658,7 +662,7 @@ export default class SyncStream {
       case "sync_rules":
         $.rules = frame;
 
-        Model.replaceRules(frame.rules);
+        LocalDatabase.workOutAddedInverses(Model.replaceRules(frame.rules));
 
         // Rules can bring a type this bundle never carried, whose rows can arrive with them.
         defineStructFunctions();
@@ -685,8 +689,8 @@ export default class SyncStream {
         $.noteServedModel(frame.data_model_digest);
 
         // What a frame relayed to this tab left, which only the tab storing that frame takes. Kept,
-        // it could take out a pair told again since (see LocalDatabase.takeStoredFactRemovals).
-        LocalDatabase.takeStoredFactRemovals();
+        // it could take out a pair told again since (see LocalDatabase.discardUnstored).
+        LocalDatabase.discardUnstored();
 
         // Ahead of the sweep, which goes by the rows rather than their numbers. A fill's marker
         // carries its edge, which a type's rows reach once its marker arrives, and only that
@@ -747,8 +751,11 @@ export default class SyncStream {
 
     LazyQueries.takeHeldRecords(records, landed);
 
-    // This tab stores nothing (see LocalDatabase.takeStoredFactRemovals).
-    LocalDatabase.takeStoredFactRemovals();
+    // The records are of the rows another tab lacks alone, and this one holds the others.
+    LocalDatabase.workOutConfirmedInverses(idsByType);
+
+    // This tab stores nothing (see LocalDatabase.discardUnstored).
+    LocalDatabase.discardUnstored();
 
     $.scheduleRender();
   }
@@ -953,8 +960,8 @@ export default class SyncStream {
   // the links at them (see #relink). From here on the stream vouches for the rows, so they are
   // stored, each with how far the log went when the session read them.
   static #receiveHeld(idsByType, links, logSeq) {
-    // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
-    LocalDatabase.takeStoredFactRemovals();
+    // What a frame before it left (see LocalDatabase.discardUnstored).
+    LocalDatabase.discardUnstored();
 
     // Read before the links are filed, since filing one makes its row forget its seq, and can change
     // the copy.
@@ -969,6 +976,8 @@ export default class SyncStream {
     }
 
     $.#relink(idsByType, links);
+
+    LocalDatabase.workOutConfirmedInverses(idsByType);
 
     const told = [];
     const written = [];
@@ -999,17 +1008,19 @@ export default class SyncStream {
       }
     }
 
+    const records = $.#recordsToStore(written);
+
     // Stored with the rows, or the next load would count a move over a copy that holds it. In this
     // tab they stay page marks: a patch read before the move can still come, and it takes them away
     // (see Batch.forgetIncludedMoves).
-    const included = Batches.includedOn(written);
+    const included = $.#includedOn(records);
 
     const factRemovals = LocalDatabase.takeStoredFactRemovals();
 
     const stored =
-      written.length > 0 || factRemovals.length > 0
+      records.length > 0 || factRemovals.length > 0
         ? Durability.persistFrame(
-            LocalDatabase.records(written),
+            records,
             null,
             factRemovals,
             LocalDatabase.finalSeq(),
@@ -1043,6 +1054,22 @@ export default class SyncStream {
     LazyQueries.held(idsByType);
   }
 
+  // The page marks standing on the rows of the given records, the ones whose inverse sets moved too:
+  // a page's copy the store read kept counts as the stream's, so it can go down with those (see
+  // LocalDatabase.restore).
+  static #includedOn(records) {
+    return Batches.includedOn(records.map(({id, type}) => `${type} ${id}`));
+  }
+
+  // The records of the given rows, keyed "<type> <id>", and of the ones whose inverse sets moved
+  // with a pair, which nothing told by name. Kept apart from the given ones up to here, since those
+  // land the pending writes on them (see LocalDatabase.takeMovedInverseKeys).
+  static #recordsToStore(rowKeys) {
+    return LocalDatabase.records(
+      new Set([...rowKeys, ...LocalDatabase.takeMovedInverseKeys()]),
+    );
+  }
+
   // Files the links the session told with the given rows, as type -> relationship -> id -> target
   // ids, and takes every other pair naming those rows out of the rows here: it may have been removed
   // while this client wasn't told. Both in one step, so that no render finds a standing pair missing.
@@ -1054,13 +1081,18 @@ export default class SyncStream {
       });
     }
 
+    const startsInverseOf = (type, id) =>
+      LocalDatabase.baseRow(type, id) !== null;
+
     for (const [type, relationships] of Object.entries(links)) {
       for (const [relationship, targetIdsById] of Object.entries(
         relationships,
       )) {
         for (const [id, targetIds] of Object.entries(targetIdsById)) {
           for (const targetId of targetIds) {
-            LocalDatabase.addFact(type, relationship, id, targetId);
+            LocalDatabase.addFact(type, relationship, id, targetId, {
+              startsInverseOf,
+            });
           }
         }
       }

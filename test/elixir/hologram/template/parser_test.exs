@@ -198,6 +198,28 @@ defmodule Hologram.Template.ParserTest do
              ]
     end
 
+    test "expressions written with a # or $ prefix inside an attribute value" do
+      markup = "<div\n  class=\"a\n\#{@b}\n${@c}\"\n>\n<p></p>"
+
+      assert parse_with_lines(markup) == [
+               {{:start_tag,
+                 {"div",
+                  [
+                    {"class",
+                     [
+                       text: "a\n#",
+                       expression: "{@b}",
+                       text: "\n$",
+                       expression: "{@c}",
+                       text: ""
+                     ]}
+                  ]}}, 1},
+               {{:text, "\n"}, 5},
+               {{:start_tag, {"p", []}}, 6},
+               {{:end_tag, "p"}, 6}
+             ]
+    end
+
     test "dynamic tags" do
       markup = "<{@tag}\n>\n</{@tag}>"
 
@@ -544,6 +566,25 @@ defmodule Hologram.Template.ParserTest do
              ]
     end
 
+    test "attribute value with # or $ before an expression" do
+      assert parse_markup("<style title=\"a\#{@b}c${@d}\">e</style>") == [
+               start_tag:
+                 {"style",
+                  [
+                    {"title",
+                     [
+                       text: "a#",
+                       expression: "{@b}",
+                       text: "c$",
+                       expression: "{@d}",
+                       text: ""
+                     ]}
+                  ]},
+               text: "e",
+               end_tag: "style"
+             ]
+    end
+
     test "script or style mode is off after the end tag" do
       assert_raise TemplateSyntaxError, ~r/Unescaped '>' character inside text node/, fn ->
         parse_markup("<style>a</style>b > c")
@@ -653,6 +694,23 @@ defmodule Hologram.Template.ParserTest do
     test "attribute with text value" do
       assert parse_markup(~s(<{@module} my_key="my_value">)) == [
                start_tag: {{:expression, "{@module}"}, [{"my_key", [text: "my_value"]}]}
+             ]
+    end
+
+    test "attribute with # or $ before an expression in the value" do
+      assert parse_markup("<{@module} my_key=\"a\#{@b}c${@d}\">") == [
+               start_tag:
+                 {{:expression, "{@module}"},
+                  [
+                    {"my_key",
+                     [
+                       text: "a#",
+                       expression: "{@b}",
+                       text: "c$",
+                       expression: "{@d}",
+                       text: ""
+                     ]}
+                  ]}
              ]
     end
 
@@ -977,6 +1035,63 @@ defmodule Hologram.Template.ParserTest do
                  ]
         end
 
+        Enum.each(["#", "$"], fn char ->
+          test "multi-part #{name} value: text, '#{char}' character, expression" do
+            markup = "<#{unquote(tag)} #{unquote(key)}=\"abc#{unquote(char)}{1 + 2}\">"
+
+            assert parse_markup(markup) == [
+                     start_tag:
+                       {unquote(tag),
+                        [
+                          {unquote(key),
+                           [text: "abc#{unquote(char)}", expression: "{1 + 2}", text: ""]}
+                        ]}
+                   ]
+          end
+
+          test "multi-part #{name} value: '#{char}' character, expression" do
+            markup = "<#{unquote(tag)} #{unquote(key)}=\"#{unquote(char)}{1 + 2}\">"
+
+            assert parse_markup(markup) == [
+                     start_tag:
+                       {unquote(tag),
+                        [{unquote(key), [text: unquote(char), expression: "{1 + 2}", text: ""]}]}
+                   ]
+          end
+
+          test "multi-part #{name} value: expression, '#{char}' character, expression" do
+            markup = "<#{unquote(tag)} #{unquote(key)}=\"{1 + 2}#{unquote(char)}{3 + 4}\">"
+
+            assert parse_markup(markup) == [
+                     start_tag:
+                       {unquote(tag),
+                        [
+                          {unquote(key),
+                           [
+                             text: "",
+                             expression: "{1 + 2}",
+                             text: unquote(char),
+                             expression: "{3 + 4}",
+                             text: ""
+                           ]}
+                        ]}
+                   ]
+          end
+
+          test "multi-part #{name} value: '#{char}' character, expression, text" do
+            markup = "<#{unquote(tag)} #{unquote(key)}=\"#{unquote(char)}{1 + 2}abc\">"
+
+            assert parse_markup(markup) == [
+                     start_tag:
+                       {unquote(tag),
+                        [
+                          {unquote(key),
+                           [text: unquote(char), expression: "{1 + 2}", text: "abc"]}
+                        ]}
+                   ]
+          end
+        end)
+
         test "boolean #{name} followed by start tag closing" do
           markup = "<#{unquote(tag)} #{unquote(key)}>"
           assert parse_markup(markup) == [start_tag: {unquote(tag), [{unquote(key), []}]}]
@@ -1000,6 +1115,23 @@ defmodule Hologram.Template.ParserTest do
     test "attribute with a dash char" do
       assert parse_markup(~s'<div aria-modal="true">') == [
                start_tag: {"div", [{"aria-modal", [text: "true"]}]}
+             ]
+    end
+
+    test "self-closing component with # or $ before an expression in a property value" do
+      assert parse_markup("<Aaa.Bbb my_prop=\"a\#{@b}c${@d}\" />") == [
+               self_closing_tag:
+                 {"Aaa.Bbb",
+                  [
+                    {"my_prop",
+                     [
+                       text: "a#",
+                       expression: "{@b}",
+                       text: "c$",
+                       expression: "{@d}",
+                       text: ""
+                     ]}
+                  ]}
              ]
     end
 
@@ -1462,6 +1594,16 @@ defmodule Hologram.Template.ParserTest do
                ]
     end
 
+    test "with element having an attribute value with # or $ before an expression" do
+      assert parse_markup("{%raw}<div id=\"a\#{@abc}b${@abc}c\"></div>{/raw}") ==
+               [
+                 block_start: "raw",
+                 start_tag: {"div", [{"id", [text: "a\#{@abc}b${@abc}c"]}]},
+                 end_tag: "div",
+                 block_end: "raw"
+               ]
+    end
+
     test "with element having an attribute value with block symbols" do
       value = "{%if @a}b{%else}c{/if}{%for d <- @e}f{/for}{%raw}g"
 
@@ -1798,6 +1940,64 @@ defmodule Hologram.Template.ParserTest do
     end)
   end
 
+  describe "special character preceding block in text" do
+    Enum.each(["#", "$"], fn char ->
+      test "'#{char}' character, for block" do
+        assert parse_markup("aaa #{unquote(char)}{%for item <- @items}bbb{/for}") == [
+                 text: "aaa #{unquote(char)}",
+                 block_start: {"for", "{ item <- @items}"},
+                 text: "bbb",
+                 block_end: "for"
+               ]
+      end
+
+      test "'#{char}' character, if block" do
+        assert parse_markup("aaa #{unquote(char)}{%if true}bbb{/if}") == [
+                 text: "aaa #{unquote(char)}",
+                 block_start: {"if", "{ true}"},
+                 text: "bbb",
+                 block_end: "if"
+               ]
+      end
+
+      test "'#{char}' character, else subblock" do
+        assert parse_markup("{%if true}aaa #{unquote(char)}{%else}bbb{/if}") == [
+                 block_start: {"if", "{ true}"},
+                 text: "aaa #{unquote(char)}",
+                 block_start: "else",
+                 text: "bbb",
+                 block_end: "if"
+               ]
+      end
+
+      # The text before a raw block's start is joined with the text inside the block.
+      test "'#{char}' character, raw block" do
+        assert parse_markup("aaa #{unquote(char)}{%raw}{@bbb}{/raw}") == [
+                 block_start: "raw",
+                 text: "aaa #{unquote(char)}{@bbb}",
+                 block_end: "raw"
+               ]
+      end
+    end)
+  end
+
+  describe "special character preceding expression in attribute value" do
+    Enum.each(@special_chars, fn char ->
+      test "'#{char}' character" do
+        markup = "<div my_attr=\"aaa #{unquote(char)}{@var} bbb\">"
+
+        assert parse_markup(markup) == [
+                 start_tag:
+                   {"div",
+                    [
+                      {"my_attr",
+                       [text: "aaa #{unquote(char)}", expression: "{@var}", text: " bbb"]}
+                    ]}
+               ]
+      end
+    end)
+  end
+
   describe "tags nested in various markup" do
     tags = [
       {"element start tag", "<div>", start_tag: {"div", []}},
@@ -2078,6 +2278,36 @@ defmodule Hologram.Template.ParserTest do
       markup = "{'abc\"xyz'}"
       assert parse_markup(markup) == [expression: markup]
     end
+
+    test "ending with escaped backslash" do
+      markup = ~S({"C:\\"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with multiple escaped backslashes" do
+      markup = ~S({"C:\\\\"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by escaped quote" do
+      markup = ~S({"a\\\"b}"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash in the middle" do
+      markup = ~S({"a\\b"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by other type of quote" do
+      markup = ~S({"a\\'b}"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with escaped backslash, followed by another group" do
+      markup = ~S|{String.replace(@path, "\\", "/")}|
+      assert parse_markup(markup) == [expression: markup]
+    end
   end
 
   describe "double quotes in script" do
@@ -2140,6 +2370,114 @@ defmodule Hologram.Template.ParserTest do
 
     test "nested in double quotes" do
       markup = "{\"abc'xyz\"}"
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with escaped backslash" do
+      markup = ~S({'C:\\'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with multiple escaped backslashes" do
+      markup = ~S({'C:\\\\'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by escaped quote" do
+      markup = ~S({'a\\\'b}'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash in the middle" do
+      markup = ~S({'a\\b'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "escaped backslash followed by other type of quote" do
+      markup = ~S({'a\\"b}'})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "ending with escaped backslash, followed by another group" do
+      markup = ~S|{String.replace(@path, '\\', '/')}|
+      assert parse_markup(markup) == [expression: markup]
+    end
+  end
+
+  describe "escaped backslash in expression" do
+    test "in attribute value" do
+      assert parse_markup(~S(<div my_attr={"C:\\"}>)) == [
+               start_tag: {"div", [{"my_attr", [expression: ~S({"C:\\"})]}]}
+             ]
+    end
+
+    test "in expression part of quoted attribute value" do
+      assert parse_markup(~S(<div my_attr="abc{"C:\\"}xyz">)) == [
+               start_tag:
+                 {"div", [{"my_attr", [text: "abc", expression: ~S({"C:\\"}), text: "xyz"]}]}
+             ]
+    end
+
+    test "in spread" do
+      assert parse_markup(~S(<div ...{%{my_key: "C:\\"}}>)) == [
+               start_tag: {"div", [spread: ~S({%{my_key: "C:\\"}})]}
+             ]
+    end
+
+    test "in block start" do
+      assert parse_markup(~S({%if @path == "C:\\"}abc{/if})) == [
+               block_start: {"if", ~S({ @path == "C:\\"})},
+               text: "abc",
+               block_end: "if"
+             ]
+    end
+
+    test "in dynamic tag name" do
+      assert parse_markup(~S(<{"a\\"}>x</{"a\\"}>)) == [
+               start_tag: {{:expression, ~S({"a\\"})}, []},
+               text: "x",
+               end_tag: {:expression, ~S({"a\\"})}
+             ]
+    end
+
+    test "in public comment" do
+      assert parse_markup(~S(<!--{"C:\\"}-->)) == [
+               :public_comment_start,
+               {:expression, ~S({"C:\\"})},
+               :public_comment_end
+             ]
+    end
+
+    test "in script content" do
+      assert parse_markup(~S(<script>{"C:\\"}</script>)) == [
+               start_tag: {"script", []},
+               expression: ~S({"C:\\"}),
+               end_tag: "script"
+             ]
+    end
+
+    test "in script attribute value" do
+      assert parse_markup(~S(<script my_attr={"C:\\"}></script>)) == [
+               start_tag: {"script", [{"my_attr", [expression: ~S({"C:\\"})]}]},
+               end_tag: "script"
+             ]
+    end
+
+    test "in style content" do
+      assert parse_markup(~S(<style>{"C:\\"}</style>)) == [
+               start_tag: {"style", []},
+               expression: ~S({"C:\\"}),
+               end_tag: "style"
+             ]
+    end
+
+    test "before double quote in regex sigil" do
+      markup = ~S({~r/\\"/})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "before closing curly bracket in regex sigil" do
+      markup = ~S({~r/\\}/})
       assert parse_markup(markup) == [expression: markup]
     end
   end
@@ -2381,12 +2719,26 @@ defmodule Hologram.Template.ParserTest do
       assert parse_markup(markup) == [expression: markup]
     end
 
-    # TODO: fix
-    # test "in attribute value text part" do
-    #   assert parse_markup("<div my_attr=\"\#{@abc}\">") == [
-    #            start_tag: {"div", [{"my_attr", [text: "\#{@abc}"]}]}
-    #          ]
-    # end
+    test "in expression, after escaped backslash inside double quotes" do
+      markup = ~S|{"\\#{f("}")}"}|
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "in expression, after escaped backslash inside single quotes" do
+      markup = ~S|{'\\#{f('}')}'}|
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "in expression, escaped after escaped backslash" do
+      markup = ~S({"\\\#{"})
+      assert parse_markup(markup) == [expression: markup]
+    end
+
+    test "in attribute value text part" do
+      assert parse_markup("<div my_attr=\"\#{@abc}\">") == [
+               start_tag: {"div", [{"my_attr", [text: "#", expression: "{@abc}", text: ""]}]}
+             ]
+    end
 
     test "in attribute value expression part" do
       assert parse_markup("<div my_attr={\"\#{@abc}\"}>") == [
@@ -2443,6 +2795,22 @@ defmodule Hologram.Template.ParserTest do
              ]
     end
 
+    test "attribute value with # before an expression" do
+      assert parse_markup("<script src=\"/app.js\#{@a}\"></script>") == [
+               start_tag: {"script", [{"src", [text: "/app.js#", expression: "{@a}", text: ""]}]},
+               end_tag: "script"
+             ]
+    end
+
+    test "attribute value with $ before an expression, and javascript interpolation in the content" do
+      assert parse_markup("<script src=\"/app.js?v=${@a}\">`b${1}c`</script>") == [
+               start_tag:
+                 {"script", [{"src", [text: "/app.js?v=$", expression: "{@a}", text: ""]}]},
+               text: "`b${1}c`",
+               end_tag: "script"
+             ]
+    end
+
     test "else subblock" do
       assert parse_markup("<script>{%else}</script>") == [
                start_tag: {"script", []},
@@ -2479,6 +2847,77 @@ defmodule Hologram.Template.ParserTest do
       assert parse_markup("<script>{/if}</script>") == [
                start_tag: {"script", []},
                block_end: "if",
+               end_tag: "script"
+             ]
+    end
+  end
+
+  describe "quotes in attribute value of script or style tag" do
+    for tag_name <- ["script", "style"], {name, char} <- [{"single", "'"}, {"backtick", "`"}] do
+      test "lone #{name} quote, #{tag_name} tag" do
+        markup =
+          "<#{unquote(tag_name)} data-a=\"b#{unquote(char)}c\">d</#{unquote(tag_name)}><p></p>"
+
+        assert parse_markup(markup) == [
+                 start_tag: {unquote(tag_name), [{"data-a", [text: "b#{unquote(char)}c"]}]},
+                 text: "d",
+                 end_tag: unquote(tag_name),
+                 start_tag: {"p", []},
+                 end_tag: "p"
+               ]
+      end
+
+      for prefix <- ["", "#", "$"] do
+        test "'#{prefix}{@a}' between #{name} quotes, #{tag_name} tag" do
+          text_before = "b(#{unquote(char)}#{unquote(prefix)}"
+          text_after = "#{unquote(char)})"
+
+          markup =
+            "<#{unquote(tag_name)} data-a=\"#{text_before}{@a}#{text_after}\">d</#{unquote(tag_name)}>"
+
+          assert parse_markup(markup) == [
+                   start_tag:
+                     {unquote(tag_name),
+                      [
+                        {"data-a", [text: text_before, expression: "{@a}", text: text_after]}
+                      ]},
+                   text: "d",
+                   end_tag: unquote(tag_name)
+                 ]
+        end
+      end
+
+      test "#{name} quotes in the content are still tracked, #{tag_name} tag" do
+        content = "#{unquote(char)}</p>#{unquote(char)}"
+
+        markup =
+          "<#{unquote(tag_name)} data-a=\"b#{unquote(char)}c\">#{content}</#{unquote(tag_name)}>"
+
+        assert parse_markup(markup) == [
+                 start_tag: {unquote(tag_name), [{"data-a", [text: "b#{unquote(char)}c"]}]},
+                 text: content,
+                 end_tag: unquote(tag_name)
+               ]
+      end
+    end
+
+    test "quotes in the content are still tracked after an expression, a block and a raw block" do
+      markup =
+        "<script data-a=\"b'c\">{@d}'</p>'{%if @e}'</p>'{/if}'</p>'{@f}{%raw}'</p>'{/raw}'</p>'</script>"
+
+      assert parse_markup(markup) == [
+               start_tag: {"script", [{"data-a", [text: "b'c"]}]},
+               expression: "{@d}",
+               text: "'</p>'",
+               block_start: {"if", "{ @e}"},
+               text: "'</p>'",
+               block_end: "if",
+               text: "'</p>'",
+               expression: "{@f}",
+               block_start: "raw",
+               text: "'</p>'",
+               block_end: "raw",
+               text: "'</p>'",
                end_tag: "script"
              ]
     end
@@ -2693,6 +3132,40 @@ defmodule Hologram.Template.ParserTest do
         """)
 
       test_syntax_error_msg("<div id=\"a{%if @b}c{/if}\">", expected_msg)
+    end
+
+    test "if block start after # inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a\#{%if @b}c{/if}">
+                   ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a\#{%if @b}c{/if}\">", expected_msg)
+    end
+
+    test "if block start after $ inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a${%if @b}c{/if}">
+                   ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a${%if @b}c{/if}\">", expected_msg)
     end
 
     test "if block end inside attribute value" do

@@ -24,6 +24,7 @@ defmodule Hologram.ControllerWriteTest do
   alias Hologram.Test.Fixtures.Entity.Module20
   alias Hologram.Test.Fixtures.WriteBatch.Module1, as: WriteBatchModule1
   alias Hologram.Test.Fixtures.WriteBatch.Module2, as: WriteBatchModule2
+  alias Hologram.WriteBatch.Body, as: WriteBatchBody
 
   defmodule LiveReloadStub do
     use GenServer
@@ -518,12 +519,42 @@ defmodule Hologram.ControllerWriteTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == [
                Integer.to_string(Hologram.max_write_batch_size())
              ]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == []
     end
 
-    test "names no batch limit on a body that is no JSON object" do
+    test "answers a body that takes too much memory to decode as too large, naming the memory limit" do
+      body = ~s({"writes":[) <> String.duplicate("{},", 2_600_000) <> "{}]}"
+      assert byte_size(body) < Hologram.max_write_batch_size()
+
+      conn = post_body(body)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == [
+               "128000000"
+             ]
+    end
+
+    test "names the memory limit that a raised batch limit gives" do
+      put_app_env(:sync, max_write_batch_size: 8_100_000)
+
+      conn = post_body(~s({"writes":[) <> String.duplicate("{},", 2_600_000) <> "{}]}")
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == [
+               "129600000"
+             ]
+    end
+
+    test "names no limit on a body that is no JSON object" do
       conn = post_body("[1]")
 
       assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == []
     end
 
     test "answers a body that stopped arriving as a timeout" do
@@ -602,6 +633,25 @@ defmodule Hologram.ControllerWriteTest do
       assert conn.state == :sent
       assert conn.status == 403
       assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(WriteBatchBody)
+
+      body =
+        [public_write(Entity.generate_id())]
+        |> envelope()
+        |> Jason.encode!()
+
+      mfa = {WriteBatchBody, :decode, 1}
+
+      assert count_calls(mfa, fn -> post_body(body) end) == 1
+
+      assert count_calls(mfa, fn ->
+               conn = post_body(body, @anonymous_session, csrf_token: nil)
+               assert conn.status == 403
+             end) == 0
     end
 
     test "refuses a batch with no CSRF token" do

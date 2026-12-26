@@ -808,6 +808,13 @@ export default class Interpreter {
     return Erlang_Maps["get/2"](right, left);
   }
 
+  // The dotOperator() guards make: as on the BEAM, it only reads a map key, so an atom is a term
+  // that isn't a map, even when it names a module that has such a function.
+  // Deps: [:maps.get/2]
+  static guardDotOperator(left, right) {
+    return Erlang_Maps["get/2"](right, left);
+  }
+
   // Runs JavaScript code given as a string, with context, Type and Interpreter in scope. The code
   // is compiled through a script element rather than eval() or new Function(), so it runs under a
   // Content Security Policy without 'unsafe-eval' (see ScriptEvaluator).
@@ -2650,14 +2657,15 @@ export default class Interpreter {
     return 0;
   }
 
-  // Gives a comprehension a copy of the caller's vars without the caller's
-  // pending matches, so its per-item copies don't share them, and a match
-  // inside the comprehension can't leave anything pending on the caller.
+  // Gives a comprehension a copy of the caller's vars with the caller's pending
+  // matches committed, so its body can read a variable bound in the into: or
+  // reduce: option. They stay pending on the caller, the per-item copies don't
+  // share them, and a match inside the comprehension can't leave anything
+  // pending on the caller.
   static #comprehensionContext(context) {
-    const comprehensionContext = Interpreter.cloneContext(context);
-    delete comprehensionContext.vars.__matched__;
-
-    return comprehensionContext;
+    return Interpreter.updateVarsToMatchedValues(
+      Interpreter.cloneContext(context),
+    );
   }
 
   // Keeps ASCII letters, digits and underscores, and writes every other code
@@ -2733,14 +2741,52 @@ export default class Interpreter {
     return NO_MATCH;
   }
 
+  // The guards of a comprehension generator. Unlike in a clause's guards (see
+  // #evaluateGuards()), on the BEAM a raise in one of these reaches the caller,
+  // and so does a value that isn't a boolean. There the guards are one `orelse`
+  // chain inside a `case` on true and false, so such a value is a badarg from
+  // `orelse` when another guard follows, and matches no clause of the `case`
+  // when it comes from the last one.
+  static #evaluateGeneratorGuards(guards, context) {
+    if (guards.length === 0) {
+      return true;
+    }
+
+    const lastIndex = guards.length - 1;
+
+    for (let i = 0; i < lastIndex; i++) {
+      if (Interpreter.toBoolean(guards[i](context))) {
+        return true;
+      }
+    }
+
+    const lastValue = guards[lastIndex](context);
+
+    if (!Type.isBoolean(lastValue)) {
+      Interpreter.raiseCaseClauseError(lastValue);
+    }
+
+    return Type.isTrue(lastValue);
+  }
+
+  // The guards of a clause. As on the BEAM, a guard that raises is one that
+  // didn't hold, so the next guard gets its turn. Only boxed errors count -
+  // native JS errors and HologramInterpreterError are faults of the runtime,
+  // and dropping one would silently pick the wrong clause.
   static #evaluateGuards(guards, context) {
     if (guards.length === 0) {
       return true;
     }
 
     for (const guard of guards) {
-      if (Type.isTrue(guard(context))) {
-        return true;
+      try {
+        if (Type.isTrue(guard(context))) {
+          return true;
+        }
+      } catch (error) {
+        if (!(error instanceof HologramBoxedError)) {
+          throw error;
+        }
       }
     }
 
@@ -3729,7 +3775,9 @@ export default class Interpreter {
 
       Interpreter.updateVarsToMatchedValues(contextClone);
 
-      if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
+      if (
+        !Interpreter.#evaluateGeneratorGuards(qualifier.guards, contextClone)
+      ) {
         continue;
       }
 
@@ -3839,7 +3887,9 @@ export default class Interpreter {
 
       Interpreter.updateVarsToMatchedValues(contextClone);
 
-      if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
+      if (
+        !Interpreter.#evaluateGeneratorGuards(qualifier.guards, contextClone)
+      ) {
         continue;
       }
 

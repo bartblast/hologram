@@ -27,6 +27,7 @@ import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
+import PendingActions from "./pending_actions.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 
@@ -71,6 +72,7 @@ export default class PageMount {
           },
           PageEpochs.latest(),
           navigation,
+          MountData.held?.claimedSubReceipts ?? null,
         );
 
         return;
@@ -116,6 +118,7 @@ export default class PageMount {
       instanceId,
       pageModule,
       pageParams,
+      pendingActions,
       requestedPage,
       scrollPosition,
       subscriptionReceipts,
@@ -128,6 +131,18 @@ export default class PageMount {
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
     PageEpochs.takeComponents();
+
+    // A snapshot taken before snapshots saved the actions has none.
+    const restoredActions = pendingActions ?? [];
+
+    // The count of changes of the logged-in user the actions are stamped with is a document's own.
+    // Another document saved only the actions of the user its snapshot was taken for, and the
+    // snapshot is restored only for that user, so they take this document's count.
+    if (!IdentityTracker.isOwnPeriod(pageSnapshot.identityPeriod)) {
+      PendingActions.stamp(restoredActions, PageUser.actorKeyChanges());
+    }
+
+    PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
@@ -210,9 +225,10 @@ export default class PageMount {
   }
 
   static #mount(isPageModuleRegistered) {
-    // Nothing pending from the page the user left is dropped here. It is dropped at the instant
-    // the user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
-    // is the last point at which every pending timer provably belongs to the page being left.
+    // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
+    // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
+    // is the last point at which all of it provably belongs to the page being left. Its scheduled
+    // actions are kept for when it is restored (see PendingActions).
     //
     // Whichever pointer ran ahead during the transition, the mount is where they converge. The
     // registry answers for the mounted page from here. The epoch of what is displayed follows in
@@ -255,8 +271,8 @@ export default class PageMount {
     $.#renderFirst(epoch, serverError);
   }
 
-  // Queues what the page starts with: the mount's own actions, then what arrived during the
-  // transition.
+  // Queues what the page starts with: the mount's own actions, or what a restored page was still
+  // waiting for, then what arrived during the transition.
   static #queueActions(epoch, mountData) {
     // What arrived during the transition waits behind the mount's own actions, so that a page
     // starts the same way however it was reached: on a document load the page's script dispatches
@@ -271,11 +287,8 @@ export default class PageMount {
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
       // one made after a prefetch - and the page mounted now holds none of it.
-      if (mountData.claimedSubReceipts) {
-        App.subscriptionReceiptRegistry.populate(mountData.claimedSubReceipts);
-      }
-
-      App.subscriptionReceiptRegistry.merge(
+      App.subscriptionReceiptRegistry.mount(
+        mountData.claimedSubReceipts,
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
       );
@@ -288,6 +301,8 @@ export default class PageMount {
       if (mountData.isPrefetched) {
         Client.bindSubscriptions(epoch);
       }
+    } else {
+      ActionScheduler.queuePendingActions(epoch);
     }
 
     ActionScheduler.queuePendingJsInterop();

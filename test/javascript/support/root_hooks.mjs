@@ -1,5 +1,7 @@
 "use strict";
 
+import PendingActions from "../../../assets/js/pending_actions.mjs";
+
 // The real timer functions, kept before the wrappers below take their place on globalThis.
 const REAL_TIMERS = {
   clearInterval: globalThis.clearInterval,
@@ -192,6 +194,10 @@ export const mochaHooks = {
 
   afterEach() {
     const leaks = [];
+
+    // Tests put the page epochs back, so a later test's page can have the epoch of an earlier
+    // test's one, and would take up what that one still waited for.
+    PendingActions.lists.clear();
 
     for (const [name, original] of Object.entries(ORIGINALS)) {
       if (globalThis[name] !== original) {

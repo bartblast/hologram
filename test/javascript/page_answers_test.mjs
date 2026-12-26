@@ -1199,6 +1199,81 @@ describe("PageAnswers", () => {
         assert.deepStrictEqual(changedIds(TASK, []), ["t1"]);
       });
 
+      describe("of a row whose set of an inverse moves from the other side", () => {
+        const LABEL = "MyApp.Label";
+
+        const put = (labels, logSeq) =>
+          Deltas.apply(
+            {put_entity: {[TASK]: [{id: "t1", labels, title: "t1"}]}},
+            {logSeq},
+          );
+
+        // The page, with its row t1 sent again as it was, under the given labels.
+        const sentAgain = (labels) => {
+          const {isAnswered} = mounted();
+
+          Deltas.apply(
+            {
+              put_entity: {
+                [LABEL]: [{id: "l1", tasks: labels.length ? ["t1"] : []}],
+              },
+            },
+            {logSeq: 40},
+          );
+
+          put(labels, 40);
+          put(labels, 61);
+
+          assert.isTrue(isAnswered(TASK, "t1"));
+
+          return isAnswered;
+        };
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.model = {
+            [LABEL]: entry({tasks: {toMany: true, type: TASK}}),
+            [TASK]: {
+              ...entry(),
+              inverses: {
+                labels: {forward: "tasks", reference: false, type: LABEL},
+              },
+            },
+          };
+
+          Model.reset();
+        });
+
+        it("takes it for a changed one once a pair is added", () => {
+          const isAnswered = sentAgain([]);
+
+          LocalDatabase.addFact(LABEL, "tasks", "l1", "t1");
+
+          assert.isFalse(isAnswered(TASK, "t1"));
+        });
+
+        it("takes it for a changed one once a pair is removed", () => {
+          const isAnswered = sentAgain(["l1"]);
+
+          LocalDatabase.deleteFact(LABEL, "tasks", "l1", "t1");
+
+          assert.isFalse(isAnswered(TASK, "t1"));
+        });
+
+        it("takes it for a changed one once the set is worked out another way", () => {
+          const isAnswered = sentAgain(["l1", "l2"]);
+
+          LocalDatabase.markTypesSynced([LABEL]);
+          LocalDatabase.workOutConfirmedInverses({[TASK]: ["t1"]});
+
+          assert.deepStrictEqual(
+            [...LocalDatabase.baseTargetIds(TASK, "labels", "t1")],
+            ["l1"],
+          );
+
+          assert.isFalse(isAnswered(TASK, "t1"));
+        });
+      });
+
       it("notes what is told of a row for a page that came after another row did", () => {
         mounted();
         hold("t1", 61);
