@@ -2678,9 +2678,13 @@ Use a command when the action needs the server's answer, like whether a unique n
 
 #### Leaving the Page Before an Action Finishes
 
-An action's result belongs to the page it ran on. If the visitor has moved to another page by the time an action that awaits a `Task` finishes, Hologram drops its whole result. That covers the state update and anything the action put with `put_action`, `put_command` or `put_page`. None of it reaches the page the visitor moved to, even when that page has a component with the same cid, such as its page or layout component. The browser console notes the drop.
+An action's result belongs to the page it ran on. That covers the state update and anything the action put with `put_action`, `put_command` or `put_page`. None of it ever reaches another page, even one that has a component with the same cid, such as its page or layout component.
 
-Entities the action wrote through the data layer are kept, since they don't belong to the page. Hologram still sends those writes to the server.
+If the visitor leaves the page while an action awaits a `Task`, the action keeps running. Its result waits for the page and lands once Back or Forward restores it, so a result with `put_page` takes the visitor to the new page right after they come back. Later actions for the same component wait for the result, as they do on a page the visitor stays on.
+
+When the page loads fresh instead, like through a link or after a login, Hologram drops the result. A page left during such an action also loads fresh when the visitor comes back to it after a full page load. See the Browser History section of the Navigation documentation for the details.
+
+Entities the action wrote through the data layer are kept either way, since they don't belong to the page. Hologram sends those writes to the server when the action finishes, even if the visitor is on another page by then.
 
 #### Putting It All Together
 
@@ -2982,7 +2986,9 @@ Hologram properly maintains the browser's history stack, ensuring that:
 
 Hologram restores a page only under the URL it was left at, query string included. Your own JavaScript can push history entries for a query string of the page's own, like `?tab=2`. Moving between those entries leaves the page on screen as it is. When the visitor comes back to one of them from another page, Hologram restores the state saved under that entry's URL, or renders the page fresh if there is none.
 
-A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. See the Actions and Commands documentation for the details.
+A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were awaiting a `Task` too. See the Actions and Commands documentation for the details.
+
+An action that awaits a `Task` can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that awaits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
 
 After a login or a logout, Back and forward don't restore a page left before it. The page renders the way a fresh visit would, so its middleware runs, and a page whose middleware requires a login redirects.
 
