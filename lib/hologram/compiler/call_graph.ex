@@ -991,6 +991,10 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :get, 2},
       {:maps, :put, 3}
     ],
+    inspector_class: [
+      {:erlang, :float_to_binary, 2},
+      {:lists, :sort, 1}
+    ],
     interpreter_class: [
       # Interpreter.raiseMisuseError raises this by name, for the reason given at
       # manually_ported_auth_module.
@@ -1004,11 +1008,9 @@ defmodule Hologram.Compiler.CallGraph do
       # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
       {:erlang, :apply, 3},
       {:erlang, :error, 1},
-      {:erlang, :float_to_binary, 2},
       {:erlang, :hd, 1},
       {:erlang, :tl, 1},
       {:lists, :keyfind, 3},
-      {:lists, :sort, 1},
       {:maps, :get, 2}
     ],
     # The auth port raises this by name, the way the renderer raises Hologram.PropError (see
