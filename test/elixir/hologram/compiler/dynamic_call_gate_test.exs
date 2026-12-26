@@ -689,6 +689,25 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a start function that runs another one with :erlang.apply/3 is followed to that one's args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(Module4, :apply_child_with_state_value, 1) == [opened, opened]
+
+      assert open_from_ir_and_beam(Module4, :apply_child_with_literal, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "a function that a start function runs through another one is followed to its args" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(Module4, :nested_run_child_with_state_value, 1) ==
+               [opened, opened]
+
+      assert open_from_ir_and_beam(Module4, :nested_run_child_with_literal, 0) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
     test "a child spec with everything written out, passing its function's parameter, is followed" do
       opened = MapSet.new([{:__changeset__, 0}])
 

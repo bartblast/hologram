@@ -257,7 +257,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
          {module, %IR.AtomType{value: function}, args, front_args},
          params
        ) do
-    add_indirect_apply(calls, module, function, put_front_args(args, front_args), params)
+    all_args = MFARunners.put_front_args(args, front_args)
+    add_indirect_apply(calls, module, function, all_args, params)
   end
 
   defp add_named_indirect_call(calls, _unnamed_call, _params), do: calls
@@ -271,7 +272,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp add_run_calls(calls, {module, function, args, front_args}, callee, certainty) do
     module
-    |> run_calls(function, put_front_args(args, front_args))
+    |> MFARunners.run_calls(function, MFARunners.put_front_args(args, front_args))
     |> Enum.reduce(calls, fn run_call, acc ->
       run_call
       |> shown_call(callee)
@@ -702,7 +703,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
       Enum.reduce(named_calls, sites, fn
         {module, %IR.AtomType{value: function}, args, front_args}, acc
         when function in @names ->
-          all_args = put_front_args(args, front_args)
+          all_args = MFARunners.put_front_args(args, front_args)
           add_apply_sites(acc, module, function, all_args, params)
 
         _other_call, acc ->
@@ -774,32 +775,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp param_index(_expr, _params), do: nil
 
-  # The argument list the named function is called with. One that isn't written out stays as it is.
-  defp put_front_args(%IR.ListType{data: args} = list, front_args) do
-    %{list | data: arg_placeholders(front_args) ++ args}
-  end
-
-  defp put_front_args(args, _front_args), do: args
-
-  # The calls that the given call makes when it's one of :erlang.apply/3, which
-  # Hologram.Compiler.MFARunners leaves out, or of a function there. An apply/3 whose args list isn't
-  # written out can run any function.
-  defp run_calls(
-         %IR.AtomType{value: :erlang},
-         %IR.AtomType{value: :apply},
-         %IR.ListType{data: [module, function, args]}
-       ),
-       do: [{module, function, args, 0}]
-
-  defp run_calls(%IR.AtomType{value: :erlang}, %IR.AtomType{value: :apply}, args) do
-    if MFARunners.written_value?(args), do: [], else: [:unknown]
-  end
-
-  defp run_calls(module, function, args), do: MFARunners.run_calls(module, function, args)
-
   # The arity and the arguments of a call with the given args list, or nils when it isn't written out.
   defp shown_args(args, front_args) do
-    case put_front_args(args, front_args) do
+    case MFARunners.put_front_args(args, front_args) do
       %IR.ListType{data: all_args} -> {length(all_args), all_args}
       _args -> {nil, nil}
     end

@@ -1,7 +1,7 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# Lists children by child specs. The functions named direct_call*, run_child*, through_inlined_child*
-# and unknown_* also call start_link/1 of the worker with a written module, which alone would keep its
-# site closed.
+# Lists children by child specs. The functions named apply_child*, direct_call*, nested_run_child*,
+# run_child*, through_inlined_child* and unknown_* also call start_link/1 of the worker with a written
+# module, which alone would keep its site closed.
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module2
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module5
@@ -9,6 +9,20 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
 
   # erlc keeps the exported function and inlines its local calls.
   @compile {:inline, inlined_child: 1}
+
+  def apply_child_with_literal do
+    {
+      Module5.start_link(Module2),
+      [%{id: 1, start: {:erlang, :apply, [Module5, :start_link, [Module2]]}}]
+    }
+  end
+
+  def apply_child_with_state_value(component) do
+    {
+      Module5.start_link(Module2),
+      [%{id: 1, start: {:erlang, :apply, [Module5, :start_link, [component.state.module]]}}]
+    }
+  end
 
   def child_spec_call, do: Module6.child_spec(Module2)
 
@@ -72,6 +86,32 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
   def inlined_child(module), do: [%{id: 1, start: {Module5, :start_link, [module]}}]
 
   def module_child(component), do: [{Module6, component.state.module}]
+
+  def nested_run_child_with_literal do
+    {
+      Module5.start_link(Module2),
+      [
+        %{
+          id: 1,
+          start: {:proc_lib, :start_link, [:timer, :tc, [Module5, :start_link, [Module2]]]}
+        }
+      ]
+    }
+  end
+
+  def nested_run_child_with_state_value(component) do
+    {
+      Module5.start_link(Module2),
+      [
+        %{
+          id: 1,
+          start:
+            {:proc_lib, :start_link,
+             [:timer, :tc, [Module5, :start_link, [component.state.module]]]}
+        }
+      ]
+    }
+  end
 
   def only_unknown_module_with_literal(worker) do
     [%{id: 1, start: {worker, :start_link, [Module2]}}]

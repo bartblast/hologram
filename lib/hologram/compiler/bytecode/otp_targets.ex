@@ -13,10 +13,12 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   # scan goes through the instructions in order, keeping what each register is known to hold (see
   # Hologram.Compiler.Bytecode.RegisterValues). A module, a start function or a restart type that
   # comes from a variable isn't found. The arity of a start function is the one of the args in the
-  # spec: args that the supervisor adds, like a simple_one_for_one one does, aren't counted. In a
-  # literal, a child spec is found wherever it is, also in data that only looks like one, as in
-  # Hologram.Compiler.OtpChildren. One in the default value of a native record's field isn't found, since
-  # the instructions that create the record don't hold it.
+  # spec: args that the supervisor adds, like a simple_one_for_one one does, aren't counted. Unlike in
+  # Hologram.Compiler.OtpChildren, what a start function runs is followed one level deep: the function
+  # that erlang:apply/3 runs as a start function isn't found, nor the one that a function run by a
+  # start function runs in turn. In a literal, a child spec is found wherever it is, also in data that
+  # only looks like one, as in Hologram.Compiler.OtpChildren. One in the default value of a native
+  # record's field isn't found, since the instructions that create the record don't hold it.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context

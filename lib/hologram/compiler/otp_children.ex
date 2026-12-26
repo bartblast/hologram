@@ -14,7 +14,9 @@ defmodule Hologram.Compiler.OtpChildren do
   # Task.start_link(:gen_server, :enter_loop, [:my_server, [], state]).
   #
   # The start functions of the child specs are read as calls too, also when they aren't written out,
-  # since a child spec passes args to its start function like a call does (see list_start_calls/1).
+  # since a child spec passes args to its start function like a call does (see list_start_calls/1). A
+  # start function can run the function its args name, like :proc_lib.start_link/3 or :erlang.apply/3,
+  # and that one can run another in turn, so what a start function runs is followed to any depth.
 
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
@@ -53,7 +55,8 @@ defmodule Hologram.Compiler.OtpChildren do
   arity is the one of the args in the spec: args that the supervisor adds or changes, like with the
   `:extra_arguments` of a DynamicSupervisor, aren't counted. When the start function is one that takes
   the module, the function and the args list to run, like `:proc_lib.start_link/3`, the function it
-  names is listed too (see `Hologram.Compiler.MFARunners`).
+  names is listed too (see `Hologram.Compiler.MFARunners.run_calls/3`), and so on when that function is
+  such a one itself.
 
   A server written in Erlang is the OTP vertex of the Erlang module that a function like
   `GenServer.start_link/3` takes, in a call or as the start function of a child spec (see
@@ -79,16 +82,17 @@ defmodule Hologram.Compiler.OtpChildren do
   Lists the calls that the child specs in the given IR make, in the order found, repeats kept: for
   each `{module, function, args}` start tuple, the call of the start function, and when that one is
   written out and runs the function its args name, like `:proc_lib.start_link/3`, the calls its args
-  name (see `Hologram.Compiler.MFARunners.possible_calls/3`). A start tuple is taken from the same
-  places as in `list/1`.
+  name (see `Hologram.Compiler.MFARunners.run_calls/3`), each followed by the calls it runs in the same
+  way, to any depth. A start tuple is taken from the same places as in `list/1`.
 
   A start that isn't written out, like one held in a variable, can run any function, so it's listed as
   `:unknown`, and a literal that isn't a start tuple isn't listed. A start function that runs the
   function its args name, or might be one, gives `:unknown` too when its module, its name or its args
-  list isn't written out, after the call of the start function itself.
+  list isn't written out, after the call of the start function itself. So does such a function that a
+  start function runs.
 
   A call holds the IR of its module, its function and its args list, none of which has to be written
-  out, and the number of args the start function puts in front of the list.
+  out, and the number of args that the function running it puts in front of the list.
   """
   @spec list_start_calls(IR.t()) :: [MFARunners.named_call(IR.t()) | :unknown]
   def list_start_calls(ir) do
@@ -244,9 +248,21 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp collect_options(pairs, vertices), do: Enum.reduce(pairs, vertices, &collect_option/2)
 
-  defp start_calls(%IR.TupleType{data: [module, function, args]}) do
-    [{module, function, args, 0} | MFARunners.run_calls(module, function, args)]
+  # The given call and the calls it runs, to any depth. It ends, since a call that a call runs is written
+  # in the args of that one.
+  defp followed_calls(:unknown), do: [:unknown]
+
+  defp followed_calls({module, function, args, front_args} = call) do
+    run_calls =
+      module
+      |> MFARunners.run_calls(function, MFARunners.put_front_args(args, front_args))
+      |> Enum.flat_map(&followed_calls/1)
+
+    [call | run_calls]
   end
+
+  defp start_calls(%IR.TupleType{data: [module, function, args]}),
+    do: followed_calls({module, function, args, 0})
 
   defp start_calls(start), do: unknown_calls(start)
 

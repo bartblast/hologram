@@ -271,6 +271,18 @@ defmodule Hologram.Compiler.MFARunnersTest do
       assert run_calls_of_code(":proc_lib", ":start_link", "x") == [:unknown]
       assert run_calls_of_code("x", ":my_fun", "[:m, :f, [:a]]") == []
     end
+
+    test ":erlang.apply/3" do
+      assert run_calls_of_code(":erlang", ":apply", "[:m, :f, [:a]]") == [
+               {%IR.AtomType{value: :m}, %IR.AtomType{value: :f},
+                %IR.ListType{data: [%IR.AtomType{value: :a}]}, 0}
+             ]
+
+      assert run_calls_of_code(":erlang", ":apply", "x") == [:unknown]
+      assert run_calls_of_code(":erlang", ":apply", "[:m | x]") == [:unknown]
+      assert run_calls_of_code(":erlang", ":apply", "[x, [:a]]") == []
+      assert run_calls_of_code("x", ":apply", "[:m, :f, [:a]]") == [:unknown]
+    end
   end
 
   describe "possible_calls/3" do
@@ -351,6 +363,20 @@ defmodule Hologram.Compiler.MFARunnersTest do
     test "other functions" do
       assert split_ir(:erlang, :apply, [@module, @function, @args_list]) == nil
     end
+  end
+
+  test "put_front_args/2" do
+    arg = %IR.AtomType{value: :a}
+    list = %IR.ListType{data: [arg]}
+    variable = %IR.Variable{name: :x}
+
+    assert put_front_args(list, 0) == list
+
+    assert put_front_args(list, 2) == %IR.ListType{
+             data: [%IR.Variable{}, %IR.Variable{}, arg]
+           }
+
+    assert put_front_args(variable, 2) == variable
   end
 
   test "written_value?/1" do

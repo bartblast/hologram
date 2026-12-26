@@ -8,8 +8,9 @@ defmodule Hologram.Compiler.MFARunners do
   # others in a new process, when a time is up or when the process wakes up.
   #
   # :erlang.apply/3 is left out: the encoder replaces its calls, and erlc turns one with everything
-  # written out into a call of the function. The Elixir compiler inlines the functions of Kernel,
-  # Node and Process below to the ones of :erlang, so only calls from Erlang modules name them.
+  # written out into a call of the function. Only run_calls/3 counts it, for a call that is itself named
+  # as data. The Elixir compiler inlines the functions of Kernel, Node and Process below to the ones of
+  # :erlang, so only calls from Erlang modules name them.
 
   alias Hologram.Compiler.IR
 
@@ -208,14 +209,39 @@ defmodule Hologram.Compiler.MFARunners do
   end
 
   @doc """
+  Puts the given number of front args in the given args list, which is IR, and returns the list the
+  named function is called with. Each one is a variable with no name, since the code doesn't show it.
+  A list that isn't written out stays as it is.
+  """
+  @spec put_front_args(IR.t(), non_neg_integer) :: IR.t()
+  def put_front_args(%IR.ListType{data: args} = list, front_args) do
+    %{list | data: List.duplicate(%IR.Variable{}, front_args) ++ args}
+  end
+
+  def put_front_args(args, _front_args), do: args
+
+  @doc """
   Returns the calls that a call may run when it's one of a function that runs the function its args
   name, for a module, a function and an args list that are IR and don't have to be written out.
 
   With all three written out, they are the ones `possible_calls/3` returns, or none when it isn't such
   a function. Otherwise it's `:unknown` when the call might be one of such a function (see
   `might_run?/3`), since then it can run any function.
+
+  `:erlang.apply/3` counts as such a function here, with no front args.
   """
   @spec run_calls(IR.t(), IR.t(), IR.t()) :: [named_call(IR.t()) | :unknown]
+  def run_calls(
+        %IR.AtomType{value: :erlang},
+        %IR.AtomType{value: :apply},
+        %IR.ListType{data: [module, function, args]}
+      ),
+      do: [{module, function, args, 0}]
+
+  def run_calls(%IR.AtomType{value: :erlang}, %IR.AtomType{value: :apply}, args) do
+    if written_value?(args), do: [], else: [:unknown]
+  end
+
   def run_calls(
         %IR.AtomType{value: module},
         %IR.AtomType{value: function},

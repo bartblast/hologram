@@ -192,11 +192,43 @@ defmodule Hologram.Compiler.OtpChildrenTest do
             {"{Task, :start_link, [:my_task, :run, []]}",
              [{Task, :start_link, 3}, {:my_task, :run, 0}]},
             {"{:proc_lib, :start_link, [:my_server, :init, [x, y], 5_000]}",
-             [{:my_server, :init, 2}, {:proc_lib, :start_link, 4}]}
+             [{:my_server, :init, 2}, {:proc_lib, :start_link, 4}]},
+            {"{:erlang, :apply, [:my_server, :init, [x, y]]}",
+             [{:erlang, :apply, 3}, {:my_server, :init, 2}]}
           ] do
         assert children("%{id: 1, start: #{start}}") == expected
         assert children("{1, #{start}, :permanent, 5_000, :worker, []}") == expected
       end
+    end
+
+    test "that runs a function that runs the one its args name" do
+      for {start, expected} <- [
+            {"{:proc_lib, :start_link, [:erlang, :apply, [:my_server, :init, [x]]]}",
+             [{:erlang, :apply, 3}, {:my_server, :init, 1}, {:proc_lib, :start_link, 3}]},
+            {"{:erlang, :apply, [:proc_lib, :start_link, [:my_server, :init, [x]]]}",
+             [{:erlang, :apply, 3}, {:my_server, :init, 1}, {:proc_lib, :start_link, 3}]},
+            {"{:proc_lib, :start_link, [:timer, :tc, [:erlang, :apply, [:my_server, :init, [x]]]]}",
+             [
+               {:erlang, :apply, 3},
+               {:my_server, :init, 1},
+               {:proc_lib, :start_link, 3},
+               {:timer, :tc, 3}
+             ]}
+          ] do
+        assert {start, children("%{id: 1, start: #{start}}")} == {start, expected}
+      end
+    end
+
+    # Agent.update/4 puts the state in front of the args, so the state is the agent of the inner call.
+    # The inner Agent is also an element of a list, so it's listed as a child.
+    test "that puts an arg in front of the args of a function that runs one" do
+      start = "{Agent, :update, [x, Agent, :update, [:my_agent, :change, [y]]]}"
+
+      assert children("%{id: 1, start: #{start}}") == [
+               otp_vertex(Agent),
+               {Agent, :update, 4},
+               {:my_agent, :change, 2}
+             ]
     end
 
     test "whose args don't name the function to run" do
@@ -384,6 +416,58 @@ defmodule Hologram.Compiler.OtpChildrenTest do
                  {"Agent", ":update", "[x, module, :change, [y]]", 0},
                  {"module", ":change", "[y]", 1}
                ])
+    end
+
+    test ":erlang.apply/3 as the start function" do
+      args = "[module, :init, [x]]"
+
+      assert start_calls("%{id: 1, start: {:erlang, :apply, #{args}}}") ==
+               calls([{":erlang", ":apply", args, 0}, {"module", ":init", "[x]", 0}])
+
+      assert start_calls("%{id: 1, start: {:erlang, :apply, args}}") ==
+               calls([{":erlang", ":apply", "args", 0}, :unknown])
+    end
+
+    test "start function that runs a function that runs the one its args name" do
+      apply_args = "[module, :init, [x]]"
+      tc_args = "[:erlang, :apply, #{apply_args}]"
+      runner_args = "[:timer, :tc, #{tc_args}]"
+
+      assert start_calls("%{id: 1, start: {:timer, :tc, #{tc_args}}}") ==
+               calls([
+                 {":timer", ":tc", tc_args, 0},
+                 {":erlang", ":apply", apply_args, 0},
+                 {"module", ":init", "[x]", 0}
+               ])
+
+      assert start_calls("%{id: 1, start: {:proc_lib, :start_link, #{runner_args}}}") ==
+               calls([
+                 {":proc_lib", ":start_link", runner_args, 0},
+                 {":timer", ":tc", tc_args, 0},
+                 {":erlang", ":apply", apply_args, 0},
+                 {"module", ":init", "[x]", 0}
+               ])
+    end
+
+    test "start function that runs a function that isn't written out and may run another one" do
+      for {module, function, args} <- [
+            {":timer", ":tc", "args"},
+            {":timer", ":tc", "[:my_server | args]"},
+            {":erlang", ":apply", "args"},
+            {"module", ":tc", "[:my_server, :init, [x]]"},
+            {":timer", "fun", "[:my_server, :init, [x]]"}
+          ] do
+        runner_args = "[#{module}, #{function}, #{args}]"
+        code = "%{id: 1, start: {:proc_lib, :start_link, #{runner_args}}}"
+
+        assert {code, start_calls(code)} ==
+                 {code,
+                  calls([
+                    {":proc_lib", ":start_link", runner_args, 0},
+                    {module, function, args, 0},
+                    :unknown
+                  ])}
+      end
     end
 
     test "start function that isn't written out and may run the function its args name" do
