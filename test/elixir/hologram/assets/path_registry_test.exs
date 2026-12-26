@@ -234,6 +234,26 @@ defmodule Hologram.Assets.PathRegistryTest do
                {:ok, "/test_dir_3/test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}
     end
 
+    test "picks the copy the cache manifest names as the latest at the root of the static dir outside dev and test" do
+      put_hologram_env("prod")
+
+      write_static_file("test_file_12.css", "new content")
+      write_static_file("test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css", "old content")
+      write_static_file("test_file_12-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.css", "older content")
+
+      write_cache_manifest(~S"""
+      {"latest": {"test_file_12.css": "test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}}
+      """)
+
+      init(nil)
+
+      assert lookup("test_file_12.css") ==
+               {:ok, "/test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}
+
+      assert root_copy?("test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css")
+      refute root_copy?("test_file_12-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.css")
+    end
+
     test "picks the copy the cache manifest names as the latest when nothing is at its key outside dev and test" do
       put_hologram_env("prod")
 
