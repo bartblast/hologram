@@ -22,6 +22,25 @@ unless windows? do
   |> File.write!("")
 end
 
+# The digested copy of a file at the root of the static dir, under the name `mix phx.digest` gives it.
+# Planted before the Hologram app boots for the same reason as the file above. Read by
+# test/root_static_file_test.exs through HologramFeatureTests.RootStaticFilePage.
+static_dir = Application.app_dir(:hologram_feature_tests, "priv/static")
+
+favicon =
+  static_dir
+  |> Path.join("favicon.ico")
+  |> File.read!()
+
+favicon_digest =
+  favicon
+  |> :erlang.md5()
+  |> Base.encode16(case: :lower)
+
+static_dir
+|> Path.join("favicon-#{favicon_digest}.ico")
+|> File.write!(favicon)
+
 # One case at a time on CI. Every test drives a real browser, and ExUnit's default
 # of one case per scheduler put more of them on a runner than it could carry, which
 # made the suite flaky rather than merely slow. The suite is kept fast by splitting
