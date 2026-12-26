@@ -1672,7 +1672,7 @@ describe("QueryKernel", () => {
         LocalDatabase.putRow(TAG, {c: "team", id: "g1"});
         assert.equal(count(), 0);
 
-        update(NOTE, "n1", {public: false});
+        update(NOTE, "n2", {public: false});
         assert.equal(count(), 0);
 
         update(TAG, "g1", {c: "team"});
