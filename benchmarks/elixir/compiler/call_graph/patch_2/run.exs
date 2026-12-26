@@ -19,20 +19,6 @@ Benchee.run(
         {modules, ir_plt, module_info_plt, diff}
       end
     },
-    "1 module added " => {
-      fn {call_graph, diff} ->
-        CallGraph.patch(call_graph, diff)
-      end,
-      before_scenario: fn {modules, ir_plt, module_info_plt} ->
-        diff = %{
-          added_modules: Enum.take(modules, 1),
-          removed_modules: [],
-          edited_modules: []
-        }
-
-        {modules, ir_plt, module_info_plt, diff}
-      end
-    },
     "1 module removed " => {
       fn {call_graph, diff} ->
         CallGraph.patch(call_graph, diff)
@@ -47,33 +33,6 @@ Benchee.run(
         {modules, ir_plt, module_info_plt, diff}
       end
     },
-    "1 module edited " => {
-      fn {call_graph, diff} ->
-        CallGraph.patch(call_graph, diff)
-      end,
-      before_scenario: fn {modules, ir_plt, module_info_plt} ->
-        diff = %{
-          added_modules: [],
-          removed_modules: [],
-          edited_modules: Enum.take(modules, 1)
-        }
-
-        {modules, ir_plt, module_info_plt, diff}
-      end
-    },
-    "100% modules added" => {
-      fn {call_graph, diff} ->
-        CallGraph.patch(call_graph, diff)
-      end,
-      before_scenario: fn {modules, ir_plt, module_info_plt} ->
-        {old_module_info_plt, new_module_info_plt} =
-          Benchmarks.generate_module_info_plts(1.0, 0.0, 0.0)
-
-        diff = Compiler.diff_module_info_plts(old_module_info_plt, new_module_info_plt)
-
-        {modules, ir_plt, module_info_plt, diff}
-      end
-    },
     "100% modules removed" => {
       fn {call_graph, diff} ->
         CallGraph.patch(call_graph, diff)
@@ -81,19 +40,6 @@ Benchee.run(
       before_scenario: fn {modules, ir_plt, module_info_plt} ->
         {old_module_info_plt, new_module_info_plt} =
           Benchmarks.generate_module_info_plts(0.0, 1.0, 0.0)
-
-        diff = Compiler.diff_module_info_plts(old_module_info_plt, new_module_info_plt)
-
-        {modules, ir_plt, module_info_plt, diff}
-      end
-    },
-    "100% modules edited" => {
-      fn {call_graph, diff} ->
-        CallGraph.patch(call_graph, diff)
-      end,
-      before_scenario: fn {modules, ir_plt, module_info_plt} ->
-        {old_module_info_plt, new_module_info_plt} =
-          Benchmarks.generate_module_info_plts(0.0, 0.0, 1.0)
 
         diff = Compiler.diff_module_info_plts(old_module_info_plt, new_module_info_plt)
 

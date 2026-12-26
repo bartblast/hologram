@@ -171,6 +171,11 @@ list_runtime_mfas/1        308.21        3.24 ms    ±11.32%        3.13 ms     
 No result yet, run `benchmarks/elixir/compiler/call_graph/patch_2/run.exs`.
 
 
+### compiler » call_graph » patch_erlang_modules_3
+
+No result yet, run `benchmarks/elixir/compiler/call_graph/patch_erlang_modules_3/run.exs`.
+
+
 ### ✅ compiler » call_graph » remove_manually_ported_mfas_1
 
 ```

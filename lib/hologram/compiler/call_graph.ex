@@ -2479,6 +2479,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   A changed module's edges that aren't built from its info are removed too, so
   `add_non_discoverable_edges/1` must be called after this.
+
+  Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_erlang_modules_3/README.md
   """
   @spec patch_erlang_modules(t, PLT.t(), %{module => CompiledErlang.info()}) :: t
   def patch_erlang_modules(call_graph, _ir_plt, infos) when infos == %{}, do: call_graph
