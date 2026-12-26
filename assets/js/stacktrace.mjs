@@ -1,5 +1,6 @@
 "use strict";
 
+import Bitstring from "./bitstring.mjs";
 import ERTS from "./erts.mjs";
 import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
@@ -13,13 +14,29 @@ import Type from "./type.mjs";
 // where a location ends and what was running begins is exactly what it can't do
 // reliably from text.
 
-// A location's file is a charlist, the way the BEAM writes one.
-function charlistToText(charlist) {
-  const codePoints = Array.from(Type.listItems(charlist), (codePoint) =>
+// What stands under the frame of a function raising for a malformed frame.
+const ENTRY_CALLER = {
+  module: "Exception",
+  function: "format_stacktrace_entry",
+  arityOrArgs: 1,
+};
+
+// The text of a charlist, or null for a list of anything but the code points
+// text can hold.
+function charlistToText(list) {
+  if (!Type.isCharlist(list)) {
+    return null;
+  }
+
+  const codePoints = Array.from(Type.listItems(list), (codePoint) =>
     Type.integerToNumber(codePoint),
   );
 
-  return String.fromCodePoint(...codePoints);
+  return codePoints.every((codePoint) =>
+    Bitstring.isUnicodeScalarValue(codePoint),
+  )
+    ? String.fromCodePoint(...codePoints)
+    : null;
 }
 
 // The name a generated anonymous function was defined under, and that
@@ -36,6 +53,18 @@ function extractAnonymousFunParent(name) {
 // arguments themselves when it kept those.
 function formatArity(arityOrArgs) {
   if (Type.isList(arityOrArgs)) {
+    // The name of the function that walks the list on the server.
+    if (!Type.isEmptyList(arityOrArgs) && !Type.isProperList(arityOrArgs)) {
+      Interpreter.raiseFunctionClauseError(
+        "Enum",
+        "-map/2-lists^map/1-1-",
+        2,
+        null,
+        null,
+        ENTRY_CALLER,
+      );
+    }
+
     const args = Array.from(Type.listItems(arityOrArgs), (arg) =>
       Interpreter.inspect(arg),
     );
@@ -43,56 +72,76 @@ function formatArity(arityOrArgs) {
     return `(${args.join(", ")})`;
   }
 
+  if (!Type.isInteger(arityOrArgs)) {
+    raiseNoClause("format_arity", [arityOrArgs]);
+  }
+
   return `/${Type.integerToBigInt(arityOrArgs)}`;
 }
 
+// What was running in a frame that names a function value.
+function formatFa(funTerm, arityOrArgs) {
+  if (!Type.isAnonymousFunction(funTerm)) {
+    raiseNoClause("format_fa", [funTerm, arityOrArgs]);
+  }
+
+  return `${Interpreter.inspect(funTerm)}${formatArity(arityOrArgs)}`;
+}
+
 // A file and where in it, each dropped once the one before it is missing - a
-// line or column of zero counts as missing, as it does on the BEAM.
-function formatFileLine(file, line, column) {
-  if (file === null) {
+// line or column of zero counts as missing, as it does on the BEAM. A dropped
+// value isn't turned into text, which could raise.
+function formatLocation(location) {
+  if (!Type.isList(location)) {
+    raiseNoClause("format_location", [location]);
+  }
+
+  const value = (key) => {
+    const entry = Erlang_Lists["keyfind/3"](
+      Type.atom(key),
+      Type.integer(1),
+      location,
+    );
+
+    if (!Type.isTuple(entry)) {
+      return Type.nil();
+    }
+
+    if (Type.tupleSize(entry) !== 2) {
+      Interpreter.raiseCaseClauseError(entry);
+    }
+
+    return Type.tupleGet(entry, 1);
+  };
+
+  // Read first, as Elixir does, so an improper list raises for the same key.
+  const column = value("column");
+  const file = value("file");
+  const line = value("line");
+
+  if (Type.isNil(file)) {
     return "";
   }
 
-  if (line === null || line === 0n) {
-    return `${file}: `;
+  if (isMissingPosition(line)) {
+    return `${interpolate(file)}: `;
   }
 
-  if (column === null || column === 0n) {
-    return `${file}:${line}: `;
+  if (isMissingPosition(column)) {
+    return `${interpolate(file)}:${interpolate(line)}: `;
   }
 
-  return `${file}:${line}:${column}: `;
-}
-
-function formatLocation(location) {
-  const value = (key) => {
-    for (const entry of Type.listItems(location)) {
-      if (
-        Type.isTuple(entry) &&
-        Type.atomToString(Type.tupleGet(entry, 0)) === key
-      ) {
-        return Type.tupleGet(entry, 1);
-      }
-    }
-
-    return undefined;
-  };
-
-  const file = value("file");
-  const line = value("line");
-  const column = value("column");
-
-  return formatFileLine(
-    file === undefined ? null : charlistToText(file),
-    line === undefined ? null : Type.integerToBigInt(line),
-    column === undefined ? null : Type.integerToBigInt(column),
-  );
+  return `${interpolate(file)}:${interpolate(line)}:${interpolate(column)}: `;
 }
 
 // What was running in a frame. An anonymous function is named after the one it
 // was defined in, since that is the name whoever reads the frame knows it by -
 // and the arity in front of that name is the frame's, not that function's.
 function formatMfa(moduleTerm, functionTerm, arityOrArgs) {
+  if (!Type.isAtom(moduleTerm) || !Type.isAtom(functionTerm)) {
+    raiseNoClause("format_mfa", [moduleTerm, functionTerm, arityOrArgs]);
+  }
+
   const moduleText = Interpreter.inspect(moduleTerm);
   const parent = extractAnonymousFunParent(Type.atomToString(functionTerm));
 
@@ -113,6 +162,55 @@ function formatMfa(moduleTerm, functionTerm, arityOrArgs) {
   return `${moduleText}.${name}${formatArity(arityOrArgs)}`;
 }
 
+// The text "#{term}" gives. The BEAM's own frames hold a charlist and integers,
+// which are spared the protocol dispatch, but a frame an app builds can hold any
+// term that has String.Chars.
+function interpolate(term) {
+  if (Type.isInteger(term)) {
+    return `${Type.integerToBigInt(term)}`;
+  }
+
+  const charlistText = charlistToText(term);
+
+  if (charlistText !== null) {
+    return charlistText;
+  }
+
+  const binary = Type.isBinary(term)
+    ? term
+    : Elixir_String_Chars["to_string/1"](term);
+
+  const text = Bitstring.toText(binary);
+
+  // The server keeps invalid UTF-8 as the bytes it is, which a terminal shows as
+  // U+FFFD. The parts are JS text, so they hold that already.
+  return text === false
+    ? new TextDecoder("utf-8", {ignoreBOM: true}).decode(
+        Bitstring.toBytes(binary),
+      )
+    : text;
+}
+
+function isMissingPosition(term) {
+  return Type.isNil(term) || Interpreter.isEqual(term, Type.integer(0));
+}
+
+// Raises what a malformed frame raises on the server, from the function of
+// Exception that has no clause for the part of the frame that is wrong.
+function raiseNoClause(functionName, args) {
+  // An empty caller keeps the running function's own frame as it is.
+  const caller = functionName === "format_stacktrace_entry" ? {} : ENTRY_CALLER;
+
+  Interpreter.raiseFunctionClauseError(
+    "Exception",
+    functionName,
+    args.length,
+    args,
+    null,
+    caller,
+  );
+}
+
 export default class Stacktrace {
   // The application a module's code was compiled into, or null when the bundle
   // carries no metadata for it - which is what :application.get_application/1
@@ -128,6 +226,13 @@ export default class Stacktrace {
     return ERTS.moduleMetadata[key]?.app ?? null;
   }
 
+  // A frame as the line Exception.format_stacktrace_entry/1 writes.
+  static formatEntry(frame) {
+    const {app, location, running} = $.frameParts(frame);
+
+    return `${app}${location}${running}`;
+  }
+
   // A frame in the parts it reads in: the application it came from, where in
   // the source it was, and what was running there. Joined in that order, they
   // are the line Exception.format_stacktrace_entry/1 writes.
@@ -136,6 +241,10 @@ export default class Stacktrace {
   // generates, and the three-element one names a function value rather than a
   // module and a name. None of them names an application.
   static frameParts(frame) {
+    if (!Type.isTupleOfSize(frame, 3) && !Type.isTupleOfSize(frame, 4)) {
+      raiseNoClause("format_stacktrace_entry", [frame]);
+    }
+
     if (Type.tupleSize(frame) === 3) {
       const [funTerm, arityOrArgs, location] = Type.tupleToArray(frame);
 
@@ -143,13 +252,16 @@ export default class Stacktrace {
         app: "",
         appName: null,
         location: formatLocation(location),
-        running: `${Interpreter.inspect(funTerm)}${formatArity(arityOrArgs)}`,
+        running: formatFa(funTerm, arityOrArgs),
       };
     }
 
     const [moduleTerm, functionTerm, arityOrArgs, location] =
       Type.tupleToArray(frame);
-    const functionName = Type.atomToString(functionTerm);
+
+    const functionName = Type.isAtom(functionTerm)
+      ? Type.atomToString(functionTerm)
+      : null;
 
     const arity = Type.isInteger(arityOrArgs)
       ? Type.integerToNumber(arityOrArgs)
@@ -176,7 +288,19 @@ export default class Stacktrace {
       return {...generated, running: "(file)"};
     }
 
-    const appName = $.appOf(moduleTerm);
+    // A PID gets past :application.get_application/1, which takes one too.
+    if (!Type.isAtom(moduleTerm) && !Type.isPid(moduleTerm)) {
+      Interpreter.raiseFunctionClauseError(
+        "application",
+        "get_application",
+        1,
+        [moduleTerm],
+        null,
+        ENTRY_CALLER,
+      );
+    }
+
+    const appName = Type.isAtom(moduleTerm) ? $.appOf(moduleTerm) : null;
     const version = appName === null ? null : ERTS.appVersions[appName];
 
     let app = "";
@@ -186,9 +310,9 @@ export default class Stacktrace {
     }
 
     return {
+      ...generated,
       app,
       appName,
-      location: formatLocation(location),
       running: formatMfa(moduleTerm, functionTerm, arityOrArgs),
     };
   }
