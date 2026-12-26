@@ -6044,6 +6044,98 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
+    test "doesn't list a function that reaches a callback call only through a manually ported function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {IO, :inspect, 3})
+        |> add_edge({IO, :inspect, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only a manually ported function calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {IO, :inspect, 3})
+        |> add_edge({IO, :inspect, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only the Elixir body of Task.await/1 calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({Task, :await, 1}, {Task, :await, 2})
+        |> add_edge({Task, :await, 2}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
+
+    test "doesn't list server-only functions" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Hologram.DB, :sql, 3})
+        |> add_edge({Hologram.DB, :sql, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list a function that reaches a callback call only through a server-only function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, {Hologram.DB, :sql, 3})
+        |> add_edge({Hologram.DB, :sql, 3}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
+    test "doesn't list what only a server-only function calls" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Hologram.DB, :sql, 3})
+        |> add_edge({Hologram.DB, :sql, 3}, {MyModule, :helper, 1})
+        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
+        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
+      assert result == MapSet.new([{MyModule, :neighbour, 1}])
+    end
+
     test "doesn't list dynamic call vertices" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
       dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
@@ -6354,6 +6446,30 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({OtherModule, :action, 3}, {:my_module, :hand_ported, 0})
         |> list_async_mfas()
 
+      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "excludes manually ported functions and what reaches Task.await/1 only through one" do
+      result =
+        start()
+        |> add_edge({IO, :inspect, 3}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {IO, :inspect, 3})
+        |> list_async_mfas()
+
+      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
+      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "excludes server-only functions and what reaches Task.await/1 only through one" do
+      result =
+        start()
+        |> add_edge({Hologram.DB, :sql, 3}, {MyModule, :fetch_data, 1})
+        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
+        |> add_edge({OtherModule, :action, 3}, {Hologram.DB, :sql, 3})
+        |> list_async_mfas()
+
+      assert {Hologram.DB, :sql, 3} in server_only_mfas()
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
     end
 

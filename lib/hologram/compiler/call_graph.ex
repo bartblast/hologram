@@ -1815,16 +1815,22 @@ defmodule Hologram.Compiler.CallGraph do
   from a BEAM file (by the call graph's Erlang info PLT, see `CompiledErlang.compiled?/2`) the given
   async MFAs (see `list_async_mfas/1`) reach, so the ones code that waits can call, that can end up
   calling a callback (they reach `callback_call_vertex/0`), except the async MFAs themselves, which
-  wait already, and the manually ported Elixir functions, which have no compiled body. A function
-  that calls no callback, directly or through what it calls, never gets a promise to wait for, so
-  its plain version serves waiting code. Protocol functions lead to their implementations, so a
-  reached protocol's implementations are listed too. Module vertices and OTP vertices aren't
-  followed, as in `list_async_mfas/1`.
+  wait already, and the manually ported and server-only Elixir functions (see
+  `manually_ported_elixir_mfas/0` and `server_only_mfas/0`). A function that calls no callback,
+  directly or through what it calls, never gets a promise to wait for, so its plain version serves
+  waiting code. Protocol functions lead to their implementations, so a reached protocol's
+  implementations are listed too. Module vertices and OTP vertices aren't followed, as in
+  `list_async_mfas/1`.
 
   A hand-ported Erlang function gets no copy, and one without an async version (see
   `async_ported_erlang_mfas/0`) stops the walk both ways: waiting code calls it the plain way, so it
   neither waits for a callback it calls nor calls a copy. Without an Erlang info PLT no Erlang
   function is compiled, so none is in the set.
+
+  Manually ported and server-only Elixir functions stop the walk both ways too: a port runs its
+  JavaScript, never its Elixir body, and a server-only function never runs in the browser. So what
+  only their Elixir bodies call gets no copy, and neither does a function that reaches a callback
+  only through one.
 
   Code that builds errors and structs gets no copy and doesn't pass a callback call on to its
   callers: the functions of exception modules (by the module info PLT's `exception?` flag) and of
@@ -1882,6 +1888,11 @@ defmodule Hologram.Compiler.CallGraph do
   A hand-ported Erlang function awaits nothing on the client, so it's never in the set, and neither
   is a function that reaches `Task.await/1` only through one. Without an Erlang info PLT no Erlang
   function is compiled, so none is in the set.
+
+  Neither is a manually ported Elixir function other than `Task.await/1` itself (see
+  `manually_ported_elixir_mfas/0`), a server-only one (see `server_only_mfas/0`), or a function that
+  reaches `Task.await/1` only through one: the Elixir body of either never runs in the browser, and
+  no other port returns a promise.
 
   A function that only names a module whose OTP callback awaits isn't in the set either (see
   `otp_vertex/1`): the callback runs in a process of its own.
@@ -4473,7 +4484,7 @@ defmodule Hologram.Compiler.CallGraph do
   # Only the name of a module, the given sets and the module info PLT are read, so the walk can't
   # raise inside the agent.
   defp list_async_copy_mfas_in_graph(graph, async_mfas, compiled_erlang_mfas, module_info_plt) do
-    manually_ported_mfas = MapSet.new(@manually_ported_elixir_mfas)
+    plain_elixir_mfas = plain_elixir_mfas()
 
     # A compiled Erlang function has a waiting copy like an Elixir function, and an async-ported one
     # an async version, so waiting code calls either one's waiting version.
@@ -4485,13 +4496,15 @@ defmodule Hologram.Compiler.CallGraph do
     # Any other Erlang function is called the plain way even from waiting code, so a callback it
     # calls can't be waited for: its callers need no copy for it. Error and struct building code
     # calls no callback from the app (see no_copy_mfa?/2), so its callers need no copy for it either.
+    # Nor do the callers of a function whose Elixir body never runs in the browser (see
+    # plain_elixir_mfas/0).
     opaque_vertex? = fn
       @callback_call_vertex ->
         false
 
       {module, _function, _arity} = mfa ->
         if Reflection.alias?(module) do
-          no_copy_mfa?(mfa, module_info_plt)
+          MapSet.member?(plain_elixir_mfas, mfa) or no_copy_mfa?(mfa, module_info_plt)
         else
           not MapSet.member?(waiting_erlang_mfas, mfa)
         end
@@ -4505,13 +4518,18 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.reaching([@callback_call_vertex], opaque_vertex?: opaque_vertex?)
       |> MapSet.new()
 
-    # Nor does such an Erlang function call a copy itself, so what only it reaches needs none.
+    # Nor does such an Erlang function, or an Elixir function whose body never runs in the browser,
+    # call a copy itself, so what only it reaches needs none.
     copy_opaque_vertex? = fn
       {_module, @otp_function, 0} ->
         true
 
       {module, _function, _arity} = mfa ->
-        not Reflection.alias?(module) and not MapSet.member?(waiting_erlang_mfas, mfa)
+        if Reflection.alias?(module) do
+          MapSet.member?(plain_elixir_mfas, mfa)
+        else
+          not MapSet.member?(waiting_erlang_mfas, mfa)
+        end
 
       vertex ->
         is_atom(vertex)
@@ -4521,7 +4539,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> Digraph.reachable(MapSet.to_list(async_mfas), opaque_vertex?: copy_opaque_vertex?)
     |> Enum.filter(fn
       {_module, _function, _arity} = mfa ->
-        copyable_mfa?(mfa, compiled_erlang_mfas, manually_ported_mfas, module_info_plt) and
+        copyable_mfa?(mfa, compiled_erlang_mfas, plain_elixir_mfas, module_info_plt) and
           MapSet.member?(callback_callers, mfa) and not MapSet.member?(async_mfas, mfa)
 
       _vertex ->
@@ -4531,15 +4549,16 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # Whether the function can have a waiting copy: a compiled Erlang function, or an Elixir function
-  # that isn't manually ported and doesn't build errors or structs (see no_copy_mfa?/2).
+  # whose body can run in the browser (see plain_elixir_mfas/0) and that doesn't build errors or
+  # structs (see no_copy_mfa?/2).
   defp copyable_mfa?(
          {module, _function, _arity} = mfa,
          compiled_erlang_mfas,
-         manually_ported_mfas,
+         plain_elixir_mfas,
          module_info_plt
        ) do
     if Reflection.alias?(module) do
-      not MapSet.member?(manually_ported_mfas, mfa) and not no_copy_mfa?(mfa, module_info_plt)
+      not MapSet.member?(plain_elixir_mfas, mfa) and not no_copy_mfa?(mfa, module_info_plt)
     else
       MapSet.member?(compiled_erlang_mfas, mfa)
     end
@@ -4568,14 +4587,22 @@ defmodule Hologram.Compiler.CallGraph do
   # A hand-ported Erlang function runs as plain synchronous JavaScript, so one that reaches
   # Task.await/1 through an Elixir function doesn't await it, and its own callers have nothing to
   # await. A compiled Erlang function is compiled in waiting mode when it's in the set, so it awaits
-  # like an Elixir function does.
+  # like an Elixir function does. An Elixir function whose body never runs in the browser awaits
+  # nothing either (see plain_elixir_mfas/0), except Task.await/1, the only port that returns a
+  # promise. The walk starts at it and doesn't go past an opaque vertex, even one it starts at.
   defp list_async_mfas_in_graph(graph, compiled_erlang_mfas) do
+    no_await_elixir_mfas = MapSet.delete(plain_elixir_mfas(), {Task, :await, 1})
+
     no_await_vertex? = fn
       {_module, @otp_function, 0} ->
         true
 
       {module, _function, _arity} = mfa ->
-        not Reflection.alias?(module) and not MapSet.member?(compiled_erlang_mfas, mfa)
+        if Reflection.alias?(module) do
+          MapSet.member?(no_await_elixir_mfas, mfa)
+        else
+          not MapSet.member?(compiled_erlang_mfas, mfa)
+        end
 
       vertex ->
         is_atom(vertex)
@@ -4583,8 +4610,9 @@ defmodule Hologram.Compiler.CallGraph do
 
     graph
     |> Digraph.reaching([{Task, :await, 1}], opaque_vertex?: no_await_vertex?)
-    # Excludes bare module atom vertices, OTP vertices and hand-ported Erlang MFAs, which the walk
-    # returns but stops at, and the gated calls it goes through.
+    # Excludes bare module atom vertices, OTP vertices, hand-ported Erlang MFAs, and manually ported
+    # and server-only Elixir MFAs, which the walk returns but stops at, and the gated calls it goes
+    # through.
     # No Reflection.module?/1 guard needed in the filter (unlike reachable_mfas/2) because
     # the result is only used for MapSet.member? lookups against already-included MFAs.
     |> Enum.reject(&(gated_call?(&1) or no_await_vertex?.(&1)))
@@ -5134,6 +5162,13 @@ defmodule Hologram.Compiler.CallGraph do
   defp page_state(graph, client_state, templatables, analyses, module_info_plt) do
     server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
     expand_reachable_state_with_types(graph, client_state, server_types, module_info_plt)
+  end
+
+  # The Elixir functions whose Elixir body never runs in the browser: a manually ported function runs
+  # its JavaScript there, and a call to a server-only one raises. So what the body calls says nothing
+  # about waiting code, and the call graph can hold it or not, depending on what else was built.
+  defp plain_elixir_mfas do
+    MapSet.new(@manually_ported_elixir_mfas ++ @server_only_mfas)
   end
 
   # An edge from the caller to the called function for each gated call of the given rules the graph has.
