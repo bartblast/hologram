@@ -104,9 +104,10 @@ defmodule Hologram.Realtime.Tombstone do
   made by `revoked_key/1` tells the two apart. A node on an earlier release leaves only the plain
   tombstone for `unsubscribe/3` too, so such a removal of an instance's binding isn't seen here.
 
-  The tombstone under that key counts only while the plain one is there too. When a subscription is
-  made again with `Hologram.Realtime.subscribe/3`, a node on an earlier release purges only the plain
-  one, and the one left behind would refuse the subscription until it expires.
+  The tombstone under that key counts only when the plain one wasn't purged since. When a subscription
+  is made again with `Hologram.Realtime.subscribe/3`, a node on an earlier release purges only the
+  plain one, and the one left behind would refuse the subscription until it expires. The plain one
+  being there says nothing, since a later `delete_subscription` leaves it again.
   """
   @spec revoked?({atom | tuple, String.t()}, [{atom, term}], integer, %{tuple => integer}) ::
           boolean
@@ -323,7 +324,9 @@ defmodule Hologram.Realtime.Tombstone do
   # The time of the newest removal made with Hologram.Realtime under the given key, nil when there is
   # none or it was cancelled (see revoked?/4).
   defp removed_at({{:instance, _id}, _channel, _cid} = key) do
-    if newest_of([key]), do: newest_of([revoked_key(key)])
+    removed_at = newest_of([revoked_key(key)])
+
+    if removed_at && !superseded_by_purge?(key(key), removed_at), do: removed_at
   end
 
   defp removed_at(key), do: newest_of([key])

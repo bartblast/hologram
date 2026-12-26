@@ -438,6 +438,32 @@ defmodule Hologram.Realtime.TombstoneTest do
       refute revoked?(@sub_key, @identities, @timestamp)
     end
 
+    test "ignores the instance's cancelled removal when a command's delete came after" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      insert(revoked_key(key), @timestamp)
+      insert(key, @timestamp)
+
+      send(Tombstone, {:purge, key, @timestamp + 1})
+      :sys.get_state(Tombstone)
+
+      insert(key, @timestamp + 2)
+
+      refute revoked?(@sub_key, @identities, @timestamp)
+    end
+
+    test "counts the instance's removal made after an earlier one was cancelled" do
+      key = {{:instance, "instance-1"}, :notifications, "c1"}
+
+      send(Tombstone, {:purge, key, @timestamp})
+      :sys.get_state(Tombstone)
+
+      insert(revoked_key(key), @timestamp + 1)
+      insert(key, @timestamp + 1)
+
+      assert revoked?(@sub_key, @identities, @timestamp)
+    end
+
     test "doesn't count an own removal, but counts a later one under the same key" do
       keys = [
         {{:user, 7}, :notifications, "c1"},
