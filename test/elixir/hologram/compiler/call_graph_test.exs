@@ -73,7 +73,15 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module66
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module67
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module68
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module69
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module70
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module71
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module72
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module73
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module74
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module75
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
@@ -105,6 +113,14 @@ defmodule Hologram.Compiler.CallGraphTest do
   ]
 
   @tmp_dir Reflection.tmp_dir()
+
+  # The indirect calls of a start function with the given name, on a module the given caller doesn't
+  # name, for the arities that args a supervisor adds give it: from the given one to 8.
+  defp added_args_starts(caller, function, min_arity) do
+    for arity <- min_arity..8 do
+      {:indirect_call, caller, {nil, function, arity}, List.duplicate(:other, arity)}
+    end
+  end
 
   # The graph Compiler.build_bundle_call_graph!/1 builds for an app with no pages, grown from a copy
   # of the shared graph, so that the project's module info PLT and graph aren't built again.
@@ -376,16 +392,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     build(call_graph, IR.for_module(Module61))
   end
 
-  # The functions of a page whose action/3 calls the given functions, with pausable execution on and
-  # everything they reach built.
-  defp otp_page_mfas(mfas, ir_plt) do
+  # The functions of a page whose action/3 calls the given functions, with everything they reach
+  # built. Pausable execution is on unless told otherwise.
+  defp otp_page_mfas(mfas, ir_plt, pausable_execution? \\ true) do
     call_graph = %{
       start(
         erlang_info_plt: PLT.start(),
         erlang_js_dir: @erlang_js_dir,
         module_info_plt: module_info_plt_fixture()
       )
-      | pausable_execution?: true
+      | pausable_execution?: pausable_execution?
     }
 
     add_non_discoverable_edges(call_graph)
@@ -2103,6 +2119,20 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "function definition IR, with calls of a guarded function run by a function that another one runs",
+         %{empty_call_graph: call_graph} do
+      for {caller, format} <- [task_light: "~s", task_heavy: "~p"] do
+        code = "Task.start(:timer, :tc, [:io, :format, [\"#{format}\", []]])"
+        build(call_graph, fun_def_ir(caller, IR.for_code(code, %Context{})), Module1)
+      end
+
+      assert has_edge?(call_graph, {Module1, :task_light, 1}, {:io, :format, 2})
+
+      assert option_edges(call_graph) == [
+               {{Module1, :task_heavy, 1}, option_vertex(:pretty_print)}
+             ]
+    end
+
     test "function definition IR, with a call of a guarded function by its name", %{
       empty_call_graph: call_graph
     } do
@@ -3385,6 +3415,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "remote function call using a function that runs another one the args name",
+         %{empty_call_graph: call_graph} do
+      calls = [
+        {"Task.start(:timer, :tc, [DateTime, :my_fun, [Calendar.ISO]])",
+         [{Task, :start, 3}, {:timer, :tc, 3}, {DateTime, :my_fun, 1}]},
+        {"Task.start(:erlang, :apply, [DateTime, :my_fun, [Calendar.ISO]])",
+         [{Task, :start, 3}, {:erlang, :apply, 3}, {DateTime, :my_fun, 1}]},
+        {"Task.start(Registry, :dispatch, [x, y, {DateTime, :my_fun, [Calendar.ISO]}])",
+         [{Task, :start, 3}, {Registry, :dispatch, 3}, {DateTime, :my_fun, 2}]},
+        {":erlang.apply(:timer, :tc, [DateTime, :my_fun, [Calendar.ISO]])",
+         [{:timer, :tc, 3}, {DateTime, :my_fun, 1}]}
+      ]
+
+      for {{code, vertices}, index} <- Enum.with_index(calls) do
+        from_vertex = {Module1, :my_fun, index}
+        build(call_graph, IR.for_code(code, %Context{}), from_vertex)
+
+        edges = for {^from_vertex, to_vertex} <- edges(call_graph), do: to_vertex
+
+        assert {code, Enum.sort(edges)} == {code, Enum.sort([Calendar.ISO | vertices])}
+      end
+    end
+
     test "remote function call using a function of Agent, args not spelled out",
          %{empty_call_graph: call_graph} do
       ir = %IR.RemoteFunctionCall{
@@ -3821,9 +3874,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       unknown_module =
         {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
 
+      added_args = added_args_starts({Module67, :my_fun_1, 2}, :start, 3)
       unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
 
-      assert indirect_calls(pausable_call_graph) == [unknown_module, unknown_args]
+      assert indirect_calls(pausable_call_graph) ==
+               [unknown_module | added_args] ++ [unknown_args]
+
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_3, 1}, unknown_args)
 
@@ -4884,12 +4940,15 @@ defmodule Hologram.Compiler.CallGraphTest do
       unknown_module =
         {:indirect_call, {Module67, :my_fun_1, 2}, {nil, :start, 2}, [{:param, 1}, :other]}
 
+      added_args = added_args_starts({Module67, :my_fun_1, 2}, :start, 3)
       unknown_args = {:indirect_call, {Module67, :my_fun_3, 1}, {Module64, :start, nil}, nil}
 
       pausable_call_graph = %{start() | pausable_execution?: true}
       build_beam_module(pausable_call_graph, Module67, info, IR.for_module(Module67))
 
-      assert indirect_calls(pausable_call_graph) == [unknown_module, unknown_args]
+      assert indirect_calls(pausable_call_graph) ==
+               [unknown_module | added_args] ++ [unknown_args]
+
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_1, 2}, unknown_module)
       assert has_edge?(pausable_call_graph, {Module67, :my_fun_2, 1}, unknown_args)
 
@@ -5299,13 +5358,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute ReachTest.ServerHelper in modules(call_graph)
     end
 
+    # The template calls a function after it names the module, since a module that a function returns is
+    # taken for a supervisor's child.
     test "doesn't build a module with child_spec/1 and no OTP callbacks named only as a value" do
       modules =
-        Map.put(
-          reach_modules_with_server(),
-          ReachTest.GenServer,
-          {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]}
-        )
+        Map.merge(reach_modules_with_server(), %{
+          ReachTest.GenServer =>
+            {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [{:template, 0, [ReachTest.GenServer, {ReachTest.ServerHelper, :fun, 0}]}]}
+        })
 
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
 
@@ -9064,15 +9127,20 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result = list_page_mfas_with_analysis(call_graph, Module14)
 
-      assert Enum.filter(result, &(elem(&1, 0) == Module61)) == [
+      # A supervisor can add args to the ones in the child spec. Only start_link/1 exists.
+      start_functions = for arity <- 1..8, do: {Module61, :start_link, arity}
+      module_61_mfas = Enum.filter(result, &(elem(&1, 0) == Module61))
+
+      assert module_61_mfas -- start_functions == [
                {Module61, :child_spec, 1},
                {Module61, :handle_call, 3},
                {Module61, :handle_cast, 2},
                {Module61, :handle_info, 2},
                {Module61, :init, 1},
-               {Module61, :start_link, 1},
                {Module61, :terminate, 2}
              ]
+
+      assert start_functions -- module_61_mfas == []
     end
 
     test "includes what an Agent runs", %{ir_plt: ir_plt} do
@@ -9089,7 +9157,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
-    test "includes what a DynamicSupervisor runs, without the code of tasks", %{ir_plt: ir_plt} do
+    # The code of tasks comes from the child specs in DynamicSupervisor.handle_call/3 that a
+    # Task.Supervisor gets, whose start functions have their args in a variable.
+    test "includes what a DynamicSupervisor runs, with the code of tasks", %{ir_plt: ir_plt} do
       mfas = [{DynamicSupervisor, :start_link, 1}, {DynamicSupervisor, :start_child, 2}]
       result = otp_page_mfas(mfas, ir_plt)
 
@@ -9098,12 +9168,12 @@ defmodule Hologram.Compiler.CallGraphTest do
             {DynamicSupervisor, :handle_info, 2},
             {DynamicSupervisor, :init, 1},
             {DynamicSupervisor, :terminate, 2},
-            {Supervisor.Default, :init, 1}
+            {Supervisor.Default, :init, 1},
+            {Task.Supervised, :start_link, 2},
+            {Task.Supervised, :start_link, 3}
           ] do
         assert mfa in result
       end
-
-      refute Enum.any?(result, &(elem(&1, 0) == Task.Supervised))
     end
 
     test "includes what a DynamicSupervisor started with a module runs", %{ir_plt: ir_plt} do
@@ -9159,6 +9229,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(result, &(elem(&1, 0) in supervisor_modules)) == []
     end
 
+    test "includes no child_spec/1 of a module that the page only calls", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Module71, :my_fun, 0}], ir_plt)
+
+      assert {Task, :async, 1} in result
+      refute {Task, :child_spec, 1} in result
+    end
+
     test "includes the children of a supervisor, one in each form", %{ir_plt: ir_plt} do
       result = otp_page_mfas([Module62], ir_plt)
 
@@ -9176,6 +9253,52 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         assert mfa in result
       end
+    end
+
+    test "includes the children a supervisor gets by variables, branches and functions, and with added args",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([Module68, {Module68, :start_dynamic_child, 1}], ir_plt)
+
+      for mfa <- [
+            {Module63, :child_spec, 1},
+            {Module63, :start_link, 1},
+            {Module64, :start, 2},
+            {Module66, :child_spec, 1},
+            {Module66, :start_link, 1},
+            {Module69, :child_spec, 1},
+            {Module69, :start_link, 1},
+            {Module70, :start_link, 2}
+          ] do
+        assert {mfa, mfa in result} == {mfa, true}
+      end
+    end
+
+    test "includes a function whose name doesn't start with start only when a child spec starts it",
+         %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Module74, :my_fun, 1}], ir_plt)
+
+      assert {Module75, :in_child_spec, 1} in result
+
+      for function <- [:in_call, :in_tuple], arity <- 0..8 do
+        refute {Module75, function, arity} in result
+      end
+    end
+
+    test "includes what a function run by another one runs, with pausable execution off", %{
+      ir_plt: ir_plt
+    } do
+      result = otp_page_mfas([{Module72, :my_fun, 1}], ir_plt, false)
+
+      for mfa <- [
+            {Module73, :applied, 1},
+            {Module73, :dispatched, 2},
+            {Module73, :run_by_apply, 1},
+            {Module73, :timed, 1}
+          ] do
+        assert {mfa, mfa in result} == {mfa, true}
+      end
+
+      refute {Module73, :not_run, 1} in result
     end
 
     test "gets nothing more from a module with OTP callbacks that only command/3 names" do

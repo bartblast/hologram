@@ -29,7 +29,7 @@ defmodule Hologram.Compiler.CallGraph do
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
   # built with, since only then code that names a server started on demand, the dynamic calls of
   # OTP's servers, the modules with OTP callbacks (see otp_vertex/1) and code that gives a supervisor
-  # its children (see Hologram.Compiler.OtpChildren) get edges, and child specs give indirect calls
+  # its children (see Hologram.Compiler.OtpChildren) get edges, and start functions give indirect calls
   # (see Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1).
   defstruct pid: nil,
             module_info_plt: nil,
@@ -77,10 +77,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   # A call that names its function but gives the graph no edge to it, found in a function's
   # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1), or with pausable
-  # execution on, in a child spec of one (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1): the function it was found in,
-  # the function it names and the kinds of its arguments. A vertex the function has an edge to, like a
-  # dynamic call.
+  # execution on, as a start function in one (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). A start function on a named
+  # module whose args list isn't written out is one too, though the graph has edges for the arities it's
+  # likely to have (see Hologram.Compiler.OtpChildren.start_arities/3), except one of a function with an
+  # arity that runs only on the server. It holds the function it was found in, the function it names and
+  # the kinds of its arguments. A vertex the function has an edge to, like a dynamic call.
   @type indirect_call ::
           {:indirect_call, mfa, DynamicCallSites.indirect_target(),
            [DynamicCallSites.arg_kind()] | nil}
@@ -279,9 +281,11 @@ defmodule Hologram.Compiler.CallGraph do
   # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
   # An Elixir module that declares an OTP behaviour gets its callbacks from its OTP
   # vertex (see otp_vertex/1), so only the ones that declare none are listed here.
-  # DynamicSupervisor starts Task.Supervised from a message, which doesn't name it. Its
-  # edges start at the function of Task.Supervisor that sends the message, so a page
-  # with a plain DynamicSupervisor doesn't get the code of tasks.
+  # Task.Supervisor has DynamicSupervisor start Task.Supervised with a message, which
+  # doesn't name it. Its edges start at the function of Task.Supervisor that sends the
+  # message. DynamicSupervisor.handle_call/3 names it too, with its args in a variable, so
+  # a page with a plain DynamicSupervisor also gets the code of tasks (see
+  # Hologram.Compiler.OtpChildren).
   # The client starts elixir_config on demand, and its start function is listed on the
   # functions that call the server. Naming it isn't enough, as for the other servers
   # started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
@@ -1371,18 +1375,11 @@ defmodule Hologram.Compiler.CallGraph do
         %IR.RemoteFunctionCall{
           module: %IR.AtomType{value: :erlang},
           function: :apply,
-          args: [
-            %IR.AtomType{value: module},
-            %IR.AtomType{value: function},
-            %IR.ListType{data: args}
-          ]
+          args: [%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{}] = args
         },
         from_vertex
       ) do
-    to_vertex = {module, function, Enum.count(args)}
-    add_call_edges(call_graph, from_vertex, to_vertex)
-
-    build(call_graph, args, from_vertex)
+    build_named_functions(call_graph, :erlang, :apply, args, from_vertex)
   end
 
   # :erlang.apply/3 is not added to the call graph because the encoder
@@ -1405,7 +1402,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Some functions run the function their args name, like a spawn or a hibernate/3 (see
   # Hologram.Compiler.MFARunners). A call of one with the module, the function and the args list
-  # written out gets an edge to each function it names. The edge to the called function stays, unlike
+  # written out gets an edge to each function it names, and to each one those run in turn, like in
+  # Task.start(:timer, :tc, [MyModule, :run, [x]]). The edge to the called function stays, unlike
   # with :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
@@ -1418,11 +1416,7 @@ defmodule Hologram.Compiler.CallGraph do
       )
       when is_mfa_runner(runner_module, runner_function, length(args)) do
     add_edge(call_graph, from_vertex, {runner_module, runner_function, length(args)})
-
-    {named_calls, other_args} = MFARunners.split_ir(runner_module, runner_function, args)
-    Enum.each(named_calls, &build_named_call(call_graph, &1, from_vertex))
-
-    build(call_graph, other_args, from_vertex)
+    build_named_functions(call_graph, runner_module, runner_function, args, from_vertex)
   end
 
   # Function.capture/3 is compiled to :erlang.make_fun/3. A call with the module, the function and the
@@ -1554,12 +1548,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
-  function, and with pausable execution on, the children each gives a supervisor (see
-  `Hologram.Compiler.OtpChildren`) and the indirect calls its child specs make (see
-  `Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1`). They go on the function of the same name and
-  arity, when the BEAM file has it, and on each function erlc inlined it into. A protocol gets no
-  indirect calls, as in the IR build. Only the compiled ones among them get the children, and an edge to each function that a
-  written-out call of a function in `Hologram.Compiler.MFARunners` names in the IR function (see
+  function, and with pausable execution on, the children and the start functions each can give a
+  supervisor (see `Hologram.Compiler.OtpChildren`) and the indirect calls those starts make (see
+  `Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1`). They go on the function of the
+  same name and arity, when the BEAM file has it, and on each function erlc inlined it into. A
+  protocol gets no indirect calls, as in the IR build. Only the compiled ones among them get the
+  children, and an edge to each function that a written-out call of a function in
+  `Hologram.Compiler.MFARunners` names in the IR function and to each one those run in turn (see
   `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang
   module has only the ones in its info.
 
@@ -3558,8 +3553,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The edges to what the IR of the module's functions shows and their compiled code may not: their
   # dynamic and indirect calls, the children they give a supervisor, and the functions named by their
-  # calls of the functions in Hologram.Compiler.MFARunners, like a spawn. A function that isn't
-  # compiled only raises on the client, so it gets no edge to a child or to a function it names.
+  # calls of the functions in Hologram.Compiler.MFARunners, like a spawn, with the ones those run in
+  # turn. A function that isn't compiled only raises on the client, so it gets no edge to a child or to
+  # a function it names.
   defp beam_ir_edges(_call_graph, _module, _info, nil, _protocol?), do: []
 
   defp beam_ir_edges(call_graph, module, info, module_def, protocol?) do
@@ -3667,27 +3663,17 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The parts of a call's IR that are values: its args and a module that isn't written out, without
   # the module and the function that an apply/3 or a call of a function in
-  # Hologram.Compiler.MFARunners has written out.
+  # Hologram.Compiler.MFARunners has written out, at any depth.
   defp call_values(%IR.LocalFunctionCall{args: args}), do: args
-
-  defp call_values(%IR.RemoteFunctionCall{
-         module: %IR.AtomType{value: :erlang},
-         function: :apply,
-         args: [%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{data: args}]
-       }),
-       do: args
 
   defp call_values(%IR.RemoteFunctionCall{
          module: %IR.AtomType{value: module},
          function: function,
          args: args
-       })
-       when is_mfa_runner(module, function, length(args)) do
-    {named_calls, other_args} = MFARunners.split_ir(module, function, args)
-    [other_args | Enum.map(named_calls, &named_call_values/1)]
+       }) do
+    {_functions, values} = MFARunners.named_functions_ir(module, function, args)
+    values
   end
-
-  defp call_values(%IR.RemoteFunctionCall{module: %IR.AtomType{}, args: args}), do: args
 
   defp call_values(%IR.RemoteFunctionCall{module: module, args: args}), do: [module | args]
 
@@ -3844,21 +3830,14 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The module and the function of a call with everything written out are left out, since the edge to
-  # the function stands for them.
-  defp build_named_call(
-         call_graph,
-         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-          front_args},
-         from_vertex
-       ) do
-    call_graph
-    |> add_call_edges(from_vertex, {module, function, front_args + length(args)})
-    |> build(args, from_vertex)
-  end
+  # Adds the edges to the functions that a call of the given function names, to any depth, and what the
+  # values among its args give. The module and the function of a call with everything written out are no
+  # values, since the edge to the function stands for them.
+  defp build_named_functions(call_graph, module, function, args, from_vertex) do
+    {functions, values} = MFARunners.named_functions_ir(module, function, args)
+    Enum.each(functions, &add_call_edges(call_graph, from_vertex, &1))
 
-  defp build_named_call(call_graph, {module, function, args, _front_args}, from_vertex) do
-    build(call_graph, [module, function, args], from_vertex)
+    build(call_graph, values, from_vertex)
   end
 
   # Walks a round, builds the modules it asks for, and goes on until a round asks for none.
@@ -3928,14 +3907,6 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]
-
-  # The values among the module, the function and the args list of a function a call names (see
-  # Hologram.Compiler.MFARunners).
-  defp named_call_values({%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{data: args}, _front_args}),
-    do: args
-
-  defp named_call_values({module, function, args_list, _front_args}),
-    do: [module, function, args_list]
 
   # Whether the alias atoms a compiled function names give it edges to those modules. A protocol
   # metadata function names what dispatch needs, and the reflection functions every module gets
@@ -5838,7 +5809,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
-  # calls and its indirect calls, those its child specs make only with pausable execution on. A
+  # calls and its indirect calls, those its start functions make only with pausable execution on. A
   # protocol's function gets no indirect calls: it dispatches with a remote call on the implementation
   # module, and has edges to the implementations already.
   defp tracked_call_vertices(call_graph, mfa, clause, protocol?) do

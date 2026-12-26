@@ -105,9 +105,8 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
   end
 
   # The functions named runner_* call build/1 through a function that runs the one its args name, which
-  # is itself called with apply/3, held in a variable or run by another such function. Each but
-  # runner_in_variable_alone/0 also calls build/1 with a written module, which alone would keep its site
-  # closed.
+  # is itself called with apply/3, held in a variable or run by another such function. Each but the ones
+  # named *_alone also calls build/1 with a written module, which alone would keep its site closed.
   def runner_applied(component) do
     {build(Module2),
      apply(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])}
@@ -145,12 +144,29 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
      spawn(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])}
   end
 
+  def runner_spawned_alone(component) do
+    spawn(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])
+  end
+
+  def runner_spawned_with_literal_alone do
+    spawn(:proc_lib, :spawn_link, [__MODULE__, :build, [Module2]])
+  end
+
   def spawning_indirectly_with_literal(builder) do
     {build(Module2), spawn_link(builder, :build, [Module2])}
   end
 
   def spawning_indirectly_with_state_value(builder, component) do
     {build(Module2), spawn_link(builder, :build, [component.state.module])}
+  end
+
+  # Names build/1 but not its module, so the graph has no edge to it.
+  def spawning_runner_indirectly(builder, component) do
+    spawn(:timer, :tc, [builder, :build, [component.state.module]])
+  end
+
+  def spawning_runner_of_reflection_function(component) do
+    spawn(:timer, :tc, [component.state.module, :__changeset__, []])
   end
 
   def through_inlined(component) do
@@ -171,6 +187,10 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def through_inlined_calling_indirectly_with_literal(builder) do
     {build(Module2), inlined_calling_indirectly(builder, Module2)}
+  end
+
+  def through_spawning_runner_indirectly(builder, component) do
+    {build(Module2), spawning_runner_indirectly(builder, component)}
   end
 
   def through_two_inlined(component) do

@@ -7260,16 +7260,25 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> Enum.sort()
       end
 
-      assert server_mfas.(Module23) == [
-               {Module20, :child_spec, 1},
-               {Module20, :handle_call, 3},
-               {Module20, :handle_cast, 2},
-               {Module20, :handle_info, 2},
-               {Module20, :init, 1},
-               {Module20, :start_link, 1},
-               {Module20, :terminate, 2},
-               {Module22, :next, 1}
-             ]
+      # A supervisor can add args to the ones in the child spec. Only start_link/1 exists, so the bundle
+      # gets no code for the others.
+      start_functions = for arity <- 1..8, do: {Module20, :start_link, arity}
+
+      expected_mfas =
+        Enum.sort(
+          start_functions ++
+            [
+              {Module20, :child_spec, 1},
+              {Module20, :handle_call, 3},
+              {Module20, :handle_cast, 2},
+              {Module20, :handle_info, 2},
+              {Module20, :init, 1},
+              {Module20, :terminate, 2},
+              {Module22, :next, 1}
+            ]
+        )
+
+      assert server_mfas.(Module23) == expected_mfas
 
       assert server_mfas.(Module24) == []
 

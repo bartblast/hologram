@@ -25,6 +25,17 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module5 do
     }
   end
 
+  # Each function name of Module2 differs, so that each call is listed on its own.
+  def nested_runners(arg, module) do
+    {
+      Task.start(:timer, :tc, [Module2, :timed, [arg]]),
+      Task.start(:erlang, :apply, [Module2, :run_by_apply, [arg]]),
+      Task.start(Registry, :dispatch, [:my_registry, :my_key, {Module2, :dispatched, [arg]}]),
+      Task.start(:timer, :tc, [:proc_lib, :spawn, [Module2, :run_by_two, [arg]]]),
+      Task.start(:timer, :tc, [module, :not_listed, [arg]])
+    }
+  end
+
   def parallel_eval(arg, call) do
     :rpc.parallel_eval([{Module2, :eval_1, [arg]}, call, {Module2, :eval_2, []}])
   end
@@ -50,6 +61,8 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module5 do
       :erlang.spawn_request(node(), Module2, :spawn_request_5, [arg], [])
     }
   end
+
+  def runner_applied(arg), do: apply(:timer, :tc, [Module2, :build, [arg]])
 
   def runner_in_other_arg(arg) do
     Module2

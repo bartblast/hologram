@@ -209,6 +209,21 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       assert erlang_signs(~S|f() -> rpc:parallel_eval([{io, format, ["~p", []]}]).|) == heavy
     end
 
+    test "function run by another one that runs a named function" do
+      heavy = [option_by_name: :pretty_print, option: :pretty_print]
+
+      assert erlang_signs(~S|f() -> spawn(timer, tc, [io, format, ["~s", []]]).|) ==
+               [option_by_name: :pretty_print]
+
+      assert erlang_signs(~S|f() -> spawn(timer, tc, [io, format, ["~p", []]]).|) == heavy
+      assert erlang_signs(~S|f() -> spawn(erlang, apply, [io, format, ["~p", []]]).|) == heavy
+
+      # The args are built in registers, so the instructions don't show what the named function gets.
+      # The module is in a variable, since the atom io is a sign by itself.
+      code = ~S|f(M, X) -> spawn(timer, tc, [M, format, ["~p", X]]).|
+      assert erlang_signs(code) == [option_by_name: :pretty_print]
+    end
+
     test "function named in a tuple the instructions don't show" do
       code = ~S|f(M, X) -> rpc:parallel_eval([{M, format, [X]}]).|
       assert erlang_signs(code) == [option_by_name: :pretty_print]
