@@ -125,6 +125,13 @@ defmodule Hologram.Compiler.QueryExtractor do
   # The calls that never read the order of a map they're given, besides those of guards and the
   # comparisons that tell only whether two values are equal (see order_free_call?/3).
   @order_free_calls [
+    {Enum, :count, 1},
+    {Enum, :empty?, 1},
+    {List, :first, 1},
+    {List, :first, 2},
+    {List, :last, 1},
+    {List, :last, 2},
+    {List, :wrap, 1},
     {Map, :fetch, 2},
     {Map, :fetch!, 2},
     {Map, :get, 2},

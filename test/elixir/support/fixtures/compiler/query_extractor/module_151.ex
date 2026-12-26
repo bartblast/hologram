@@ -215,6 +215,15 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
     take(messages, ^count)
   end
 
+  def last_map_keyed_by_functions(messages) do
+    count =
+      [%{wrap(1) => 1, wrap(2) => 2}]
+      |> List.last()
+      |> map_size()
+
+    take(messages, ^count)
+  end
+
   def least_and_greatest_function(messages) do
     count =
       [wrap(1), wrap(2)]
@@ -410,6 +419,12 @@ defmodule Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151 do
       [__MODULE__.stage_capture(), &Stage.count/1]
       |> Enum.uniq()
       |> length()
+
+    take(messages, ^count)
+  end
+
+  def size_of_list_of_maps_keyed_by_functions(messages) do
+    count = Enum.count([%{wrap(1) => 1, wrap(2) => 2}])
 
     take(messages, ^count)
   end
