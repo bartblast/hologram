@@ -10,7 +10,6 @@ import {
   buildKeyErrorMsg,
   buildMatchErrorMsg,
   buildMultiArgumentErrorMsg,
-  buildTryClauseErrorMsg,
   buildUndefinedFunctionErrorMsg,
   defineFunctionFixture,
   defineRuntimeGlobals,
@@ -572,13 +571,6 @@ describe("buildMultiArgumentErrorMsg()", () => {
 
     assert.equal(result, expected);
   });
-});
-
-it("buildTryClauseErrorMsg()", () => {
-  const result = buildTryClauseErrorMsg(Type.atom("abc"));
-  const expected = "no try clause matching:\n\n    :abc\n";
-
-  assert.equal(result, expected);
 });
 
 describe("buildUndefinedFunctionErrorMsg", () => {

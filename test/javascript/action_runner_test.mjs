@@ -771,23 +771,12 @@ describe("ActionRunner", () => {
       // gives way at every await of its code, not only at Task.await/1. The data layer has one slot
       // for the batch of the action running, so what keeps each action's writes in its own batch
       // is that no other action runs inside it until it stops at Task.await/1 (see ActionLock).
-      // The real Task.await/1 and a real compiled case are called here rather than imitated, since
-      // they are where an action gives way. Issue #1862 lists the cases.
+      // The real Task.await/1 is called here rather than imitated, since it is where an action gives
+      // way. Issue #1862 lists the cases.
       describe("across the pauses of waiting code", () => {
-        // What the encoder emits around a case in waiting code: an await that settles within
-        // microtasks, during which other code may run.
-        const pause = () =>
-          Interpreter.asyncCase(
-            Type.atom("ok"),
-            [
-              {
-                match: Type.atom("ok"),
-                guards: [],
-                body: async (_context) => Type.atom("ok"),
-              },
-            ],
-            contextFixture(),
-          );
+        // An await that settles within microtasks, during which other code may run, like the ones
+        // the compiler emits in waiting code.
+        const pause = () => Promise.resolve(Type.atom("ok"));
 
         const write = (id) =>
           Batches.current().append({
@@ -845,7 +834,7 @@ describe("ActionRunner", () => {
           registered(cid2);
         });
 
-        it("keeps another component's action out while one pauses at a case", async () => {
+        it("keeps another component's action out while one pauses at an await", async () => {
           running({
             a: async () => {
               write("a1");
@@ -951,7 +940,7 @@ describe("ActionRunner", () => {
           assert.isFalse(ActionLock.isHeld());
         });
 
-        it("keeps two actions that pause at a case on their own batches", async () => {
+        it("keeps two actions that pause at an await on their own batches", async () => {
           const pausing = (first, second) => async () => {
             await pause();
             write(first);
@@ -975,7 +964,7 @@ describe("ActionRunner", () => {
         });
 
         // Case 2.
-        it("sends the writes of an action that returned and none of one that raised, when both pause at a case", async () => {
+        it("sends the writes of an action that returned and none of one that raised, when both pause at an await", async () => {
           const boom = new Error("boom");
           let wroteB1 = false;
 
@@ -1225,7 +1214,7 @@ describe("ActionRunner", () => {
         });
 
         // The other action ends while this one's task is settled but the lock isn't back yet.
-        it("resumes an action whose task settled while another one paused at a case, once that one ends", async () => {
+        it("resumes an action whose task settled while another one paused at an await, once that one ends", async () => {
           const taskA = pendingTask();
           const taskB = pendingTask();
 

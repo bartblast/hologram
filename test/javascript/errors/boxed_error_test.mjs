@@ -344,7 +344,11 @@ describe("HologramBoxedError", () => {
         },
         {
           name: "badmap",
-          raise: () => Interpreter.raiseBadMapError(Type.integer(1)),
+          raise: () => {
+            throw new HologramBoxedError(
+              Type.tuple([Type.atom("badmap"), Type.integer(1)]),
+            );
+          },
           struct: Type.struct("BadMapError", [
             [Type.atom("__exception__"), Type.boolean(true)],
             [Type.atom("term"), Type.integer(1)],
@@ -418,29 +422,16 @@ describe("HologramBoxedError", () => {
       for (const {name, raise, struct} of cases) {
         it(name, () => {
           const outerStruct = Type.errorStruct("MyType", "my message");
-          const structModule = Type.mapGet(struct, Type.atom("__struct__"));
           let rescued = null;
 
           normalizeErrorStub = sinon
             .stub(Interpreter, "normalizeError")
             .callsFake((reason) => {
-              Interpreter.try(
-                () => raise(),
-                [
-                  {
-                    variable: Type.variablePattern("e"),
-                    modules: [structModule],
-                    body: (context) => {
-                      rescued = context.vars.e;
-                      return Type.nil();
-                    },
-                  },
-                ],
-                [],
-                [],
-                null,
-                Interpreter.buildContext(),
-              );
+              try {
+                raise();
+              } catch (error) {
+                rescued = error.struct;
+              }
 
               return reason;
             });

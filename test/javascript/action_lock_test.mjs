@@ -483,13 +483,6 @@ describe("ActionLock", () => {
       Erlang_Sets,
     };
 
-    const generator = () => ({
-      type: "generator",
-      match: Type.variablePattern("x"),
-      guards: [],
-      body: async (_context) => list,
-    });
-
     const helpers = {
       asyncApply: () => [
         Type.alias("Aaa.Bbb"),
@@ -502,60 +495,6 @@ describe("ActionLock", () => {
         Type.alias("Aaa.Bbb"),
         Type.atom("my_fun"),
         Type.list([one]),
-        contextFixture(),
-      ],
-      asyncCase: () => [
-        one,
-        [{match: one, guards: [], body: async (_context) => two}],
-        contextFixture(),
-      ],
-      asyncComprehension: () => [
-        [generator()],
-        Type.list(),
-        false,
-        async (context) => context.vars.x,
-        contextFixture(),
-      ],
-      asyncComprehensionReduce: () => [
-        [generator()],
-        one,
-        [
-          {
-            match: Type.variablePattern("acc"),
-            guards: [],
-            body: async (context) => context.vars.acc,
-          },
-        ],
-        contextFixture(),
-      ],
-      asyncCond: () => [
-        [
-          {
-            condition: async (_context) => Type.boolean(true),
-            body: async (_context) => one,
-          },
-        ],
-        contextFixture(),
-      ],
-      asyncDotOperator: () => [Type.alias("Aaa.Bbb"), Type.atom("my_fun")],
-      asyncTry: () => [
-        async (_context) => one,
-        [],
-        [],
-        [],
-        null,
-        contextFixture(),
-      ],
-      asyncWith: () => [
-        (context) => context.vars.x,
-        [
-          {
-            match: Type.variablePattern("x"),
-            guards: [],
-            expression: async (_context) => one,
-          },
-        ],
-        [],
         contextFixture(),
       ],
     };
@@ -572,8 +511,6 @@ describe("ActionLock", () => {
           globalThis[name] !== null,
       );
 
-    let prevIntoFun, prevToListFun;
-
     beforeEach(() => {
       // def my_fun(x), do: x - and def my_fun, do: 1 - both functions that wait.
       for (const arity of [0, 1]) {
@@ -588,19 +525,10 @@ describe("ActionLock", () => {
 
         defineFunctionFixture("Aaa.Bbb", "my_fun", arity, "public", clauses);
       }
-
-      prevIntoFun = globalThis.Elixir_Enum["into/2"];
-      globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
-        enumerable;
-
-      prevToListFun = globalThis.Elixir_Enum["to_list/1"];
-      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => enumerable;
     });
 
     afterEach(() => {
       delete globalThis.Elixir_Aaa_Bbb;
-      globalThis.Elixir_Enum["into/2"] = prevIntoFun;
-      globalThis.Elixir_Enum["to_list/1"] = prevToListFun;
     });
 
     it("lists every waiting helper of the interpreter and every async port", () => {

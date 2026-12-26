@@ -172,15 +172,6 @@ defmodule Hologram.Commons.TestUtils do
     """)
   end
 
-  # Keep this message in sync with buildTryClauseErrorMsg in test/javascript/support/helpers.mjs.
-  @doc """
-  Builds an error message for TryClauseError.
-  """
-  @spec build_try_clause_error_msg(any) :: String.t()
-  def build_try_clause_error_msg(term) do
-    build_value_error_msg("no try clause matching", term)
-  end
-
   # Keep this message in sync with buildUndefinedFunctionErrorMsg in test/javascript/support/helpers.mjs.
   @doc """
   Builds an error message for UndefinedFunctionError.
@@ -222,8 +213,8 @@ defmodule Hologram.Commons.TestUtils do
 
   # The inspected value moved onto its own indented line as of Elixir 1.19; earlier versions
   # keep it inline. The newest (multi-line) form is mirrored inline by
-  # buildBadMapErrorMsg/buildCaseClauseErrorMsg/buildMatchErrorMsg/buildTryClauseErrorMsg/buildWithClauseErrorMsg
-  # in assets/js/interpreter.mjs.
+  # buildBadMapErrorMsg/buildCaseClauseErrorMsg/buildMatchErrorMsg
+  # in test/javascript/support/helpers.mjs.
   defp build_value_error_msg(label, term) do
     value = KernelUtils.inspect(term)
 
@@ -232,15 +223,6 @@ defmodule Hologram.Commons.TestUtils do
     else
       "#{label}: #{value}"
     end
-  end
-
-  # Keep this message in sync with buildWithClauseErrorMsg in test/javascript/support/helpers.mjs.
-  @doc """
-  Builds an error message for WithClauseError.
-  """
-  @spec build_with_clause_error_msg(any) :: String.t()
-  def build_with_clause_error_msg(term) do
-    build_value_error_msg("no with clause matching", term)
   end
 
   @doc """

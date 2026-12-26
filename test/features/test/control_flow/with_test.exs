@@ -3,11 +3,6 @@ defmodule HologramFeatureTests.ControlFlow.WithTest do
 
   alias HologramFeatureTests.ControlFlow.WithPage
 
-  # IMPORTANT!
-  # Each feature test has a related JavaScript test in test/javascript/interpreter_test.mjs (with() section)
-  # and a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/with_test.exs.
-  # Always update all three together.
-
   feature "evaluates the body when there are no clauses", %{session: session} do
     session
     |> visit(WithPage)

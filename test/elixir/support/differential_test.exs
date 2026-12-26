@@ -35,9 +35,6 @@ defmodule Hologram.Test.DifferentialTest do
   const replace = (name, fun) => Interpreter.defineErlangFunction("differential_test_errors", name, 1, fun);
   replace("badmatch", (x) => Interpreter.raiseMatchError(x));
   replace("case_clause", (x) => Interpreter.raiseCaseClauseError(x));
-  replace("try_clause", (x) => Interpreter.raiseTryClauseError(x));
-  replace("with_clause", (x) => Interpreter.raiseWithClauseError(x));
-  replace("badmap", (x) => Interpreter.raiseBadMapError(x));
   replace("badfun", (x) => Interpreter.raiseBadFunctionError(x));
   replace("badarity", (x) => Interpreter.raiseBadArityError(x, [Type.integer(1)]));
   replace("badarg", (x) => Interpreter.raiseArgumentError("boom"));

@@ -466,11 +466,6 @@ export function buildMatchErrorMsg(right) {
   );
 }
 
-// Keep this message in sync with build_try_clause_error_msg in Hologram.Commons.TestUtils.
-export function buildTryClauseErrorMsg(arg) {
-  return "no try clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
-}
-
 // Keep this message in sync with build_undefined_function_error_msg in Hologram.Commons.TestUtils.
 export function buildUndefinedFunctionErrorMsg(
   module,
@@ -485,11 +480,6 @@ export function buildUndefinedFunctionErrorMsg(
   }
 
   return `function ${moduleName}.${functionName}/${arity} is undefined (module ${moduleName} is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)`;
-}
-
-// Keep this message in sync with build_with_clause_error_msg in Hologram.Commons.TestUtils.
-export function buildWithClauseErrorMsg(arg) {
-  return "no with clause matching:\n\n    " + Interpreter.inspect(arg) + "\n";
 }
 
 export function callsInOrder(elems) {
