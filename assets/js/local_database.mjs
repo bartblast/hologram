@@ -2295,6 +2295,31 @@ export default class LocalDatabase {
     LocalDatabase.#workOutInverses(unstated);
   }
 
+  // Works out the sets a page stated under the rows it just filed, keyed "<type> <id>", but which reverse
+  // something else here, given as type -> names (see Model.foreignInverses). Only one whose source type
+  // is synced, since what is held of any other type can be a part of the set, which would then pass for
+  // the whole one, in `restore` and in a tab handed the row. What the stream tells of the row later
+  // fills such a set (see workOutPutInverses and addFact).
+  static workOutPageInverses(rowKeys, foreignInverses) {
+    const unstated = new Map();
+
+    for (const [type, names] of foreignInverses) {
+      const prefix = `${type} `;
+
+      const ids = Array.from(rowKeys)
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length));
+
+      for (const {name, sourceType} of LocalDatabase.#workableInverses(type)) {
+        if (names.has(name) && LocalDatabase.isTypeSynced(sourceType)) {
+          LocalDatabase.#noteUnstated(unstated, type, name, ids);
+        }
+      }
+    }
+
+    LocalDatabase.#workOutInverses(unstated);
+  }
+
   // Works out the sets the rows the stream just put, given as type -> rows, don't state, which a server
   // of another build names another way (see addFact). Until the marker of an inverse's source type the
   // rows held of it can be a part of them, so the set stays as it was and the marker works it out.

@@ -2265,14 +2265,55 @@ describe("Deltas", () => {
       assert.deepStrictEqual(owners("t1"), ["p1"]);
     });
 
-    it("isn't filed for a page's row", () => {
-      Deltas.apply(
-        {put_entity: {[TASK]: [{id: "t2", owners: ["p2"]}]}},
-        {insertOnly: true, inverses: FOREIGN},
-      );
+    describe("for a page's row", () => {
+      const putPage = (rowsByType) =>
+        Deltas.apply(
+          {put_entity: rowsByType},
+          {insertOnly: true, inverses: FOREIGN},
+        );
 
-      assert.isNotNull(LocalDatabase.baseRow(TASK, "t2"));
-      assert.isFalse(hasOwners("t2"));
+      it("is worked out from the pairs held", () => {
+        Deltas.apply({put_relationship: edge(PROJECT, "p1", "tasks", "t2")});
+        putPage({[TASK]: [{id: "t2", owners: ["p2"]}]});
+
+        assert.deepStrictEqual(owners("t2"), ["p1"]);
+      });
+
+      it("is worked out from the pairs the page carries after it", () => {
+        putPage({
+          [TASK]: [{id: "t2", owners: []}],
+          [PROJECT]: [{draft_tasks: [], id: "p3", tasks: ["t2"]}],
+        });
+
+        assert.deepStrictEqual(owners("t2"), ["p3"]);
+      });
+
+      it("isn't filed when its source type is lazy", () => {
+        globalThis.Hologram.sync.lazyTypes = [PROJECT];
+        Deltas.apply({put_relationship: edge(PROJECT, "p1", "tasks", "t2")});
+        putPage({[TASK]: [{id: "t2", owners: ["p2"]}]});
+
+        assert.isNotNull(LocalDatabase.baseRow(TASK, "t2"));
+        assert.isFalse(hasOwners("t2"));
+      });
+
+      it("is left alone when the row is held", () => {
+        LocalDatabase.replaceFacts(TASK, "owners", "t1", ["p2"]);
+        putPage({[TASK]: [{id: "t1", owners: []}]});
+
+        assert.deepStrictEqual(owners("t1"), ["p2"]);
+      });
+
+      it("isn't filed before its source type is synced", () => {
+        LocalDatabase.reset();
+        putPage({
+          [TASK]: [{id: "t2", owners: ["p2"]}],
+          [PROJECT]: [{draft_tasks: [], id: "p3", tasks: ["t2"]}],
+        });
+
+        assert.isNotNull(LocalDatabase.baseRow(TASK, "t2"));
+        assert.isFalse(hasOwners("t2"));
+      });
     });
 
     for (const [title, inverses] of [

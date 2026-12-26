@@ -131,8 +131,14 @@ export default class Deltas {
     }
 
     // Once the whole frame is filed, since a row can come ahead of the ones its sets are worked out
-    // from. Not for a page's rows, whose copies aren't of one moment with the held ones.
-    if (!opts.insertOnly) {
+    // from. A page's copies aren't of one moment with the held ones, so of its rows only the sets
+    // passed over above are worked out, which would otherwise render as empty.
+    if (opts.insertOnly) {
+      LocalDatabase.workOutPageInverses(
+        written,
+        Model.foreignInverses(opts.inverses),
+      );
+    } else {
       LocalDatabase.workOutPutInverses(deltas.put_entity ?? {});
     }
 
