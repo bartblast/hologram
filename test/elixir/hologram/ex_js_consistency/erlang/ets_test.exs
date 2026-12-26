@@ -3842,6 +3842,28 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
 
+    test "counts exactly when both the limit and the count are big" do
+      table = numbered_table(5)
+
+      for {limit, got, last_key} <- [
+            {@max_small, @max_small - 3, 3},
+            {2 ** 53 + 2, 2 ** 53, 2},
+            {@min_small + 3, @min_small, 3},
+            # The count is at the limit already, so nothing stops the walk.
+            {@max_small, @max_small, 5}
+          ] do
+        continuation = ordered_continuation(table, 0, limit, got: got)
+
+        expected_continuation =
+          continuation
+          |> put_elem(1, last_key)
+          |> put_elem(7, 0)
+
+        assert :ets.select(continuation) ===
+                 {Enum.to_list(1..last_key), expected_continuation}
+      end
+    end
+
     test "nothing is left with the results and the count it's given" do
       table = numbered_table(6)
 
@@ -4025,6 +4047,20 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
           assert :ets.select(continuation) === {batch, expected_continuation}
         end
+      end
+    end
+
+    test "counts exactly when both the limit and the size of the rest are big" do
+      spec = object_spec()
+      limit = @max_small - 1
+
+      # The size of the rest is only 1 above the limit here, since the BEAM allocates memory for the
+      # difference.
+      for type <- @hashed_types do
+        table = new_table_with(type, @objects)
+
+        assert :ets.select({table, -1, limit, spec, [:x, :y], @max_small}) ===
+                 {[:y], {table, -1, limit, spec, [:x], 1}}
       end
     end
 

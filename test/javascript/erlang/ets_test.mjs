@@ -5566,6 +5566,34 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("counts exactly when both the limit and the count are big", () => {
+      const table = numberedTable(5);
+
+      // Above 2^53 a JS number can't tell all of these integers apart.
+      for (const [limit, got, lastKey] of [
+        [maxSmall, maxSmall - 3n, 3],
+        [2n ** 53n + 2n, 2n ** 53n, 2],
+        [minSmall + 3n, minSmall, 3],
+        // The count is at the limit already, so nothing stops the walk.
+        [maxSmall, maxSmall, 5],
+      ]) {
+        const continuation = orderedContinuation(table, integer(0), limit, {
+          got,
+        });
+
+        assert.deepStrictEqual(
+          ets_select_1(continuation),
+          tuple([
+            Type.list(range(1, lastKey)),
+            withElements(continuation, [
+              [1, integer(lastKey)],
+              [7, integer(0)],
+            ]),
+          ]),
+        );
+      }
+    });
+
     it("nothing is left with the results and the count it's given", () => {
       const table = numberedTable(6);
       const lastBatch = (items) => tuple([Type.list(items), endOfTable]);
@@ -5910,6 +5938,34 @@ describe("Erlang_Ets", () => {
             ]),
           );
         }
+      }
+    });
+
+    it("counts exactly when both the limit and the size of the rest are big", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        // Above 2^53 a JS number can't tell these two apart.
+        const limit = maxSmall - 1n;
+
+        assert.deepStrictEqual(
+          ets_select_1(
+            hashedContinuation(
+              table,
+              -1,
+              limit,
+              spec,
+              Type.list([x, y]),
+              maxSmall,
+            ),
+          ),
+          tuple([
+            Type.list([y]),
+            hashedContinuation(table, -1, limit, spec, Type.list([x]), 1),
+          ]),
+        );
       }
     });
 

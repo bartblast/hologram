@@ -2172,8 +2172,15 @@ const Erlang_Ets = {
     const {isFirst, limit} = state;
     const limitNumber = Type.integerToNumber(limit);
 
+    // How many more results are needed, 0 or less when there are enough. The limit and the size of the
+    // rest can both be too big for an exact JS number, so only their difference becomes one.
+    const missing = Number(
+      Type.integerToBigInt(limit) -
+        (isFirst ? 0n : Type.integerToBigInt(state.restSize)),
+    );
+
     let matches = isFirst ? Type.list() : state.rest;
-    let got = isFirst ? 0 : Type.integerToNumber(state.restSize);
+    let found = 0;
 
     const addMatches = (objects) => {
       for (const object of objects.toReversed()) {
@@ -2181,13 +2188,13 @@ const Erlang_Ets = {
 
         if (result !== undefined) {
           matches = Type.cons(result, matches);
-          ++got;
+          ++found;
         }
       }
     };
 
     // The limit 0 is no limit.
-    const hasEnough = () => limitNumber > 0 && got >= limitNumber;
+    const hasEnough = () => limitNumber > 0 && found >= missing;
 
     // A later batch goes on by the slot index alone, which is -1 once bound keys were looked up.
     const bounds = isFirst ? program.keyBounds(table) : null;
@@ -2220,7 +2227,7 @@ const Erlang_Ets = {
     }
 
     const endOfTable = Type.atom("$end_of_table");
-    const restSize = Math.max(got - limitNumber, 0);
+    const restSize = Math.max(found - missing, 0);
     const restItems = [];
 
     for (let i = 0; i < restSize; ++i) {
@@ -2371,8 +2378,13 @@ const Erlang_Ets = {
         : program.compareRangeEnd(bounds.least, key) > 0;
     };
 
+    // The limit and the count a later batch starts with can both be too big for an exact JS number, so
+    // only their difference becomes one, and the walk counts just what it finds itself.
+    const startCount = isFirst ? 0n : Type.integerToBigInt(state.got);
+    const missing = Number(Type.integerToBigInt(limit) - startCount);
+
     let accum = isFirst ? Type.list() : state.accum;
-    let got = isFirst ? 0 : Type.integerToNumber(state.got);
+    let found = 0;
     let lastKey = null;
     let visitedCount = 0;
 
@@ -2397,11 +2409,11 @@ const Erlang_Ets = {
 
       if (result !== undefined) {
         accum = Type.cons(result, accum);
-        ++got;
+        ++found;
       }
 
       // A hand-made continuation can start with more than the limit, and then nothing stops the walk.
-      if (limitNumber !== 0 && got === limitNumber) {
+      if (limitNumber !== 0 && found === missing) {
         break;
       }
 
@@ -2439,8 +2451,9 @@ const Erlang_Ets = {
       return Type.tuple([Type.list(Type.listToArray(accum).reverse()), next]);
     };
 
-    if (got < limitNumber || lastKey === null) {
-      return got === 0 ? endOfTable : batchWith(endOfTable);
+    if (found < missing || lastKey === null) {
+      // A hand-made continuation can start with a count below 0, which can come to 0 here.
+      return found === -Number(startCount) ? endOfTable : batchWith(endOfTable);
     }
 
     let compiledSpec;
