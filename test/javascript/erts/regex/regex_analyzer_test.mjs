@@ -347,131 +347,16 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("(?=(?<=(a)b)\\1)a"), "native");
     });
 
-    it("routes group in a lookbehind that tries a shorter branch first to interpreted", () => {
+    it("routes group in a lookbehind that can capture other text to interpreted", () => {
       assert.equal(route("(?<=(a|ba))c"), "interpreted");
-      assert.equal(route("(?<=(?:a|ba)(c))d|(?<=((?:a|ba)c))d"), "interpreted");
-      assert.equal(route("(?<=(?:(a)|(ba)))c"), "interpreted");
+      assert.equal(route("a+(?<=(a|ba))c"), "interpreted");
+      assert.equal(route("(*CRLF)(?<=(a|ba))c"), "interpreted");
     });
 
-    it("routes group in a lookbehind with longer branches first to native", () => {
+    it("routes group in a lookbehind that captures the same text to native", () => {
       assert.equal(route("(?<=(ba|a))c"), "native");
-      assert.equal(route("(?<=(ba|[a]|\\b))c"), "native");
-      assert.equal(route("(?<=(a|b))c"), "native");
-      assert.equal(route("(?<=(?:(a)|(b)))c"), "native");
-    });
-
-    it("routes group in a lookbehind with branches that end in different literals to native", () => {
-      assert.equal(route("(?<=(Mr|Mrs|Dr)\\.)x"), "native");
-      assert.equal(route("(?<=(\\$|USD))\\d"), "native");
-    });
-
-    it("routes group in a lookbehind with branches that can end in the same character to interpreted", () => {
-      assert.equal(route("(?<=(a|bA))c"), "interpreted");
-      assert.equal(route("(?<=(ſ|as))c"), "interpreted");
-      assert.equal(route("(?<=(a|b\\w))c"), "interpreted");
-    });
-
-    it("routes group in a lookbehind with literal branches that V8 can reorder to interpreted", () => {
-      assert.equal(route("(?<=(x|ba|a))c"), "interpreted");
-    });
-
-    it("routes group in a lookbehind with top-level branches of different lengths to native", () => {
-      assert.equal(route("(?<=(a)|(ba))c"), "native");
-    });
-
-    it("routes group in a lookbehind with a greedy quantifier to native", () => {
-      assert.equal(route("(?<=(\\d{1,3}))px"), "native");
-      assert.equal(route("(?<=\\$(\\d{1,3}))\\.\\d+"), "native");
-      assert.equal(route("(?<=x(a)?)b"), "native");
-      assert.equal(route("(?<=x(a\\d?)?)b"), "native");
-      assert.equal(route("(?<=(?:ab){1,2}(c))d"), "native");
-    });
-
-    it("routes group in a lookbehind with a lazy quantifier to interpreted", () => {
-      assert.equal(route("(?<=(b??a))c"), "interpreted");
-      assert.equal(route("(?<=(a)??)c"), "interpreted");
-      assert.equal(route("(?<=(a)b??)c"), "interpreted");
-    });
-
-    it("routes group in a lookbehind with a variable quantifier and the ungreedy option to interpreted", () => {
-      assert.equal(route("(?<=(a{1,2}))c", {ungreedy: true}), "interpreted");
-      assert.equal(route("(?U)(?<=(a{1,2}))c"), "interpreted");
-    });
-
-    it("routes group in a lookbehind with a fixed quantifier and the ungreedy option to native", () => {
-      assert.equal(route("(?<=(a{2}))c", {ungreedy: true}), "native");
-    });
-
-    it("routes group in a lookbehind with two parts of varying length to interpreted", () => {
-      assert.equal(route("(?<=(\\d{1,2})(\\d{1,2}))x"), "interpreted");
-      assert.equal(route("(?<=\\d{1,2}(\\d{1,2}))x"), "interpreted");
-      assert.equal(route("(?<=(?:a?){2}(b?))x"), "interpreted");
-    });
-
-    it("routes group in a lookbehind with only fixed lengths from the group on to native", () => {
-      assert.equal(route("(?<=\\d{1,2}\\w??(b)c)x"), "native");
-    });
-
-    it("routes repeated group in a lookbehind to interpreted", () => {
-      assert.equal(route("(?<=(\\d){2})x"), "interpreted");
-      assert.equal(route("(?<=(?:(a)|b){2})x"), "interpreted");
-    });
-
-    it("routes optional group that can match nothing in a lookbehind to interpreted", () => {
-      assert.equal(route("(?<=(a?)?)x"), "interpreted");
-    });
-
-    it("routes atomic group next to or around a group in a lookbehind to interpreted", () => {
-      assert.equal(route("(?<=(?>(a)))x"), "interpreted");
-      assert.equal(route("(?<=(?>a)(b))c"), "interpreted");
-      assert.equal(route("(?<=(a)(?>b))c"), "interpreted");
-    });
-
-    it("routes group in a lookbehind that can also match at the subject start to native", () => {
-      assert.equal(route("(?<=(^|\\s))#"), "native");
-      assert.equal(route("(?<=(\\A|, ?))a"), "native");
-    });
-
-    it("routes group in a lookbehind that can also match at a line start to interpreted", () => {
-      assert.equal(route("(?<=(^|\\s))#", {multiline: true}), "interpreted");
-      assert.equal(route("(?m)(?<=(^|\\s))#"), "interpreted");
-    });
-
-    it("routes group in a lookbehind that can match nothing at the subject start in two ways to interpreted", () => {
-      assert.equal(route("(?<=(^|\\s?))#"), "interpreted");
-    });
-
-    it("routes backreference next to a group in a lookbehind by the other parts", () => {
-      assert.equal(route("(a|ab)(?<=(b)\\1)c"), "native");
-      assert.equal(route("(a|ab)(?<=(b\\1))c"), "native");
-    });
-
-    it("routes backreference and another part of varying length in a lookbehind to interpreted", () => {
-      assert.equal(route("(a|ab)(?<=(b?)\\1)c"), "interpreted");
-    });
-
-    it("routes group in a lookahead in a lookbehind by the lookbehind's parts", () => {
-      assert.equal(route("(?<=(?=(a|ab))a)b"), "native");
-      assert.equal(route("(?<=(?=(a|ab))ab?)b"), "native");
-    });
-
-    it("routes group in a lookahead in a lookbehind with a lazy quantifier to interpreted", () => {
-      assert.equal(route("(?<=(?=(a|ab))a.??)b"), "interpreted");
-    });
-
-    it("routes lookbehind with a group nested in a lookaround to interpreted", () => {
-      assert.equal(route("(?=(?<=(a|ba))c)"), "interpreted");
-      assert.equal(route("(?<=(?<=(a|ba))c)d"), "interpreted");
-      assert.equal(route("(?!(?<=(a|ba))c\\1)"), "interpreted");
-    });
-
-    it("routes lookbehind without a visible capture to native", () => {
-      assert.equal(route("(?<=a|ba)c"), "native");
-      assert.equal(route("(?<=(?:a|ba))c"), "native");
-      assert.equal(route("(?<=a??b??)c"), "native");
-      assert.equal(route("(?<!(a|ba))c"), "native");
-      assert.equal(route("(?<=(?!(a|ba))a??)c"), "native");
-      assert.equal(route("(a|ba)(?<=b??a)c"), "native");
+      assert.equal(route("a+(?<=(ba|a))c"), "native");
+      assert.equal(route("(*CRLF)(?<=(ba|a))c"), "native");
     });
   });
 

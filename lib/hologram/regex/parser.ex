@@ -14,6 +14,7 @@ defmodule Hologram.Regex.Parser do
 
   alias Hologram.Regex.AutoPossessifier
   alias Hologram.Regex.CrlfStarts
+  alias Hologram.Regex.LookbehindCaptures
   alias Hologram.Regex.LookbehindLengths
   alias Hologram.Regex.NeededCharacter
 
@@ -167,9 +168,10 @@ defmodule Hologram.Regex.Parser do
 
   Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture`, `:caseless`,
   `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
-  making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, and when the newline can
-  be CR LF also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns
-  `:error` when the pattern uses a construct the parser doesn't handle.
+  making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, in a pattern with a
+  lookbehind also `:multiline` and `:ungreedy`, and when the newline can be CR LF also `:dotall`,
+  `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns `:error` when the pattern
+  uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -203,7 +205,13 @@ defmodule Hologram.Regex.Parser do
           do: AutoPossessifier.run(crlf_ast, opts, settings),
           else: crlf_ast
 
-      {:ok, NeededCharacter.put(possessified_ast, opts)}
+      # Comes after AutoPossessifier, since a possessive repeat counts here
+      marked_ast =
+        if end_state.lookbehind_count > 0,
+          do: LookbehindCaptures.put(possessified_ast, opts),
+          else: possessified_ast
+
+      {:ok, NeededCharacter.put(marked_ast, opts)}
     end
   catch
     :unsupported -> :error

@@ -134,80 +134,7 @@ export default class RegexAnalyzer {
     // (empty match) than in PCRE2 (failure)
     if ($.#hasUnsafeBackreference(ast, groupMap)) return "interpreted";
 
-    // JS can pick another way to match a lookbehind than PCRE2, and then its
-    // groups capture other text
-    if ($.#hasUnsafeLookbehindCapture(ast, opts)) return "interpreted";
-
     return "native";
-  }
-
-  // Returns true when two branches can't both match text that ends at the same
-  // position, going by the literals at their ends. Only ASCII characters are
-  // told apart, since others can match each other caselessly.
-  static #areExclusiveBranches(branch1, branch2) {
-    const items1 = $.#listItems(branch1);
-    const items2 = $.#listItems(branch2);
-
-    for (let index = 1; ; index++) {
-      const item1 = items1.at(-index);
-      const item2 = items2.at(-index);
-
-      if (item1?.type !== "literal" || item2?.type !== "literal") return false;
-
-      if (
-        item1.codePoint < 128 &&
-        item2.codePoint < 128 &&
-        String.fromCharCode(item1.codePoint).toLowerCase() !==
-          String.fromCharCode(item2.codePoint).toLowerCase()
-      ) {
-        return true;
-      }
-    }
-  }
-
-  // Returns true when JS can try two branches of an alternation in the other
-  // order. V8 sorts literal branches by their first character when there are
-  // more than two branches, as if only one of them could match. That's wrong in
-  // a lookbehind, where (?<=(x|ba|a))c on "bac" captures "a" instead of "ba".
-  static #canSwapBranches(alternation, branch1, branch2) {
-    return (
-      alternation.branches.length > 2 &&
-      [branch1, branch2].every((branch) =>
-        $.#listItems(branch).every((item) => item.type === "literal"),
-      )
-    );
-  }
-
-  // Returns true when the groups in a top-level branch of a lookbehind capture
-  // the same text in JS as in PCRE2.
-  static #capturesSameText(branch, context) {
-    const items = $.#listItems(branch);
-    const measures = items.map((item) => $.#measure(item, context));
-    const captureIndex = measures.findIndex((measure) => measure.captures);
-
-    if (captureIndex === -1) return true;
-
-    // JS reads the translation of an atomic group or a possessive quantifier
-    // in the wrong direction here. In a lookahead it reads them right, but
-    // those are rare enough to not tell apart
-    // TODO: remove when they work in a native lookbehind
-    if (
-      $.#hasNode(
-        branch,
-        (node) => node.type === "atomicGroup" || node.mode === "possessive",
-      )
-    ) {
-      return false;
-    }
-
-    // With a fixed length from the first group on, what comes before it can't
-    // move the groups
-    const tail = $.#joinMeasures(measures.slice(captureIndex));
-
-    return (
-      (tail.min === tail.max && tail.ordered) ||
-      $.#joinMeasures(measures).ordered
-    );
   }
 
   // Returns the set of group numbers that have definitely participated after
@@ -343,15 +270,17 @@ export default class RegexAnalyzer {
   // Returns true when any part of the pattern can match caselessly: via the
   // caseless compile option or an inline option setting turning i on.
   static #hasCaselessScope(ast, opts) {
-    return opts.caseless === true || $.#setsOption(ast, "i");
-  }
+    if (opts.caseless === true) return true;
 
-  // Returns true when a node of the tree passes the test.
-  static #hasNode(ast, test) {
     let found = false;
 
     walkAst(ast, (node) => {
-      found ||= test(node);
+      if (
+        (node.type === "optionSetting" || node.type === "optionGroup") &&
+        node.set.includes("i")
+      ) {
+        found = true;
+      }
     });
 
     return found;
@@ -413,51 +342,12 @@ export default class RegexAnalyzer {
     return state.unsafe;
   }
 
-  // Returns true when a group in a lookbehind can capture other text in JS than
-  // in PCRE2. Both take the top-level branches in order. PCRE2 then matches
-  // a branch forward, from the farthest start its length allows to the nearest,
-  // so it picks the longest match. JS matches it backward and picks the first
-  // match it finds. For example, (?<=(a|ba))c on "bac" captures "ba" in PCRE2
-  // and "a" in JS. The captures of a negated lookbehind can't be seen.
-  static #hasUnsafeLookbehindCapture(ast, opts) {
-    // An inline option counts for the whole pattern. The ungreedy option swaps
-    // the meaning of greedy and lazy
-    const context = {
-      isGreedy: opts.ungreedy !== true && !$.#setsOption(ast, "U"),
-      isMultiline: opts.multiline === true || $.#setsOption(ast, "m"),
-    };
-
-    return $.#hasNode(
-      ast,
-      (node) =>
-        node.type === "lookaround" &&
-        node.direction === "behind" &&
-        !node.negated &&
-        $.#listBranches(node.content).some(
-          (branch) => !$.#capturesSameText(branch, context),
-        ),
-    );
-  }
-
   static #hasUtfStartOption(ast) {
     for (const item of startOptions(ast)) {
       if (item.name === "UTF" || item.name === "UTF8") return true;
     }
 
     return false;
-  }
-
-  // Measures nodes matched one after another, see #measure(). Two of varying
-  // length can share the text between them in more than one way.
-  static #joinMeasures(measures) {
-    return {
-      captures: measures.some(({captures}) => captures),
-      max: measures.reduce((sum, {max}) => sum + max, 0),
-      min: measures.reduce((sum, {min}) => sum + min, 0),
-      ordered:
-        measures.every(({ordered}) => ordered) &&
-        measures.filter(({max, min}) => min !== max).length < 2,
-    };
   }
 
   // An option setting leaks out of an alternation branch unless a group
@@ -470,117 +360,6 @@ export default class RegexAnalyzer {
     }
 
     return false;
-  }
-
-  static #listBranches(node) {
-    return node.type === "alternation" ? node.branches : [node];
-  }
-
-  static #listItems(node) {
-    return node.type === "concatenation" ? node.items : [node];
-  }
-
-  // Measures a node in a lookbehind:
-  // - captures: whether it has a group whose capture is kept
-  // - min, max: how many characters it can match
-  // - ordered: whether JS, matching backward, tries its longer matches before
-  //   its shorter ones, and picks the same captures as PCRE2 among the matches
-  //   of the same length. False also when that can't be told.
-  static #measure(node, context) {
-    switch (node.type) {
-      case "alternation": {
-        const {branches} = node;
-        const measures = branches.map((item) => $.#measure(item, context));
-        const captures = measures.some((measure) => measure.captures);
-        const max = Math.max(...measures.map((measure) => measure.max));
-        const min = Math.min(...measures.map((measure) => measure.min));
-
-        return {
-          captures,
-          max,
-          min,
-          ordered:
-            (!captures && min === max) ||
-            measures.every(
-              (measure, index) =>
-                measure.ordered &&
-                branches
-                  .slice(0, index)
-                  .every(
-                    (earlier, earlierIndex) =>
-                      $.#areExclusiveBranches(earlier, branches[index]) ||
-                      (measure.min > 0 &&
-                        measures[earlierIndex].max === 0 &&
-                        $.#startsAtSubjectStart(earlier, context)) ||
-                      (measures[earlierIndex].min >= measure.max &&
-                        !$.#canSwapBranches(node, earlier, branches[index])),
-                  ),
-            ),
-        };
-      }
-
-      case "anchor":
-      case "optionSetting":
-        return {captures: false, max: 0, min: 0, ordered: true};
-
-      // Its length is the same for all the ways to match the lookbehind, but
-      // not known here
-      case "backreference":
-        return {captures: false, max: Infinity, min: 0, ordered: true};
-
-      case "concatenation":
-        return $.#joinMeasures(
-          node.items.map((item) => $.#measure(item, context)),
-        );
-
-      case "group":
-        return {...$.#measure(node.content, context), captures: true};
-
-      // Matched the same way in both, from the position it's at. A lookbehind
-      // in a lookbehind is checked on its own
-      case "lookaround":
-        return {
-          captures: !node.negated && $.#measure(node.content, context).captures,
-          max: 0,
-          min: 0,
-          ordered: true,
-        };
-
-      case "newlineSequence":
-        return {captures: false, max: 2, min: 1, ordered: true};
-
-      case "atomicGroup":
-      case "nonCapturingGroup":
-      case "optionGroup":
-        return $.#measure(node.content, context);
-
-      case "quantifier": {
-        const item = $.#measure(node.item, context);
-        const max = item.max * node.max;
-        const min = item.min * node.min;
-
-        // PCRE2 keeps the captures of the rightmost round and JS those of the
-        // leftmost one. JS also drops an optional round that matches nothing
-        const ordered =
-          node.max === 1
-            ? item.ordered && (node.min === 1 || !item.captures || item.min > 0)
-            : !item.captures && item.min === item.max;
-
-        return {
-          captures: item.captures,
-          max,
-          min,
-          ordered:
-            (!item.captures && min === max) ||
-            (ordered &&
-              (node.min === node.max ||
-                (context.isGreedy && node.mode === "greedy"))),
-        };
-      }
-
-      default:
-        return {captures: false, max: 1, min: 1, ordered: true};
-    }
   }
 
   static #requiresInterpreter(node, unicode, backward = false) {
@@ -651,8 +430,13 @@ export default class RegexAnalyzer {
 
       case "startOption":
         // Match limits require step counting, which only the interpreter
-        // does, and ucp semantics aren't implemented in the translator yet
-        return node.name.startsWith("LIMIT_") || node.name === "UCP";
+        // does, and ucp semantics aren't implemented in the translator yet.
+        // The parser adds the last one, see putLookbehindCaptures()
+        return (
+          node.name.startsWith("LIMIT_") ||
+          node.name === "UCP" ||
+          node.name === "unsafeLookbehindCapture"
+        );
 
       case "unicodeProperty":
         return !unicode;
@@ -660,28 +444,6 @@ export default class RegexAnalyzer {
       default:
         return false;
     }
-  }
-
-  // Returns true when an inline option setting turns the option with the given
-  // letter on.
-  static #setsOption(ast, letter) {
-    return $.#hasNode(
-      ast,
-      (node) =>
-        (node.type === "optionSetting" || node.type === "optionGroup") &&
-        node.set.includes(letter),
-    );
-  }
-
-  // Returns true when a branch can only match from the start of the subject.
-  // There, a branch that takes a character can't match in a lookbehind too.
-  static #startsAtSubjectStart(branch, context) {
-    const [item] = $.#listItems(branch);
-
-    return (
-      item?.kind === "subjectStart" ||
-      (item?.kind === "lineStart" && !context.isMultiline)
-    );
   }
 }
 

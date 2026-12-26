@@ -5,6 +5,7 @@
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
+import {putLookbehindCaptures} from "./regex_lookbehind_captures.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 
@@ -324,7 +325,13 @@ export default class RegexParser {
 
     parser.#autoPossessify(ast, opts);
 
-    return putNeededCharacter(ast, opts);
+    // Comes after autoPossessify(), since a possessive repeat counts here
+    const markedAst =
+      parser.#lookbehindPositions.size > 0
+        ? putLookbehindCaptures(ast, opts)
+        : ast;
+
+    return putNeededCharacter(markedAst, opts);
   }
 
   constructor(source, opts = {}) {
