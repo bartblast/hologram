@@ -10179,6 +10179,26 @@ An `:ordered_set` table has its keys and objects in the same order in the browse
 
 A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
 
+#### Existing Atoms
+
+These functions accept only the name of an atom that already exists, and raise an `ArgumentError` for any other name:
+
+- `String.to_existing_atom/1`
+- `Module.safe_concat/1` and `Module.safe_concat/2`
+- `:erlang.binary_to_existing_atom/2` and `:erlang.list_to_existing_atom/1`
+- `:erlang.binary_to_term/2` with the `:safe` option, for the atoms in the term
+
+The browser has its own atoms, separate from the server's. An atom exists there when one of these is true:
+
+- The code the browser has loaded names it. The names of the modules and functions in that code count too
+- The server sent it, for example in the state or in an action's params
+- Client code made it, for example with `String.to_atom/1`
+- It's a value of an `:enum` attribute in the data model the browser has
+
+A name that only server code uses raises in the browser, even though the same call works on the server. To accept such a name, write the atom in the client code of the page that looks it up.
+
+Atoms stay when the user navigates to another page of the app, and are gone after a full page load. There's one exception to what an earlier page leaves behind. An atom that its code only matches on, like `:archived` in a `case` clause or a function head, may not exist on the next page. The browser gets such names only from chunks and from pages whose client code can call one of the functions above. So a page that looks up `"archived"` finds it when its own code matches on `:archived`, but can refuse it when only a page visited earlier does.
+
 #### Printing
 
 Code that runs in the browser prints to the browser console:

@@ -11,8 +11,6 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
       failing:
         [
           {"asks for all the processes, which the client can't do yet (#2312)", [:term_to_iovec]},
-          {"expects an atom that doesn't exist to be refused, which the client doesn't do yet (#2571)",
-           [:safe_binary_to_term2]},
           {"needs a port, and the client has none", [:ordering]},
           {"needs a port, and the client has none, and past that spawns a process, which the " <>
              "client can't do yet (#2304)", [:bad_terms, :terms]},

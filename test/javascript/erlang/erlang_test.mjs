@@ -28,6 +28,7 @@ import {
   deepIolistFixture,
   deepTermFixture,
   defineRuntimeGlobals,
+  freshAtomName,
   nativeRecordFixture,
   raiseWithFrames,
   resetNodeTable,
@@ -1881,6 +1882,138 @@ describe("Erlang", () => {
           0, 0, 1, 116, 0, 0, 0, 1, 97, 1, 104, 1, 97, 2, 106,
         ],
       );
+    });
+  });
+
+  describe("_existing_atom/1", () => {
+    const existingAtom = Erlang["_existing_atom/1"];
+
+    let originalSync;
+
+    beforeEach(() => {
+      originalSync = globalThis.Hologram.sync;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.sync = originalSync;
+    });
+
+    // Sets a data model whose second type has the given labels as the values of an enum attribute and
+    // of a derived enum field, next to fields that have no values.
+    const putModel = (enumValues, derivedValues) => {
+      globalThis.Hologram.sync = {
+        model: {
+          "MyApp.Empty": {derived: {}, enumValues: {}},
+          "MyApp.Task": {
+            derived: {
+              count: {
+                definition: {},
+                kind: "scalar",
+                type: "integer",
+                values: null,
+              },
+              owner: {definition: {}, entity: "MyApp.User", kind: "one"},
+              stage: {
+                definition: {},
+                kind: "scalar",
+                type: "enum",
+                values: derivedValues,
+              },
+            },
+            enumValues: {other: [], status: enumValues},
+          },
+        },
+      };
+    };
+
+    it("returns an atom that exists", () => {
+      const name = freshAtomName();
+      const atom = Type.atom(name);
+
+      assert.strictEqual(existingAtom(name), atom);
+    });
+
+    it("returns null if the atom doesn't exist, and doesn't make it", () => {
+      const name = freshAtomName();
+      putModel([freshAtomName()], [freshAtomName()]);
+
+      assert.isNull(existingAtom(name));
+      assert.isNull(existingAtom(name));
+      assert.isNull(Type.existingAtom(name));
+    });
+
+    it("finds the client's own node", () => {
+      const node = ERTS.nodeTable.CLIENT_NODE;
+
+      assert.strictEqual(existingAtom(node), Type.atom(node));
+    });
+
+    it("finds the node of a PID, port or reference seen so far", () => {
+      const builders = [
+        (node) => Type.pid(node, [1, 0, 5]),
+        (node) => Type.port(node, [1, 5]),
+        (node) => Type.reference(node, 5, [1, 2, 3]),
+      ];
+
+      for (const buildIdentifier of builders) {
+        const node = `${freshAtomName()}@host`;
+        assert.isNull(existingAtom(node));
+
+        buildIdentifier(node);
+        assert.isNull(Type.existingAtom(node));
+
+        const result = existingAtom(node);
+
+        assert.isNotNull(result);
+        assert.strictEqual(result, Type.atom(node));
+      }
+    });
+
+    it("returns null if there is no data model", () => {
+      for (const sync of [undefined, null]) {
+        globalThis.Hologram.sync = sync;
+
+        assert.isNull(existingAtom(freshAtomName()));
+      }
+    });
+
+    it("finds an enum value of the data model", () => {
+      const name = freshAtomName();
+      putModel(["draft", name], []);
+
+      const result = existingAtom(name);
+
+      assert.isNotNull(result);
+      assert.strictEqual(result, Type.atom(name));
+    });
+
+    it("finds a value of a derived enum field", () => {
+      const name = freshAtomName();
+      putModel([], ["draft", name]);
+
+      const result = existingAtom(name);
+
+      assert.isNotNull(result);
+      assert.strictEqual(result, Type.atom(name));
+    });
+
+    it("finds an enum value that is a module only by the module's full name", () => {
+      const label = freshAtomName("MyApp.Fresh");
+      putModel([label], []);
+
+      assert.isNull(existingAtom(label));
+
+      const result = existingAtom(`Elixir.${label}`);
+
+      assert.isNotNull(result);
+      assert.strictEqual(result, Type.atom(`Elixir.${label}`));
+    });
+
+    it("doesn't find a plain enum value by a module's name", () => {
+      const label = freshAtomName();
+      putModel([label], []);
+
+      assert.isNull(existingAtom(`Elixir.${label}`));
     });
   });
 
@@ -7067,52 +7200,61 @@ describe("Erlang", () => {
     const binary_to_existing_atom = Erlang["binary_to_existing_atom/2"];
     const encoding = Type.atom("utf8");
 
-    it("delegates to binary_to_atom/2", () => {
-      const randomStr = `${Math.random()}`;
-      const binary = Type.bitstring(randomStr);
+    it("returns an atom that exists", () => {
+      const name = freshAtomName();
+      const atom = Type.atom(name);
 
-      const result = binary_to_existing_atom(binary, encoding);
-      const expected = Erlang["binary_to_atom/2"](binary, encoding);
+      const result = binary_to_existing_atom(Type.bitstring(name), encoding);
 
-      assert.deepStrictEqual(result, expected);
+      assert.strictEqual(result, atom);
+    });
+
+    it("raises ArgumentError if the atom doesn't exist, and doesn't make it", () => {
+      const name = freshAtomName();
+
+      for (const encodingName of ["latin1", "unicode", "utf8"]) {
+        assertBoxedError(
+          () =>
+            binary_to_existing_atom(
+              Type.bitstring(name),
+              Type.atom(encodingName),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an already existing atom"),
+        );
+      }
+
+      assert.isNull(Type.existingAtom(name));
     });
 
     it("unicode encoding", () => {
       const unicode = Type.atom("unicode");
 
-      assert.deepStrictEqual(
-        binary_to_existing_atom(Type.bitstring("é"), unicode),
-        Type.atom("é"),
-      );
+      for (const text of ["é", "ł"]) {
+        const atom = Type.atom(text);
 
-      assert.deepStrictEqual(
-        binary_to_existing_atom(Type.bitstring("ł"), unicode),
-        Type.atom("ł"),
-      );
+        assert.strictEqual(
+          binary_to_existing_atom(Type.bitstring(text), unicode),
+          atom,
+        );
+      }
     });
 
     it("latin1 encoding", () => {
       const latin1 = Type.atom("latin1");
 
-      assert.deepStrictEqual(
-        binary_to_existing_atom(Type.bitstring(""), latin1),
-        Type.atom(""),
-      );
+      const cases = [
+        [Type.bitstring(""), ""],
+        [Type.bitstring("ł"), "\u00C5\u0082"],
+        [Bitstring.fromBytes([233]), "é"],
+        [Bitstring.fromBytes([128, 255]), "\u0080ÿ"],
+      ];
 
-      assert.deepStrictEqual(
-        binary_to_existing_atom(Type.bitstring("ł"), latin1),
-        Type.atom("\u00C5\u0082"),
-      );
+      for (const [binary, text] of cases) {
+        const atom = Type.atom(text);
 
-      assert.deepStrictEqual(
-        binary_to_existing_atom(Bitstring.fromBytes([233]), latin1),
-        Type.atom("é"),
-      );
-
-      assert.deepStrictEqual(
-        binary_to_existing_atom(Bitstring.fromBytes([128, 255]), latin1),
-        Type.atom("\u0080ÿ"),
-      );
+        assert.strictEqual(binary_to_existing_atom(binary, latin1), atom);
+      }
     });
 
     it("raises ArgumentError if the first argument is not valid UTF-8", () => {
@@ -11845,6 +11987,197 @@ describe("Erlang", () => {
           decode([131, 97, 42], [safe, used]),
           Type.tuple([Type.integer(42), Type.integer(3)]),
         );
+      });
+
+      // SMALL_ATOM_UTF8_EXT
+      const atomBytes = (name) => {
+        const nameBytes = ERTS.utf8Encoder.encode(name);
+
+        return [119, nameBytes.length, ...nameBytes];
+      };
+
+      const assertRefused = (bytes, opts = [safe]) => {
+        assertError(
+          [Bitstring.fromBytes(bytes), Type.list(opts)],
+          buildArgumentErrorMsg(
+            1,
+            "invalid or unsafe external representation of a term",
+          ),
+        );
+      };
+
+      it("atoms that exist", () => {
+        const name = freshAtomName();
+        const atom = Type.atom(name);
+
+        assert.strictEqual(decode([131, ...atomBytes(name)], [safe]), atom);
+
+        assertBoxedStrictEqual(
+          decode([131, 104, 2, ...atomBytes(name), 97, 1], [safe]),
+          Type.tuple([atom, integer1]),
+        );
+      });
+
+      it("refuses an atom that doesn't exist, and doesn't make it", () => {
+        const name = freshAtomName();
+
+        assertRefused([131, ...atomBytes(name)]);
+        assertRefused([131, ...atomBytes(name)], [safe, used]);
+        assertRefused([131, 104, 2, 97, 1, ...atomBytes(name)]);
+
+        assert.isNull(Type.existingAtom(name));
+      });
+
+      it("refuses an atom that doesn't exist in each atom format", () => {
+        const name = freshAtomName();
+        const nameBytes = [...ERTS.utf8Encoder.encode(name)];
+
+        assertRefused([131, 100, 0, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 115, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 118, 0, nameBytes.length, ...nameBytes]);
+        assertRefused([131, 119, nameBytes.length, ...nameBytes]);
+
+        assert.isNull(Type.existingAtom(name));
+      });
+
+      it("makes an atom that doesn't exist without the option", () => {
+        const name1 = freshAtomName();
+        const name2 = freshAtomName();
+
+        const result1 = decode([131, ...atomBytes(name1)], []);
+        const result2 = Erlang["binary_to_term/1"](
+          Bitstring.fromBytes([131, ...atomBytes(name2)]),
+        );
+
+        assert.strictEqual(result1, Type.existingAtom(name1));
+        assert.strictEqual(result2, Type.existingAtom(name2));
+      });
+
+      it("refuses an external fun whose module or function doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        assertRefused([131, 113, ...unknown, ...known, 97, 2]);
+        assertRefused([131, 113, ...known, ...unknown, 97, 2]);
+      });
+
+      // The BEAM refuses it, as no such function exists.
+      it("accepts an external fun of atoms that exist, whose function doesn't exist", () => {
+        Type.atom("lists");
+        Type.atom("map");
+
+        const result = decode(
+          [131, 113, ...atomBytes("lists"), ...atomBytes("map"), 97, 77],
+          [safe],
+        );
+
+        assert.equal(result.capturedModule, ":lists");
+        assert.equal(result.capturedFunction, "map");
+        assert.equal(result.arity, 77);
+      });
+
+      it("refuses a PID, port or reference whose node doesn't exist as an atom", () => {
+        const node = atomBytes(`${freshAtomName()}@host`);
+
+        assertRefused([131, 88, ...node, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5]);
+
+        assertRefused([
+          131,
+          120,
+          ...node,
+          ...[0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 5],
+        ]);
+
+        assertRefused([131, 90, 0, 1, ...node, 0, 0, 0, 5, 0, 0, 0, 1]);
+      });
+
+      it("accepts a PID of the client itself", () => {
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          1,
+          0,
+          ERTS.nodeTable.clientCreation,
+        ]);
+
+        const binary = Erlang["term_to_binary/1"](pid);
+
+        assertBoxedStrictEqual(binary_to_term(binary, Type.list([safe])), pid);
+      });
+
+      // The bytes are written by hand, as term_to_binary/1 would make the node's atom.
+      it("accepts a PID, port or reference whose node the client knows only from an identifier", () => {
+        const node1 = `${freshAtomName()}@host`;
+        const node2 = `${freshAtomName()}@host`;
+        const node3 = `${freshAtomName()}@host`;
+
+        const pid = Type.pid(node1, [1, 0, 5]);
+        const port = Type.port(node2, [1, 5]);
+        const ref = Type.reference(node3, 5, [1]);
+
+        for (const node of [node1, node2, node3]) {
+          assert.isNull(Type.existingAtom(node));
+        }
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 88, ...atomBytes(node1), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5],
+            [safe],
+          ),
+          pid,
+        );
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 120, ...atomBytes(node2), 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5],
+            [safe],
+          ),
+          port,
+        );
+
+        assertBoxedStrictEqual(
+          decode(
+            [131, 90, 0, 1, ...atomBytes(node3), 0, 0, 0, 5, 0, 0, 0, 1],
+            [safe],
+          ),
+          ref,
+        );
+      });
+
+      it("refuses a fun whose module doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        // NEW_FUN_EXT with no free vars, and a PID_EXT at the end
+        const funBytes = (module) => [
+          ...[131, 112, 0, 0, 0, 0, 1],
+          ...new Array(16).fill(0),
+          ...[0, 0, 0, 0, 0, 0, 0, 0],
+          ...module,
+          ...[97, 0, 97, 0],
+          ...[103, ...known, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+        ];
+
+        assert.equal(decode(funBytes(known), [safe]).arity, 1);
+        assertRefused(funBytes(unknown));
+      });
+
+      it("refuses a native record whose module, name or field doesn't exist as an atom", () => {
+        const known = atomBytes("lists");
+        const unknown = atomBytes(freshAtomName());
+        Type.atom("lists");
+
+        assertRefused([131, 67, 0, 0, 0, 0, 0, ...unknown, ...known]);
+        assertRefused([131, 67, 0, 0, 0, 0, 0, ...known, ...unknown]);
+
+        assertRefused([
+          ...[131, 67, 0, 0, 0, 1, 0],
+          ...known,
+          ...known,
+          ...unknown,
+          ...[97, 1],
+        ]);
       });
     });
 
@@ -22085,19 +22418,58 @@ describe("Erlang", () => {
     });
   });
 
-  // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  // The client version works exactly the same as list_to_atom/1.
   describe("list_to_existing_atom/1", () => {
     const testedFun = Erlang["list_to_existing_atom/1"];
 
-    it("delegates to list_to_atom/1", () => {
-      const randomStr = `${Math.random()}`;
-      const codePoints = Type.charlist(randomStr);
+    it("returns an atom that exists", () => {
+      const name = freshAtomName();
+      const atom = Type.atom(name);
 
-      const result = testedFun(codePoints);
-      const expected = Erlang["list_to_atom/1"](codePoints);
+      assert.strictEqual(testedFun(Type.charlist(name)), atom);
+    });
 
-      assert.deepStrictEqual(result, expected);
+    it("raises ArgumentError if the atom doesn't exist, and doesn't make it", () => {
+      const name = freshAtomName();
+
+      assertBoxedError(
+        () => testedFun(Type.charlist(name)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an already existing atom"),
+      );
+
+      assert.isNull(Type.existingAtom(name));
+    });
+
+    it("raises ArgumentError if the argument is not a list", () => {
+      assertBoxedError(
+        () => testedFun(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an improper list", () => {
+      assertBoxedError(
+        () =>
+          testedFun(Type.improperList([Type.integer(97), Type.integer(98)])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a proper list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const codePoints = Type.charlist(freshAtomName());
+      let caught;
+
+      try {
+        testedFun(codePoints);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("list_to_existing_atom", Type.list([codePoints])),
+      ]);
     });
 
     it("raises ArgumentError if list contains a surrogate code point", () => {

@@ -1411,6 +1411,18 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    # The lookup is what makes a page carry the list of its atoms.
+    test "leads to the lookup of existing atoms from binary_to_term/2, and not from binary_to_term/1",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      graph = get_graph(call_graph)
+      lookup = {:erlang, :_existing_atom, 1}
+
+      assert lookup in Digraph.reachable(graph, [{:erlang, :binary_to_term, 2}])
+      refute lookup in Digraph.reachable(graph, [{:erlang, :binary_to_term, 1}])
+    end
+
     # The callers of a function without an edge to an option vertex have to be checked instead.
     test "only edges from :io's functions that take a format and the logger lead to guarded functions",
          %{empty_call_graph: call_graph} do

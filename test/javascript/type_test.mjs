@@ -10,6 +10,7 @@ import {
   freshAtomName,
   nativeRecordFixture,
   resetNodeTable,
+  sinon,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -1631,6 +1632,17 @@ describe("Type", () => {
     ]);
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  it("existingAtom()", () => {
+    const name = freshAtomName();
+
+    assert.isNull(Type.existingAtom(name));
+    assert.isNull(Type.existingAtom(name));
+
+    const atom = Type.atom(name);
+
+    assert.strictEqual(Type.existingAtom(name), atom);
   });
 
   describe("float()", () => {
@@ -4875,6 +4887,18 @@ describe("Type", () => {
 
       assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
     });
+  });
+
+  it("registerAtoms()", () => {
+    const atom = sinon.spy(Type, "atom");
+
+    try {
+      Type.registerAtoms(["my_atom_1", "Elixir.MyModule"]);
+
+      assert.deepStrictEqual(atom.args, [["my_atom_1"], ["Elixir.MyModule"]]);
+    } finally {
+      atom.restore();
+    }
   });
 
   describe("sharedNativeRecordDefinition()", () => {
