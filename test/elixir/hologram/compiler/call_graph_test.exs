@@ -931,6 +931,249 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.sorted_edges(graph) == edges
   end
 
+  describe "add_chunk_reflection_mfas/6" do
+    # The reflection functions in the chunks of ReachTest.Schema2, which no code names, on the graph of
+    # reach_modules_with_schema/0 with the given edges.
+    defp added_functions(edges, opts \\ []) do
+      for {ReachTest.Schema2, name, arity} <- add_to_chunks(edges, opts)[ReachTest.Schema2],
+          name != :__struct__ do
+        {name, arity}
+      end
+    end
+
+    defp add_to_chunks(edges, opts) do
+      runtime_mfas = Keyword.get(opts, :runtime_mfas, [])
+
+      call_graph =
+        reach_modules_with_schema()
+        |> Map.put(ReachTest.Schema2, reach_schema())
+        |> Map.merge(Keyword.get(opts, :modules, %{}))
+        |> reach_full()
+        |> add_edges(edges)
+
+      call_graph
+      |> list_chunk_entries_mfas(runtime_mfas)
+      |> add_chunk_reflection_mfas(
+        call_graph,
+        [ReachTest.Page],
+        Keyword.get(opts, :types, MapSet.new()),
+        runtime_mfas,
+        Keyword.get(opts, :off_rules, MapSet.new())
+      )
+    end
+
+    defp list_chunk_entries_mfas(call_graph, runtime_mfas) do
+      protocols = MapSet.new([ReachTest.Proto])
+      entries_by_type = list_chunk_entries(protocols, CallGraph.module_info_plt(call_graph))
+
+      list_chunk_mfas_by_type(call_graph, entries_by_type, protocols, runtime_mfas)
+    end
+
+    test "adds the function a page's client code calls to the chunk of a schema no page names" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+
+      assert add_to_chunks(edges, [])[ReachTest.Schema2] == [
+               {ReachTest.Schema2, :__changeset__, 0},
+               {ReachTest.Schema2, :__struct__, 0},
+               {ReachTest.Schema2, :__struct__, 1}
+             ]
+    end
+
+    test "counts a call whose module some caller may write in the code" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0}, {:param, 0})]
+
+      assert added_functions(edges) == [__changeset__: 0]
+    end
+
+    test "adds each function called" do
+      page_mfa = {ReachTest.Page, :template, 0}
+
+      edges = [
+        {page_mfa, {:dynamic_call, page_mfa, :__schema__, 1, :open}},
+        {page_mfa, {:dynamic_call, page_mfa, :__schema__, 2, :open}}
+      ]
+
+      assert added_functions(edges) == [__schema__: 1, __schema__: 2]
+    end
+
+    test "counts a call in the runtime's code" do
+      edges = [reach_reflection_edge({ReachTest.Unreached, :fun, 0})]
+
+      assert added_functions(edges) == []
+
+      assert added_functions(edges, runtime_mfas: [{ReachTest.Unreached, :fun, 0}]) == [
+               __changeset__: 0
+             ]
+    end
+
+    # The page's init/3 names the component that calls the helper.
+    test "counts a call in the code of a component a server callback names" do
+      edges = [reach_reflection_edge({ReachTest.NamedHelper, :fun, 0})]
+
+      assert added_functions(edges) == [__changeset__: 0]
+    end
+
+    # The page's template names TypeA, whose implementation calls the helper.
+    test "counts a call in a protocol implementation for a type a page's client code names" do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+
+      assert added_functions(edges) == [__changeset__: 0]
+    end
+
+    # The page's init/3 leads to the code that names the schema.
+    test "counts a call in a protocol implementation for a type a page's server callback names" do
+      edges = [reach_reflection_edge({ReachTest.Proto.Schema, :fun, 1})]
+      modules = %{ReachTest.Proto.Schema => reach_impl(ReachTest.Schema, [])}
+
+      assert added_functions(edges, modules: modules) == [__changeset__: 0]
+    end
+
+    # The page names the component only through the implementation for the type its init/3 names.
+    test "counts a call in an implementation for a type only the server callback of a component an implementation reaches names" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      modules = %{
+        ReachTest.ImplComponent =>
+          {%{component?: true}, [{:init, 3, [ReachTest.TypeB]}, {:template, 0, []}]},
+        ReachTest.Proto.Schema => reach_impl(ReachTest.Schema, [ReachTest.ImplComponent])
+      }
+
+      assert added_functions(edges, modules: modules) == [__changeset__: 0]
+    end
+
+    test "counts a call in a protocol implementation for one of the given types" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      assert added_functions(edges, types: MapSet.new([ReachTest.TypeB])) == [__changeset__: 0]
+    end
+
+    # No page calls ReachTest.Proto3.
+    test "counts a call in an implementation of a protocol only the runtime dispatches" do
+      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
+
+      assert added_functions(edges) == []
+
+      assert added_functions(edges, runtime_mfas: [{ReachTest.Proto3, :fun, 1}]) == [
+               __changeset__: 0
+             ]
+    end
+
+    test "counts a call in the code of an option rule that is off" do
+      modules =
+        []
+        |> reach_modules_with_format()
+        |> Map.take([:io_lib, :io_lib_format, :io_lib_pretty])
+
+      edges = [
+        {{ReachTest.Page, :template, 0}, {:io_lib_format, :print, 12}},
+        reach_reflection_edge(@pretty_print)
+      ]
+
+      assert added_functions(edges, modules: modules) == []
+
+      assert added_functions(edges, modules: modules, off_rules: MapSet.new([:pretty_print])) == [
+               __changeset__: 0
+             ]
+    end
+
+    test "adds nothing for a call in a protocol implementation for a type no page holds" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      assert added_functions(edges) == []
+    end
+
+    test "adds nothing for a call in the message/1 of an exception no code names" do
+      edges = [reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})]
+
+      modules =
+        Map.take(reach_modules_with_exception(), [ReachTest.Error, ReachTest.MessageHelper])
+
+      error_mfas = add_to_chunks(edges, modules: modules)[ReachTest.Error]
+
+      assert {ReachTest.MessageHelper, :fun, 0} in error_mfas
+      assert added_functions(edges, modules: modules) == []
+    end
+
+    test "adds nothing for a call only server code makes" do
+      edges = [reach_reflection_edge({ReachTest.Server, :load, 0})]
+
+      assert added_functions(edges) == []
+    end
+
+    test "adds nothing to the chunk of a struct that is no Ecto schema" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+
+      assert add_to_chunks(edges, [])[ReachTest.TypeB] == [
+               {ReachTest.Proto.TypeB, :__impl__, 1},
+               {ReachTest.Proto.TypeB, :fun, 1},
+               {ReachTest.TypeB, :__struct__, 0},
+               {ReachTest.TypeB, :__struct__, 1},
+               {ReachTest.Unreached, :fun, 0}
+             ]
+    end
+
+    test "gives no chunk to a module with the reflection functions that is no struct" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      {info, functions} = reach_schema()
+      modules = %{ReachTest.NoStruct => {Map.delete(info, :struct?), functions}}
+
+      mfas_by_type = add_to_chunks(edges, modules: modules)
+
+      assert Map.has_key?(mfas_by_type, ReachTest.Schema2)
+      refute Map.has_key?(mfas_by_type, ReachTest.NoStruct)
+    end
+
+    test "leaves out a function the runtime holds" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      runtime_mfas = [{ReachTest.Schema2, :__changeset__, 0}]
+
+      assert added_functions(edges, runtime_mfas: runtime_mfas) == []
+    end
+
+    # The pages and the off rules are listed from the graph.
+    test "leaves the graph as it was" do
+      call_graph =
+        reach_modules_with_schema()
+        |> reach_full()
+        |> add_edges([reach_reflection_edge({ReachTest.Page, :template, 0})])
+
+      graph = get_graph(call_graph)
+
+      mfas_by_type =
+        add_chunk_reflection_mfas(
+          %{},
+          call_graph,
+          [ReachTest.Page],
+          MapSet.new([ReachTest.TypeB]),
+          [],
+          MapSet.new([:pretty_print])
+        )
+
+      assert {ReachTest.Schema, :__changeset__, 0} in mfas_by_type[ReachTest.Schema]
+      assert get_graph(call_graph) == graph
+    end
+
+    test "gives a chunk to a schema whose struct functions the runtime holds" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      runtime_mfas = [{ReachTest.Schema2, :__struct__, 0}, {ReachTest.Schema2, :__struct__, 1}]
+
+      assert add_to_chunks(edges, runtime_mfas: runtime_mfas)[ReachTest.Schema2] == [
+               {ReachTest.Schema2, :__changeset__, 0}
+             ]
+    end
+
+    test "lists a function the schema's chunk already has once" do
+      edges = [
+        reach_reflection_edge({ReachTest.Page, :template, 0}),
+        reach_reflection_edge({ReachTest.Proto.Schema2, :fun, 1})
+      ]
+
+      modules = %{ReachTest.Proto.Schema2 => reach_impl(ReachTest.Schema2, [])}
+
+      assert added_functions(edges, modules: modules) == [__changeset__: 0]
+    end
+  end
+
   describe "add_non_discoverable_edges/1" do
     test "adds @erlang_mfa_edges to the call graph", %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)

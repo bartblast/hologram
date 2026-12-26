@@ -1138,6 +1138,71 @@ defmodule Hologram.Compiler.CallGraph do
   ]
 
   @doc """
+  Adds to the given MFAs of the chunked types (see `list_chunk_mfas_with_off_rules/5`) the reflection
+  functions of every Ecto schema (`__changeset__/0` and `__schema__/1,2`) that some client code of the
+  app can call on a module it does not name. A schema can reach a page the page's own code knows nothing
+  of, in a broadcast. The client loads the schema's chunk before the broadcast's action runs, so the
+  functions ship there.
+
+  The calls that count are the ones reached from:
+
+    * the runtime's MFAs,
+    * the client code of all the given pages, with the components it reaches and the ones server
+      callbacks name,
+    * the protocol implementations that code can dispatch to, for the given struct types, which any page
+      can hold, and the ones the pages' client and server code names.
+
+  A call counts whatever module it is made on, so a chunk can hold a function the client never calls,
+  but never lacks one a page's gate opens (see `Hologram.Compiler.DynamicCallGate`), except for what only
+  an exception's `message/1` calls. A call only another implementation makes, for a type no page holds,
+  does not count.
+
+  The functions are added without walking on from them, and without the ones the runtime holds.
+
+  Reads the graph the chunks were listed on, which still has the runtime's MFAs, with the gated calls of
+  the given rules, the ones that are off for the chunks, as plain ones.
+  """
+  @spec add_chunk_reflection_mfas(
+          %{module => [mfa]},
+          t,
+          [module],
+          MapSet.t(module),
+          [mfa],
+          MapSet.t(FixedOptions.rule())
+        ) :: %{module => [mfa]}
+  def add_chunk_reflection_mfas(
+        mfas_by_type,
+        %{module_info_plt: module_info_plt} = call_graph,
+        pages,
+        types,
+        runtime_mfas,
+        off_rules
+      ) do
+    case PLT.keys(module_info_plt, %{ecto_schema?: true, struct?: true}) do
+      # Saves the walk in an app without Ecto.
+      [] ->
+        mfas_by_type
+
+      schemas ->
+        functions =
+          list_client_reflection_functions(call_graph, pages, types, runtime_mfas, off_rules)
+
+        added_mfas = for schema <- schemas, {name, arity} <- functions, do: {schema, name, arity}
+
+        added_mfas
+        |> reject_hex_mfas()
+        |> Kernel.--(runtime_mfas)
+        |> Enum.group_by(&vertex_module/1)
+        |> Map.merge(mfas_by_type, fn _type, added, listed ->
+          added
+          |> Enum.concat(listed)
+          |> Enum.uniq()
+          |> Enum.sort()
+        end)
+    end
+  end
+
+  @doc """
   Adds an edge between two vertices in the call graph.
   Automatically adds vertices if they don't exist.
   """
@@ -2038,7 +2103,8 @@ defmodule Hologram.Compiler.CallGraph do
   `mod.__changeset__()`, and a page's bundle does not list a function for a call whose module is
   written in the code (see `Hologram.Compiler.DynamicCallGate`). Any such call counts, whatever
   module it is made on, so a chunk can hold one the client never calls. The walk does not go on from
-  the functions listed this way.
+  the functions listed this way. The ones the rest of the client code calls are added by
+  `add_chunk_reflection_mfas/6`.
 
   The walk stops at a function that runs only on the server, which is not listed either.
 
@@ -4138,6 +4204,8 @@ defmodule Hologram.Compiler.CallGraph do
   # Does for all pages together what expand_reachable_state_with_server_referenced_components/5 does for
   # one: goes on with the client code of the components the server callbacks of the given templatables
   # name, until there are no new ones. The server code is walked once, whichever callback reaches it.
+  # The struct types it names go to the state's types, which matters only to a walk that enters the
+  # implementations for struct types.
   defp expand_state_of_all_pages(_graph, state, [], _server_vertices, _module_info_plt), do: state
 
   defp expand_state_of_all_pages(graph, state, templatables, server_vertices, module_info_plt) do
@@ -4152,7 +4220,11 @@ defmodule Hologram.Compiler.CallGraph do
       |> extract_component_module_vertices(module_info_plt)
       |> Enum.reject(&MapSet.member?(state.reached_vertices, &1))
 
-    new_state = expand_reachable_state(graph, state, new_components, module_info_plt)
+    types = put_protocol_dispatch_types(state.types, new_server_vertices, module_info_plt)
+
+    # The implementations for the new types are entered even when there are no new components.
+    new_state =
+      expand_reachable_state(graph, %{state | types: types}, new_components, module_info_plt)
 
     new_templatables =
       new_state.reached_vertices
@@ -4729,6 +4801,41 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The reflection functions, as {name, arity} tuples, that the client code of the app calls on a module
+  # it does not name (see add_chunk_reflection_mfas/6).
+  defp list_client_reflection_functions(
+         %{pid: pid, module_info_plt: module_info_plt},
+         pages,
+         types,
+         runtime_mfas,
+         off_rules
+       ) do
+    runtime_mfa_set = MapSet.new(runtime_mfas)
+
+    # The runtime dispatches these on a page's values. The rest of its MFAs are not walked from: they are
+    # all of its code already.
+    runtime_protocol_functions =
+      Enum.filter(runtime_mfas, &protocol_function_mfa?(&1, module_info_plt))
+
+    read_graph(pid, fn graph ->
+      state =
+        graph
+        |> open_gated_calls(off_rules, runtime_mfa_set)
+        |> walk_all_pages(pages, runtime_protocol_functions, types, module_info_plt,
+          opaque_vertices: MapSet.new(@server_only_mfas)
+        )
+
+      runtime_callees =
+        for mfa <- runtime_mfas, {_mfa, callee} <- Digraph.outgoing_edges(graph, mfa), do: callee
+
+      for {:dynamic_call, _caller, name, arity, _kind} <-
+            Enum.concat(runtime_callees, state.reached_vertices),
+          uniq: true do
+        {name, arity}
+      end
+    end)
+  end
+
   # The MFAs of all the given pages together, with the given option rules off, walked once and not page
   # by page: only the rules one of them calls by name are read from it. The runtime's MFAs the pages
   # reach are among them.
@@ -4739,30 +4846,17 @@ defmodule Hologram.Compiler.CallGraph do
          runtime_mfas
        ) do
     runtime_mfa_set = MapSet.new(runtime_mfas)
-    entry_mfas = Enum.flat_map(pages, &list_page_entry_mfas(&1, module_info_plt))
 
     read_graph(pid, fn graph ->
       opened_graph = open_gated_calls(graph, off_rules, runtime_mfa_set)
 
-      initial_state =
-        start_reachable_state(opened_graph, entry_mfas, MapSet.new(), module_info_plt,
+      state =
+        walk_all_pages(opened_graph, pages, [], MapSet.new(), module_info_plt,
           enter_struct_impls?: false
         )
 
-      templatables =
-        pages ++ extract_reached_components(initial_state.reached_vertices, module_info_plt)
-
-      final_state =
-        expand_state_of_all_pages(
-          opened_graph,
-          initial_state,
-          templatables,
-          [],
-          module_info_plt
-        )
-
       opened_graph
-      |> finalize_reachable_mfas(final_state, module_info_plt)
+      |> finalize_reachable_mfas(state, module_info_plt)
       |> reject_hex_mfas()
     end)
   end
@@ -5717,6 +5811,22 @@ defmodule Hologram.Compiler.CallGraph do
       edge -> edge
     end)
     |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
+  end
+
+  # Walks the client code of all the given pages together, once and not page by page, from their entry
+  # MFAs and the given other entries, with the given types reachable: the components it reaches and the
+  # ones their server callbacks name included. Takes the options of start_reachable_state/5 and returns
+  # the state.
+  defp walk_all_pages(graph, pages, other_entries, types, module_info_plt, opts) do
+    page_entries = Enum.flat_map(pages, &list_page_entry_mfas(&1, module_info_plt))
+
+    initial_state =
+      start_reachable_state(graph, page_entries ++ other_entries, types, module_info_plt, opts)
+
+    templatables =
+      pages ++ extract_reached_components(initial_state.reached_vertices, module_info_plt)
+
+    expand_state_of_all_pages(graph, initial_state, templatables, [], module_info_plt)
   end
 
   # One round of build_chunk_reach/4, run inside the agent: walks from the given entries with every
