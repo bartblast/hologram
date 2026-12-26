@@ -616,6 +616,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :unregister, 1}, {:io, :put_chars, 2}},
+    {{:erts_debug, :_term_words, 1}, {:erlang, :_fun_identity, 1}},
+    {{:erts_debug, :flat_size, 1}, {:erts_debug, :_term_words, 1}},
     {{:erts_internal, :crasher, 6}, {:erlang, :exit, 1}},
     {{:erts_internal, :dist_spawn_request, 4}, {:erlang, :_monitor_options, 1}},
     {{:erts_internal, :group_leader, 2}, {:io, :put_chars, 2}},
