@@ -242,9 +242,10 @@ defmodule Hologram.WriteBatch.Translation do
 
   A field of another row deleted since is read as the oplog says the row held it when it was deleted, unless
   it was server-only then. So is one the batch sets to a value a newer edit had replaced. When the oplog
-  can't tell what the row held, or the batch gave the field a value that can't be known before, like one no
-  cast took, a create, or a nil to be filled, is filled from the replaced value, and any other fill from
-  what the batch sent back unchanged, or it can't read its source. When a write would refuse the batch, a nil
+  can't tell what the row held, or the batch gave the field a value that can't be known before, a create, or
+  a nil to be filled, is filled from the replaced value, and any other fill from what the batch sent back
+  unchanged, or it can't read its source. A value no cast took is such a value only when no newer edit is
+  known to have replaced it, and is passed over otherwise. When a write would refuse the batch, a nil
   in it that had to be filled would stay one, or a value of it would break a rule its field checks on the value
   alone, even with no field of it settled, none of its fills reads such a field from the oplog, unless it
   settles the field it fills, even where the oplog can tell. The other writes still read theirs, and only when
@@ -2928,14 +2929,24 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # The fields of the write no fill can read: those a fill couldn't give it, and those it carries a
-  # value of, or an amount moving one, no cast took.
+  # value of, or an amount moving one, no cast took. One that only holds such a value is there as uncast too,
+  # for a fill to tell that the value may have lost to a newer edit. What's recorded of a field doesn't say
+  # which of a value and an amount it's for, so one with both isn't.
   defp unreadable(walked, {entry, index}) do
     unfilled = Map.get(walked.unfilled, index, MapSet.new())
 
     if is_map(entry) do
-      ["attribute_ops", "new_data"]
-      |> Enum.flat_map(&part_fields(entry[&1]))
-      |> Enum.filter(&uncast?(walked, index, &1))
+      [moved, set] =
+        for part <- ["attribute_ops", "new_data"] do
+          entry[part]
+          |> part_fields()
+          |> Enum.filter(&uncast?(walked, index, &1))
+        end
+
+      only_set = for field <- set -- moved, field not in unfilled, do: {:uncast, field}
+
+      [moved, set, only_set]
+      |> Enum.concat()
       |> MapSet.new()
       |> MapSet.union(unfilled)
     else

@@ -7399,7 +7399,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   end
 
   # What the file after the batch's point removed of the row.
-  defp log_removal(entity_type, id, old_data) do
+  defp log_removal(entity_type, id, old_data, digest \\ @old_digest) do
     effect = %{
       entity_id: id,
       entity_type: entity_type,
@@ -7410,7 +7410,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
       written_at: minutes_ago(10)
     }
 
-    Oplog.append_encoded([effect], @old_digest)
+    Oplog.append_encoded([effect], digest)
   end
 
   # Last edited an hour ago, by the revisions the migration left it with.
@@ -10603,6 +10603,86 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     assert translate.(long, isolates?: false) == answer
     assert translate.(long, []) == left_out
+  end
+
+  # A stop's text `code`, which one file makes a number and the next one deletes, once it made the visits'
+  # title from it, by way of a `tally`.
+  defp stand_logged_number do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+    title = %Value{term: {:function, __MODULE__, :counted, [:tally]}}
+
+    last = [
+      %{
+        op: :add_attribute,
+        entity_type: Visit,
+        line: 1,
+        name: :tally,
+        opts: [backfill: %Value{term: {:name, [:stop, :code]}}, optional: true],
+        type: :integer
+      },
+      visit_member(Visit, :title, :string, backfill: title, optional: true),
+      %{op: :delete_attribute, entity_type: Visit, name: :tally},
+      %{op: :delete_attribute, entity_type: Stop, name: :code}
+    ]
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        %{
+          op: :update_attribute,
+          entity_type: Stop,
+          line: 1,
+          name: :code,
+          changes: [type: :integer]
+        }
+        | last
+      ]
+    )
+
+    split_last_file(length(last))
+  end
+
+  # A stop whose code was edited the given minutes ago, and was 7 when the file deleted it.
+  defp create_numbered_stop(middle_digest, minutes) do
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, minutes, %{"code" => "7"})
+    log_removal(Stop, stop.id, %{"code" => 7}, middle_digest)
+
+    stop
+  end
+
+  test "fills an old create from what another row's field held past an outdated value no cast took" do
+    stop = create_numbered_stop(stand_logged_number(), 20)
+    text = stop_update(stop, %{"code" => "abc"}, 33)
+    number = stop_update(stop, %{"code" => "5"}, 31)
+    later_text = stop_update(stop, %{"code" => "abc"}, 30)
+
+    assert created_title([text], stop) == "7"
+    assert created_title([text, number], stop) == "7"
+    assert created_title([number, later_text], stop) == "7"
+    assert created_title([text, stop_increment(stop.id, 32), number], stop) == "8"
+  end
+
+  test "fills no old create from another row's field past a value no cast took that isn't known to be outdated" do
+    middle_digest = stand_logged_number()
+
+    # The oplog has no edit newer than the text, or doesn't reach back to it.
+    for {edited, minutes} <- [{40, 33}, {20, 182}] do
+      stop = create_numbered_stop(middle_digest, edited)
+      text = stop_update(stop, %{"code" => "abc"}, minutes)
+
+      assert created_title([text], stop) == nil
+      assert created_title([text, stop_increment(stop.id, minutes - 1)], stop) == nil
+    end
+
+    # The number is outdated, but what it lost to isn't known after the text.
+    stop = create_numbered_stop(middle_digest, 20)
+    text = stop_update(stop, %{"code" => "abc"}, 182)
+
+    assert created_title([text, stop_update(stop, %{"code" => "5"}, 31)], stop) == "5"
   end
 
   # Makes the last ops of the history's last file a file of their own, and returns the digest of the model the
