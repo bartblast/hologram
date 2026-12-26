@@ -53,10 +53,20 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   The part of an entry that goes to the node its tab moved to (see `hand_over/2`).
   """
   @type handed_over :: %{
+          optional(:asked_at) => integer,
           bindings: %{{any, String.t()} => term | nil},
           replaced_at: integer | nil,
-          switch_number: integer | nil
+          switch_number: integer | nil,
+          unheard: %{{any, String.t()} => integer},
+          withheld: %{{any, String.t()} => integer}
         }
+
+  @typedoc """
+  Bindings whose owners no stream may have heard a kick of, each key with the user who
+  authorized it and the system time in milliseconds since when (see
+  `unwatched_bindings_of/1`).
+  """
+  @type unwatched :: %{{any, String.t()} => {term, integer}}
 
   @doc """
   Applies `adds` and `drops` deltas to the registry's bindings for
@@ -68,9 +78,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
     * Re-adding an already-present key is a no-op; the existing binding's
       `authorizing_user_id` is not retagged. A withheld binding (see
-      `attach_connection/7`) is the exception: an add for it counts as new, so
-      it takes the new `authorizing_user_id`, is withheld no more and is among
-      the returned adds.
+      `attach_connection/7`) and an unheard one (see `register_connection/2`)
+      are the exception: an add for it counts as new, so it takes the new
+      `authorizing_user_id`, is withheld no more and is among the returned adds.
 
     * Dropping a missing key is a no-op.
 
@@ -179,7 +189,8 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   `handed_over` is what `hand_over/2` gave of the tab's entry on another node, or
   `nil`. It is treated as a prior entry, except that its stream isn't told to close,
-  since it ends on its own. An entry on this node wins over it.
+  since it ends on its own. An entry on this node wins over it. The caller puts the
+  time it asked for the entry in it, as `asked_at`, in system time milliseconds.
 
   Two paths:
 
@@ -202,6 +213,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   a login whose command already added bindings to the entry, and then they have to
   deliver once it learns of that user (see `update_identity/4`), so they can't be
   dropped here.
+
+  Each withheld binding is kept with the system time in milliseconds it went silent:
+  the time of this attach, or `asked_at` for one handed over. One the prior entry
+  already withheld, or had an unheard time for (see `register_connection/2`), keeps its
+  earlier time. A binding of `user_id` that was withheld delivers again, so the caller
+  drops the ones revoked since that time first (see `drop_revoked/2`): this process
+  doesn't look at tombstones.
 
   `switch_number` is the latest number the client gave to a request that switches
   its subscriptions, or `nil` when it gave none. A fresh entry records it, so that
@@ -265,7 +283,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   @spec deliverable_bindings_of(String.t()) :: %{{any, String.t()} => term | nil}
   def deliverable_bindings_of(instance_id) do
     case :ets.lookup(@table_name, instance_id) do
-      [{^instance_id, entry}] -> Map.drop(entry.bindings, MapSet.to_list(withheld_of(entry)))
+      [{^instance_id, entry}] -> Map.drop(entry.bindings, Map.keys(withheld_of(entry)))
       [] -> %{}
     end
   end
@@ -347,6 +365,22 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
+  Drops the given bindings from the entry for `instance_id` and returns their keys. For
+  the ones revoked with no stream acting on it (see `attach_connection/7` and
+  `update_identity/4`).
+
+  They are given the way `unwatched_bindings_of/1` or `withheld_bindings_of/1` returned
+  them. A key bound anew since then has another time or none, so it stays.
+
+  Emits the zero-crossing `{:unsub, channel}` messages to the entry's `sse_pid`, which
+  may not be the caller.
+  """
+  @spec drop_revoked(String.t(), unwatched) :: [{any, String.t()}]
+  def drop_revoked(instance_id, revoked) do
+    GenServer.call(__MODULE__, {:drop_revoked, instance_id, revoked})
+  end
+
+  @doc """
   Returns the name of the ETS table that backs the registry.
   """
   @spec ets_table_name() :: atom
@@ -357,8 +391,9 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   the tab's new stream attaches (see `attach_connection/7`), or `nil`, with nothing
   removed, when no entry exists or `sse_pid` isn't the connection that owns it.
 
-  All the bindings are returned, the withheld ones without their marks: the attach
-  works those out for its own user.
+  All the bindings are returned, along with the times of the withheld and the unheard ones
+  (see `register_connection/2`). The attach works out for its own user which of them stay
+  withheld.
   """
   @spec hand_over(String.t(), pid) :: handed_over | nil
   def hand_over(instance_id, sse_pid) do
@@ -412,8 +447,14 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   replacement, and `switch_number`, the number of the last numbered one. Either can
   be `nil`.
 
-  A third one, `withheld`, a `MapSet` of the keys of the withheld bindings, is set by
-  `attach_connection/7` and by every change of the bindings or the identity.
+  A third one, `withheld`, a map of the keys of the withheld bindings to the system
+  time in milliseconds each went silent, is set by `attach_connection/7` and by every
+  change of the bindings or the identity.
+
+  A fourth one, `unheard`, is set the same way. It maps the keys of the other bindings
+  authorized by a user who isn't the entry's to the system time in milliseconds each was
+  made. They deliver, but the stream isn't told when that user is kicked, as it doesn't
+  know of the user yet.
   """
   @spec register_connection(String.t(), pid) :: :ok
   def register_connection(instance_id, sse_pid) do
@@ -469,6 +510,44 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @doc """
+  Returns the number of the last numbered switch the entry for `instance_id` took (see
+  `replace_bindings/4`), or `nil` when it took none or no entry exists. Reads ETS
+  directly to bypass the registry's GenServer mailbox.
+  """
+  @spec switch_number_of(String.t()) :: integer | nil
+  def switch_number_of(instance_id) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, entry}] -> Map.get(entry, :switch_number)
+      [] -> nil
+    end
+  end
+
+  @doc """
+  Returns the withheld and the unheard bindings of an entry or of what `hand_over/2` gave
+  (see `register_connection/2`), each key with the user who authorized it and its time.
+  A kick of that user since then may have reached no stream that acts on it.
+  """
+  @spec unwatched_bindings(map) :: unwatched
+  def unwatched_bindings(entry) do
+    entry
+    |> unwatched_times()
+    |> with_owners(entry.bindings)
+  end
+
+  @doc """
+  Returns the withheld and the unheard bindings of the entry for `instance_id` (see
+  `unwatched_bindings/1`). Empty when no entry exists. Reads ETS directly to bypass the
+  registry's GenServer mailbox.
+  """
+  @spec unwatched_bindings_of(String.t()) :: unwatched
+  def unwatched_bindings_of(instance_id) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, entry}] -> unwatched_bindings(entry)
+      [] -> %{}
+    end
+  end
+
+  @doc """
   Updates the `session_id` and `user_id` fields of the entry for the given
   `instance_id`. No-op when no entry exists, or when `sse_pid` isn't the connection
   that owns it. A superseded stream can still have an outdated change of user waiting
@@ -477,10 +556,28 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   The withheld bindings that `user_id` authorized are withheld no more. The others
   stay withheld, also when `user_id` is the one the entry already has: a stream that
   attached after a logout it wasn't told of is then told that nobody is logged in.
+  The bindings of `user_id` aren't unheard any more either (see
+  `register_connection/2`).
+
+  The caller first drops the ones revoked before the stream knew of the user (see
+  `drop_revoked/2`).
   """
   @spec update_identity(String.t(), pid, term | nil, term | nil) :: :ok
   def update_identity(instance_id, sse_pid, session_id, user_id) do
     GenServer.call(__MODULE__, {:update_identity, instance_id, sse_pid, session_id, user_id})
+  end
+
+  @doc """
+  Returns the withheld bindings of the entry for `instance_id`, each key with the user who
+  authorized it and the system time in milliseconds it went silent. Empty when no entry
+  exists. Reads ETS directly to bypass the registry's GenServer mailbox.
+  """
+  @spec withheld_bindings_of(String.t()) :: unwatched
+  def withheld_bindings_of(instance_id) do
+    case :ets.lookup(@table_name, instance_id) do
+      [{^instance_id, entry}] -> with_owners(withheld_of(entry), entry.bindings)
+      [] -> %{}
+    end
   end
 
   @impl GenServer
@@ -567,10 +664,17 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
         {Map.new(validated_bindings), nil, given_switch_number}
       end
 
+    # One that was withheld or unheard before this attach keeps its earlier time, since a revocation
+    # since then was missed as well. One handed over counts from when the new stream asked for it,
+    # as the old one may not have acted on a revocation it got after the ask.
+    prior_times = if prior, do: unwatched_times(prior), else: %{}
+    now = System.system_time(:millisecond)
+    withheld_from = if prior, do: Map.get(prior, :asked_at, now), else: now
+
     withheld =
       bindings
       |> other_users_keys(user_id)
-      |> MapSet.new()
+      |> Map.new(&{&1, min(Map.get(prior_times, &1, withheld_from), withheld_from)})
 
     sse_ref = Process.monitor(sse_pid)
 
@@ -581,6 +685,7 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       sse_pid: sse_pid,
       sse_ref: sse_ref,
       switch_number: switch_number,
+      unheard: %{},
       user_id: user_id,
       withheld: withheld
     }
@@ -659,17 +764,49 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   end
 
   @impl GenServer
+  def handle_call({:drop_revoked, instance_id, revoked}, _from, state) do
+    reply =
+      case :ets.lookup(@table_name, instance_id) do
+        [{^instance_id, entry}] ->
+          unwatched = unwatched_bindings(entry)
+
+          dropped_keys =
+            for {key, owner_and_time} <- revoked, unwatched[key] == owner_and_time, do: key
+
+          new_bindings = Map.drop(entry.bindings, dropped_keys)
+          new_entry = put_bindings(entry, new_bindings, withheld_of(entry))
+
+          :ets.insert(@table_name, {instance_id, new_entry})
+
+          emit_zero_crossings(
+            entry.sse_pid,
+            channels_of(entry.bindings),
+            channels_of(new_bindings)
+          )
+
+          dropped_keys
+
+        [] ->
+          []
+      end
+
+    {:reply, reply, state}
+  end
+
+  @impl GenServer
   def handle_call({:hand_over, instance_id, sse_pid}, _from, state) do
     case :ets.lookup(@table_name, instance_id) do
       [{^instance_id, %{sse_pid: ^sse_pid, sse_ref: sse_ref} = entry}] ->
         Process.demonitor(sse_ref, [:flush])
         :ets.delete(@table_name, instance_id)
 
-        # An entry made by register_connection/2 has neither number.
+        # An entry made by register_connection/2 has neither number, nor any times.
         handed_over = %{
           bindings: entry.bindings,
           replaced_at: Map.get(entry, :replaced_at),
-          switch_number: Map.get(entry, :switch_number)
+          switch_number: Map.get(entry, :switch_number),
+          unheard: unheard_of(entry),
+          withheld: withheld_of(entry)
         }
 
         {:reply, handed_over, %{state | refs: Map.delete(state.refs, sse_ref)}}
@@ -812,11 +949,15 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   defp apply_deltas_to_entry(instance_id, entry, adds, drops, authorizing_user_id) do
     prior_bindings = entry.bindings
-    prior_withheld = withheld_of(entry)
+    prior_unwatched = unwatched_times(entry)
 
-    # An add for a withheld binding is a new authorization, so it counts as new.
+    # An add for a withheld or an unheard binding is a new authorization, so it counts as new. A
+    # kick that was missed before it says nothing about it.
     actually_added =
-      Enum.reject(adds, &(Map.has_key?(prior_bindings, &1) and &1 not in prior_withheld))
+      Enum.reject(
+        adds,
+        &(Map.has_key?(prior_bindings, &1) and not is_map_key(prior_unwatched, &1))
+      )
 
     actually_dropped = Enum.filter(drops, &Map.has_key?(prior_bindings, &1))
 
@@ -825,9 +966,19 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
       |> Map.drop(actually_dropped)
       |> Map.merge(Map.new(actually_added, fn key -> {key, authorizing_user_id} end))
 
-    new_withheld = MapSet.difference(prior_withheld, MapSet.new(actually_added))
+    kept_withheld =
+      entry
+      |> withheld_of()
+      |> Map.drop(actually_added)
 
-    :ets.insert(@table_name, {instance_id, put_bindings(entry, new_bindings, new_withheld)})
+    kept_unheard =
+      entry
+      |> unheard_of()
+      |> Map.drop(actually_added)
+
+    new_entry = put_bindings(entry, new_bindings, kept_withheld, kept_unheard)
+
+    :ets.insert(@table_name, {instance_id, new_entry})
 
     prior_channels = channels_of(prior_bindings)
     new_channels = channels_of(new_bindings)
@@ -982,11 +1133,24 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
 
   # Every change of an entry's bindings goes through here, so that a binding that leaves the entry
   # takes its withheld mark with it. Otherwise a later binding with the same key would be withheld.
-  defp put_bindings(entry, bindings, withheld) do
-    kept_withheld = MapSet.filter(withheld, &Map.has_key?(bindings, &1))
+  #
+  # The given entry has the user the bindings are for. The ones another user authorized that aren't
+  # withheld are unheard: one of the given `unheard` keeps its time, any other is taken as made now.
+  defp put_bindings(entry, bindings, withheld, unheard) do
+    kept_withheld = Map.take(withheld, Map.keys(bindings))
+    now = System.system_time(:millisecond)
 
-    Map.merge(entry, %{bindings: bindings, withheld: kept_withheld})
+    new_unheard =
+      bindings
+      |> other_users_keys(entry.user_id)
+      |> Enum.reject(&is_map_key(kept_withheld, &1))
+      |> Map.new(&{&1, Map.get(unheard, &1, now)})
+
+    Map.merge(entry, %{bindings: bindings, unheard: new_unheard, withheld: kept_withheld})
   end
+
+  defp put_bindings(entry, bindings, withheld),
+    do: put_bindings(entry, bindings, withheld, unheard_of(entry))
 
   # The slot a remote reply echoes back is the {waiter_ref, started_at} pair this node sent.
   # A bare ref is what a node on an earlier release sent, kept so its reply can't crash this
@@ -1003,11 +1167,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
        ) do
     new_bindings = Map.new(new_sub_keys, fn key -> {key, authorizing_user_id} end)
 
+    # Every binding is made anew, so none keeps an earlier unheard time.
+    #
     # replaced_at is recorded so that a command which started before the swap - on the page
     # the tab left - is refused by apply_deltas/5 rather than landing on this page's set.
     new_entry =
       entry
-      |> put_bindings(new_bindings, MapSet.new())
+      |> put_bindings(new_bindings, %{}, %{})
       |> Map.put(:replaced_at, System.system_time(:millisecond))
       |> Map.put(:switch_number, switch_number || Map.get(entry, :switch_number))
 
@@ -1040,10 +1206,22 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
     end
   end
 
+  # An entry made by register_connection/2 has no unheard key.
+  defp unheard_of(entry), do: Map.get(entry, :unheard, %{})
+
   defp unsub_channels(prior_channels, new_channels) do
     prior_channels
     |> MapSet.difference(new_channels)
     |> Enum.to_list()
+  end
+
+  # No binding is both unheard and withheld.
+  defp unwatched_times(entry) do
+    withheld = withheld_of(entry)
+
+    entry
+    |> unheard_of()
+    |> Map.merge(withheld)
   end
 
   # What stays withheld once the tab's user is known to be the given one: all but the bindings that
@@ -1051,9 +1229,13 @@ defmodule Hologram.Realtime.SubscriptionRegistry do
   defp withheld_after_learning(entry, user_id) do
     entry
     |> withheld_of()
-    |> MapSet.reject(&(entry.bindings[&1] == user_id))
+    |> Map.reject(fn {key, _withheld_at} -> entry.bindings[key] == user_id end)
   end
 
   # An entry made by register_connection/2 has no withheld key.
-  defp withheld_of(entry), do: Map.get(entry, :withheld, MapSet.new())
+  defp withheld_of(entry), do: Map.get(entry, :withheld, %{})
+
+  defp with_owners(times, bindings) do
+    Map.new(times, fn {key, time} -> {key, {bindings[key], time}} end)
+  end
 end

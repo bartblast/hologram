@@ -78,6 +78,24 @@ defmodule Hologram.Realtime.Tombstone do
   end
 
   @doc """
+  Whether the subscription with the given `{channel, cid}` key was revoked at or after
+  `since` (in milliseconds) for one of the given identities, on that component alone or
+  on the whole channel. An identity with a `nil` id is passed over.
+
+  Reads ETS directly, with the keys of the calling process's instance (see `key/1`).
+  """
+  @spec revoked_since?({any, String.t()}, [{:instance | :session | :user, term | nil}], integer) ::
+          boolean
+  def revoked_since?({channel, cid}, identities, since) do
+    identities
+    |> Enum.reject(fn {_kind, id} -> is_nil(id) end)
+    |> Enum.any?(fn identity ->
+      inserted_since?(key({identity, channel, cid}), since) or
+        inserted_since?(key({identity, channel}), since)
+    end)
+  end
+
+  @doc """
   Starts the tombstone store process.
   """
   @spec start_link(keyword) :: GenServer.on_start()
@@ -240,6 +258,13 @@ defmodule Hologram.Realtime.Tombstone do
 
       _newer_or_absent ->
         :ok
+    end
+  end
+
+  defp inserted_since?(key, since) do
+    case :ets.lookup(@table_name, key) do
+      [{^key, created_at}] -> created_at >= since
+      [] -> false
     end
   end
 

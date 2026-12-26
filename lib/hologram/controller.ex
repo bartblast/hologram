@@ -2749,29 +2749,10 @@ defmodule Hologram.Controller do
     end
   end
 
-  defp tombstone_at_or_after?(key, threshold) do
-    case :ets.lookup(Tombstone.ets_table_name(), key) do
-      [{^key, tombstone_at}] -> tombstone_at >= threshold
-      [] -> false
-    end
-  end
-
   defp tombstoned?(receipt, instance_id, session_id, authorizing_user_id) do
-    identities = [
-      {:instance, instance_id},
-      {:session, session_id},
-      {:user, authorizing_user_id}
-    ]
+    identities = [instance: instance_id, session: session_id, user: authorizing_user_id]
 
-    identities
-    |> Enum.reject(fn {_kind, id} -> is_nil(id) end)
-    |> Enum.any?(fn identity ->
-      binding_key = Tombstone.key({identity, receipt.channel, receipt.cid})
-      channel_key = Tombstone.key({identity, receipt.channel})
-
-      tombstone_at_or_after?(binding_key, receipt.created_at) or
-        tombstone_at_or_after?(channel_key, receipt.created_at)
-    end)
+    Tombstone.revoked_since?({receipt.channel, receipt.cid}, identities, receipt.created_at)
   end
 
   defp validate_csrf_token(conn) do
