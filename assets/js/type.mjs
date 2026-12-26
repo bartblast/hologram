@@ -1117,6 +1117,12 @@ export default class Type {
     return {type: "match_placeholder"};
   }
 
+  // The BEAM's biggest integer. It takes 512 KB and is rarely asked for, so it's built on each call
+  // rather than kept.
+  static maxInteger() {
+    return (1n << BigInt(MAX_INTEGER_BITS)) - 1n;
+  }
+
   static maybeNormalizeNumberTerms(term1, term2) {
     const type =
       Type.isFloat(term1) || Type.isFloat(term2) ? "float" : "integer";
@@ -1386,6 +1392,15 @@ export default class Type {
 
   static variablePattern(name) {
     return {type: "variable_pattern", name: name};
+  }
+
+  // Walks the hash trie of a map of more than 32 keys. A smaller map has no trie.
+  // visitNode(node, slotCount) gets each node, the root first, and what is below a node is skipped
+  // when it returns false. visitLeaf(leaf, key, value) gets each key with its value. Maps made from
+  // one another share nodes and leaves, so callers can tell by === what two maps share. Keys whose
+  // hashes are all equal come with their node as the leaf.
+  static visitMapNodes(map, visitNode, visitLeaf) {
+    PersistentMap.visitNodes(map.data, visitNode, visitLeaf);
   }
 
   // Not a # method, as it runs for every nested term and the es2021 bundle turns a call to a
