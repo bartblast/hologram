@@ -1003,7 +1003,7 @@ To output literal curly braces in your template, escape them with a backslash:
 <p>\{@literal\} {@variable}</p>
 ```
 
-Any other backslash reaches the page as you write it, so `"\n"` in a script or `\d` in a regular expression needs no doubling. To output a backslash followed by a brace, write `\{` or `\}`.
+Any other backslash reaches the page as you write it, so `"\n"` in a script or `\d` in a regular expression needs no doubling. To output a backslash followed by a brace, write `\\{` or `\\}`.
 
 #### Raw Block
 
