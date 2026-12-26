@@ -5077,6 +5077,908 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  describe("select/1 with a hand-made continuation of an ordered set", () => {
+    const [x, y] = ["x", "y"].map((name) => atom(name));
+    const maxSmall = 2n ** 59n - 1n;
+    const message = buildArgumentErrorMsg(1, "invalid continuation");
+    const minSmall = -(2n ** 59n);
+    const nil = Type.list();
+    const var1 = atom("$1");
+
+    // Checks a long batch and what comes after it. The items are compared as an array, since a long
+    // list is too deep to compare.
+    function assertLongBatch(result, items, next) {
+      assert.deepStrictEqual(Type.listToArray(result[0]), items);
+      assert.deepStrictEqual(result[1], next);
+    }
+
+    // The integers from the first to the last, in either direction.
+    function range(first, last) {
+      const step = first <= last ? 1 : -1;
+
+      return Array.from({length: Math.abs(last - first) + 1}, (_item, i) =>
+        integer(first + i * step),
+      );
+    }
+
+    // A compiled match spec that gives the first element of the objects.
+    function numberSpec() {
+      return ets_match_spec_compile(
+        Type.list([tuple([tuple([var1]), nil, Type.list([var1])])]),
+      );
+    }
+
+    // An ordered set with the keys from 1 to the count.
+    function numberedTable(count) {
+      return newTableWith(
+        "ordered_set",
+        range(1, count).map((number) => tuple([number])),
+      );
+    }
+
+    // A continuation that goes on after the key, or before it for a reverse one, with the given
+    // elements changed.
+    function orderedContinuation(table, lastKey, limit, changes = {}) {
+      const {
+        accum = nil,
+        end = nil,
+        got = 0,
+        reverse = 0,
+        spec = numberSpec(),
+      } = changes;
+
+      return tuple([
+        table,
+        lastKey,
+        end,
+        integer(limit),
+        spec,
+        accum,
+        integer(reverse),
+        integer(got),
+      ]);
+    }
+
+    // The same continuation with other elements, given as [index, term] pairs.
+    function withElements(continuation, elements) {
+      return elements.reduce(
+        (result, [index, term]) => tuple(result.with(index, term)),
+        continuation,
+      );
+    }
+
+    it("goes on after the last key", () => {
+      const table = numberedTable(6);
+      const spec = numberSpec();
+
+      for (const [lastKey, batch, nextKey] of [
+        [integer(2), range(3, 4), integer(4)],
+        [float(2.5), range(3, 4), integer(4)],
+        [float(2.0), range(3, 4), integer(4)],
+        [integer(-1), range(1, 2), integer(2)],
+      ]) {
+        // The end isn't looked at in a walk this short, and it's carried over.
+        for (const end of [
+          nil,
+          integer(3),
+          integer(1),
+          a,
+          tuple([integer(1), atom("_")]),
+        ]) {
+          const continuation = orderedContinuation(table, lastKey, 2, {
+            end,
+            spec,
+          });
+
+          assert.deepStrictEqual(
+            ets_select_1(continuation),
+            tuple([
+              Type.list(batch),
+              withElements(continuation, [[1, nextKey]]),
+            ]),
+          );
+        }
+      }
+
+      assert.deepStrictEqual(
+        ets_select_1(orderedContinuation(table, integer(5), 2)),
+        tuple([Type.list([integer(6)]), endOfTable]),
+      );
+
+      for (const lastKey of [integer(6), a]) {
+        assert.strictEqual(
+          ets_select_1(orderedContinuation(table, lastKey, 2)),
+          endOfTable,
+        );
+      }
+    });
+
+    it("goes on before the last key in reverse", () => {
+      const table = numberedTable(6);
+      const spec = numberSpec();
+
+      // Any integer but 0 is for the reverse, and it's carried over.
+      for (const reverse of [1, 2, -1, maxSmall, minSmall]) {
+        for (const [lastKey, batch, nextKey] of [
+          [integer(4), range(3, 2), integer(2)],
+          [float(3.5), range(3, 2), integer(2)],
+          [float(4.0), range(3, 2), integer(2)],
+          [a, range(6, 5), integer(5)],
+        ]) {
+          for (const end of [nil, integer(3), integer(5)]) {
+            const continuation = orderedContinuation(table, lastKey, 2, {
+              end,
+              reverse,
+              spec,
+            });
+
+            assert.deepStrictEqual(
+              ets_select_1(continuation),
+              tuple([
+                Type.list(batch),
+                withElements(continuation, [[1, nextKey]]),
+              ]),
+            );
+          }
+        }
+      }
+
+      assert.deepStrictEqual(
+        ets_select_1(orderedContinuation(table, integer(2), 2, {reverse: 1})),
+        tuple([Type.list([integer(1)]), endOfTable]),
+      );
+
+      assert.strictEqual(
+        ets_select_1(orderedContinuation(table, integer(1), 2, {reverse: 1})),
+        endOfTable,
+      );
+    });
+
+    it("goes the other way to the end of the table with the limit 0", () => {
+      const table = numberedTable(6);
+      const improper = Type.improperList([x, y]);
+      const threeNumbers = range(1, 3);
+
+      for (const [lastKey, changes, expected] of [
+        [2, {}, Type.list(range(1, 1))],
+        [4, {}, Type.list(threeNumbers)],
+        [1, {}, nil],
+        [2, {reverse: 1}, Type.list(range(6, 3))],
+        [2, {reverse: -1}, Type.list(range(6, 3))],
+        [6, {reverse: 1}, nil],
+        [4, {end: integer(2)}, Type.list(threeNumbers)],
+        [
+          4,
+          {accum: Type.list([x, y]), got: 2},
+          Type.list([...threeNumbers, x, y]),
+        ],
+        [4, {got: -3}, Type.list(threeNumbers)],
+        [1, {accum: Type.list([x]), got: 1}, Type.list([x])],
+        [1, {accum: improper, got: 1}, improper],
+        [
+          4,
+          {accum: improper, got: 1},
+          Type.improperList([...threeNumbers, x, y]),
+        ],
+      ]) {
+        assert.deepStrictEqual(
+          ets_select_1(
+            orderedContinuation(table, integer(lastKey), 0, changes),
+          ),
+          expected,
+        );
+      }
+    });
+
+    it("goes on with the results and the count it's given", () => {
+      const table = numberedTable(6);
+
+      for (const [limit, changes, batch, lastKey] of [
+        [2, {accum: Type.list([x]), got: 1}, [x, ...range(3, 3)], 3],
+        [3, {accum: Type.list([x])}, [x, ...range(3, 5)], 5],
+        [3, {got: 1}, range(3, 4), 4],
+        [2, {got: -1}, range(3, 5), 5],
+        // The count never equals the limit, so nothing stops the walk.
+        [2, {accum: Type.list([x, y]), got: 2}, [y, x, ...range(3, 6)], 6],
+        [2, {got: maxSmall - 10n}, range(3, 6), 6],
+        [-1, {}, range(3, 6), 6],
+        [minSmall, {}, range(3, 6), 6],
+        // A count under a negative limit can still reach it.
+        [-1, {got: -3}, range(3, 4), 4],
+      ]) {
+        const continuation = orderedContinuation(
+          table,
+          integer(2),
+          limit,
+          changes,
+        );
+
+        assert.deepStrictEqual(
+          ets_select_1(continuation),
+          tuple([
+            Type.list(batch),
+            withElements(continuation, [
+              [1, integer(lastKey)],
+              [5, nil],
+              [7, integer(0)],
+            ]),
+          ]),
+        );
+      }
+    });
+
+    it("nothing is left with the results and the count it's given", () => {
+      const table = numberedTable(6);
+      const lastBatch = (items) => tuple([Type.list(items), endOfTable]);
+
+      for (const [limit, changes, expected] of [
+        [2, {accum: Type.list([x]), got: 1}, lastBatch([x])],
+        [2, {accum: Type.list([x, y]), got: 2}, lastBatch([y, x])],
+        [2, {got: 1}, lastBatch([])],
+        [2, {got: -1}, lastBatch([])],
+        [-1, {}, endOfTable],
+        // The results are lost when the count is 0.
+        [2, {accum: Type.list([x])}, endOfTable],
+        [2, {accum: Type.improperList([x, y])}, endOfTable],
+      ]) {
+        assert.deepStrictEqual(
+          ets_select_1(orderedContinuation(table, integer(6), limit, changes)),
+          expected,
+        );
+      }
+    });
+
+    it("looks at the end only after each 1,000 objects", () => {
+      const table = numberedTable(3000);
+
+      for (const [lastKey, limit, end, reverse, first, last] of [
+        [500, 5000, integer(1000), 0, 501, 1500],
+        [500, 5000, integer(1499), 0, 501, 1500],
+        [500, 5000, integer(1500), 0, 501, 2500],
+        [500, 5000, integer(1501), 0, 501, 2500],
+        [500, 5000, integer(2499), 0, 501, 2500],
+        [500, 5000, integer(2500), 0, 501, 3000],
+        [500, 5000, nil, 0, 501, 3000],
+        [500, -1, integer(1000), 0, 501, 1500],
+        [2500, 5000, integer(2000), 1, 2499, 1500],
+        [2500, 5000, integer(1501), 1, 2499, 1500],
+        [2500, 5000, integer(1500), 1, 2499, 500],
+        [2500, 5000, integer(501), 1, 2499, 500],
+        [2500, 5000, integer(500), 1, 2499, 1],
+      ]) {
+        assertLongBatch(
+          ets_select_1(
+            orderedContinuation(table, integer(lastKey), limit, {end, reverse}),
+          ),
+          range(first, last),
+          endOfTable,
+        );
+      }
+    });
+
+    it("looks at the end after each 1,000 objects with the limit 0", () => {
+      const table = numberedTable(3000);
+
+      for (const [lastKey, end, reverse, first, last] of [
+        [2500, integer(2000), 0, 1500, 2499],
+        [2500, integer(1501), 0, 1500, 2499],
+        [2500, integer(1500), 0, 500, 2499],
+        [2500, integer(500), 0, 1, 2499],
+        [2500, nil, 0, 1, 2499],
+        [500, integer(1000), 1, 1500, 501],
+        [500, integer(1499), 1, 1500, 501],
+        [500, integer(1500), 1, 2500, 501],
+        [500, integer(2500), 1, 3000, 501],
+      ]) {
+        const result = ets_select_1(
+          orderedContinuation(table, integer(lastKey), 0, {end, reverse}),
+        );
+
+        assert.deepStrictEqual(Type.listToArray(result), range(first, last));
+      }
+    });
+
+    it("counts the objects that don't match toward the 1,000", () => {
+      const table = numberedTable(3000);
+      const numbers = range(1500, 1501);
+
+      const spec = ets_match_spec_compile(
+        Type.list(
+          numbers.map((number) =>
+            tuple([tuple([number]), nil, Type.list([number])]),
+          ),
+        ),
+      );
+
+      const next = (lastKey, end) =>
+        ets_select_1(
+          orderedContinuation(table, integer(lastKey), 5, {end, spec}),
+        );
+
+      // The one at the pause is still in the batch, the next one isn't.
+      assert.deepStrictEqual(
+        next(500, integer(1000)),
+        tuple([Type.list(numbers.slice(0, 1)), endOfTable]),
+      );
+
+      assert.strictEqual(next(499, integer(1000)), endOfTable);
+
+      assert.deepStrictEqual(
+        next(499, nil),
+        tuple([Type.list(numbers), endOfTable]),
+      );
+    });
+
+    it("doesn't look at the end when the limit is reached at the 1,000th object", () => {
+      const table = numberedTable(3000);
+
+      const continuation = orderedContinuation(table, integer(500), 1000, {
+        end: integer(1000),
+      });
+
+      assertLongBatch(
+        ets_select_1(continuation),
+        range(501, 1500),
+        withElements(continuation, [[1, integer(1500)]]),
+      );
+    });
+
+    it("has no continuation when the table ends at a 1,000th object", () => {
+      for (const [count, hasContinuation] of [
+        [999, true],
+        [1000, false],
+        [1001, true],
+        [2000, false],
+      ]) {
+        const table = numberedTable(count + 2);
+
+        // Nothing stops the walk in both cases.
+        for (const [limit, got] of [
+          [-1, 0],
+          [3, 5],
+        ]) {
+          for (const [lastKey, reverse, first, last] of [
+            [2, 0, 3, count + 2],
+            [count + 1, 1, count, 1],
+          ]) {
+            const continuation = orderedContinuation(
+              table,
+              integer(lastKey),
+              limit,
+              {got, reverse},
+            );
+
+            const expectedContinuation = hasContinuation
+              ? withElements(continuation, [
+                  [1, integer(last)],
+                  [7, integer(0)],
+                ])
+              : endOfTable;
+
+            assertLongBatch(
+              ets_select_1(continuation),
+              range(first, last),
+              expectedContinuation,
+            );
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if an element is wrong", () => {
+      const table = numberedTable(6);
+      const continuation = orderedContinuation(table, integer(2), 2);
+
+      const notSmall = [
+        a,
+        float(1.0),
+        nil,
+        integer(maxSmall + 1n),
+        integer(minSmall - 1n),
+      ];
+
+      for (const [index, term] of [
+        ...[3, 6, 7].flatMap((index) => notSmall.map((term) => [index, term])),
+        ...[a, integer(0), tuple([]), Type.bitstring("abc")].map((term) => [
+          5,
+          term,
+        ]),
+      ]) {
+        assertBoxedError(
+          () => ets_select_1(withElements(continuation, [[index, term]])),
+          "ArgumentError",
+          message,
+        );
+      }
+    });
+
+    it("raises ArgumentError if the size is wrong or it's for a table of another type", () => {
+      const spec = numberSpec();
+      const table = numberedTable(6);
+      const [zero, two] = [integer(0), integer(2)];
+
+      for (const elements of [
+        [table, two, nil, two, spec, nil, zero],
+        [table, two, nil, two, spec, nil, zero, zero, zero],
+        [table, zero, two, spec, nil, zero],
+        [table, zero, two, spec, nil, zero, zero],
+      ]) {
+        assertBoxedError(
+          () => ets_select_1(tuple(elements)),
+          "ArgumentError",
+          message,
+        );
+      }
+    });
+
+    // Client-only, because on OTP 29.2 the same calls raise the same error, but they can crash the VM
+    // later. With the limit 0 the results aren't turned around, so that case is tested on both sides.
+    it("raises ArgumentError as reverse/3 if the results it's given are an improper list", () => {
+      const table = numberedTable(6);
+      const accum = Type.improperList([x, y]);
+
+      // The next continuation is in the args of the error.
+      for (const [lastKey, nextKey] of [
+        [2, 3],
+        [6, null],
+      ]) {
+        const continuation = orderedContinuation(table, integer(lastKey), 2, {
+          accum,
+          got: 1,
+        });
+
+        assertBoxedError(
+          () => ets_select_1(continuation),
+          "ArgumentError",
+          "argument error",
+        );
+
+        const error = raiseWithFrames(() => ets_select_1(continuation));
+        const frame = error.stacktrace[0];
+
+        assert.deepStrictEqual(
+          [frame.module, frame.function],
+          ["ets", "reverse"],
+        );
+
+        assert.deepStrictEqual(
+          frame.arityOrArgs,
+          Type.list(
+            nextKey === null
+              ? [accum, nil, endOfTable]
+              : [
+                  Type.improperList([integer(nextKey), x, y]),
+                  nil,
+                  withElements(continuation, [
+                    [1, integer(nextKey)],
+                    [5, nil],
+                    [7, integer(0)],
+                  ]),
+                ],
+          ),
+        );
+      }
+    });
+  });
+
+  describe("select/1 with a hand-made continuation of the other types", () => {
+    const HASHED_TYPES = ["bag", "duplicate_bag", "set"];
+
+    const [k, x, y, z] = ["k", "x", "y", "z"].map((name) => atom(name));
+    const maxSmall = 2n ** 59n - 1n;
+    const message = buildArgumentErrorMsg(1, "invalid continuation");
+    const minSmall = -(2n ** 59n);
+    const nil = Type.list();
+    const zero = integer(0);
+
+    const [one, two, three] = [1, 2, 3].map((value) => integer(value));
+    const objects = [
+      tuple([b, two]),
+      tuple([atom("c"), three]),
+      tuple([a, one]),
+    ];
+    const improper = Type.improperList([x, y]);
+
+    // A continuation, given the numbers as JS ones and the rest as a term.
+    function hashedContinuation(
+      table,
+      slotIndex,
+      limit,
+      spec,
+      rest,
+      restSize,
+      ...others
+    ) {
+      return tuple([
+        table,
+        integer(slotIndex),
+        integer(limit),
+        spec,
+        rest,
+        integer(restSize),
+        ...others,
+      ]);
+    }
+
+    // A compiled match spec that gives the whole objects.
+    function objectSpec() {
+      return ets_match_spec_compile(specFor([atom("_")]));
+    }
+
+    it("splits the results it's given without reading the table", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const [slotIndex, limit, rest, restSize, batch, nextRest] of [
+          [-1, 2, Type.list([x, y, z]), 3, Type.list([y, z]), [x]],
+          [-1, 1, Type.list([x, y, z]), 3, Type.list([z]), [y, x]],
+          [-5, 1, Type.list([x, y]), 2, Type.list([y]), [x]],
+          [minSmall, 1, Type.list([x, y]), 2, Type.list([y]), [x]],
+          // There's enough without reading, so the slot isn't checked.
+          [0, 1, Type.list([x, y]), 2, Type.list([y]), [x]],
+          [0, 1, Type.list([x]), 1, Type.list([x]), []],
+          [maxSmall, 2, Type.list([x, y]), 2, Type.list([x, y]), []],
+          // The size is wrong.
+          [-1, 1, Type.list([x]), 2, nil, [x]],
+          [0, 1, nil, 1, nil, []],
+          [-1, 1, Type.list([x, y, z]), 2, Type.list([y, z]), [x]],
+          [-1, 1, improper, 2, y, [x]],
+          [
+            -1,
+            1,
+            Type.improperList([x, y, z]),
+            2,
+            Type.improperList([y, z]),
+            [x],
+          ],
+        ]) {
+          assert.deepStrictEqual(
+            ets_select_1(
+              hashedContinuation(table, slotIndex, limit, spec, rest, restSize),
+            ),
+            tuple([
+              batch,
+              hashedContinuation(
+                table,
+                slotIndex,
+                limit,
+                spec,
+                Type.list(nextRest),
+                nextRest.length,
+              ),
+            ]),
+          );
+        }
+      }
+    });
+
+    it("gives the last batch without reading the table", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const [limit, rest, restSize, expected] of [
+          [2, Type.list([x, y]), 2, tuple([Type.list([x, y]), endOfTable])],
+          [3, Type.list([x, y]), 2, tuple([Type.list([x, y]), endOfTable])],
+          [1, nil, 0, endOfTable],
+          // The size is wrong.
+          [1, Type.list([x, y]), 0, tuple([Type.list([x, y]), endOfTable])],
+          [1, nil, 1, endOfTable],
+          [
+            maxSmall,
+            Type.list([x]),
+            maxSmall,
+            tuple([Type.list([x]), endOfTable]),
+          ],
+          [2, improper, 1, tuple([improper, endOfTable])],
+        ]) {
+          assert.deepStrictEqual(
+            ets_select_1(
+              hashedContinuation(table, -1, limit, spec, rest, restSize),
+            ),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("puts what it reads in front of the results it's given", () => {
+      const spec = objectSpec();
+      const [k1, k2, k3] = [one, two, three].map((number) =>
+        tuple([k, number]),
+      );
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTableWith(type, [k1, k2]);
+
+        for (const [rest, restSize, expected] of [
+          [nil, 0, Type.list([k1, k2])],
+          [Type.list([x]), 1, Type.list([k1, k2, x])],
+          [Type.list([x]), 0, Type.list([k1, k2, x])],
+          [improper, 1, Type.improperList([k1, k2, x, y])],
+        ]) {
+          assert.deepStrictEqual(
+            ets_select_1(hashedContinuation(table, 0, 9, spec, rest, restSize)),
+            tuple([expected, endOfTable]),
+          );
+        }
+
+        // The slot index is the client's own.
+        const etsTable = ERTS.etsTables.find(table, "read");
+        let nextSlotIndex = 1;
+
+        while (etsTable.slot(nextSlotIndex - 1).length === 0) {
+          ++nextSlotIndex;
+        }
+
+        const continuation = hashedContinuation(
+          table,
+          0,
+          2,
+          spec,
+          Type.list([x]),
+          1,
+        );
+
+        assert.deepStrictEqual(
+          ets_select_1(continuation),
+          tuple([
+            Type.list([k2, x]),
+            hashedContinuation(
+              table,
+              nextSlotIndex,
+              2,
+              spec,
+              Type.list([k1]),
+              1,
+            ),
+          ]),
+        );
+
+        ets_insert(table, k3);
+
+        assert.deepStrictEqual(
+          ets_select_1(continuation),
+          tuple([
+            Type.list([k3, x]),
+            hashedContinuation(
+              table,
+              nextSlotIndex,
+              2,
+              spec,
+              Type.list([k2, k1]),
+              2,
+            ),
+          ]),
+        );
+      }
+    });
+
+    it("gives all that's left with the limit 0", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        const next = (slotIndex, rest, restSize) =>
+          ets_select_1(
+            hashedContinuation(table, slotIndex, 0, spec, rest, restSize),
+          );
+
+        for (const restSize of [0, 1, 5]) {
+          const items = Type.listToArray(next(0, Type.list([x, y]), restSize));
+
+          assert.sameDeepMembers(items.slice(0, 3), objects);
+          assert.deepStrictEqual(items.slice(3), [x, y]);
+
+          assert.deepStrictEqual(
+            next(0, improper, restSize),
+            Type.improperList(items),
+          );
+        }
+
+        for (const rest of [nil, Type.list([x, y]), improper]) {
+          assert.deepStrictEqual(next(-1, rest, 5), rest);
+        }
+
+        assert.deepStrictEqual(
+          ets_select_1(
+            hashedContinuation(newTable([atom(type)]), 0, 0, spec, nil, 0),
+          ),
+          nil,
+        );
+      }
+    });
+
+    it("carries over the table as it was given", () => {
+      const name = atom("hologram_ets_test_hand_made");
+      ets_new(name, Type.list([namedTable]));
+      const spec = objectSpec();
+
+      for (const table of [name, ets_whereis(name)]) {
+        assert.deepStrictEqual(
+          ets_select_1(
+            hashedContinuation(table, -1, 1, spec, Type.list([x, y]), 2),
+          ),
+          tuple([
+            Type.list([y]),
+            hashedContinuation(table, -1, 1, spec, Type.list([x]), 1),
+          ]),
+        );
+      }
+    });
+
+    // A walk of over 1,000 objects with an odd seventh element isn't tested in Elixir, because the
+    // BEAM could release a table fixation it never took. The client never looks at the element.
+    it("takes a seventh element that is a small integer", () => {
+      const spec = objectSpec();
+      const object = tuple([k, one]);
+
+      for (const type of HASHED_TYPES) {
+        for (const value of [0, 1, 2, -1, maxSmall, minSmall]) {
+          const table = newTableWith(type, [object]);
+          const term = integer(value);
+
+          assert.deepStrictEqual(
+            ets_select_1(
+              hashedContinuation(
+                table,
+                -1,
+                1,
+                spec,
+                Type.list([x, y]),
+                2,
+                term,
+              ),
+            ),
+            tuple([
+              Type.list([y]),
+              hashedContinuation(table, -1, 1, spec, Type.list([x]), 1),
+            ]),
+          );
+
+          assert.deepStrictEqual(
+            ets_select_1(hashedContinuation(table, 0, 2, spec, nil, 0, term)),
+            tuple([Type.list([object]), endOfTable]),
+          );
+
+          assert.deepStrictEqual(
+            ets_select_1(hashedContinuation(table, 0, 0, spec, nil, 0, term)),
+            Type.list([object]),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if an element is wrong", () => {
+      const spec = objectSpec();
+
+      const notSmall = [
+        a,
+        float(1.0),
+        nil,
+        integer(maxSmall + 1n),
+        integer(minSmall - 1n),
+      ];
+
+      const wrongElements = [
+        ...[1, 2, 5, 6].flatMap((index) =>
+          notSmall.map((term) => [index, term]),
+        ),
+        ...[2, 5].flatMap((index) =>
+          [-1, minSmall].map((value) => [index, integer(value)]),
+        ),
+        ...[a, zero, tuple([]), Type.bitstring("abc")].map((term) => [4, term]),
+      ];
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+        const continuation = hashedContinuation(
+          table,
+          0,
+          1,
+          spec,
+          nil,
+          0,
+          zero,
+        );
+
+        for (const [index, term] of wrongElements) {
+          assertBoxedError(
+            () => ets_select_1(tuple(continuation.with(index, term))),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the slot to read is past the last one", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        // Client-only, the BEAM has another number of slots.
+        const slotCount = ERTS.etsTables.find(table, "read").slotCount();
+
+        for (const slotIndex of [slotCount, 1_000_000_000, maxSmall]) {
+          for (const [limit, rest, restSize] of [
+            [1, nil, 0],
+            [2, Type.list([x]), 1],
+            [0, nil, 0],
+            [0, Type.list([x]), 1],
+          ]) {
+            assertBoxedError(
+              () =>
+                ets_select_1(
+                  hashedContinuation(
+                    table,
+                    slotIndex,
+                    limit,
+                    spec,
+                    rest,
+                    restSize,
+                  ),
+                ),
+              "ArgumentError",
+              message,
+            );
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the results it's given end before the split", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const [limit, rest, restSize] of [
+          [1, nil, 2],
+          [1, Type.list([x]), 3],
+          [1, improper, 3],
+          // Client-only, because the BEAM allocates memory for that many results before it looks at
+          // them, and that stops the whole VM.
+          [1, Type.list([x]), maxSmall],
+        ]) {
+          assertBoxedError(
+            () =>
+              ets_select_1(
+                hashedContinuation(table, -1, limit, spec, rest, restSize),
+              ),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the size is wrong or it's for an ordered set", () => {
+      const spec = objectSpec();
+
+      for (const type of HASHED_TYPES) {
+        const table = newTableWith(type, objects);
+
+        for (const elements of [
+          [table, zero, one, spec, nil],
+          [table, zero, one, spec, nil, zero, zero, zero],
+          [table, a, nil, one, spec, nil, zero, zero],
+        ]) {
+          assertBoxedError(
+            () => ets_select_1(tuple(elements)),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+  });
+
   describe("select/2, select_count/2 and select_reverse/2", () => {
     const any = atom("_");
     const exit = atom("EXIT");
