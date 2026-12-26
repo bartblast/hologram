@@ -5150,11 +5150,11 @@ defmodule Hologram.Compiler do
   end
 
   # The functions among the given ones to render as a hand port or a stub: those that aren't compiled,
-  # given the compiled ones. An Elixir module gets a stub only for a function it defines that the
-  # bytecode compiler can't compile. A manually ported one is already defined in the runtime, where a
-  # stub would overwrite it, and one the module doesn't define renders nothing, as with a module
-  # rendered from its IR, so a call to it raises undef.
-  defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt) do
+  # given the compiled ones. One the module doesn't define gets no stub, as with a module rendered from
+  # its IR, so a call to it raises undef. An Erlang module can have a hand port of such a function, like
+  # a helper of other ports, which is rendered. A manually ported function of an Elixir module is
+  # already defined in the runtime, where a stub would overwrite it, so it gets none either.
+  defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt, erlang_js_dir) do
     {elixir_mfas, other_mfas} =
       erlang_mfas
       |> Enum.reject(
@@ -5178,7 +5178,13 @@ defmodule Hologram.Compiler do
         end)
       end)
 
-    other_mfas ++ stubbed_elixir_mfas
+    rendered_other_mfas =
+      Enum.filter(other_mfas, fn {module, function, arity} = mfa ->
+        maybe_defined_by_erlang_module?(mfa, erlang_info_plt) or
+          get_erlang_function_js(module, function, arity, erlang_js_dir) != nil
+      end)
+
+    rendered_other_mfas ++ stubbed_elixir_mfas
   end
 
   defp fingerprint_js_input(path, started_at) do
@@ -5926,6 +5932,18 @@ defmodule Hologram.Compiler do
     Enum.reject(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
       module in @modules_without_clause_heads
     end)
+  end
+
+  # Whether the Erlang module of the given function, which isn't compiled, defines it. Also true when
+  # that isn't known: for a module with no BEAM file or no entry in the PLT, or without the PLT.
+  defp maybe_defined_by_erlang_module?(_mfa, nil), do: true
+
+  defp maybe_defined_by_erlang_module?({module, function, arity}, erlang_info_plt) do
+    case PLT.get(erlang_info_plt, module) do
+      {:ok, %{digest: :missing}} -> true
+      {:ok, %{skipped: skipped}} -> MapSet.member?(skipped, {function, arity})
+      :error -> true
+    end
   end
 
   defp maybe_ensure_bundle_within_size_limit!("chunk", _entry_name, _bundle_path), do: :ok
@@ -8371,7 +8389,7 @@ defmodule Hologram.Compiler do
 
     other_defs =
       erlang_mfas
-      |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt])
+      |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt], erlang_js_dir)
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
     copy_mfas_by_module =
