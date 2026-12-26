@@ -636,6 +636,32 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a child spec on a module the code doesn't name, in another function than the direct call, is followed" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(
+               Module4,
+               :direct_call_and_other_function_with_unknown_module,
+               2
+             ) == [opened, opened]
+
+      assert open_from_ir_and_beam(
+               Module4,
+               :direct_call_and_other_function_with_unknown_module_and_literal,
+               1
+             ) == [MapSet.new(), MapSet.new()]
+    end
+
+    test "a child spec with an argument list that isn't written out, in another function than the direct call, opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(
+               Module4,
+               :direct_call_and_other_function_with_unknown_args,
+               1
+             ) == [opened, opened]
+    end
+
     test "a child spec with everything written out counts as a call with its args" do
       opened = MapSet.new([{:__changeset__, 0}])
 

@@ -24,6 +24,12 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
     [%{id: 1, start: {Module5, :start_link, [component.state.module]}}]
   end
 
+  def child_with_unknown_args(args), do: [%{id: 1, start: {Module5, :start_link, args}}]
+
+  def child_with_unknown_module(worker, module) do
+    [%{id: 1, start: {worker, :start_link, [module]}}]
+  end
+
   def direct_call, do: Module5.start_link(Module2)
 
   def direct_call_and_child_with_state_value(component) do
@@ -35,6 +41,18 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module4 do
 
   def direct_call_and_module_child(component) do
     {Module6.start_link(Module2), [{Module6, component.state.module}]}
+  end
+
+  def direct_call_and_other_function_with_unknown_args(args) do
+    {Module5.start_link(Module2), child_with_unknown_args(args)}
+  end
+
+  def direct_call_and_other_function_with_unknown_module(worker, component) do
+    {Module5.start_link(Module2), child_with_unknown_module(worker, component.state.module)}
+  end
+
+  def direct_call_and_other_function_with_unknown_module_and_literal(worker) do
+    {Module5.start_link(Module2), child_with_unknown_module(worker, Module2)}
   end
 
   def direct_call_and_unknown_runner(component) do

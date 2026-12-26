@@ -47,10 +47,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # Some calls through a function value stay unseen too: one of a function made from a module and a name
   # by a call that is itself indirect, and what a function that runs another one runs when it's called
   # as a value, unless the caller captures it with `&`. So do some child specs: one whose `:start` key
-  # is added with Map.put/3 or is held in a variable, one in the old 6-tuple form whose restart type is
-  # held in a variable, what `:erlang.apply/3` runs as a start function, and what a start function runs
-  # through another function that runs one. A caller with no other call that names the function opens,
-  # but next to one, such as a child spec that is written out, that one alone decides.
+  # is set by a function call, such as Map.put/3, or is held in a variable, one in the old 6-tuple form
+  # whose restart type is held in a variable, one built in a function that gets the start tuple, or its
+  # module, function and args, and isn't a caller of the start function otherwise, what
+  # `:erlang.apply/3` runs as a start function, and what a start function runs through another function
+  # that runs one. A caller with no other call that names the function opens, but next to one, such as
+  # a child spec that is written out, that one alone decides.
   #
   # The reach a page is judged by includes the protocol implementations for the struct types it can
   # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
