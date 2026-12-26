@@ -1725,6 +1725,75 @@ describe("Model", () => {
     });
   });
 
+  describe("foreignInverses()", () => {
+    const POST = "MyApp.Post";
+    const TAG = "MyApp.Tag";
+
+    beforeEach(() => {
+      const inverse = (forward, reference = false) => ({
+        forward,
+        reference,
+        sort: [],
+        toMany: true,
+        type: POST,
+      });
+
+      globalThis.Hologram.sync.model[TAG] = {
+        attributes: {id: "id"},
+        inverses: {
+          authored: inverse("author", true),
+          drafts: inverse("draft_tags"),
+          posts: inverse("tags"),
+        },
+        relationships: {},
+        serverOnly: [],
+      };
+
+      Model.reset();
+    });
+
+    it("returns the names that reverse another relationship or another type here", () => {
+      assert.deepStrictEqual(
+        Model.foreignInverses({
+          [TAG]: {
+            authored: [POST, "co_author_tags"],
+            drafts: [TASK, "draft_tags"],
+            posts: [POST, "draft_tags"],
+          },
+        }),
+        new Map([[TAG, new Set(["authored", "drafts", "posts"])]]),
+      );
+    });
+
+    it("leaves out a name that reverses the same here", () => {
+      assert.deepStrictEqual(
+        Model.foreignInverses({
+          [TAG]: {drafts: [POST, "tags"], posts: [POST, "tags"]},
+        }),
+        new Map([[TAG, new Set(["drafts"])]]),
+      );
+
+      assert.deepStrictEqual(
+        Model.foreignInverses({[TAG]: {posts: [POST, "tags"]}}),
+        new Map(),
+      );
+    });
+
+    it("leaves out a name and a type the model doesn't have", () => {
+      assert.deepStrictEqual(
+        Model.foreignInverses({
+          "MyApp.Stray": {posts: [POST, "tags"]},
+          [TAG]: {articles: [POST, "tags"], constructor: [POST, "tags"]},
+        }),
+        new Map(),
+      );
+    });
+
+    it("returns none when nothing is said", () => {
+      assert.deepStrictEqual(Model.foreignInverses(undefined), new Map());
+    });
+  });
+
   describe("inverses()", () => {
     it("returns no inverses for an entry baked without any", () => {
       assert.deepEqual(Model.inverses(TASK), {});

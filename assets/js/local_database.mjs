@@ -2236,13 +2236,21 @@ export default class LocalDatabase {
   // rows held of it can be a part of them, so the set stays as it was and the marker works it out.
   //
   // Not a set of rows of a lazy type: a fill leaves it out under any name, so its absence says nothing
-  // of another build. Its pairs start it instead (see #addToInverses).
+  // of another build. Its pairs start it instead (see #addToInverses), and it only loses the members
+  // put with the row that don't name it (see #dropUnnamedSources).
   static workOutPutInverses(rowsByType) {
     const unstated = new Map();
 
     for (const [type, rows] of Object.entries(rowsByType)) {
       for (const inverse of LocalDatabase.#workableInverses(type)) {
         if (inverse.isLazy) {
+          LocalDatabase.#dropUnnamedSources(
+            type,
+            inverse,
+            rows,
+            rowsByType[inverse.sourceType] ?? [],
+          );
+
           continue;
         }
 
@@ -2430,6 +2438,50 @@ export default class LocalDatabase {
     }
   }
 
+  // Takes out of the given inverse's set, one of rows of a lazy type, under each of the given rows that
+  // doesn't state it, the given sources whose to-many doesn't name the row. The rows and the sources are
+  // the ones one frame put. The server tells no pair between two rows it puts, since their sets say it:
+  // a source's set leaves out only rows this client isn't known to hold, and a row put with it is known
+  // to be held. A source put without its to-many says nothing, so it stays.
+  //
+  // Unless one frame puts both rows, a member whose pair is gone stays until its row is presented to the
+  // session again (see SyncStream.#relink).
+  static #dropUnnamedSources(type, {forward, name, sourceType}, rows, sources) {
+    const statingIds = sources
+      .filter((source) => Object.hasOwn(source, forward))
+      .map(({id}) => id);
+
+    if (statingIds.length === 0) {
+      return;
+    }
+
+    for (const row of rows) {
+      const held = LocalDatabase.#facts[type]?.[name]?.[row.id];
+
+      if (held === undefined || Object.hasOwn(row, name)) {
+        continue;
+      }
+
+      const lost = statingIds.filter(
+        (id) =>
+          held.has(id) &&
+          !LocalDatabase.baseTargetIds(sourceType, forward, id).has(row.id),
+      );
+
+      if (lost.length === 0) {
+        continue;
+      }
+
+      for (const id of lost) {
+        held.delete(id);
+      }
+
+      LocalDatabase.#removals += 1;
+      LocalDatabase.#forgetLogSeq(type, row.id);
+      LocalDatabase.#movedInverseKeys.add(`${type} ${row.id}`);
+    }
+  }
+
   // Adds the given rows to the ones the given inverse's set isn't stated for, in the form
   // #workOutInverses takes.
   static #noteUnstated(unstated, type, name, ids) {
@@ -2521,7 +2573,8 @@ export default class LocalDatabase {
   //
   // Only a part of a lazy type is held, and the to-many of a held row can be partly known: an answer
   // starts it from one pair, and the server leaves out the targets this client doesn't hold. So a source
-  // that doesn't name the row proves nothing, and the set of such a type only gains members.
+  // that doesn't name the row proves nothing, and the set of such a type only gains members here (see
+  // #dropUnnamedSources for the ones it loses).
   static #workOutInverses(unstated) {
     const setsBySource = new Map();
 

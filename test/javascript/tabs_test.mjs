@@ -6982,6 +6982,88 @@ describe("Tabs", () => {
         assert.equal(LocalDatabase.baseRow(TASK, "t3").title, "held");
       });
 
+      // The tab that leads can be of another build, whose inverse of the name reverses what the
+      // server's does.
+      describe("with an inverse set that reverses something else on the server", () => {
+        const TAG = "MyApp.Tag";
+
+        const inverses = {[TAG]: {tasks: [TASK, "draft_tags"]}};
+
+        const holders = () => LocalDatabase.baseTargetIds(TAG, "tasks", "g1");
+
+        beforeEach(() => {
+          globalThis.Hologram.sync.lazyTypes = [];
+
+          globalThis.Hologram.sync.model = {
+            [TAG]: {
+              attributes: {id: "id"},
+              inverses: {
+                tasks: {
+                  forward: "tags",
+                  reference: false,
+                  sort: [],
+                  toMany: true,
+                  type: TASK,
+                },
+              },
+              relationships: {},
+              serverOnly: [],
+            },
+            [TASK]: {
+              attributes: {id: "id"},
+              relationships: {
+                draft_tags: {toMany: true, type: TAG},
+                tags: {toMany: true, type: TAG},
+              },
+              serverOnly: [],
+            },
+          };
+
+          Model.reset();
+
+          LocalDatabase.putRow(TAG, {id: "g1"});
+          LocalDatabase.putRow(TASK, {id: "t1"});
+          LocalDatabase.putRow(TASK, {id: "t2"});
+          LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+          LocalDatabase.replaceFacts(TAG, "tasks", "g1", ["t1"]);
+        });
+
+        it("passes over it in a relayed frame", async () => {
+          const {channel} = await follow();
+
+          await say(channel, {
+            event: "sync_deltas",
+            frame: {
+              cursor: null,
+              deltas: {
+                put_relationship: {
+                  [TAG]: [{id: "g1", relationship: "tasks", target_id: "t2"}],
+                },
+              },
+              inverses,
+            },
+            kind: "frame",
+            lazyTypes: [],
+          });
+
+          assert.deepStrictEqual(holders(), new Set(["t1"]));
+        });
+
+        it("passes over its links at the rows the session found readable", async () => {
+          const {channel} = await follow();
+
+          await say(channel, {
+            ids: {[TAG]: ["g1"]},
+            inverses,
+            kind: "held",
+            links: {[TAG]: {tasks: {g1: ["t2"]}}, [TASK]: {tags: {t1: ["g1"]}}},
+            records: [],
+          });
+
+          assert.deepStrictEqual(holders(), new Set(["t1"]));
+        });
+      });
+
       it("takes the marks told with the rows the session found readable", async () => {
         const {channel} = await follow();
         const batch = moveOf("t1");

@@ -58,6 +58,9 @@ export default class Deltas {
   // `logSeq` is how far the log went when the rows were read, null or undefined for a frame or a page
   // that doesn't say. It's kept with the rows left as they were told (see #noteLogSeq).
   //
+  // `inverses` is what the inverse sets the deltas state reverse on the server. One that reverses
+  // something else here is passed over as if the deltas didn't state it (see #withoutForeignSets).
+  //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.
   //
@@ -66,9 +69,10 @@ export default class Deltas {
   // about it can be said to be in there. Naming it anyway would take a pending CREATE off the
   // screen: the fold would skip a write whose row the base does not carry, and nothing would put
   // it back until the answer arrived.
-  static apply(deltas, opts = {}) {
+  static apply(statedDeltas, opts = {}) {
     LocalDatabase.discardUnstored();
 
+    const deltas = Deltas.#withoutForeignSets(statedDeltas, opts.inverses);
     const written = new Set();
     const dropped = new Map();
     const heldLogSeqs = Deltas.#heldLogSeqs(deltas);
@@ -504,6 +508,52 @@ export default class Deltas {
     return ![attributes, inverses, relationships].some((names) =>
       Object.hasOwn(names, key),
     );
+  }
+
+  // The given deltas without the sets and the edges of the inverses that reverse something else here
+  // than the given meanings say (see Model.foreignInverses). What is left out is then unstated, and
+  // the pairs of the to-many this build's inverse reverses say what its set holds (see
+  // LocalDatabase.addFact and LocalDatabase.workOutPutInverses). A set of rows of a lazy type can keep a
+  // member whose pair is gone, unless one frame puts both rows, until the member's row is presented to
+  // the session again. The given deltas stay as they are, since the frame carrying them is
+  // relayed to the other tabs after.
+  static #withoutForeignSets(deltas, inverses) {
+    const foreign = Model.foreignInverses(inverses);
+
+    if (foreign.size === 0) {
+      return deltas;
+    }
+
+    const ownRows = (rows, names) =>
+      rows.map((row) =>
+        Object.fromEntries(
+          Object.entries(row).filter(([key]) => !names.has(key)),
+        ),
+      );
+
+    const ownEdges = (edges, names) =>
+      edges.filter(({relationship}) => !names.has(relationship));
+
+    const own = Object.assign({}, deltas);
+
+    for (const [op, ownItems] of [
+      ["patch_entity", ownRows],
+      ["put_entity", ownRows],
+      ["put_relationship", ownEdges],
+      ["unsync_relationship", ownEdges],
+    ]) {
+      for (const [type, names] of foreign) {
+        const items = own[op]?.[type];
+
+        if (items !== undefined) {
+          own[op] = Object.assign({}, own[op], {
+            [type]: ownItems(items, names),
+          });
+        }
+      }
+    }
+
+    return own;
   }
 
   // The clock's receive rule: every revision that ARRIVES lifts the clock past it, so a stamp this

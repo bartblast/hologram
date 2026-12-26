@@ -288,6 +288,41 @@ export default class Model {
     return `${Interpreter.inspect(Type.atom(name))} of ${type} is set by the framework - an update can't change it`;
   }
 
+  // The names under which the given inverses reverse something else than this build's inverses of the
+  // same names do, as a Map of type -> a Set of names. The given ones are what a server, or a tab of
+  // another build, says of the sets it states (see Hologram.Sync.Inverses), as type -> name ->
+  // [source type, forward relationship]. An inverse isn't in the model digest, so a deploy can repoint
+  // one and leave the digest as it was. A name this build has no inverse by isn't among them (see
+  // LocalDatabase.knowsSet). None given, as by a server from before they were told, answers none.
+  static foreignInverses(inverses) {
+    const foreign = new Map();
+
+    for (const [type, meanings] of Object.entries(inverses ?? {})) {
+      if (!Model.isEntityType(type)) {
+        continue;
+      }
+
+      const own = Model.inverses(type);
+
+      const names = Object.entries(meanings)
+        .filter(([name, [sourceType, forward]]) => {
+          const inverse = Model.own(own, name);
+
+          return (
+            inverse !== undefined &&
+            (inverse.type !== sourceType || inverse.forward !== forward)
+          );
+        })
+        .map(([name]) => name);
+
+      if (names.length > 0) {
+        foreign.set(type, new Set(names));
+      }
+    }
+
+    return foreign;
+  }
+
   static inverses(type) {
     return Model.entry(type).inverses;
   }

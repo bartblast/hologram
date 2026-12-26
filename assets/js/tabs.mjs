@@ -522,6 +522,7 @@ export default class Tabs {
             message.links,
             message.records,
             message.landed,
+            message.inverses,
           );
 
           // As with a frame.

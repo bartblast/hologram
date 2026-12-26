@@ -878,13 +878,17 @@ describe("SyncStream", () => {
         applied_seq: 7,
         cursor: "Nzc4LjA",
         deltas: {put_entity: {}},
+        inverses: {"MyApp.Tag": {tasks: ["MyApp.Task", "tags"]}},
         log_seq: 9,
       });
 
       sinon.assert.calledOnceWithExactly(
         applying,
         {put_entity: {}},
-        {logSeq: 9},
+        {
+          inverses: {"MyApp.Tag": {tasks: ["MyApp.Task", "tags"]}},
+          logSeq: 9,
+        },
       );
 
       sinon.assert.calledOnceWithExactly(landing, 7, written);
@@ -1586,6 +1590,28 @@ describe("SyncStream", () => {
         LocalDatabase.putRow(TASK, {id: "t1"});
         LocalDatabase.putRow(PROJECT, {id: "p1"});
         LocalDatabase.replaceFacts(PROJECT, "holders", "p1", ["t9"]);
+      });
+
+      it("passes over the set when it reverses something else on the server, and relays the frame as it came", () => {
+        const telling = sinon.stub(SyncStream, "tell");
+
+        const data = frame({
+          deltas: {
+            put_relationship: {
+              [PROJECT]: [{id: "p1", relationship: "holders", target_id: "t1"}],
+            },
+          },
+          inverses: {[PROJECT]: {holders: [TASK, "draft_projects"]}},
+        });
+
+        eventSource.listeners.sync_deltas({data});
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "holders", "p1"),
+          new Set(["t9"]),
+        );
+
+        assert.deepStrictEqual(telling.firstCall.args[1], JSON.parse(data));
       });
 
       it("writes the row holding the set, and lands no write on it", () => {
@@ -2682,6 +2708,64 @@ describe("SyncStream", () => {
           assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
         });
 
+        describe("that reverses something else on the server, with the type lazy", () => {
+          const ids = {[TASK]: ["t1"]};
+          const inverses = {[TASK]: {holders: [PROJECT, "draft_tasks"]}};
+
+          const links = {
+            [PROJECT]: {tasks: {p1: ["t1"]}},
+            [TASK]: {holders: {t1: ["p2"]}},
+          };
+
+          // Lazy, since a set of a type synced whole is worked out afresh from the pairs either way.
+          beforeEach(() => {
+            globalThis.Hologram.sync.lazyTypes = [PROJECT];
+            LocalDatabase.putRow(PROJECT, {id: "p2"});
+            LocalDatabase.replaceFacts(TASK, "holders", "t1", ["p1"]);
+          });
+
+          it("passes over its links, and tells the group of them as they came", () => {
+            const telling = sinon.stub(Tabs, "post");
+
+            query({ids, inverses, links, log_seq: 7, scope: "held"});
+
+            const [record] = persisting.firstCall.args[0];
+            const [message] = telling.firstCall.args;
+
+            assert.deepStrictEqual(record.facts, {holders: ["p1"]});
+            assert.equal(record.logSeq, 7);
+            assert.deepStrictEqual(message.inverses, inverses);
+            assert.deepStrictEqual(message.links, links);
+          });
+
+          it("passes over its links in a tab that follows", () => {
+            SyncStream.receiveGroupHeld(ids, links, [], undefined, inverses);
+
+            assert.deepStrictEqual(
+              LocalDatabase.baseTargetIds(TASK, "holders", "t1"),
+              new Set(["p1"]),
+            );
+          });
+
+          it("keeps no pair by its links", () => {
+            LocalDatabase.putRow(TASK, {id: "t2"});
+            LocalDatabase.replaceFacts(TASK, "holders", "t2", ["p1", "p2"]);
+
+            SyncStream.receiveGroupHeld(
+              {[PROJECT]: ["p2"]},
+              {[TASK]: {holders: {t2: ["p2"]}}},
+              [],
+              undefined,
+              inverses,
+            );
+
+            assert.deepStrictEqual(
+              LocalDatabase.baseTargetIds(TASK, "holders", "t2"),
+              new Set(["p1"]),
+            );
+          });
+        });
+
         // Such a tab replays what it held before it asks its group what is complete.
         it("takes one out at the marker in a tab that follows and hears the rows before it", () => {
           LocalDatabase.beginRefill();
@@ -2932,6 +3016,14 @@ describe("SyncStream", () => {
           LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
           new Set(["t1", "t3"]),
         );
+      });
+
+      it("tells the group nothing of what the inverse sets reverse when the session doesn't say", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        assert.notProperty(telling.firstCall.args[0], "inverses");
       });
 
       it("tells the group of them once they are written down, with the rows a page carried", () => {
