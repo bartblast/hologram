@@ -181,6 +181,32 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:written_function_with_unknown_rest) == []
     end
 
+    test "spawn function called with apply/3, with everything written out" do
+      assert call_arg_kinds(:runner_applied) == [
+               [{:param, 0}, :other],
+               [:other, {:param, 0}],
+               [{:param, 0}, :other]
+             ]
+
+      assert call_arg_kinds(:runner_applied_after_local_call) == [
+               [:literal, :other],
+               [{:param, 0}, :other]
+             ]
+    end
+
+    test "spawn function called with apply/3, with another function or arity" do
+      assert call_arg_kinds(:runner_applied_on_other_functions) == []
+    end
+
+    test "spawn function not written out, or run by another one" do
+      assert call_arg_kinds(:runner_applied_with_unknown_args) == []
+      assert call_arg_kinds(:runner_applied_with_unknown_target) == []
+      assert call_arg_kinds(:runner_function_in_variable) == []
+      assert call_arg_kinds(:runner_module_in_variable) == []
+      assert call_arg_kinds(:runner_module_in_variable_applied) == []
+      assert call_arg_kinds(:runners_run_by_runners) == []
+    end
+
     test "call of a spawn function itself" do
       assert [[{:other, _time_ir}, {:literal, module_ir}, {:literal, _function_ir}, _args]] =
                :timer_functions
@@ -319,6 +345,46 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "functions that take a target, with a function or another target written out" do
       assert possible_call_arg_kinds(:unknown_target_not_counted) == []
+    end
+
+    test "spawn function on a module in a variable" do
+      assert possible_call_arg_kinds(:runner_module_in_variable) == [[:other, :other]]
+
+      assert possible_call_arg_kinds(:runner_module_in_variable_applied) ==
+               List.duplicate([:other, :other], 2)
+    end
+
+    test "spawn function with its name in a variable" do
+      assert possible_call_arg_kinds(:runner_function_in_variable) == [[:other, :other]]
+    end
+
+    test "spawn function called with apply/3, with the argument list not written out" do
+      assert possible_call_arg_kinds(:runner_applied_with_unknown_args) ==
+               List.duplicate([:other, :other], 3)
+    end
+
+    test "spawn function called with apply/3, with the module or the function it runs in a variable" do
+      assert possible_call_arg_kinds(:runner_applied_with_unknown_target) == [
+               [{:param, 2}, :other],
+               [{:param, 2}, :other]
+             ]
+    end
+
+    test "spawn function called with apply/3, with everything written out" do
+      assert possible_call_arg_kinds(:runner_applied) == []
+      assert possible_call_arg_kinds(:runner_applied_on_other_functions) == []
+    end
+
+    test "spawn function run by another one" do
+      assert possible_call_arg_kinds(:runners_run_by_runners) == [
+               [{:param, 1}, :other],
+               [:other, :other],
+               [{:param, 1}, :other]
+             ]
+    end
+
+    test "module in a variable, with a function or an arity that no spawn function has" do
+      assert possible_call_arg_kinds(:unknown_module_without_runner) == []
     end
   end
 

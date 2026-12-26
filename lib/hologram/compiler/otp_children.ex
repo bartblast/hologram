@@ -16,8 +16,6 @@ defmodule Hologram.Compiler.OtpChildren do
   # The start functions of the child specs are read as calls too, also when they aren't written out,
   # since a child spec passes args to its start function like a call does (see list_start_calls/1).
 
-  import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
-
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.MFARunners
@@ -246,24 +244,8 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp collect_options(pairs, vertices), do: Enum.reduce(pairs, vertices, &collect_option/2)
 
-  # The functions that a start function may run, when it runs the function its args name. When the code
-  # doesn't show whether it's such a function, or which args it gets, that's any function.
-  defp run_calls(
-         %IR.AtomType{value: module},
-         %IR.AtomType{value: function},
-         %IR.ListType{data: args}
-       ) do
-    if is_mfa_runner(module, function, length(args)),
-      do: MFARunners.possible_calls(module, function, args),
-      else: []
-  end
-
-  defp run_calls(module, function, args) do
-    if MFARunners.might_run?(module, function, args), do: [:unknown], else: []
-  end
-
   defp start_calls(%IR.TupleType{data: [module, function, args]}) do
-    [{module, function, args, 0} | run_calls(module, function, args)]
+    [{module, function, args, 0} | MFARunners.run_calls(module, function, args)]
   end
 
   defp start_calls(start), do: unknown_calls(start)

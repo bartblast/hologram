@@ -85,6 +85,69 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def remote_call(fields), do: __MODULE__.target(Module2, fields)
 
+  # The functions named runner_* and runners_* call target/2 through a function that runs the one its args
+  # name, which is itself called with apply/3, held in a variable or run by another such function.
+  def runner_applied(module) do
+    {
+      apply(:proc_lib, :spawn_link, [__MODULE__, :target, [module, []]]),
+      apply(Agent, :update, [:agent, __MODULE__, :target, [module]]),
+      apply(:erlang, :apply, [__MODULE__, :target, [module, []]])
+    }
+  end
+
+  def runner_applied_after_local_call(module) do
+    {target(Module2, []), apply(:proc_lib, :spawn_link, [__MODULE__, :target, [module, []]])}
+  end
+
+  # These run another function, or one with another arity.
+  def runner_applied_on_other_functions(module) do
+    {
+      apply(:proc_lib, :spawn_link, [__MODULE__, :other, [module, []]]),
+      apply(:proc_lib, :spawn_link, [Module2, :target, [module, []]]),
+      apply(:proc_lib, :spawn_link, [__MODULE__, :target, [module]]),
+      apply(:erlang, :apply, [&other/1, [module]])
+    }
+  end
+
+  def runner_applied_with_unknown_args(args) do
+    {
+      apply(:proc_lib, :spawn_link, args),
+      apply(:erlang, :apply, args),
+      spawn(:erlang, :apply, args)
+    }
+  end
+
+  def runner_applied_with_unknown_target(target_module, function, module) do
+    {
+      apply(:proc_lib, :spawn_link, [target_module, :target, [module, []]]),
+      apply(:proc_lib, :spawn_link, [__MODULE__, function, [module, []]])
+    }
+  end
+
+  def runner_function_in_variable(function, module) do
+    apply(:proc_lib, function, [__MODULE__, :target, [module, []]])
+  end
+
+  def runner_module_in_variable(runner, module) do
+    runner.spawn_link(__MODULE__, :target, [module, []])
+  end
+
+  def runner_module_in_variable_applied(runner, module, args) do
+    {
+      apply(runner, :spawn_link, [__MODULE__, :target, [module, []]]),
+      apply(runner, :spawn_link, args)
+    }
+  end
+
+  # The last one goes through two functions before target/2.
+  def runners_run_by_runners(runner, module) do
+    {
+      spawn(:proc_lib, :spawn_link, [__MODULE__, :target, [module, []]]),
+      spawn(runner, :spawn_link, [__MODULE__, :target, [module, []]]),
+      apply(:proc_lib, :spawn_link, [:timer, :tc, [__MODULE__, :target, [module, []]]])
+    }
+  end
+
   # The state of the agent and the elements of the streams come before the args written out.
   def spawn_functions_adding_arg(module) do
     {
@@ -254,6 +317,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
   # The first item names target/2, the second one isn't written out.
   def unknown_target_in_list(module, target) do
     :rpc.parallel_eval([{__MODULE__, :target, [module, []]}, target])
+  end
+
+  # No function that runs the one its args name has the written parts of these.
+  def unknown_module_without_runner(runner, module) do
+    {
+      runner.build(__MODULE__, :target, [module, []]),
+      runner.spawn_link(module),
+      apply(runner, :build, [__MODULE__, :target, [module, []]])
+    }
   end
 
   # These name the function, but not the rest.

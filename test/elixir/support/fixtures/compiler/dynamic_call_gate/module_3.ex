@@ -104,6 +104,47 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
     {build(Module2), Task.async(__MODULE__, :build, [component.state.module])}
   end
 
+  # The functions named runner_* call build/1 through a function that runs the one its args name, which
+  # is itself called with apply/3, held in a variable or run by another such function. Each but
+  # runner_in_variable_alone/0 also calls build/1 with a written module, which alone would keep its site
+  # closed.
+  def runner_applied(component) do
+    {build(Module2),
+     apply(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])}
+  end
+
+  def runner_applied_with_literal do
+    {build(Module2), apply(:proc_lib, :spawn_link, [__MODULE__, :build, [Module2]])}
+  end
+
+  def runner_applied_with_literal_alone do
+    apply(:proc_lib, :spawn_link, [__MODULE__, :build, [Module2]])
+  end
+
+  def runner_in_variable(component) do
+    runner = :proc_lib
+    {build(Module2), runner.spawn_link(__MODULE__, :build, [component.state.module])}
+  end
+
+  def runner_in_variable_alone do
+    runner = :proc_lib
+    runner.spawn_link(__MODULE__, :build, [Module2])
+  end
+
+  def runner_name_in_variable(component) do
+    function = :spawn_link
+
+    {
+      build(Module2),
+      apply(:proc_lib, function, [__MODULE__, :build, [component.state.module]])
+    }
+  end
+
+  def runner_spawned(component) do
+    {build(Module2),
+     spawn(:proc_lib, :spawn_link, [__MODULE__, :build, [component.state.module]])}
+  end
+
   def spawning_indirectly_with_literal(builder) do
     {build(Module2), spawn_link(builder, :build, [Module2])}
   end

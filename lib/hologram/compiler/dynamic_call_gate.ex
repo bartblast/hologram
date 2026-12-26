@@ -35,17 +35,22 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # too when it can land on the function and is in a caller that also has a call that names it (see
   # Hologram.Compiler.DynamicCallSites.possible_call_args/3). So is a child spec whose start function
   # doesn't write out its module or its name, or isn't written out at all (see
-  # Hologram.Compiler.DynamicCallSites.possible_child_start_args/2). It can open the call, but it never
-  # closes it on its own: it may run another function, so it does not explain the caller's edge, and a
-  # caller with no other call opens. Some callers stay unseen: such a call in a function that isn't a
-  # caller of the function otherwise, and a call an Erlang module makes on a module it does not name
+  # Hologram.Compiler.DynamicCallSites.possible_child_start_args/2), and a call that might be one of a
+  # function that runs the one its args name, such as `mod.spawn_link(Worker, :build, [x])` (see
+  # Hologram.Compiler.MFARunners.might_run?/3). It can open the call, but it never closes it on its
+  # own: it may run another function, so it does not explain the caller's edge, and a caller with no
+  # other call opens. Some callers stay unseen: such a call in a function that isn't a caller of the
+  # function otherwise, and a call an Erlang module makes on a module it does not name
   # (`Mod:build(X)`). A function only they call opens, as one no reached function calls, but when it
   # has another caller too, that one alone decides.
   #
-  # Some child specs stay unseen too: one whose `:start` key is added with Map.put/3 or is held in a
-  # variable, one in the old 6-tuple form whose restart type is held in a variable, and what
-  # `:erlang.apply/3` runs as a start function. A caller with no other call that names the function
-  # opens, but next to one, such as a child spec that is written out, that one alone decides.
+  # Some calls through a function value stay unseen too: one of a function made from a module and a name
+  # by a call that is itself indirect, and what a function that runs another one runs when it's called
+  # as a value, unless the caller captures it with `&`. So do some child specs: one whose `:start` key
+  # is added with Map.put/3 or is held in a variable, one in the old 6-tuple form whose restart type is
+  # held in a variable, what `:erlang.apply/3` runs as a start function, and what a start function runs
+  # through another function that runs one. A caller with no other call that names the function opens,
+  # but next to one, such as a child spec that is written out, that one alone decides.
   #
   # The reach a page is judged by includes the protocol implementations for the struct types it can
   # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among

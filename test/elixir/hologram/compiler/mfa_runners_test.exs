@@ -245,6 +245,34 @@ defmodule Hologram.Compiler.MFARunnersTest do
     end
   end
 
+  describe "run_calls/3" do
+    defp run_calls_of_code(module, function, args) do
+      [module_ir, function_ir, args_ir] =
+        Enum.map([module, function, args], &IR.for_code(&1, %Context{}))
+
+      run_calls(module_ir, function_ir, args_ir)
+    end
+
+    test "function that runs the one its args name, written out" do
+      assert run_calls_of_code(":proc_lib", ":start_link", "[:m, :f, [:a]]") == [
+               {%IR.AtomType{value: :m}, %IR.AtomType{value: :f},
+                %IR.ListType{data: [%IR.AtomType{value: :a}]}, 0}
+             ]
+    end
+
+    test "other function, written out" do
+      assert run_calls_of_code(":proc_lib", ":start_link", "[:m, :f]") == []
+      assert run_calls_of_code("MyModule", ":start_link", "[:m, :f, [:a]]") == []
+    end
+
+    test "module, function or args list not written out" do
+      assert run_calls_of_code("x", ":start_link", "[:m, :f, [:a]]") == [:unknown]
+      assert run_calls_of_code(":proc_lib", "x", "[:m, :f, [:a]]") == [:unknown]
+      assert run_calls_of_code(":proc_lib", ":start_link", "x") == [:unknown]
+      assert run_calls_of_code("x", ":my_fun", "[:m, :f, [:a]]") == []
+    end
+  end
+
   describe "possible_calls/3" do
     @module %IR.AtomType{value: :m}
     @function %IR.AtomType{value: :f}

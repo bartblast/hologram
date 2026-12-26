@@ -529,6 +529,30 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a spawn function that is itself called indirectly, passing a value from state, opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:runner_applied, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:runner_in_variable, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:runner_name_in_variable, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:runner_spawned, 1) == [opened, opened]
+    end
+
+    # The graph built from the IR has no edge to the function, so without the direct call only the one
+    # built from the BEAM file reaches it.
+    test "a spawn function called with apply/3, passing a written module, keeps a site closed" do
+      closed = [MapSet.new(), MapSet.new()]
+
+      assert open_from_ir_and_beam(:runner_applied_with_literal, 0) == closed
+      assert open_from_ir_and_beam(:runner_applied_with_literal_alone, 0) == closed
+    end
+
+    # The graph built from the IR has no edge to the function, so it doesn't reach it.
+    test "a spawn function on a module in a variable doesn't keep a site closed on its own" do
+      assert open_from_ir_and_beam(:runner_in_variable_alone, 0) ==
+               [MapSet.new(), MapSet.new([{:__changeset__, 0}])]
+    end
+
     test "a function that a task or an agent runs is followed to the args it's named with" do
       opened = MapSet.new([{:__changeset__, 0}])
 

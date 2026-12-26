@@ -208,6 +208,29 @@ defmodule Hologram.Compiler.MFARunners do
   end
 
   @doc """
+  Returns the calls that a call may run when it's one of a function that runs the function its args
+  name, for a module, a function and an args list that are IR and don't have to be written out.
+
+  With all three written out, they are the ones `possible_calls/3` returns, or none when it isn't such
+  a function. Otherwise it's `:unknown` when the call might be one of such a function (see
+  `might_run?/3`), since then it can run any function.
+  """
+  @spec run_calls(IR.t(), IR.t(), IR.t()) :: [named_call(IR.t()) | :unknown]
+  def run_calls(
+        %IR.AtomType{value: module},
+        %IR.AtomType{value: function},
+        %IR.ListType{data: args}
+      ) do
+    if is_mfa_runner(module, function, length(args)),
+      do: possible_calls(module, function, args),
+      else: []
+  end
+
+  def run_calls(module, function, args) do
+    if might_run?(module, function, args), do: [:unknown], else: []
+  end
+
+  @doc """
   Splits the arguments of a call of the given function into the calls it names and the other
   arguments, in their order. A named call holds the module argument, the function argument, the args
   list argument and the number of front args. The front args are the ones the given function puts in
