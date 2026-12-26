@@ -197,6 +197,18 @@ defmodule Hologram.Assets.PathRegistryTest do
                {:ok, "/test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css"}
     end
 
+    test "picks a copy of a file with no extension that holds its content in a folder in dev" do
+      put_hologram_env("dev")
+
+      write_static_file("test_dir_3/LICENSE", "new content")
+      write_static_file("test_dir_3/LICENSE-96c15c2bb2921193bf290df8cd85e2ba", "new content")
+
+      init(nil)
+
+      assert lookup("test_dir_3/LICENSE") ==
+               {:ok, "/test_dir_3/LICENSE-96c15c2bb2921193bf290df8cd85e2ba"}
+    end
+
     test "picks the copy the cache manifest names as the latest outside dev and test" do
       put_hologram_env("prod")
 
@@ -238,6 +250,22 @@ defmodule Hologram.Assets.PathRegistryTest do
 
       assert lookup("test_dir_3/test_file_12.css") ==
                {:ok, "/test_dir_3/test_file_12-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.css"}
+    end
+
+    test "picks the copy of a file with no extension outside dev and test" do
+      put_hologram_env("prod")
+
+      write_static_file("LICENSE", "new content")
+      write_static_file("LICENSE-96c15c2bb2921193bf290df8cd85e2ba", "new content")
+
+      write_cache_manifest(~S"""
+      {"latest": {"LICENSE": "LICENSE-96c15c2bb2921193bf290df8cd85e2ba"}}
+      """)
+
+      init(nil)
+
+      assert lookup("LICENSE") == {:ok, "/LICENSE-96c15c2bb2921193bf290df8cd85e2ba"}
+      assert lookup("LICENSE-96c15c2bb2921193bf290df8cd85e2ba") == :error
     end
 
     test "picks the plain file when the cache manifest names no copy for it outside dev and test" do
@@ -507,6 +535,14 @@ defmodule Hologram.Assets.PathRegistryTest do
 
     test "copy the key of a root file maps to" do
       assert root_copy?("test_file_12-96c15c2bb2921193bf290df8cd85e2ba.css")
+    end
+
+    test "copy of a root file with no extension" do
+      write_static_file("LICENSE", "new content")
+      write_static_file("LICENSE-96c15c2bb2921193bf290df8cd85e2ba", "new content")
+      AssetPathRegistry.update([""])
+
+      assert root_copy?("LICENSE-96c15c2bb2921193bf290df8cd85e2ba")
     end
 
     test "copy in a folder" do

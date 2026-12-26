@@ -343,9 +343,9 @@ defmodule Hologram.Assets.PathRegistry do
   end
 
   # A copy's digest suffix is the 32 hex chars of an MD5, as `mix phx.digest` writes it, anywhere in
-  # the app's static dir.
+  # the app's static dir. Nothing follows it in the copy of a file with no extension, such as LICENSE.
   defp match_copy_digest(relative_path) do
-    match_digest_suffix(:md5, ~r"^(.+)\-([0-9a-f]{32})(.+)$", relative_path)
+    match_digest_suffix(:md5, ~r"^(.+)\-([0-9a-f]{32})(.*)$", relative_path)
   end
 
   defp match_digest_suffix(kind, regex, relative_path) do
