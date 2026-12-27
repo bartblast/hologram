@@ -360,7 +360,9 @@ export default class RegexEngine {
   // one advances the scan by one character (a CRLF pair when the newline
   // convention treats it as one newline, a surrogate pair in unicode mode).
   // An empty match past the attempt's position is searched for again from its
-  // own start first, and counts once when the same match comes back.
+  // own start first, and counts once when the same match comes back. Erlang compares
+  // only the captures that the capture option selects, which runOpts.selectCaptures
+  // returns for a match result. Without it all of them are compared.
   // Returns an array of match results, empty when there is no match, or
   // {limitError} or {internalError} when an attempt returns one.
   // Scan flags in runOpts apply to every attempt.
@@ -413,6 +415,9 @@ export default class RegexEngine {
     const findsSameMatchAgain =
       compiled.strategy === "native" && runOpts.notemptyAtStart !== true;
 
+    const selectCaptures =
+      runOpts.selectCaptures ?? ((result) => result.captures);
+
     // The empty match that is searched for again from its own start
     let revisited = null;
 
@@ -422,7 +427,10 @@ export default class RegexEngine {
       if (result === null) break;
       if ($.#isError(result)) return result;
 
-      if (revisited === null || !$.#isSameResult(result, revisited)) {
+      if (
+        revisited === null ||
+        !$.#isSameResult(result, revisited, selectCaptures)
+      ) {
         results.push(result);
       }
 
@@ -670,9 +678,15 @@ export default class RegexEngine {
     return result.limitError !== undefined || result.internalError === true;
   }
 
-  // Returns true when the two match results have the same spans.
-  static #isSameResult(result1, result2) {
-    return JSON.stringify(result1) === JSON.stringify(result2);
+  // Returns true when the two match results and their selected captures have the
+  // same spans.
+  static #isSameResult(result1, result2, selectCaptures) {
+    return (
+      result1.start === result2.start &&
+      result1.end === result2.end &&
+      JSON.stringify(selectCaptures(result1)) ===
+        JSON.stringify(selectCaptures(result2))
+    );
   }
 
   // One char per byte. An ASCII binary's text is the same in both modes, so

@@ -1644,6 +1644,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:match, [[{0, 0}], [{1, 1}], [{1, 0}], [{2, 0}]]}
     end
 
+    test "global compares a match found again by the captures the capture option selects" do
+      pattern = "(?<x>a)\\K|(?=b)"
+
+      assert :re.run("ab", pattern, [:global]) == {:match, [[{1, 0}, {0, 1}], [{1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, :first}]) == {:match, [[{1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, :all_but_first}]) ==
+               {:match, [[{0, 1}], []]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, [0]}]) == {:match, [[{1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, [1]}]) == {:match, [[{0, 1}], [{-1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, [5]}]) == {:match, [[{-1, 0}]]}
+
+      assert :re.run("ab", pattern, [:global, {:capture, :all_names}]) ==
+               {:match, [[{0, 1}], [{-1, 0}]]}
+    end
+
     test "global returns nomatch without a match" do
       assert :re.run("ab", "x", [:global]) == :nomatch
     end

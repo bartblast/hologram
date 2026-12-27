@@ -1340,6 +1340,15 @@ describe("RegexEngine", () => {
       ]);
     });
 
+    it("counts an empty match found again with the same selected captures once", () => {
+      const runOpts = {selectCaptures: () => []};
+
+      assert.deepEqual(matchGlobal("(a)\\K|(?!a)", "ab", {}, runOpts), [
+        {start: 1, end: 1, captures: [null, {start: 0, end: 1}]},
+        {start: 2, end: 2, captures: [null, null]},
+      ]);
+    });
+
     it("moves on by the length of a retry reported later after \\K", () => {
       assert.deepEqual(matchGlobal("|a\\Kb", "ab"), [
         {start: 0, end: 0, captures: [null]},

@@ -3894,6 +3894,51 @@ describe("Erlang_Re", () => {
       assertGlobalMatchResult(result, [[[0, 0]], [[1, 1]], [[1, 0]], [[2, 0]]]);
     });
 
+    it("global compares a match found again by the captures the capture option selects", () => {
+      const runGlobal = (...options) =>
+        run(Type.bitstring("ab"), Type.bitstring("(?<x>a)\\K|(?=b)"), [
+          Type.atom("global"),
+          ...options,
+        ]);
+
+      assertGlobalMatchResult(runGlobal(), [
+        [
+          [1, 0],
+          [0, 1],
+        ],
+        [[1, 0]],
+      ]);
+
+      assertGlobalMatchResult(runGlobal(captureOption(Type.atom("first"))), [
+        [[1, 0]],
+      ]);
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.atom("all_but_first"))),
+        [[[0, 1]], []],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.list([Type.integer(0)]))),
+        [[[1, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.list([Type.integer(1)]))),
+        [[[0, 1]], [[-1, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.list([Type.integer(5)]))),
+        [[[-1, 0]]],
+      );
+
+      assertGlobalMatchResult(
+        runGlobal(captureOption(Type.atom("all_names"))),
+        [[[0, 1]], [[-1, 0]]],
+      );
+    });
+
     it("global returns nomatch without a match", () => {
       const result = run(Type.bitstring("ab"), Type.bitstring("x"), [
         Type.atom("global"),
