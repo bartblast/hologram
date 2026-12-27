@@ -112,4 +112,13 @@ defmodule HologramFeatureTests.ExternalTermFormatTest do
     |> click(button("Call brancher fun"))
     |> assert_text(css("#result"), "{{:y, 2, 1}, UndefinedFunctionError}")
   end
+
+  feature "references that differ only by a zero ID word are one term in the browser", %{
+    session: session
+  } do
+    session
+    |> visit(ExternalTermFormatPage)
+    |> click(button("Compare references"))
+    |> assert_text(css("#result"), "{true, true, 1, true}")
+  end
 end

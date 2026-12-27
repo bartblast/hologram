@@ -8,8 +8,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.UnsupportedError
-  alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.FixedOptions
+  alias Hologram.Compiler.JsCode
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
@@ -334,9 +334,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS name of the constant holding the given term, interning the term on its first
-  use. Every use records the external funs, the native records and the alias atoms (see
-  `put_alias/2`) the term holds as calls of the current function, since the module's functions
-  share its constants.
+  use. Every use records the external funs, the native records, the alias atoms (see
+  `put_alias/2`) and the exported regex patterns (as calls to `:re.import/1`) the term holds as
+  calls of the current function, since the module's functions share its constants.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` naming the term and the function when the
   term can't be encoded.
@@ -384,8 +384,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Records the given atom as a module the current function names when it is an Elixir alias, the
-  module's own included as in the IR build, and the module is Elixir-named. Erlang modules record
-  none, so their infos stay as they are.
+  module's own included, and the module is Elixir-named. Erlang modules record none, so their infos
+  stay as they are.
   """
   @spec put_alias(t, atom) :: t
   def put_alias(%Context{names_modules?: true} = context, atom) do
@@ -677,13 +677,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # "<module>.erl" in its stacktraces.
   defp encode_location(%Context{module: module}, {file, line}) do
     file_text = if file == [], do: "#{module}.erl", else: List.to_string(file)
-    {Encoder.encode_as_string(file_text), Integer.to_string(line)}
+    {JsCode.encode_as_string(file_text), Integer.to_string(line)}
   end
 
   defp encode_name(name) do
     name
     |> Atom.to_string()
-    |> Encoder.encode_as_string()
+    |> JsCode.encode_as_string()
   end
 
   # Only external funs are BEAM literals: Constant.encode/1 raises for a local one.
@@ -692,7 +692,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
     put_call(context, {info[:module], info[:name], info[:arity]})
   end
 
-  # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
+  # An error_info option of erlang:error/3 makes the runtime call the format function it names when
+  # deriving the error message (see EEP-54). No code calls it, so it's recorded here.
   # erlc makes the tuple a literal of its own when an option after it holds a runtime value.
   defp put_term_calls({:error_info, %{} = error_info} = term, context) do
     new_context =
@@ -709,6 +710,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # A list may be improper.
   defp put_term_calls([head | tail], context),
     do: put_term_calls(tail, put_term_calls(head, context))
+
+  # The exported pattern of a regex literal with the E modifier. The client imports it when the regex
+  # runs, which the code doesn't name. The full tuple is matched, not the atom alone, since code that
+  # matches on such tuples holds the atom too.
+  defp put_term_calls({:re_exported_pattern, _header, _source, _opts, _code}, context),
+    do: put_call(context, {:re, :import, 1})
 
   defp put_term_calls(term, context) when is_tuple(term) do
     term

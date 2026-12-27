@@ -9,6 +9,7 @@ defmodule Hologram.Runtime.Deserializer do
   alias Hologram.Commons.IntegerUtils
   alias Hologram.NativeRecord
   alias Hologram.Runtime.ClientTerm
+  alias Hologram.Runtime.RegexLimitError
 
   # This is added only to make String.to_existing_atom/1 recognize atoms that client DOM events
   # and JS interop native values can hold but the server code may never create
@@ -84,6 +85,13 @@ defmodule Hologram.Runtime.Deserializer do
   # Using \x7F (DEL character) which is practically unused.
   @delimiter "\x7F"
 
+  # A compiled regex lives outside the process heap, so no cap on the heap bounds how much memory the
+  # regexes of a term take. Both limits are needed: a regex of a few bytes can compile to about 64 KB,
+  # and one with named groups takes many times its source, since they add a table whose entries are
+  # as wide as the longest name. Together they keep the regexes to about 50 MB (measured on OTP 29).
+  @max_client_regexes 500
+  @max_client_regex_bytes 1_000_000
+
   # The versions of the format that terms have been stored in. Rows outlive the code that wrote them,
   # so no version ever leaves this list.
   @stored_versions [4]
@@ -114,7 +122,12 @@ defmodule Hologram.Runtime.Deserializer do
   rather than version 3's "s". It also reads a PID or port written as its node and the fields the
   external term format writes for it, beside the older form that ends in an origin.
 
+  A function capture raises `Hologram.MisuseError`, in every version.
+
   This is the entry point for deserializing, which then deserializes nested structures recursively.
+
+  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 500 regexes,
+  or more than 1,000,000 bytes of regex source in total.
   """
   @spec deserialize(binary() | list()) :: any
   def deserialize(json_or_list)
@@ -131,10 +144,16 @@ defmodule Hologram.Runtime.Deserializer do
 
   @doc """
   Deserializes a term serialized by the client and pre-decoded from JSON.
+
+  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 500 regexes,
+  or more than 1,000,000 bytes of regex source in total.
   """
   @spec deserialize(integer, map | String.t()) :: any
   def deserialize(version, data) do
-    deserialize_term(version, data, :client)
+    # Counts the regexes of the whole term (index 1) and the bytes of their sources (index 2).
+    regex_counter = :counters.new(2, [])
+
+    deserialize_term(version, data, {:client, regex_counter})
   end
 
   @doc """
@@ -165,6 +184,36 @@ defmodule Hologram.Runtime.Deserializer do
     end
 
     deserialize_term(version, data, :storage)
+  end
+
+  @doc """
+  Returns how many bytes the sources of all regexes in a term a client sent may take together.
+  """
+  @spec max_client_regex_bytes() :: pos_integer
+  def max_client_regex_bytes, do: @max_client_regex_bytes
+
+  @doc """
+  Returns how many regexes a term a client sent may hold.
+  """
+  @spec max_client_regexes() :: pos_integer
+  def max_client_regexes, do: @max_client_regexes
+
+  defp count_regex!(regex_counter, source) do
+    :counters.add(regex_counter, 1, 1)
+    :counters.add(regex_counter, 2, byte_size(source))
+
+    if :counters.get(regex_counter, 1) > @max_client_regexes do
+      raise RegexLimitError,
+        reason: :too_many_regexes,
+        message: "the term holds more than the limit of #{@max_client_regexes} regexes"
+    end
+
+    if :counters.get(regex_counter, 2) > @max_client_regex_bytes do
+      raise RegexLimitError,
+        reason: :too_many_regex_bytes,
+        message:
+          "the term holds more than the limit of #{@max_client_regex_bytes} bytes of regexes"
+    end
   end
 
   # A PID or port in the form the server writes since PIDs and ports follow the external term
@@ -198,7 +247,7 @@ defmodule Hologram.Runtime.Deserializer do
     |> Enum.map(&IntegerUtils.parse!/1)
   end
 
-  defp deserialize_atom(name, :client), do: String.to_existing_atom(name)
+  defp deserialize_atom(name, {:client, _regex_counter}), do: String.to_existing_atom(name)
 
   # The names are the ones the app's own models and migrations hold, as many as its history names.
   # sobelow_skip ["DOS.StringToAtom"]
@@ -207,22 +256,15 @@ defmodule Hologram.Runtime.Deserializer do
     String.to_atom(name)
   end
 
-  # The client writes an Erlang module with a leading colon, like ":lists", and an Elixir module
-  # without the "Elixir." prefix, like "Calendar.ISO". Stored text has any module as the whole atom
-  # after a colon, like ":Elixir.Calendar.ISO".
-  defp deserialize_module(":" <> name, source) do
-    deserialize_atom(name, source)
-  end
-
-  # Prefixed as it is, since normalizing it as an alias would turn Elixir.Foo, the client's name
-  # for :"Elixir.Elixir.Foo", into Foo.
-  defp deserialize_module(elixir_module, :client) do
-    deserialize_atom("Elixir." <> elixir_module, :client)
+  # The module of a stored capture. Stored text has any module as the whole atom after a colon, like
+  # ":Elixir.Calendar.ISO". The form without the colon, like "Calendar.ISO", is read too.
+  defp deserialize_stored_module(":" <> name) do
+    deserialize_atom(name, :storage)
   end
 
   # The names are as many as with the atoms above.
   # sobelow_skip ["DOS.ModuleConcat"]
-  defp deserialize_module(elixir_module, :storage) do
+  defp deserialize_stored_module(elixir_module) do
     # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
     Module.concat([elixir_module])
   end
@@ -333,11 +375,16 @@ defmodule Hologram.Runtime.Deserializer do
     <<full_bytes::binary, right_aligned_leftover_byte::size(leftover_bit_count)>>
   end
 
-  defp deserialize_term(version, "c" <> data, source) when version in [4, 3, 2] do
+  defp deserialize_term(version, "c" <> _data, {:client, _regex_counter})
+       when version in [4, 3, 2] do
+    ClientTerm.refuse_capture!()
+  end
+
+  defp deserialize_term(version, "c" <> data, :storage) when version in [4, 3, 2] do
     [module_str, function_str, arity_str] = String.split(data, @delimiter)
 
-    module = deserialize_module(module_str, source)
-    function = deserialize_atom(function_str, source)
+    module = deserialize_stored_module(module_str)
+    function = deserialize_atom(function_str, :storage)
     arity = IntegerUtils.parse!(arity_str)
 
     Function.capture(module, function, arity)
@@ -436,20 +483,9 @@ defmodule Hologram.Runtime.Deserializer do
     IEx.Helpers.ref(w, x, y, z)
   end
 
-  defp deserialize_term(
-         1,
-         %{
-           "type" => "anonymous_function",
-           "capturedModule" => module_str,
-           "capturedFunction" => function_str,
-           "arity" => arity
-         },
-         source
-       ) do
-    module = deserialize_module(module_str, source)
-    function = deserialize_atom(function_str, source)
-
-    Function.capture(module, function, arity)
+  # Terms were never stored in version 1, so only a client can send this one.
+  defp deserialize_term(1, %{"type" => "anonymous_function"}, _source) do
+    ClientTerm.refuse_capture!()
   end
 
   defp deserialize_term(1, "__atom__:" <> value, source) do
@@ -515,8 +551,10 @@ defmodule Hologram.Runtime.Deserializer do
   # sobelow_skip ["DOS.Regex"]
   defp maybe_recompile_exported_regex(
          {:re_exported_pattern, _header, source, opts, _code},
-         :client
+         {:client, regex_counter}
        ) do
+    count_regex!(regex_counter, source)
+
     {:ok, {:re_exported_pattern, header, ^source, _opts, code}} =
       :re.compile(source, [:export | opts])
 
@@ -533,14 +571,19 @@ defmodule Hologram.Runtime.Deserializer do
   # The pattern is the client's, so it can be a slow one. That costs something only when the app
   # runs it, and the regex engine's match limit stops such a match early.
   # sobelow_skip ["DOS.Regex"]
-  defp maybe_recompile_regex(%{__struct__: Regex, source: source, opts: opts}, :client) do
+  defp maybe_recompile_regex(
+         %{__struct__: Regex, source: source, opts: opts},
+         {:client, regex_counter}
+       ) do
+    count_regex!(regex_counter, source)
+
     {:ok, regex} = Regex.compile(source, opts)
     regex
   end
 
   defp maybe_recompile_regex(map, _source), do: map
 
-  defp maybe_sanitize(map, :client), do: ClientTerm.sanitize(map)
+  defp maybe_sanitize(map, {:client, _regex_counter}), do: ClientTerm.sanitize(map)
 
   defp maybe_sanitize(map, :storage), do: map
 end

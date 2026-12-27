@@ -25,6 +25,8 @@ defmodule HologramFeatureTests.QueriesTest do
   alias HologramFeatureTests.Queries.Page12
   alias HologramFeatureTests.Queries.Page13
   alias HologramFeatureTests.Queries.Page14
+  alias HologramFeatureTests.Queries.Page15
+  alias HologramFeatureTests.Queries.Page16
   alias HologramFeatureTests.Queries.Page3
   alias HologramFeatureTests.Queries.Page4
   alias HologramFeatureTests.Queries.Page5
@@ -420,6 +422,166 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # In the next three the server's build names the inverse differently from the bundle the tab runs,
+  # as after a deploy that renames it.
+  feature "adds a message to a label's inverse the server renamed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    rows.bye
+    |> add_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> assert_text(css("#label_messages"), ~r/^urgent: bye, hi, there$/)
+    |> await_renamed_label_messages("put_relationship")
+    |> assert_same_page_load()
+  end
+
+  feature "removes a message from a label's inverse the server renamed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    rows.there
+    |> delete_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi$/)
+    |> await_renamed_label_messages("unsync_relationship")
+    |> assert_same_page_load()
+  end
+
+  # Later is deleted and made again, so the tab gets it as a whole row, with its messages.
+  feature "reads the messages of a new label whose inverse the server renamed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> rename_label_messages()
+
+    remake_later_with_hi(rows)
+
+    session
+    |> await_renamed_label_messages("put_entity")
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; hi"
+    )
+    |> assert_same_page_load()
+  end
+
+  # In the next three the server's build has the inverse reverse another relationship than the bundle
+  # the tab runs, as after a deploy that repoints it, so what it says of a label's messages isn't
+  # what the tab's inverse holds.
+  feature "adds a message to a label's inverse the server repointed", %{session: session} do
+    rows = seed_busy_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> repoint_label_messages(rows.again)
+
+    rows.bye
+    |> add_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> await_repointed_label_messages("put_relationship")
+    |> assert_text(css("#label_messages"), ~r/^urgent: bye, hi, there$/)
+    |> assert_same_page_load()
+  end
+
+  feature "removes a message from a label's inverse the server repointed", %{session: session} do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> repoint_label_messages(rows.hi)
+
+    rows.there
+    |> delete_relationship(:labels, rows.urgent.id)
+    |> DB.update!()
+
+    session
+    |> await_repointed_label_messages("unsync_relationship")
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi$/)
+    |> assert_same_page_load()
+  end
+
+  # Later is deleted and made again, so the tab gets it as a whole row, with its messages.
+  feature "reads the messages of a new label whose inverse the server repointed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session =
+      session
+      |> visit(Page8)
+      |> await_local_fill()
+      |> mark_this_page_load()
+      |> repoint_label_messages(rows.there)
+
+    remake_later_with_hi(rows)
+
+    session
+    |> await_repointed_label_messages("put_entity")
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; hi"
+    )
+    |> assert_same_page_load()
+  end
+
+  # The store is one a build with the inverse repointed left. The page renders none of later's
+  # messages, so after the reload the tab has them from the store.
+  feature "reads a label's messages from a store whose inverse a deploy repointed", %{
+    session: session
+  } do
+    rows = seed_channels()
+
+    session
+    |> visit(Page8)
+    |> await_local_fill()
+    |> await_durable_writes()
+    |> repoint_stored_label_messages(rows.there)
+    |> mark_document()
+    |> reload()
+    |> wait_for_unmarked_document()
+    |> await_page_mount(Page8)
+    |> await_local_fill()
+    |> await_local_read(
+      "Read unrendered messages locally",
+      "local_unrendered_messages",
+      "bye/off-topic; bye,hi"
+    )
+    |> assert_text(css("#label_messages"), ~r/^urgent: hi, there$/)
+  end
+
   # Chatty is general (there at 3), quiet is the empty channel, and early is later (bye at 2, hi
   # at 1) but not urgent (there at 3). The lists are read once the browser's rows have landed -
   # urgent and the other channels' messages arrive only with the fill - on the same page load, and
@@ -765,6 +927,197 @@ defmodule HologramFeatureTests.QueriesTest do
     |> assert_same_page_load()
   end
 
+  # The stream is held back, so what is on screen once the page has mounted is the browser's render
+  # over the rows the page came with. The filter reads general's draft, at 0, and the recent list
+  # leaves it out - without the draft among those rows the browser finds no message to show. The
+  # text is read once, since waiting for it would let the stream bring the draft.
+  feature "keeps the first render when a filter and an included derived field read different rows",
+          %{session: session} do
+    seed_busy_channels()
+
+    session
+    |> simulate_slow_sse_attach(5_000)
+    |> visit("/queries/15")
+    |> await_page_mount(Page15)
+    |> assert_script_result(
+      "return document.getElementById('messages').textContent;",
+      "hi=again/there;there=again/there;again=again/there"
+    )
+  end
+
+  # The filter reads only the live posts under the reply, and the include asks for all of them, so
+  # the deleted one has to come with the page too. It is read before the stream, like above.
+  feature "keeps the first render when a filter narrows the rows an include asks for", %{
+    session: session
+  } do
+    seed_post_thread()
+
+    session
+    |> simulate_slow_sse_attach(5_000)
+    |> visit("/queries/16")
+    |> await_page_mount(Page16)
+    |> assert_script_result(
+      "return document.getElementById('posts').textContent;",
+      "reply=gone/live"
+    )
+  end
+
+  # Waits until the server has told label messages of the other relationship with the given op, so a
+  # test can't pass because nothing was repointed.
+  defp await_repointed_label_messages(session, op) do
+    await_script(session, ~s|return globalThis.__repointedOps.has("#{op}");|)
+  end
+
+  # Waits until the server has told label messages under the new name with the given op, so a test
+  # can't pass because nothing was renamed.
+  defp await_renamed_label_messages(session, op) do
+    await_script(session, ~s|return globalThis.__renamedOps.has("#{op}");|)
+  end
+
+  # Deletes later and makes it again with hi alone, in one transaction.
+  defp remake_later_with_hi(rows) do
+    DB.transaction(fn ->
+      Enum.each([rows.bye, rows.hi], fn message ->
+        message
+        |> delete_relationship(:labels, rows.later.id)
+        |> DB.update!()
+      end)
+
+      DB.delete!(Label, rows.later.id)
+
+      later =
+        %{name: "later"}
+        |> Label.new()
+        |> DB.create!()
+
+      rows.hi
+      |> add_relationship(:labels, later.id)
+      |> DB.update!()
+
+      :ok
+    end)
+  end
+
+  # From here on, what the server tells this page of a label's messages comes under a name the
+  # page's bundle doesn't know, both as a set in the label's row and as edges.
+  defp rename_label_messages(session) do
+    execute_script(session, """
+    const originalParse = JSON.parse;
+    const renamedOps = new Set();
+
+    globalThis.__renamedOps = renamedOps;
+
+    JSON.parse = (...args) => {
+      const parsed = originalParse(...args);
+
+      for (const [op, byType] of Object.entries(parsed?.deltas ?? {})) {
+        for (const item of byType["#{inspect(Label)}"] ?? []) {
+          if (item.relationship === "messages") {
+            item.relationship = "renamed_messages";
+            renamedOps.add(op);
+          } else if (item.messages) {
+            item.renamed_messages = item.messages;
+            delete item.messages;
+            renamedOps.add(op);
+          }
+        }
+      }
+
+      return parsed;
+    };
+    """)
+  end
+
+  # From here on, what the server tells this page of a label's messages is of another relationship of
+  # a message, which only the given message has: its sets hold that message alone, its edges name it,
+  # and the frame says the inverse reverses that relationship. The meaning is replaced only where the
+  # server states one, so the tests fail when it doesn't.
+  defp repoint_label_messages(session, message) do
+    execute_script(session, """
+    const originalParse = JSON.parse;
+    const repointedOps = new Set();
+
+    globalThis.__repointedOps = repointedOps;
+
+    JSON.parse = (...args) => {
+      const parsed = originalParse(...args);
+      const meanings = parsed?.inverses?.["#{inspect(Label)}"];
+
+      if (meanings?.messages) {
+        meanings.messages = ["#{inspect(Message)}", "draft_labels"];
+      }
+
+      for (const [op, byType] of Object.entries(parsed?.deltas ?? {})) {
+        for (const item of byType["#{inspect(Label)}"] ?? []) {
+          if (item.relationship === "messages") {
+            item.target_id = "#{message.id}";
+            repointedOps.add(op);
+          } else if (item.messages) {
+            item.messages = ["#{message.id}"];
+            repointedOps.add(op);
+          }
+        }
+      }
+
+      return parsed;
+    };
+    """)
+  end
+
+  # Makes the messages of the two stored labels the ones of another relationship of a message, which
+  # only the given message has, as a tab of a build with the inverse repointed stores them. Only a
+  # record that says what the set reverses is changed.
+  defp repoint_stored_label_messages(session, message) do
+    script = """
+    return indexedDB.databases().then((databases) => new Promise((resolve, reject) => {
+      const name = databases
+        .map((database) => database.name)
+        .find((name) => name.startsWith("hologram."));
+
+      const opening = indexedDB.open(name);
+
+      opening.onerror = () => reject(opening.error);
+
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const transaction = db.transaction("entities", "readwrite");
+
+        let repointed = 0;
+
+        transaction.objectStore("entities").openCursor().onsuccess = (event) => {
+          const cursor = event.target.result;
+
+          if (cursor === null) {
+            return;
+          }
+
+          const record = cursor.value;
+
+          if (record.type === "#{inspect(Label)}" && record.inverses?.messages) {
+            record.facts.messages = ["#{message.id}"];
+            record.inverses.messages = ["#{inspect(Message)}", "draft_labels"];
+            cursor.update(record);
+            repointed++;
+          }
+
+          cursor.continue();
+        };
+
+        transaction.onabort = () => reject(transaction.error);
+
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(repointed);
+        };
+      };
+    }));
+    """
+
+    assert script_result(session, script) == 2, "the store doesn't say what the sets reverse"
+
+    session
+  end
+
   # Two products so the parent's ordering picks a definite one to pass down, and reviews split
   # across both so a query filtering by the passed product reads fewer rows than one that does not.
   defp seed_products_and_reviews do
@@ -846,7 +1199,15 @@ defmodule HologramFeatureTests.QueriesTest do
       |> DB.update!()
     end)
 
-    %{bye: bye, general: general, hi: hi, random: random, there: there, urgent: urgent}
+    %{
+      bye: bye,
+      general: general,
+      hi: hi,
+      later: later,
+      random: random,
+      there: there,
+      urgent: urgent
+    }
   end
 
   # The channels, messages and labels the inverse features seed, a channel with no messages, and
@@ -901,6 +1262,29 @@ defmodule HologramFeatureTests.QueriesTest do
     end
 
     rows
+  end
+
+  # A starter with one reply, which has a live and a deleted reply of its own.
+  defp seed_post_thread do
+    starter =
+      %{body: "starter"}
+      |> Post.new()
+      |> DB.create!()
+
+    reply =
+      %{body: "reply", parent_id: starter.id}
+      |> Post.new()
+      |> DB.create!()
+
+    %{body: "live", parent_id: reply.id}
+    |> Post.new()
+    |> DB.create!()
+
+    %{body: "gone", deleted: true, parent_id: reply.id}
+    |> Post.new()
+    |> DB.create!()
+
+    :ok
   end
 
   # A deleted starter with a standing reply, and a standing post of its own.

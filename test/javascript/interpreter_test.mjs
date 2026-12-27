@@ -3,24 +3,20 @@
 import {
   assert,
   assertBoxedError,
-  assertBoxedErrorAsync,
   assertBoxedStrictEqual,
-  assertConsoleErrorReported,
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
-  buildCaseClauseErrorMsg,
-  buildErlangErrorMsg,
-  buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
   buildUndefinedFunctionErrorMsg,
-  buildWithClauseErrorMsg,
+  clauseFunFixture,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
   deepTermFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   resetNodeTable,
@@ -140,522 +136,6 @@ function nestedBigMapsFixture(position, depth, leaf) {
   }
 
   return term;
-}
-
-// The tests the four comprehension functions share for the frames of their generators' functions.
-// comprehend() takes the qualifiers, the body, the context and the name of these functions.
-function defineComprehensionFrameTests(comprehend) {
-  const name = "-my_fun/0-fun-0-";
-
-  const callerFrame = () => ({
-    module: "Aaa.Bbb",
-    moduleIsAtom: false,
-    function: "my_fun",
-    arityOrArgs: 0,
-    file: "lib/aaa/bbb.ex",
-    line: 7,
-    errorInfo: null,
-    hidden: false,
-  });
-
-  const enumGenerator = (varName, arity, items, onSource, guards = []) => ({
-    type: "generator",
-    match: Type.variablePattern(varName),
-    guards,
-    body: (_context) => {
-      onSource();
-      return Type.list(items.map((item) => Type.integer(item)));
-    },
-    arity,
-  });
-
-  const bitstringGenerator = (varName, arity, items, onSource) => ({
-    type: "bitstring_generator",
-    match: Type.bitstringPattern([
-      Type.bitstringSegment(Type.variablePattern(varName), {type: "integer"}),
-    ]),
-    body: (_context) => {
-      onSource();
-
-      return Type.bitstring(
-        items.map((item) =>
-          Type.bitstringSegment(Type.integer(item), {type: "integer"}),
-        ),
-      );
-    },
-    arity,
-  });
-
-  const summarize = (frames) =>
-    frames.map((frame) => [frame.function, frame.arityOrArgs, frame.line]);
-
-  describe("frame tracking", () => {
-    let context, trace;
-
-    // Returns a function that moves the innermost frame to the given line, if any, and records the
-    // frames under the given label.
-    const recorder = (label, line) => () => {
-      if (line) {
-        Interpreter.setFrameLine(line);
-      }
-
-      trace.push([label, summarize(CallStack.snapshot())]);
-
-      return Type.boolean(true);
-    };
-
-    beforeEach(() => {
-      context = contextFixture({module: "Aaa.Bbb"});
-      trace = [];
-
-      CallStack.reset();
-      CallStack.push(callerFrame());
-      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
-      globalThis.Hologram.config = {stacktraces: true};
-    });
-
-    afterEach(() => {
-      CallStack.reset();
-      ERTS.moduleMetadata = {};
-      globalThis.Hologram.config = {stacktraces: false};
-    });
-
-    it("runs each item of an enumerable generator in a frame", async () => {
-      await comprehend(
-        [
-          enumGenerator("x", 3, [1, 2], recorder("source 1"), [
-            recorder("guard"),
-          ]),
-          {type: "filter", filter: recorder("filter", 9)},
-          enumGenerator("y", 2, [3], recorder("source 2", 10)),
-        ],
-        recorder("body", 11),
-        context,
-        name,
-      );
-
-      const itemTrace = [
-        [
-          "guard",
-          [
-            [name, 3, 7],
-            ["my_fun", 0, 7],
-          ],
-        ],
-        [
-          "filter",
-          [
-            [name, 3, 9],
-            ["my_fun", 0, 7],
-          ],
-        ],
-        [
-          "source 2",
-          [
-            [name, 3, 10],
-            ["my_fun", 0, 7],
-          ],
-        ],
-        [
-          "body",
-          [
-            [name, 2, 11],
-            ["my_fun", 0, 7],
-          ],
-        ],
-      ];
-
-      assert.deepStrictEqual(trace, [
-        ["source 1", [["my_fun", 0, 7]]],
-        ...itemTrace,
-        ...itemTrace,
-      ]);
-
-      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-    });
-
-    it("runs each item of a bitstring generator in a frame", async () => {
-      await comprehend(
-        [
-          bitstringGenerator("x", 3, [1, 2], recorder("source 1")),
-          {type: "filter", filter: recorder("filter", 9)},
-          bitstringGenerator("y", 2, [3], recorder("source 2", 10)),
-        ],
-        recorder("body", 11),
-        context,
-        name,
-      );
-
-      const itemTrace = [
-        [
-          "filter",
-          [
-            [name, 3, 9],
-            ["my_fun", 0, 7],
-          ],
-        ],
-        [
-          "source 2",
-          [
-            [name, 3, 10],
-            ["my_fun", 0, 7],
-          ],
-        ],
-        [
-          "body",
-          [
-            [name, 2, 11],
-            ["my_fun", 0, 7],
-          ],
-        ],
-      ];
-
-      assert.deepStrictEqual(trace, [
-        ["source 1", [["my_fun", 0, 7]]],
-        ...itemTrace,
-        ...itemTrace,
-      ]);
-
-      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-    });
-
-    it("the frame has the module, its file and the caller's line", async () => {
-      let frames;
-
-      await comprehend(
-        [enumGenerator("x", 1, [1], () => {})],
-        () => {
-          frames = CallStack.snapshot();
-          return Type.atom("ok");
-        },
-        context,
-        name,
-      );
-
-      assert.deepStrictEqual(frames, [
-        {...callerFrame(), function: name, arityOrArgs: 1},
-        callerFrame(),
-      ]);
-    });
-
-    it("pops the frame of an item that is skipped", async () => {
-      const skip = (_context) => Type.boolean(false);
-
-      const literalGenerator = {
-        ...enumGenerator("x", 2, [1, 2], () => {}),
-        match: Type.integer(9),
-      };
-
-      const literalSegmentGenerator = {
-        ...bitstringGenerator("x", 2, [1, 2], () => {}),
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.integer(9), {type: "integer"}),
-        ]),
-      };
-
-      const qualifiersList = [
-        [literalGenerator],
-        [literalSegmentGenerator],
-        [enumGenerator("x", 2, [1, 2], () => {}, [skip])],
-        [
-          enumGenerator("x", 2, [1, 2], () => {}),
-          {type: "filter", filter: skip},
-        ],
-      ];
-
-      for (const qualifiers of qualifiersList) {
-        await comprehend(qualifiers, recorder("body"), context, name);
-
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      }
-
-      assert.deepStrictEqual(trace, []);
-    });
-
-    it("pops the frames when the body raises", async () => {
-      for (const buildGenerator of [enumGenerator, bitstringGenerator]) {
-        let error;
-
-        try {
-          await comprehend(
-            [
-              buildGenerator("x", 3, [1], () => {}),
-              buildGenerator("y", 2, [2], () => {}),
-            ],
-            () => {
-              Interpreter.setFrameLine(11);
-              throw new Error("my message");
-            },
-            context,
-            name,
-          );
-        } catch (thrownError) {
-          error = thrownError;
-        }
-
-        assert.strictEqual(error?.message, "my message");
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      }
-    });
-
-    it("raises for a bitstring generator's bad source in that generator's frame", async () => {
-      const badGenerator = {
-        ...bitstringGenerator("y", 2, [], () => {}),
-        body: (_context) => Type.integer(1),
-      };
-
-      const qualifiersList = [
-        [badGenerator],
-        [enumGenerator("x", 3, [1], () => {}), badGenerator],
-      ];
-
-      for (const qualifiers of qualifiersList) {
-        let error;
-
-        try {
-          await comprehend(qualifiers, recorder("body"), context, name);
-        } catch (thrownError) {
-          error = thrownError;
-        }
-
-        assert.deepStrictEqual(summarize(error?.stacktrace ?? []), [
-          [name, 2, 7],
-          ["my_fun", 0, 7],
-        ]);
-
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      }
-    });
-
-    it("hides the outer generator's frame while the inner source is enumerated", async () => {
-      const recordToList = recorder("to_list");
-
-      // The describe around these tests puts the function back.
-      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
-        recordToList();
-        return enumerable;
-      };
-
-      await comprehend(
-        [
-          enumGenerator("x", 3, [1], () => {}),
-          enumGenerator("y", 2, [2], () => {}),
-        ],
-        () => Type.atom("ok"),
-        context,
-        name,
-      );
-
-      const callerTrace = [["my_fun", 0, 7]];
-
-      assert.deepStrictEqual(trace, [
-        ["to_list", callerTrace],
-        ["to_list", callerTrace],
-      ]);
-    });
-
-    it("pushes no frames without a name", async () => {
-      await comprehend(
-        [
-          enumGenerator("x", undefined, [1], recorder("source 1")),
-          bitstringGenerator("y", undefined, [2], recorder("source 2")),
-        ],
-        recorder("body"),
-        context,
-      );
-
-      const callerTrace = [["my_fun", 0, 7]];
-
-      assert.deepStrictEqual(trace, [
-        ["source 1", callerTrace],
-        ["source 2", callerTrace],
-        ["body", callerTrace],
-      ]);
-    });
-  });
-}
-
-// The tests with() and asyncWith() share for the frame of the else clauses' function.
-// runWith() takes the args of with().
-function defineWithFrameTests(runWith) {
-  const name = "-my_fun/0-fun-0-";
-
-  const callerFrame = () => ({
-    module: "Aaa.Bbb",
-    moduleIsAtom: false,
-    function: "my_fun",
-    arityOrArgs: 0,
-    file: "lib/aaa/bbb.ex",
-    line: 7,
-    errorInfo: null,
-    hidden: false,
-  });
-
-  const elseFrame = () => ({
-    ...callerFrame(),
-    function: name,
-    arityOrArgs: 2,
-  });
-
-  describe("frame tracking", () => {
-    let context, frames;
-
-    // Returns a closure that records the frames and moves the innermost one to the given line.
-    const recorder = (line, result) => (_context) => {
-      frames.push(CallStack.snapshot().map((frame) => ({...frame})));
-      Interpreter.setFrameLine(line);
-
-      return result;
-    };
-
-    const matchClause = (expression) => ({
-      match: Type.atom("ok"),
-      guards: [],
-      expression,
-    });
-
-    const elseClause = (body) => ({
-      match: Type.atom("error"),
-      guards: [],
-      body,
-    });
-
-    // The first clause passes and the second one gives the given value.
-    const clauses = (value) => [
-      matchClause(recorder(8, Type.atom("ok"))),
-      matchClause(recorder(9, value)),
-    ];
-
-    beforeEach(() => {
-      context = contextFixture({module: "Aaa.Bbb"});
-      frames = [];
-
-      CallStack.reset();
-      CallStack.push(callerFrame());
-      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
-      globalThis.Hologram.config = {stacktraces: true};
-    });
-
-    afterEach(() => {
-      CallStack.reset();
-      ERTS.moduleMetadata = {};
-      globalThis.Hologram.config = {stacktraces: false};
-    });
-
-    it("runs an else clause in a frame, called from the line of the with", async () => {
-      const result = await runWith(
-        recorder(10, Type.atom("body")),
-        clauses(Type.atom("error")),
-        [elseClause(recorder(11, Type.atom("recovered")))],
-        context,
-        name,
-        2,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("recovered"));
-
-      assert.deepStrictEqual(frames, [
-        [callerFrame()],
-        [{...callerFrame(), line: 8}],
-        [elseFrame(), callerFrame()],
-      ]);
-
-      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-    });
-
-    it("pops the frame when an else clause raises", async () => {
-      let error;
-
-      try {
-        await runWith(
-          recorder(10, Type.atom("body")),
-          clauses(Type.atom("error")),
-          [
-            elseClause((_context) => {
-              throw new Error("my message");
-            }),
-          ],
-          context,
-          name,
-          2,
-        );
-      } catch (thrownError) {
-        error = thrownError;
-      }
-
-      assert.strictEqual(error?.message, "my message");
-      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-    });
-
-    it("raises for a value that no else clause matches in the frame", async () => {
-      let error;
-
-      try {
-        await runWith(
-          recorder(10, Type.atom("body")),
-          clauses(Type.atom("other")),
-          [elseClause(recorder(11, Type.atom("recovered")))],
-          context,
-          name,
-          2,
-        );
-      } catch (thrownError) {
-        error = thrownError;
-      }
-
-      const summary = (error?.stacktrace ?? []).map((frame) => [
-        frame.function,
-        frame.arityOrArgs,
-        frame.line,
-      ]);
-
-      assert.deepStrictEqual(summary, [
-        [name, 2, 7],
-        ["my_fun", 0, 7],
-      ]);
-
-      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-    });
-
-    it("runs the body in the caller's frame", async () => {
-      await runWith(
-        recorder(10, Type.atom("body")),
-        clauses(Type.atom("ok")),
-        [elseClause(recorder(11, Type.atom("recovered")))],
-        context,
-        name,
-        2,
-      );
-
-      assert.deepStrictEqual(frames.at(-1), [{...callerFrame(), line: 9}]);
-    });
-
-    it("pushes no frame without a name", async () => {
-      await runWith(
-        recorder(10, Type.atom("body")),
-        clauses(Type.atom("error")),
-        [elseClause(recorder(11, Type.atom("recovered")))],
-        context,
-      );
-
-      assert.deepStrictEqual(frames.at(-1), [{...callerFrame(), line: 9}]);
-    });
-  });
-}
-
-// Makes the closures of the given comprehension qualifiers wait before they run.
-function waitingQualifiers(qualifiers) {
-  return qualifiers.map((qualifier) => {
-    const key = "filter" in qualifier ? "filter" : "body";
-    return {...qualifier, [key]: waitingClosure(qualifier[key])};
-  });
-}
-
-function waitingClosure(closure) {
-  return async (context) => {
-    await Promise.resolve();
-    return closure(context);
-  };
 }
 
 // The tests isEqual() and isStrictlyEqual() share for deeply nested terms.
@@ -1332,17 +812,9 @@ describe("Interpreter", () => {
       },
     ];
 
-    const asyncClausesReturning = (tag) => [
-      {
-        params: (_context) => [Type.variablePattern("x")],
-        guards: [],
-        body: async (context) => Type.tuple([Type.atom(tag), context.vars.x]),
-      },
-    ];
-
     beforeEach(() => {
       // def my_fun(x), do: {:plain, x}
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Aaa.Bbb",
         "my_fun",
         1,
@@ -1351,16 +823,15 @@ describe("Interpreter", () => {
       );
 
       // def my_fun(x), do: {:copy, x}, the waiting copy
-      Interpreter.defineElixirFunctionCopy(
-        "Aaa.Bbb",
+      Interpreter.defineErlangFunctionCopy(
+        "Elixir.Aaa.Bbb",
         "my_fun",
         1,
-        "public",
-        asyncClausesReturning("copy"),
+        async (x) => Type.tuple([Type.atom("copy"), x]),
       );
 
       // defp my_private(x), do: {:plain, x}
-      Interpreter.defineElixirFunction(
+      defineFunctionFixture(
         "Aaa.Bbb",
         "my_private",
         1,
@@ -1369,50 +840,17 @@ describe("Interpreter", () => {
       );
 
       // defp my_private(x), do: {:copy, x}, the waiting copy
-      Interpreter.defineElixirFunctionCopy(
-        "Aaa.Bbb",
+      Interpreter.defineErlangFunctionCopy(
+        "Elixir.Aaa.Bbb",
         "my_private",
         1,
-        "private",
-        asyncClausesReturning("copy"),
+        async (x) => Type.tuple([Type.atom("copy"), x]),
       );
     });
 
     afterEach(() => {
       delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
-    });
-
-    it("runs the waiting body of a closure that has one", async () => {
-      const fun = Type.anonymousFunction(
-        1,
-        clausesReturning("plain"),
-        context,
-        null,
-        asyncClausesReturning("waiting"),
-      );
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("waiting"), Type.integer(1)]),
-      );
-    });
-
-    it("runs the only body of a closure that has no waiting body", async () => {
-      const fun = Type.anonymousFunction(1, clausesReturning("plain"), context);
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("plain"), Type.integer(1)]),
-      );
     });
 
     it("calls the waiting copy of an Elixir function a capture names", async () => {
@@ -1434,13 +872,7 @@ describe("Interpreter", () => {
 
     it("calls the waiting copy of a private function a capture in its module names", async () => {
       // &my_private/1, built in Aaa.Bbb
-      const fun = Type.functionCapture(
-        "Aaa.Bbb",
-        "my_private",
-        1,
-        clausesReturning("plain"),
-        context,
-      );
+      const fun = Type.functionCapture("Aaa.Bbb", "my_private", 1, context);
 
       const result = await Interpreter.asyncCallAnonymousFunction(fun, [
         Type.integer(1),
@@ -1474,27 +906,33 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.atom("async"));
     });
 
-    it("runs the body of a capture whose function the client doesn't have", () => {
-      // Like &Hologram.DB.sql/1, whose body raises the server-only error
-      const fun = Type.functionCapture(
-        "Xxx",
-        "my_fun",
+    // Like &Hologram.DB.sql/1
+    it("raises UndefinedFunctionError for a capture of a function the client doesn't have", () => {
+      const missingFunction = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("missing"),
         1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("$1")],
-            guards: [],
-            body: (_context) => Type.atom("raised"),
-          },
-        ],
-        context,
       );
 
-      const result = Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
+      const missingModule = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
 
-      assert.deepStrictEqual(result, Type.atom("raised"));
+      const args = [Type.integer(1)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(missingFunction, args),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "missing", 1),
+      );
+
+      assertBoxedError(
+        () => Interpreter.asyncCallAnonymousFunction(missingModule, args),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
     });
 
     it("raises BadFunctionError for a term that isn't a fun", () => {
@@ -1504,24 +942,6 @@ describe("Interpreter", () => {
         () => Interpreter.asyncCallAnonymousFunction(term, [Type.integer(1)]),
         "BadFunctionError",
         buildBadFunctionErrorMsg(term),
-      );
-    });
-
-    it("raises BadArityError when a closure gets the wrong number of args", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        clausesReturning("plain"),
-        context,
-        null,
-        asyncClausesReturning("waiting"),
-      );
-
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
       );
     });
 
@@ -1578,28 +998,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises FunctionClauseError when no clause of the waiting body matches", async () => {
-      const fun = Type.anonymousFunction(
-        1,
-        clausesReturning("plain"),
-        contextFixture({module: "Aaa.Bbb"}),
-        "-my_fun/0-fun-0-",
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: async (_context) => Type.atom("ok"),
-          },
-        ],
-      );
-
-      await assertBoxedErrorAsync(
-        () => Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(2)]),
-        "FunctionClauseError",
-        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-      );
-    });
-
     describe("frame tracking", () => {
       beforeEach(() => {
         CallStack.reset();
@@ -1607,134 +1005,21 @@ describe("Interpreter", () => {
       });
 
       afterEach(() => {
-        ERTS.moduleMetadata = {};
         globalThis.Hologram.config = {stacktraces: false};
-      });
-
-      it("keeps the closure's frame until its waiting body settles", async () => {
-        let framesAfterAwait;
-
-        const fun = Type.anonymousFunction(
-          1,
-          clausesReturning("plain"),
-          contextFixture({module: "Aaa.Bbb"}),
-          "-my_fun/0-fun-0-",
-          [
-            {
-              params: (_context) => [Type.variablePattern("x")],
-              guards: [],
-              body: async (_context) => {
-                await Promise.resolve();
-                framesAfterAwait = CallStack.snapshot();
-                return Type.atom("ok");
-              },
-              line: 11,
-            },
-          ],
-        );
-
-        const promise = Interpreter.asyncCallAnonymousFunction(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.strictEqual(CallStack.snapshot().length, 1);
-
-        await promise;
-
-        assert.deepStrictEqual(framesAfterAwait, [
-          {
-            module: "Aaa.Bbb",
-            moduleIsAtom: false,
-            function: "-my_fun/0-fun-0-",
-            arityOrArgs: 1,
-            file: null,
-            line: 11,
-            errorInfo: null,
-            hidden: false,
-          },
-        ]);
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("the frame of a waiting body carries the frame arity", async () => {
-        let framesDuringCall;
-
-        const fun = Type.anonymousFunction(
-          1,
-          clausesReturning("plain"),
-          contextFixture({module: "Aaa.Bbb"}),
-          "-my_fun/0-fun-0-",
-          [
-            {
-              params: (_context) => [Type.variablePattern("x")],
-              guards: [],
-              body: async (_context) => {
-                framesDuringCall = CallStack.snapshot();
-                return Type.atom("ok");
-              },
-            },
-          ],
-          3,
-        );
-
-        await Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(1)]);
-
-        assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
-      });
-
-      it("reports the function's own arity and args when no clause of a waiting body matches", async () => {
-        const fun = Type.anonymousFunction(
-          1,
-          clausesReturning("plain"),
-          contextFixture({module: "Aaa.Bbb"}),
-          "-my_fun/0-fun-0-",
-          [
-            {
-              params: (_context) => [Type.integer(1)],
-              guards: [],
-              body: async (_context) => Type.atom("ok"),
-            },
-          ],
-          3,
-        );
-
-        let error;
-
-        await assertBoxedErrorAsync(
-          async () => {
-            try {
-              await Interpreter.asyncCallAnonymousFunction(fun, [
-                Type.integer(2),
-              ]);
-            } catch (thrownError) {
-              error = thrownError;
-              throw thrownError;
-            }
-          },
-          "FunctionClauseError",
-          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-        );
-
-        assert.deepStrictEqual(
-          error.stacktrace.map((frame) => frame.arityOrArgs),
-          [Type.list([Type.integer(2)])],
-        );
       });
 
       it("pushes no frame of its own for a capture", async () => {
         let framesDuringCall;
 
-        Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 1, "public", [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: async (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("ok");
-            },
+        Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun",
+          1,
+          async (_x) => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
           },
-        ]);
+        );
 
         const fun = Interpreter.buildFunctionCapture(
           Type.alias("Aaa.Bbb"),
@@ -1750,107 +1035,6 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      describe("function called where it's written", () => {
-        const callerFrame = () => ({
-          module: "Aaa.Bbb",
-          moduleIsAtom: false,
-          function: "my_fun",
-          arityOrArgs: 0,
-          file: null,
-          line: 7,
-          errorInfo: null,
-          hidden: false,
-        });
-
-        const mergedFun = (param, body) =>
-          Type.anonymousFunction(
-            1,
-            clausesReturning("plain"),
-            contextFixture({module: "Aaa.Bbb"}),
-            "-my_fun/0-fun-0-",
-            [{params: (_context) => [param], guards: [], body, line: 11}],
-            null,
-          );
-
-        it("runs the waiting body in the caller's frame, whose line is back once it settles", async () => {
-          const frame = callerFrame();
-          let framesAfterAwait, lineAfterAwait;
-
-          const fun = mergedFun(Type.variablePattern("x"), async (_context) => {
-            await Promise.resolve();
-            Interpreter.setFrameLine(12);
-            framesAfterAwait = CallStack.snapshot();
-            lineAfterAwait = frame.line;
-
-            return Type.atom("ok");
-          });
-
-          CallStack.push(frame);
-          const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-            Type.integer(1),
-          ]);
-
-          assert.deepStrictEqual(result, Type.atom("ok"));
-          assert.deepStrictEqual(framesAfterAwait, [frame]);
-          assert.strictEqual(lineAfterAwait, 12);
-          assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-        });
-
-        it("keeps the caller's frame, at the line of the raise, when the waiting body raises", async () => {
-          const fun = mergedFun(Type.variablePattern("x"), async (_context) => {
-            await Promise.resolve();
-            Interpreter.setFrameLine(12);
-            throw new Error("my message");
-          });
-
-          CallStack.push(callerFrame());
-
-          let error;
-
-          try {
-            await Interpreter.asyncCallAnonymousFunction(fun, [
-              Type.integer(1),
-            ]);
-          } catch (thrownError) {
-            error = thrownError;
-          }
-
-          assert.strictEqual(error?.message, "my message");
-
-          assert.deepStrictEqual(CallStack.snapshot(), [
-            {...callerFrame(), line: 12},
-          ]);
-        });
-
-        it("has a frame of its own when no clause of the waiting body matches", async () => {
-          const fun = mergedFun(Type.integer(1), async (_context) =>
-            Type.atom("ok"),
-          );
-
-          CallStack.push(callerFrame());
-
-          let error;
-
-          try {
-            await Interpreter.asyncCallAnonymousFunction(fun, [
-              Type.integer(2),
-            ]);
-          } catch (thrownError) {
-            error = thrownError;
-          }
-
-          assert.deepStrictEqual(
-            error?.stacktrace.map((frame) => [frame.function, frame.line]),
-            [
-              ["-my_fun/0-fun-0-", 11],
-              ["my_fun", 7],
-            ],
-          );
-
-          assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-        });
       });
     });
   });
@@ -1943,13 +1127,91 @@ describe("Interpreter", () => {
       );
     });
 
+    it("calls a capture of a named function, hiding the caller's frame", async () => {
+      globalThis.Hologram.config = {stacktraces: true};
+
+      try {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_captured_fun",
+          1,
+          (_x) => Type.atom("plain"),
+        );
+
+        Interpreter.defineErlangFunctionCopy(
+          "aaa_bbb",
+          "my_captured_fun",
+          1,
+          async (x) => {
+            framesDuringCall = CallStack.snapshot();
+            return x;
+          },
+        );
+
+        const fun = Interpreter.buildFunctionCapture(
+          Type.atom("aaa_bbb"),
+          Type.atom("my_captured_fun"),
+          1,
+        );
+
+        CallStack.push(buildFrame("my_outer_fun"));
+        CallStack.push(buildFrame("my_fun"));
+
+        const result = await Interpreter.asyncCallFunLast(fun, [
+          Type.integer(1),
+        ]);
+
+        assert.deepStrictEqual(result, Type.integer(1));
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["my_captured_fun", "my_outer_fun"],
+        );
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
+
+    it("raises UndefinedFunctionError for a capture of a missing function", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(fun, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
+    });
+
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("abs"),
+        1,
+      );
+
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
     testPendingLambda(Interpreter.asyncCallFunLast, {tailCall: true});
   });
 
   describe("asyncCallNamedFunction()", () => {
     beforeEach(() => {
       // def my_fun(x), do: {:plain, x}
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 1, "public", [
+      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", [
         {
           params: (_context) => [Type.variablePattern("x")],
           guards: [],
@@ -1958,7 +1220,7 @@ describe("Interpreter", () => {
       ]);
 
       // defp my_private(x), do: x
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_private", 1, "private", [
+      defineFunctionFixture("Aaa.Bbb", "my_private", 1, "private", [
         {
           params: (_context) => [Type.variablePattern("x")],
           guards: [],
@@ -1988,14 +1250,12 @@ describe("Interpreter", () => {
 
     it("calls the waiting copy", async () => {
       // def my_fun(x), do: {:copy, x}
-      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [],
-          body: async (context) =>
-            Type.tuple([Type.atom("copy"), context.vars.x]),
-        },
-      ]);
+      Interpreter.defineErlangFunctionCopy(
+        "Elixir.Aaa.Bbb",
+        "my_fun",
+        1,
+        async (x) => Type.tuple([Type.atom("copy"), x]),
+      );
 
       const result = await Interpreter.asyncCallNamedFunction(
         Type.alias("Aaa.Bbb"),
@@ -2116,1344 +1376,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("asyncCase()", () => {
-    it("returns a Promise", () => {
-      const condition = Type.integer(1);
-
-      const clauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: async (_context) => Type.atom("ok"),
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = Interpreter.asyncCase(condition, clauses, context);
-
-      assert.instanceOf(result, Promise);
-    });
-
-    it("evaluates condition function with await", async () => {
-      const condition = async (_context) => Type.integer(1);
-
-      const clauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: async (_context) => Type.atom("matched"),
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncCase(condition, clauses, context);
-
-      assert.deepStrictEqual(result, Type.atom("matched"));
-    });
-
-    it("awaits clause body result", async () => {
-      const condition = Type.integer(1);
-
-      const clauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: async (_context) => {
-            return new Promise((resolve) =>
-              setTimeout(() => resolve(Type.atom("delayed")), 1),
-            );
-          },
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncCase(condition, clauses, context);
-
-      assert.deepStrictEqual(result, Type.atom("delayed"));
-    });
-  });
-
-  describe("asyncComprehension()", () => {
-    let context, prevIntoFun, prevToListFun;
-
-    beforeEach(() => {
-      context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      prevIntoFun = globalThis.Elixir_Enum["into/2"];
-
-      globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) => {
-        return enumerable;
-      };
-
-      prevToListFun = globalThis.Elixir_Enum["to_list/1"];
-
-      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
-        return enumerable;
-      };
-    });
-
-    afterEach(() => {
-      globalThis.Elixir_Enum["into/2"] = prevIntoFun;
-      globalThis.Elixir_Enum["to_list/1"] = prevToListFun;
-    });
-
-    it("returns a Promise", () => {
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1)]),
-      };
-
-      const result = Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => context.vars.x,
-        context,
-      );
-
-      assert.instanceOf(result, Promise);
-    });
-
-    it("awaits enumerable generator body", async () => {
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => context.vars.x,
-        context,
-      );
-
-      const expected = Type.list([Type.integer(1), Type.integer(2)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("awaits bitstring generator body", async () => {
-      // for <<x <- <<1, 2, 3>>>>, do: x
-
-      const generator = {
-        type: "bitstring_generator",
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.variablePattern("x"), {
-            type: "integer",
-          }),
-        ]),
-        body: async (_context) =>
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-            Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-            Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-          ]),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => context.vars.x,
-        context,
-      );
-
-      const expected = Type.list([
-        Type.integer(1),
-        Type.integer(2),
-        Type.integer(3),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("skips an element that doesn't match its pattern", async () => {
-      // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, do: y
-
-      const generator = {
-        type: "bitstring_generator",
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.integer(1), {
-            type: "integer",
-            size: Type.integer(8),
-          }),
-          Type.bitstringSegment(Type.variablePattern("y"), {
-            type: "integer",
-            size: Type.integer(8),
-          }),
-        ]),
-        body: async (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => context.vars.y,
-        context,
-      );
-
-      const expected = Type.list([Type.integer(5), Type.integer(7)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("awaits filters", async () => {
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
-      };
-
-      const filter = {
-        type: "filter",
-        filter: async (context) => {
-          // keep only values > 1
-          return Erlang[">/2"](context.vars.x, Type.integer(1));
-        },
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator, filter],
-        Type.list(),
-        false,
-        async (context) => context.vars.x,
-        context,
-      );
-
-      const expected = Type.list([Type.integer(2), Type.integer(3)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("awaits mapper", async () => {
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => {
-          return new Promise((resolve) =>
-            setTimeout(() => resolve(context.vars.x), 1),
-          );
-        },
-        context,
-      );
-
-      const expected = Type.list([Type.integer(1), Type.integer(2)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("generators can use variables bound by an earlier generator", async () => {
-      // for x <- [1, 2], y <- [x, x + 10], do: {x, y}
-
-      const generator1 = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const generator2 = {
-        type: "generator",
-        match: Type.variablePattern("y"),
-        guards: [],
-        body: async (context) =>
-          Type.list([
-            context.vars.x,
-            Erlang["+/2"](context.vars.x, Type.integer(10)),
-          ]),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator1, generator2],
-        Type.list(),
-        false,
-        async (context) => Type.tuple([context.vars.x, context.vars.y]),
-        context,
-      );
-
-      const expected = Type.list([
-        Type.tuple([Type.integer(1), Type.integer(1)]),
-        Type.tuple([Type.integer(1), Type.integer(11)]),
-        Type.tuple([Type.integer(2), Type.integer(2)]),
-        Type.tuple([Type.integer(2), Type.integer(12)]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("filters placed between generators prune the branch before the next generator runs", async () => {
-      // for x <- [[1, 2], :nope, [3]], is_list(x), y <- x, do: y
-      //
-      // The filter must reject :nope before `y <- x` is evaluated -
-      // the generator body throws if it is called for the pruned branch.
-
-      const generator1 = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) =>
-          Type.list([
-            Type.list([Type.integer(1), Type.integer(2)]),
-            Type.atom("nope"),
-            Type.list([Type.integer(3)]),
-          ]),
-      };
-
-      const filter = {
-        type: "filter",
-        filter: async (context) => Erlang["is_list/1"](context.vars.x),
-      };
-
-      const generator2 = {
-        type: "generator",
-        match: Type.variablePattern("y"),
-        guards: [],
-        body: async (context) => {
-          if (!Type.isList(context.vars.x)) {
-            throw new Error(
-              "the generator body was evaluated for a filtered-out branch",
-            );
-          }
-
-          return context.vars.x;
-        },
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator1, filter, generator2],
-        Type.list(),
-        false,
-        async (context) => context.vars.y,
-        context,
-      );
-
-      const expected = Type.list([
-        Type.integer(1),
-        Type.integer(2),
-        Type.integer(3),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("binds variables that later filters and the mapper can use", async () => {
-      // for x <- [1, 2], y = x * 2, y < 3, do: {x, y}
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const filter1 = {
-        type: "filter",
-        filter: async (context) =>
-          Interpreter.matchOperator(
-            Erlang["*/2"](context.vars.x, Type.integer(2)),
-            Type.variablePattern("y"),
-            context,
-          ),
-      };
-
-      const filter2 = {
-        type: "filter",
-        filter: async (context) =>
-          Erlang["</2"](context.vars.y, Type.integer(3)),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator, filter1, filter2],
-        Type.list(),
-        false,
-        async (context) => Type.tuple([context.vars.x, context.vars.y]),
-        context,
-      );
-
-      const expected = Type.list([
-        Type.tuple([Type.integer(1), Type.integer(2)]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("a match in a generator's enumerable doesn't drop items", async () => {
-      // for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
-
-      const list = Type.list([Type.integer(1), Type.integer(3)]);
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("z"),
-        guards: [],
-        body: async (context) =>
-          Erlang["element/2"](
-            Type.integer(1),
-            Interpreter.matchOperator(
-              Type.tuple([list, list]),
-              Type.tuple([
-                Type.variablePattern("y"),
-                Type.variablePattern("y"),
-              ]),
-              context,
-            ),
-          ),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => context.vars.z,
-        context,
-      );
-
-      assert.deepStrictEqual(result, list);
-      assert.notProperty(context.vars, "y");
-      assert.notProperty(context.vars, "__matched__");
-    });
-
-    it("a match in a later generator's enumerable doesn't reach later qualifiers", async () => {
-      // y = 5
-      // for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
-
-      context = contextFixture({vars: {y: Type.integer(5)}});
-
-      const generator1 = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1)]),
-      };
-
-      const generator2 = {
-        type: "generator",
-        match: Type.variablePattern("z"),
-        guards: [],
-        body: async (context) =>
-          Erlang["element/2"](
-            Type.integer(1),
-            Interpreter.matchOperator(
-              Type.tuple([
-                Type.list([context.vars.x]),
-                Type.list([context.vars.x]),
-              ]),
-              Type.tuple([
-                Type.variablePattern("y"),
-                Type.variablePattern("y"),
-              ]),
-              context,
-            ),
-          ),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator1, generator2],
-        Type.list(),
-        false,
-        async (context) => Type.tuple([context.vars.z, context.vars.y]),
-        context,
-      );
-
-      const expected = Type.list([
-        Type.tuple([Type.integer(1), Type.integer(5)]),
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-      assert.deepStrictEqual(context.vars, {y: Type.integer(5)});
-    });
-
-    it("a match left pending before the comprehension doesn't drop items", async () => {
-      // {w = 1, for z <- [1, 3], do: z}
-
-      Interpreter.matchOperator(
-        Type.integer(1),
-        Type.variablePattern("w"),
-        context,
-      );
-
-      const list = Type.list([Type.integer(1), Type.integer(3)]);
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("z"),
-        guards: [],
-        body: async (_context) => list,
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        false,
-        async (context) => context.vars.z,
-        context,
-      );
-
-      assert.deepStrictEqual(result, list);
-      assert.deepStrictEqual(context.vars.__matched__, {w: Type.integer(1)});
-    });
-
-    it("removes duplicate results when the unique flag is set", async () => {
-      // for x <- [1, 2, 1], uniq: true, do: x
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(1)]),
-      };
-
-      const result = await Interpreter.asyncComprehension(
-        [generator],
-        Type.list(),
-        true,
-        async (context) => context.vars.x,
-        context,
-      );
-
-      const expected = Type.list([Type.integer(1), Type.integer(2)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
-      Interpreter.asyncComprehension(
-        waitingQualifiers(qualifiers),
-        Type.list(),
-        false,
-        waitingClosure(body),
-        ...rest,
-      ),
-    );
-  });
-
-  describe("asyncComprehensionReduce()", () => {
-    let context, prevToListFun;
-
-    beforeEach(() => {
-      context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      prevToListFun = globalThis.Elixir_Enum["to_list/1"];
-
-      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
-        return enumerable;
-      };
-    });
-
-    afterEach(() => {
-      globalThis.Elixir_Enum["to_list/1"] = prevToListFun;
-    });
-
-    it("returns a Promise", () => {
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1)]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: async (context) =>
-          Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = Interpreter.asyncComprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.instanceOf(result, Promise);
-    });
-
-    it("awaits enumerable generator body", async () => {
-      // for x <- [1, 2, 3], reduce: 0 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: async (context) =>
-          Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = await Interpreter.asyncComprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(6));
-    });
-
-    it("awaits bitstring generator body", async () => {
-      // for <<x <- <<1, 2, 3>>>>, reduce: 0 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "bitstring_generator",
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.variablePattern("x"), {
-            type: "integer",
-          }),
-        ]),
-        body: async (_context) =>
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-            Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-            Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-          ]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: async (context) =>
-          Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = await Interpreter.asyncComprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(6));
-    });
-
-    it("awaits filters", async () => {
-      // for x <- [1, 2, 3], x > 1, reduce: 0 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
-      };
-
-      const filter = {
-        type: "filter",
-        filter: async (context) => {
-          // keep only values > 1
-          return Erlang[">/2"](context.vars.x, Type.integer(1));
-        },
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: async (context) =>
-          Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = await Interpreter.asyncComprehensionReduce(
-        [generator, filter],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(5));
-    });
-
-    it("awaits reducer clause body", async () => {
-      // for x <- [1, 2], reduce: 0 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: async (context) => {
-          return new Promise((resolve) =>
-            setTimeout(
-              () => resolve(Erlang["+/2"](context.vars.acc, context.vars.x)),
-              1,
-            ),
-          );
-        },
-      };
-
-      const result = await Interpreter.asyncComprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(3));
-    });
-
-    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
-      Interpreter.asyncComprehensionReduce(
-        waitingQualifiers(qualifiers),
-        Type.integer(0),
-        [
-          {
-            match: Type.variablePattern("acc"),
-            guards: [],
-            body: waitingClosure(body),
-          },
-        ],
-        ...rest,
-      ),
-    );
-  });
-
-  describe("asyncCond()", () => {
-    it("returns a Promise", () => {
-      const clauses = [
-        {
-          condition: async (_context) => Type.atom("true"),
-          body: async (_context) => Type.atom("ok"),
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = Interpreter.asyncCond(clauses, context);
-
-      assert.instanceOf(result, Promise);
-    });
-
-    it("awaits clause body result", async () => {
-      const clauses = [
-        {
-          condition: async (_context) => Type.atom("true"),
-          body: async (_context) => {
-            return new Promise((resolve) =>
-              setTimeout(() => resolve(Type.atom("delayed")), 1),
-            );
-          },
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncCond(clauses, context);
-
-      assert.deepStrictEqual(result, Type.atom("delayed"));
-    });
-  });
-
-  describe("asyncDotOperator()", () => {
-    afterEach(() => {
-      delete globalThis.Elixir_Aaa_Bbb;
-      delete globalThis.Erlang_Aaa_Dot;
-    });
-
-    it("calls the waiting copy of a module's function", async () => {
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: (_context) => Type.atom("plain"),
-        },
-      ]);
-
-      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: async (_context) => Type.atom("copy"),
-        },
-      ]);
-
-      const result = await Interpreter.asyncDotOperator(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("copy"));
-    });
-
-    it("calls a module's function that has no waiting version", () => {
-      Interpreter.defineErlangFunction("aaa_dot", "my_fun", 0, () =>
-        Type.atom("plain"),
-      );
-
-      const result = Interpreter.asyncDotOperator(
-        Type.atom("aaa_dot"),
-        Type.atom("my_fun"),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("plain"));
-    });
-
-    it("handles map key access", () => {
-      const key = Type.atom("b");
-      const value = Type.integer(2);
-
-      const left = Type.map([
-        [Type.atom("a"), Type.integer(1)],
-        [key, value],
-      ]);
-
-      assert.deepStrictEqual(Interpreter.asyncDotOperator(left, key), value);
-    });
-
-    it("raises undef for a module the client doesn't have", async () => {
-      let error;
-
-      try {
-        await Interpreter.asyncDotOperator(
-          Type.atom("nomod"),
-          Type.atom("my_fun"),
-        );
-      } catch (thrown) {
-        error = thrown;
-      }
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.deepStrictEqual(error.value, Type.atom("undef"));
-
-      assert.deepStrictEqual(
-        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
-        Type.tuple([
-          Type.atom("nomod"),
-          Type.atom("my_fun"),
-          Type.list(),
-          Type.list(),
-        ]),
-      );
-    });
-
-    it("raises BadMapError for nil", async () => {
-      await assertBoxedErrorAsync(
-        () => Interpreter.asyncDotOperator(Type.nil(), Type.atom("my_fun")),
-        "BadMapError",
-        "expected a map, got:\n\n    nil\n",
-      );
-    });
-
-    it("raises BadMapError for a boolean", async () => {
-      await assertBoxedErrorAsync(
-        () =>
-          Interpreter.asyncDotOperator(Type.boolean(true), Type.atom("my_fun")),
-        "BadMapError",
-        "expected a map, got:\n\n    true\n",
-      );
-    });
-  });
-
-  describe("asyncTry()", () => {
-    it("returns a Promise", () => {
-      const body = async (_context) => Type.atom("ok");
-      const context = contextFixture();
-      const result = Interpreter.asyncTry(body, [], [], [], null, context);
-
-      assert.instanceOf(result, Promise);
-    });
-
-    it("awaits body result", async () => {
-      const body = async (_context) => {
-        return new Promise((resolve) =>
-          setTimeout(() => resolve(Type.atom("delayed")), 1),
-        );
-      };
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncTry(
-        body,
-        [],
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("delayed"));
-    });
-
-    it("awaits an async after block before resolving", async () => {
-      const body = async (_context) => Type.atom("ok");
-
-      let afterRan = false;
-
-      const afterBlock = async (_context) => {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        afterRan = true;
-      };
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncTry(
-        body,
-        [],
-        [],
-        [],
-        afterBlock,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.isTrue(afterRan);
-    });
-
-    it("runs the after block and re-propagates the error when no clause matches", async () => {
-      const boxedError = new HologramBoxedError(
-        Type.errorStruct("MyError", "my message"),
-      );
-
-      const body = async (_context) => {
-        throw boxedError;
-      };
-
-      let afterRan = false;
-
-      const afterBlock = async (_context) => {
-        afterRan = true;
-      };
-
-      const context = contextFixture();
-
-      let caught;
-
-      try {
-        await Interpreter.asyncTry(body, [], [], [], afterBlock, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-      assert.isTrue(afterRan);
-    });
-
-    it("runs no catch clause and no after block when an exit signal ended the process", async () => {
-      const processExit = new ProcessExit(Type.atom("my_reason"));
-
-      const body = async (_context) => {
-        throw processExit;
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.variablePattern("k"),
-          value: Type.variablePattern("v"),
-          guards: [],
-          body: async (_context) => Type.atom("caught"),
-        },
-      ];
-
-      const afterBlock = sinon.spy();
-
-      let thrown;
-
-      try {
-        await Interpreter.asyncTry(
-          body,
-          [],
-          catchClauses,
-          [],
-          afterBlock,
-          contextFixture(),
-        );
-      } catch (error) {
-        thrown = error;
-      }
-
-      assert.strictEqual(thrown, processExit);
-      sinon.assert.notCalled(afterBlock);
-    });
-
-    it("carries out a thrown value whose class can't be checked and runs the after block", async () => {
-      const {proxy, revoke} = Proxy.revocable({}, {});
-      revoke();
-
-      const elseClauses = [
-        {
-          match: Type.atom("ok"),
-          guards: [],
-          body: async (_context) => {
-            throw proxy;
-          },
-        },
-      ];
-
-      const afterBlock = sinon.spy();
-
-      let thrown;
-
-      try {
-        await Interpreter.asyncTry(
-          async (_context) => Type.atom("ok"),
-          [],
-          [],
-          elseClauses,
-          afterBlock,
-          contextFixture(),
-        );
-      } catch (error) {
-        thrown = error;
-      }
-
-      assert.strictEqual(thrown, proxy);
-      sinon.assert.calledOnce(afterBlock);
-    });
-
-    it("matches the do block result against the else clauses", async () => {
-      const body = async (_context) => Type.integer(2);
-
-      const elseClauses = [
-        {
-          match: Type.integer(2),
-          guards: [],
-          body: async (_context) => Type.atom("two"),
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncTry(
-        body,
-        [],
-        [],
-        elseClauses,
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("two"));
-    });
-
-    it("raises TryClauseError when no else clause matches", async () => {
-      const body = async (_context) => Type.integer(3);
-
-      const elseClauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: async (_context) => Type.atom("one"),
-        },
-      ];
-
-      const context = contextFixture();
-
-      await assertBoxedErrorAsync(
-        () => Interpreter.asyncTry(body, [], [], elseClauses, null, context),
-        "TryClauseError",
-        "no try clause matching:\n\n    3\n",
-      );
-    });
-
-    it("rescues an :error-kind failure and awaits the rescue clause body", async () => {
-      const struct = Type.errorStruct("ArgumentError", "bad arg");
-
-      const body = async (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const rescueClauses = [
-        {
-          variable: Type.variablePattern("e"),
-          modules: [],
-          body: async (context) => context.vars.e,
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncTry(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, struct);
-    });
-
-    it("catches a :throw failure and awaits the catch clause body", async () => {
-      const thrown = Type.atom("thrown_value");
-
-      const body = async (_context) => {
-        throw new HologramBoxedError(thrown, Type.atom("throw"));
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.variablePattern("v"),
-          guards: [],
-          body: async (context) => context.vars.v,
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncTry(
-        body,
-        [],
-        catchClauses,
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, thrown);
-    });
-
-    describe("error reports", () => {
-      const struct = Type.errorStruct("MyError", "my message");
-
-      let frame;
-
-      beforeEach(() => {
-        CallStack.reset();
-
-        frame = {
-          module: "MyModule",
-          function: "my_fun",
-          arityOrArgs: 0,
-          file: "lib/my_module.ex",
-          line: 11,
-          errorInfo: null,
-        };
-
-        CallStack.push(frame);
-      });
-
-      afterEach(() => {
-        CallStack.reset();
-      });
-
-      it("leaves the deferring flag off while it waits", async () => {
-        const flags = [];
-
-        const body = async (_context) => {
-          flags.push(HologramBoxedError.deferring);
-          await waitForEventLoop();
-          flags.push(HologramBoxedError.deferring);
-
-          return Type.atom("ok");
-        };
-
-        const promise = Interpreter.asyncTry(
-          body,
-          [],
-          [],
-          [],
-          null,
-          contextFixture(),
-        );
-
-        flags.push(HologramBoxedError.deferring);
-        await promise;
-        flags.push(HologramBoxedError.deferring);
-
-        assert.deepStrictEqual(flags, [false, false, false, false]);
-      });
-
-      it("keeps the line of the raise when the after block moves the frame's line", async () => {
-        const error = new HologramBoxedError(struct);
-
-        const afterBlock = async (_context) => {
-          frame.line = 22;
-        };
-
-        let thrown;
-
-        try {
-          await Interpreter.asyncTry(
-            async (_context) => {
-              throw error;
-            },
-            [],
-            [],
-            [],
-            afterBlock,
-            contextFixture(),
-          );
-        } catch (caught) {
-          thrown = caught;
-        }
-
-        assert.strictEqual(thrown, error);
-        assert.equal(thrown.stacktrace[0].line, 11);
-      });
-
-      it("keeps the line of a raise in a rescue clause when the after block moves the frame's line", async () => {
-        const rescueClauses = [
-          {
-            variable: null,
-            modules: [],
-            body: async (_context) => {
-              frame.line = 15;
-              throw new HologramBoxedError(struct);
-            },
-          },
-        ];
-
-        const afterBlock = async (_context) => {
-          frame.line = 22;
-        };
-
-        let thrown;
-
-        try {
-          await Interpreter.asyncTry(
-            async (_context) => {
-              throw new HologramBoxedError(struct);
-            },
-            rescueClauses,
-            [],
-            [],
-            afterBlock,
-            contextFixture(),
-          );
-        } catch (caught) {
-          thrown = caught;
-        }
-
-        assert.equal(thrown.stacktrace[0].line, 15);
-      });
-    });
-  });
-
-  describe("asyncWith()", () => {
-    it("returns a Promise", () => {
-      const body = async (_context) => Type.atom("ok");
-      const context = contextFixture();
-      const result = Interpreter.asyncWith(body, [], [], context);
-
-      assert.instanceOf(result, Promise);
-    });
-
-    it("evaluates match clause expression with await", async () => {
-      const body = (context) => context.vars.x;
-
-      const clauses = [
-        {
-          match: Type.variablePattern("x"),
-          guards: [],
-          expression: async (_context) => Type.atom("matched"),
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncWith(body, clauses, [], context);
-
-      assert.deepStrictEqual(result, Type.atom("matched"));
-    });
-
-    it("awaits body result", async () => {
-      const body = async (_context) => {
-        return new Promise((resolve) =>
-          setTimeout(() => resolve(Type.atom("delayed")), 1),
-        );
-      };
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncWith(body, [], [], context);
-
-      assert.deepStrictEqual(result, Type.atom("delayed"));
-    });
-
-    it("awaits else clause body when a clause fails to match", async () => {
-      const body = (_context) => Type.atom("body");
-
-      const clauses = [
-        {
-          match: Type.atom("error"),
-          guards: [],
-          expression: async (_context) => Type.atom("ok"),
-        },
-      ];
-
-      const elseClauses = [
-        {
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: async (_context) => {
-            return new Promise((resolve) =>
-              setTimeout(() => resolve(Type.atom("recovered")), 1),
-            );
-          },
-        },
-      ];
-
-      const context = contextFixture();
-
-      const result = await Interpreter.asyncWith(
-        body,
-        clauses,
-        elseClauses,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("recovered"));
-    });
-
-    defineWithFrameTests((body, clauses, elseClauses, ...rest) =>
-      Interpreter.asyncWith(
-        waitingClosure(body),
-        clauses.map((clause) => ({
-          ...clause,
-          expression: waitingClosure(clause.expression),
-        })),
-        elseClauses.map((clause) => ({
-          ...clause,
-          body: waitingClosure(clause.body),
-        })),
-        ...rest,
-      ),
-    );
-  });
-
   describe("blameError()", () => {
     it("normalizes a bare reason", () => {
       const result = Interpreter.blameError(Type.atom("badarg"));
@@ -3495,7 +1417,7 @@ describe("Interpreter", () => {
   describe("buildContext()", () => {
     it("module undefined, vars undefined", () => {
       const result = Interpreter.buildContext();
-      const expected = {module: null, stacktrace: null, vars: {}};
+      const expected = {module: null, vars: {}};
 
       assert.deepStrictEqual(result, expected);
     });
@@ -3505,7 +1427,6 @@ describe("Interpreter", () => {
 
       const expected = {
         module: Type.atom("Elixir.MyModule"),
-        stacktrace: null,
         vars: {},
       };
 
@@ -3517,7 +1438,6 @@ describe("Interpreter", () => {
 
       const expected = {
         module: Type.atom("Elixir.MyModule"),
-        stacktrace: null,
         vars: {},
       };
 
@@ -3526,28 +1446,7 @@ describe("Interpreter", () => {
 
     it("module defined, null", () => {
       const result = Interpreter.buildContext({module: null});
-      const expected = {module: null, stacktrace: null, vars: {}};
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("stacktrace defined", () => {
-      const stacktrace = Type.list([
-        Type.tuple([
-          Type.alias("MyModule"),
-          Type.atom("my_fun"),
-          Type.integer(2),
-          Type.list(),
-        ]),
-      ]);
-
-      const result = Interpreter.buildContext({stacktrace});
-
-      const expected = {
-        module: null,
-        stacktrace,
-        vars: {},
-      };
+      const expected = {module: null, vars: {}};
 
       assert.deepStrictEqual(result, expected);
     });
@@ -3559,7 +1458,6 @@ describe("Interpreter", () => {
 
       const expected = {
         module: null,
-        stacktrace: null,
         vars: {a: Type.integer(1), b: Type.integer(2)},
       };
 
@@ -3568,10 +1466,6 @@ describe("Interpreter", () => {
   });
 
   describe("buildFunctionCapture()", () => {
-    beforeEach(() => {
-      ERTS.funSequence.reset();
-    });
-
     it("captures an Elixir module function", () => {
       const result = Interpreter.buildFunctionCapture(
         Type.alias("Kernel"),
@@ -3582,7 +1476,6 @@ describe("Interpreter", () => {
       assert.equal(result.capturedModule, "Kernel");
       assert.equal(result.capturedFunction, "inspect");
       assert.equal(result.arity, 1);
-      assert.equal(result.clauses.length, 1);
       assert.deepStrictEqual(result.context, Interpreter.buildContext());
 
       const callResult = Interpreter.callAnonymousFunction(result, [
@@ -3602,7 +1495,6 @@ describe("Interpreter", () => {
       assert.equal(result.capturedModule, ":erlang");
       assert.equal(result.capturedFunction, "+");
       assert.equal(result.arity, 2);
-      assert.equal(result.clauses.length, 1);
 
       const callResult = Interpreter.callAnonymousFunction(result, [
         Type.integer(2),
@@ -3674,31 +1566,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises the raw function_clause reason when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        contextFixture({module: "Aaa.Bbb"}),
-      );
-
-      let caught;
-
-      try {
-        Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
-      } catch (error) {
-        caught = error;
-      }
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
-    });
-
     it("raises BadFunctionError for a term that isn't a fun", () => {
       const term = Type.integer(1);
 
@@ -3749,465 +1616,49 @@ describe("Interpreter", () => {
     });
   });
 
-  // Only frame tracking is unit-tested here - clause dispatch behavior is
-  // covered by feature and consistency tests, because its unit tests would
-  // need updating each time Hologram.Compiler.Encoder's implementation
-  // changes.
   describe("callAnonymousFunction() frame tracking", () => {
-    const context = contextFixture({module: "Aaa.Bbb"});
-
-    const okClauses = (onCall) => [
-      {
-        params: (_context) => [Type.variablePattern("x")],
-        guards: [],
-        body: (_context) => {
-          onCall();
-          return Type.atom("ok");
-        },
-      },
-    ];
-
     beforeEach(() => {
       CallStack.reset();
       globalThis.Hologram.config = {stacktraces: true};
     });
 
     afterEach(() => {
-      ERTS.moduleMetadata = {};
       globalThis.Hologram.config = {stacktraces: false};
-    });
-
-    it("pushes the fun's frame for the duration of the call", () => {
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(framesDuringCall, [
-        {
-          module: "Aaa.Bbb",
-          moduleIsAtom: false,
-          function: null,
-          arityOrArgs: 1,
-          file: null,
-          line: null,
-          errorInfo: null,
-          hidden: false,
-        },
-      ]);
-
-      assert.deepStrictEqual(CallStack.snapshot(), []);
-    });
-
-    it("the frame carries the frame arity", () => {
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
-        "-my_fun/0-fun-0-",
-        null,
-        3,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
-    });
-
-    it("reports the function's own arity and args when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        context,
-        "-my_fun/0-fun-0-",
-        null,
-        3,
-      );
-
-      let error;
-
-      assertBoxedError(
-        () => {
-          try {
-            Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
-          } catch (thrownError) {
-            error = thrownError;
-            throw thrownError;
-          }
-        },
-        "FunctionClauseError",
-        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-      );
-
-      assert.deepStrictEqual(
-        error.stacktrace.map((frame) => frame.arityOrArgs),
-        [Type.list([Type.integer(2)])],
-      );
-    });
-
-    describe("function called where it's written", () => {
-      const callerFrame = () => ({
-        module: "Aaa.Bbb",
-        moduleIsAtom: false,
-        function: "my_fun",
-        arityOrArgs: 0,
-        file: null,
-        line: 7,
-        errorInfo: null,
-        hidden: false,
-      });
-
-      const mergedFun = (param, body) =>
-        Type.anonymousFunction(
-          1,
-          [{params: (_context) => [param], guards: [], body, line: 11}],
-          context,
-          "-my_fun/0-fun-0-",
-          null,
-          null,
-        );
-
-      it("runs the body in the caller's frame, whose line is back after the return", () => {
-        const frame = callerFrame();
-        let framesDuringCall, lineDuringCall;
-
-        const fun = mergedFun(Type.variablePattern("x"), (_context) => {
-          Interpreter.setFrameLine(12);
-          framesDuringCall = CallStack.snapshot();
-          lineDuringCall = frame.line;
-
-          return Type.atom("ok");
-        });
-
-        CallStack.push(frame);
-        const result = Interpreter.callAnonymousFunction(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.deepStrictEqual(result, Type.atom("ok"));
-        assert.deepStrictEqual(framesDuringCall, [frame]);
-        assert.strictEqual(lineDuringCall, 12);
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      });
-
-      it("keeps the caller's frame, at the line of the raise, when the body raises", () => {
-        const fun = mergedFun(Type.variablePattern("x"), (_context) => {
-          Interpreter.setFrameLine(12);
-          throw new Error("my message");
-        });
-
-        CallStack.push(callerFrame());
-
-        assert.throw(
-          () => Interpreter.callAnonymousFunction(fun, [Type.integer(1)]),
-          "my message",
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), [
-          {...callerFrame(), line: 12},
-        ]);
-      });
-
-      it("runs the body when there is no caller's frame", () => {
-        const fun = mergedFun(Type.variablePattern("x"), (_context) =>
-          Type.atom("ok"),
-        );
-
-        const result = Interpreter.callAnonymousFunction(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.deepStrictEqual(result, Type.atom("ok"));
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("has a frame of its own in guards and when no clause matches", () => {
-        let framesDuringGuard;
-
-        const fun = Type.anonymousFunction(
-          1,
-          [
-            {
-              params: (_context) => [Type.variablePattern("x")],
-              guards: [
-                (_context) => {
-                  framesDuringGuard = CallStack.snapshot().map((frame) => [
-                    frame.function,
-                    frame.arityOrArgs,
-                  ]);
-
-                  return Type.boolean(false);
-                },
-              ],
-              body: (_context) => Type.atom("ok"),
-              line: 11,
-            },
-          ],
-          context,
-          "-my_fun/0-fun-0-",
-          null,
-          null,
-        );
-
-        CallStack.push(callerFrame());
-
-        let error;
-
-        assertBoxedError(
-          () => {
-            try {
-              Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
-            } catch (thrownError) {
-              error = thrownError;
-              throw thrownError;
-            }
-          },
-          "FunctionClauseError",
-          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-        );
-
-        assert.deepStrictEqual(framesDuringGuard, [
-          ["-my_fun/0-fun-0-", 1],
-          ["my_fun", 0],
-        ]);
-
-        assert.deepStrictEqual(
-          error.stacktrace.map((frame) => [frame.function, frame.line]),
-          [
-            ["-my_fun/0-fun-0-", 11],
-            ["my_fun", 7],
-          ],
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
-      });
-    });
-
-    it("pops the frame when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        context,
-        "-my_fun/0-fun-0-",
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunction(fun, [Type.integer(2)]),
-        "FunctionClauseError",
-        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
-      );
-
-      assert.deepStrictEqual(CallStack.snapshot(), []);
-    });
-
-    // A line is recorded when a clause matches, so a call matching none would
-    // otherwise report the function without saying where it is.
-    it("reports the first clause when no clause matches", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-            line: 11,
-          },
-          {
-            params: (_context) => [Type.integer(2)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-            line: 22,
-          },
-        ],
-        context,
-        "-my_fun/0-fun-0-",
-      );
-
-      let error;
-
-      try {
-        Interpreter.callAnonymousFunction(fun, [Type.integer(3)]);
-      } catch (thrownError) {
-        error = thrownError;
-      }
-
-      assert.deepStrictEqual(error.stacktrace, [
-        {
-          module: "Aaa.Bbb",
-          function: "-my_fun/0-fun-0-",
-          arityOrArgs: Type.list([Type.integer(3)]),
-          file: null,
-          line: 11,
-          errorInfo: null,
-        },
-      ]);
-    });
-
-    it("names no function when the function carries no name", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-          },
-        ],
-        context,
-      );
-
-      // Every anonymous function in transpiled code is named by the compiler,
-      // so only one built by the client runtime itself lands here.
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunction(fun, [Type.integer(2)]),
-        "FunctionClauseError",
-        "no function clause matches",
-      );
-    });
-
-    it("the frame carries the file the module registered", () => {
-      let framesDuringCall;
-
-      ERTS.registerModuleMetadata({
-        "Iii.Jjj": {app: "my_app", file: "lib/iii/jjj.ex"},
-      });
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        contextFixture({module: "Iii.Jjj"}),
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.equal(framesDuringCall[0].file, "lib/iii/jjj.ex");
-
-      // cleanup
-      delete globalThis.Elixir_Iii_Jjj;
-    });
-
-    it("the frame carries the matched clause's line", () => {
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.atom("a")],
-            guards: [],
-            body: (_context) => Type.atom("expr_a"),
-            line: 3,
-          },
-          {
-            params: (_context) => [Type.atom("b")],
-            guards: [],
-            body: (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("expr_b");
-            },
-            line: 5,
-          },
-        ],
-        context,
-      );
-
-      Interpreter.callAnonymousFunction(fun, [Type.atom("b")]);
-
-      assert.equal(framesDuringCall[0].line, 5);
     });
 
     it("doesn't push a frame for a capture of a named function", () => {
       let framesDuringCall;
 
-      const capture = Type.functionCapture(
-        "Ccc.Ddd",
-        "my_fun",
+      defineFunctionFixture("Ccc.Ddd", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          guards: [],
+          body: (_context) => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        },
+      ]);
+
+      const capture = Interpreter.buildFunctionCapture(
+        Type.alias("Ccc.Ddd"),
+        Type.atom("my_fun"),
         1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
       );
 
-      Interpreter.callAnonymousFunction(capture, [Type.integer(1)]);
+      try {
+        Interpreter.callAnonymousFunction(capture, [Type.integer(1)]);
+      } finally {
+        delete globalThis.Elixir_Ccc_Ddd;
+      }
 
-      assert.deepStrictEqual(framesDuringCall, []);
-    });
-
-    it("doesn't track frames when client stacktraces are disabled", () => {
-      globalThis.Hologram.config = {stacktraces: false};
-
-      let framesDuringCall;
-
-      const fun = Type.anonymousFunction(
-        1,
-        okClauses(() => (framesDuringCall = CallStack.snapshot())),
-        context,
+      // The one frame is the function's own.
+      assert.deepStrictEqual(
+        framesDuringCall.map((frame) => [frame.module, frame.function]),
+        [["Ccc.Ddd", "my_fun"]],
       );
 
-      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(framesDuringCall, []);
-    });
-  });
-
-  it("cloneContext()", () => {
-    const context = {
-      module: Type.atom("MyModule1"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(2),
-      },
-    };
-
-    const clone = Interpreter.cloneContext(context);
-
-    assert.deepStrictEqual(clone, {
-      module: Type.atom("MyModule1"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(2),
-      },
-    });
-
-    clone.module = Type.atom("MyModule2");
-    clone.vars.b = Type.integer(20);
-
-    assert.deepStrictEqual(context, {
-      module: Type.atom("MyModule1"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(2),
-      },
-    });
-
-    assert.deepStrictEqual(clone, {
-      module: Type.atom("MyModule2"),
-      stacktrace: null,
-      vars: {
-        a: Type.integer(1),
-        b: Type.integer(20),
-      },
+      assert.deepStrictEqual(CallStack.snapshot(), []);
     });
   });
 
@@ -4225,7 +1676,7 @@ describe("Interpreter", () => {
     const waitingClauses = clauses(async (context) => context.vars.x);
 
     it("returns what a callback that doesn't wait returns", () => {
-      const fun = Type.anonymousFunction(
+      const fun = clauseFunFixture(
         1,
         clauses((context) => context.vars.x),
         context,
@@ -4236,54 +1687,6 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(result, Type.integer(1));
-    });
-
-    it("raises for a callback that waits, naming the function it was defined in", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        waitingClauses,
-        context,
-        "-my_fun/0-fun-0-",
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in Aaa.Bbb.my_fun/0",
-          "it was called from code that can't wait for it",
-        ),
-      );
-    });
-
-    it("raises for a callback that waits, defined outside of any function", () => {
-      const fun = Type.anonymousFunction(1, waitingClauses, context);
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in Aaa.Bbb",
-          "it was called from code that can't wait for it",
-        ),
-      );
-    });
-
-    it("raises for a callback that waits, defined outside of any module", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        waitingClauses,
-        contextFixture({module: null}),
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "an anonymous function",
-          "it was called from code that can't wait for it",
-        ),
-      );
     });
 
     it("raises for a compiled fun that waits, naming where it was defined", () => {
@@ -4308,27 +1711,30 @@ describe("Interpreter", () => {
     });
 
     it("raises for a capture of a function that waits", () => {
-      // &Aaa.Bbb.my_fun/1
-      const fun = Type.functionCapture(
-        "Aaa.Bbb",
-        "my_fun",
+      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", waitingClauses);
+
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
         1,
-        waitingClauses,
-        context,
       );
 
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the function &Aaa.Bbb.my_fun/1",
-          "it was called from code that can't wait for it",
-        ),
-      );
+      try {
+        assertBoxedError(
+          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+          "Hologram.MisuseError",
+          buildCantWaitErrorMsg(
+            "the function &Aaa.Bbb.my_fun/1",
+            "it was called from code that can't wait for it",
+          ),
+        );
+      } finally {
+        delete globalThis.Elixir_Aaa_Bbb;
+      }
     });
 
     it("names the caller when given", () => {
-      const fun = Type.anonymousFunction(1, waitingClauses, context);
+      const fun = clauseFunFixture(1, waitingClauses, context);
 
       assertBoxedError(
         () =>
@@ -4349,7 +1755,7 @@ describe("Interpreter", () => {
       beforeEach(() => {
         // def run(fun), do: fun.(1), with no waiting copy, so its waiting key is the plain
         // function itself
-        Interpreter.defineElixirFunction("Aaa.Bbb", "run", 1, "public", [
+        defineFunctionFixture("Aaa.Bbb", "run", 1, "public", [
           {
             params: (_context) => [Type.variablePattern("fun")],
             guards: [],
@@ -4365,7 +1771,7 @@ describe("Interpreter", () => {
         delete globalThis.Elixir_Aaa_Bbb;
       });
 
-      const callback = () => Type.anonymousFunction(1, waitingClauses, context);
+      const callback = () => clauseFunFixture(1, waitingClauses, context);
 
       const expectedMessage = buildCantWaitErrorMsg(
         "the anonymous function in Aaa.Bbb",
@@ -4408,7 +1814,7 @@ describe("Interpreter", () => {
       process.on("unhandledRejection", onUnhandledRejection);
 
       try {
-        const fun = Type.anonymousFunction(
+        const fun = clauseFunFixture(
           1,
           clauses(async (_context) => {
             await waitForEventLoop();
@@ -4457,27 +1863,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("calls an interpreted closure", () => {
-      const fun = Type.anonymousFunction(
-        1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("x")],
-            guards: [],
-            body: (context) => Type.tuple([context.vars.x, context.vars.y]),
-          },
-        ],
-        contextFixture({vars: {y: Type.integer(2)}}),
-      );
-
-      const result = Interpreter.callFun(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.integer(1), Type.integer(2)]),
-      );
-    });
-
     it("calls a capture", () => {
       const fun = Interpreter.buildFunctionCapture(
         Type.atom("erlang"),
@@ -4511,6 +1896,36 @@ describe("Interpreter", () => {
         () => Interpreter.callFun(fun, args),
         "BadArityError",
         buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("+"),
+        2,
+      );
+
+      const args = [Type.integer(1)];
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    it("raises UndefinedFunctionError for a capture of a missing function", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callFun(fun, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
       );
     });
 
@@ -4640,6 +2055,103 @@ describe("Interpreter", () => {
 
         assert.isFalse(CallStack.peek().hidden);
       }
+    });
+
+    it("calls a capture of a named function, hiding the caller's frame", () => {
+      globalThis.Hologram.config = {stacktraces: true};
+
+      try {
+        let framesDuringCall;
+
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_captured_fun",
+          1,
+          (x) => {
+            framesDuringCall = CallStack.snapshot();
+            return x;
+          },
+        );
+
+        const fun = Interpreter.buildFunctionCapture(
+          Type.atom("aaa_bbb"),
+          Type.atom("my_captured_fun"),
+          1,
+        );
+
+        CallStack.push(buildFrame("my_outer_fun"));
+        CallStack.push(buildFrame("my_fun"));
+
+        const result = Interpreter.callFunLast(fun, [Type.integer(1)]);
+
+        assert.deepStrictEqual(result, Type.integer(1));
+
+        assert.deepStrictEqual(
+          framesDuringCall.map((frame) => frame.function),
+          ["my_captured_fun", "my_outer_fun"],
+        );
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
+
+    it("raises UndefinedFunctionError for a capture of a missing function", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.alias("Xxx"),
+        Type.atom("my_fun"),
+        1,
+      );
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(fun, [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
+    });
+
+    it("raises for a capture of a function that waits", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_captured_fun",
+        1,
+        async (x) => x,
+      );
+
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_captured_fun"),
+        1,
+      );
+
+      try {
+        assertBoxedError(
+          () => Interpreter.callFunLast(fun, [Type.integer(1)]),
+          "Hologram.MisuseError",
+          buildCantWaitErrorMsg(
+            "the function &:aaa_bbb.my_captured_fun/1",
+            "it was called from code that can't wait for it",
+          ),
+        );
+      } finally {
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
+
+    it("raises BadArityError when a capture gets the wrong number of args", () => {
+      const fun = Interpreter.buildFunctionCapture(
+        Type.atom("erlang"),
+        Type.atom("abs"),
+        1,
+      );
+
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.callFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
     });
 
     testPendingLambda(Interpreter.callFunLast, {tailCall: true});
@@ -4839,72 +2351,22 @@ describe("Interpreter", () => {
       }
     });
 
-    describe("in a try", () => {
-      const clauses = {
-        rescue: {
-          variable: null,
-          modules: [],
-          body: (context) => context.stacktrace,
-        },
-        catch: {
-          kind: Type.variablePattern("k"),
-          value: Type.variablePattern("v"),
-          guards: [],
-          body: (context) => context.stacktrace,
-        },
-      };
+    it("a reraise with the boxed stacktrace carries the limited stacktrace, also to the report", () => {
+      let reraised;
 
-      const raise = (_context) => {
-        throw error;
-      };
-
-      const runTry = (body, {rescueClauses = [], catchClauses = []}) =>
-        Interpreter.try(
-          body,
-          rescueClauses,
-          catchClauses,
-          [],
-          null,
-          contextFixture(),
+      try {
+        Erlang["raise/3"](
+          Type.atom("error"),
+          Type.atom("my_reason"),
+          Interpreter.boxStacktrace(error),
         );
+      } catch (thrown) {
+        reraised = thrown;
+      }
 
-      it("__STACKTRACE__ is limited in a rescue clause", () => {
-        assert.deepStrictEqual(
-          runTry(raise, {rescueClauses: [clauses.rescue]}),
-          limited,
-        );
-      });
-
-      it("__STACKTRACE__ is limited in a catch clause", () => {
-        assert.deepStrictEqual(
-          runTry(raise, {catchClauses: [clauses.catch]}),
-          limited,
-        );
-      });
-
-      it("a reraise with __STACKTRACE__ carries the limited stacktrace, also to the report", () => {
-        const reraise = {
-          ...clauses.rescue,
-          body: (context) =>
-            Erlang["raise/3"](
-              Type.atom("error"),
-              Type.atom("my_reason"),
-              context.stacktrace,
-            ),
-        };
-
-        let reraised;
-
-        try {
-          runTry(raise, {rescueClauses: [reraise]});
-        } catch (thrown) {
-          reraised = thrown;
-        }
-
-        assert.deepStrictEqual(reraised.stacktrace, limited);
-        assert.include(reraised.message, "lib/my_module.ex:8:");
-        assert.notInclude(reraised.message, "lib/my_module.ex:9:");
-      });
+      assert.deepStrictEqual(reraised.stacktrace, limited);
+      assert.include(reraised.message, "lib/my_module.ex:8:");
+      assert.notInclude(reraised.message, "lib/my_module.ex:9:");
     });
   });
 
@@ -5093,7 +2555,7 @@ describe("Interpreter", () => {
 
       it("function > atom", () => {
         const result = Interpreter.compareTerms(
-          Type.anonymousFunction(0, [], contextFixture()),
+          clauseFunFixture(0, [], contextFixture()),
           Type.atom("abc"),
         );
 
@@ -5102,7 +2564,7 @@ describe("Interpreter", () => {
 
       it("function > reference", () => {
         const result = Interpreter.compareTerms(
-          Type.anonymousFunction(0, [], contextFixture()),
+          clauseFunFixture(0, [], contextFixture()),
           Type.reference("my_node@my_host", 1, [3, 2, 1]),
         );
 
@@ -5112,7 +2574,7 @@ describe("Interpreter", () => {
       it("port > function", () => {
         const result = Interpreter.compareTerms(
           Type.port("my_node@my_host", [11, 0]),
-          Type.anonymousFunction(0, [], contextFixture()),
+          clauseFunFixture(0, [], contextFixture()),
         );
 
         assert.equal(result, 1);
@@ -5139,9 +2601,7 @@ describe("Interpreter", () => {
 
     describe("anonymous function type", () => {
       const capture = (module, fun, arity) =>
-        Type.functionCapture(module, fun, arity, [], contextFixture());
-
-      const closure = () => Type.anonymousFunction(1, [], contextFixture());
+        Type.functionCapture(module, fun, arity, contextFixture());
 
       const compiledFun = (module, index, oldUniq, env) =>
         Type.compiledFunction(
@@ -5156,62 +2616,26 @@ describe("Interpreter", () => {
 
       it("equal captures", () => {
         const result = Interpreter.compareTerms(
-          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
-          Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
+          Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
         );
 
         assert.equal(result, 0);
       });
 
       it("the same local function", () => {
-        const fun = Type.anonymousFunction(0, [], contextFixture());
+        const fun = clauseFunFixture(0, [], contextFixture());
         const result = Interpreter.compareTerms(fun, fun);
 
         assert.equal(result, 0);
       });
 
-      it("closure < capture", () => {
-        const result = Interpreter.compareTerms(
-          closure(),
-          capture(":lists", "reverse", 1),
-        );
-
-        assert.equal(result, -1);
-      });
-
-      it("capture > closure", () => {
-        const result = Interpreter.compareTerms(
-          capture(":lists", "reverse", 1),
-          closure(),
-        );
-
-        assert.equal(result, 1);
-      });
-
-      it("compiled function < closure", () => {
-        const result = Interpreter.compareTerms(
-          compiledFun("my_module", 0, 1, []),
-          closure(),
-        );
-
-        assert.equal(result, -1);
-      });
-
       it("compiled function < capture", () => {
-        const result = Interpreter.compareTerms(
-          compiledFun("my_module", 0, 1, []),
-          capture(":lists", "reverse", 1),
-        );
+        const fun = compiledFun("my_module", 0, 1, []);
+        const captured = capture(":lists", "reverse", 1);
 
-        assert.equal(result, -1);
-      });
-
-      it("closures by creation order", () => {
-        const fun1 = closure();
-        const fun2 = closure();
-
-        assert.equal(Interpreter.compareTerms(fun1, fun2), -1);
-        assert.equal(Interpreter.compareTerms(fun2, fun1), 1);
+        assert.equal(Interpreter.compareTerms(fun, captured), -1);
+        assert.equal(Interpreter.compareTerms(captured, fun), 1);
       });
 
       it("compiled functions by module", () => {
@@ -5553,8 +2977,8 @@ describe("Interpreter", () => {
       it("size decides before function keys", () => {
         const result = Interpreter.compareTerms(
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -5574,8 +2998,8 @@ describe("Interpreter", () => {
             [Type.atom("c"), Type.integer(3)],
           ]),
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
         );
 
@@ -5584,8 +3008,8 @@ describe("Interpreter", () => {
 
       it("the same map with function keys", () => {
         const map = Type.map([
-          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-          [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+          [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+          [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
         ]);
 
         const result = Interpreter.compareTerms(map, map);
@@ -5594,8 +3018,8 @@ describe("Interpreter", () => {
       });
 
       it("equal maps with function keys", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -5618,8 +3042,8 @@ describe("Interpreter", () => {
             [Type.atom("b"), Type.integer(2)],
           ]),
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
         );
 
@@ -5629,8 +3053,8 @@ describe("Interpreter", () => {
       it("a key of a lower type decides before function keys, reversed", () => {
         const result = Interpreter.compareTerms(
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(2)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(2)],
           ]),
           Type.map([
             [Type.atom("a"), Type.integer(1)],
@@ -5642,8 +3066,8 @@ describe("Interpreter", () => {
       });
 
       it("values of a lower type key decide before function keys", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -5664,8 +3088,8 @@ describe("Interpreter", () => {
       it("keys of a lower type that only one map has decide", () => {
         const result = Interpreter.compareTerms(
           Type.map([
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
-            [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
+            [clauseFunFixture(0, [], contextFixture()), Type.integer(1)],
           ]),
           Type.map([
             [Type.tuple([Type.atom("a")]), Type.integer(1)],
@@ -5677,8 +3101,8 @@ describe("Interpreter", () => {
       });
 
       it("values decide under function keys", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -5698,25 +3122,13 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(1),
             ],
           ]),
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(1),
             ],
           ]),
@@ -5729,25 +3141,13 @@ describe("Interpreter", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(2),
             ],
           ]),
           Type.map([
             [
-              Type.functionCapture(
-                "MyModule",
-                "my_fun",
-                1,
-                [],
-                contextFixture(),
-              ),
+              Type.functionCapture("MyModule", "my_fun", 1, contextFixture()),
               Type.integer(1),
             ],
           ]),
@@ -5783,8 +3183,8 @@ describe("Interpreter", () => {
       });
 
       it("function keys decide in order", () => {
-        const fun1 = Type.anonymousFunction(0, [], contextFixture());
-        const fun2 = Type.anonymousFunction(0, [], contextFixture());
+        const fun1 = clauseFunFixture(0, [], contextFixture());
+        const fun2 = clauseFunFixture(0, [], contextFixture());
 
         const result = Interpreter.compareTerms(
           Type.map([
@@ -6780,2339 +4180,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("comprehension()", () => {
-    let context, prevIntoFun, prevToListFun;
-
-    beforeEach(() => {
-      context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-      prevIntoFun = globalThis.Elixir_Enum["into/2"];
-
-      globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) => {
-        return enumerable;
-      };
-
-      prevToListFun = globalThis.Elixir_Enum["to_list/1"];
-
-      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
-        return enumerable;
-      };
-    });
-
-    afterEach(() => {
-      globalThis.Elixir_Enum["into/2"] = prevIntoFun;
-      globalThis.Elixir_Enum["to_list/1"] = prevToListFun;
-    });
-
-    describe("enumerable generator", () => {
-      it("generates combinations of enumerables items", () => {
-        // for x <- [1, 2], y <- [3, 4], do: {x, y}
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(3), Type.integer(4)]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.map(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(3)]),
-          Type.tuple([Type.integer(1), Type.integer(4)]),
-          Type.tuple([Type.integer(2), Type.integer(3)]),
-          Type.tuple([Type.integer(2), Type.integer(4)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("can use variables bound by an earlier generator", () => {
-        // for x <- [1, 2], y <- [x, x + 10], do: {x, y}
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: (context) =>
-            Type.list([
-              context.vars.x,
-              Erlang["+/2"](context.vars.x, Type.integer(10)),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(1)]),
-          Type.tuple([Type.integer(1), Type.integer(11)]),
-          Type.tuple([Type.integer(2), Type.integer(2)]),
-          Type.tuple([Type.integer(2), Type.integer(12)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("ignores enumerable items that don't match the pattern", () => {
-        // for {11, x} <- [1, {11, 2}, 3, {11, 4}],
-        //     {12, y} <- [5, {12, 6}, 7, {12, 8}],
-        //     do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([
-            Type.integer(1),
-            Type.tuple([Type.integer(11), Type.integer(2)]),
-            Type.integer(3),
-            Type.tuple([Type.integer(11), Type.integer(4)]),
-          ]);
-
-        const generator1 = {
-          type: "generator",
-          match: Type.tuple([Type.integer(11), Type.variablePattern("x")]),
-          guards: [],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([
-            Type.integer(5),
-            Type.tuple([Type.integer(12), Type.integer(6)]),
-            Type.integer(7),
-            Type.tuple([Type.integer(12), Type.integer(8)]),
-          ]);
-
-        const generator2 = {
-          type: "generator",
-          match: Type.tuple([Type.integer(12), Type.variablePattern("y")]),
-          guards: [],
-          body: enumerable2,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(2), Type.integer(6)]),
-          Type.tuple([Type.integer(2), Type.integer(8)]),
-          Type.tuple([Type.integer(4), Type.integer(6)]),
-          Type.tuple([Type.integer(4), Type.integer(8)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("uses Enum.to_list/1 to convert generator enumerables to lists", () => {
-        // for x <- [1, 2], y <- [3, 4], do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2)]);
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([Type.integer(3), Type.integer(4)]);
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: enumerable2,
-        };
-
-        const stub = sinon
-          .stub(Elixir_Enum, "to_list/1")
-          .callsFake((enumerable) => enumerable);
-
-        Interpreter.comprehension(
-          [generator1, generator2],
-          Type.map(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        sinon.assert.calledWith(stub, enumerable1(context));
-        sinon.assert.calledWith(stub, enumerable2(context));
-
-        Elixir_Enum["to_list/1"].restore();
-      });
-
-      it("a match in a generator's enumerable doesn't drop items", () => {
-        // for z <- elem({y, y} = {[1, 3], [1, 3]}, 0), do: z
-
-        const list = Type.list([Type.integer(1), Type.integer(3)]);
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("z"),
-          guards: [],
-          body: (context) =>
-            Erlang["element/2"](
-              Type.integer(1),
-              Interpreter.matchOperator(
-                Type.tuple([list, list]),
-                Type.tuple([
-                  Type.variablePattern("y"),
-                  Type.variablePattern("y"),
-                ]),
-                context,
-              ),
-            ),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.z,
-          context,
-        );
-
-        assert.deepStrictEqual(result, list);
-        assert.notProperty(context.vars, "y");
-        assert.notProperty(context.vars, "__matched__");
-      });
-
-      it("a match in a later generator's enumerable doesn't reach later qualifiers", () => {
-        // y = 5
-        // for x <- [1], z <- elem({y, y} = {[x], [x]}, 0), do: {z, y}
-
-        context = contextFixture({vars: {y: Type.integer(5)}});
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(1)]),
-        };
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("z"),
-          guards: [],
-          body: (context) =>
-            Erlang["element/2"](
-              Type.integer(1),
-              Interpreter.matchOperator(
-                Type.tuple([
-                  Type.list([context.vars.x]),
-                  Type.list([context.vars.x]),
-                ]),
-                Type.tuple([
-                  Type.variablePattern("y"),
-                  Type.variablePattern("y"),
-                ]),
-                context,
-              ),
-            ),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.z, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(5)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-        assert.deepStrictEqual(context.vars, {y: Type.integer(5)});
-      });
-
-      it("a match left pending before the comprehension doesn't drop items", () => {
-        // {w = 1, for z <- [1, 3], do: z}
-
-        Interpreter.matchOperator(
-          Type.integer(1),
-          Type.variablePattern("w"),
-          context,
-        );
-
-        const list = Type.list([Type.integer(1), Type.integer(3)]);
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("z"),
-          guards: [],
-          body: (_context) => list,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.z,
-          context,
-        );
-
-        assert.deepStrictEqual(result, list);
-        assert.deepStrictEqual(context.vars.__matched__, {w: Type.integer(1)});
-      });
-    });
-
-    describe("bitstring generator", () => {
-      it("iterates in pattern-sized steps", () => {
-        // for <<x <- <<1, 2, 3>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([
-          Type.integer(1),
-          Type.integer(2),
-          Type.integer(3),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("binds multiple segments per step", () => {
-        // for <<a::8, b::8 <- <<1, 2, 3, 4>>>>, do: {a, b}
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("a"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("b"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(4), {type: "integer"}),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.a, context.vars.b]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(2)]),
-          Type.tuple([Type.integer(3), Type.integer(4)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("matches segments narrower than a byte", () => {
-        // for <<x::4 <- <<0xAB>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-              size: Type.integer(4),
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(0xab), {type: "integer"}),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(10), Type.integer(11)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("generates combinations of bitstring generators", () => {
-        // for <<x <- <<1, 2>>>>, <<y <- <<3, 4>>>>, do: {x, y}
-
-        const generator1 = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-            ]),
-        };
-
-        const generator2 = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(4), {type: "integer"}),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(3)]),
-          Type.tuple([Type.integer(1), Type.integer(4)]),
-          Type.tuple([Type.integer(2), Type.integer(3)]),
-          Type.tuple([Type.integer(2), Type.integer(4)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("can use variables bound by an earlier generator", () => {
-        // for x <- [<<1, 2>>, <<3>>], <<y <- x>>, do: y
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) =>
-            Type.list([
-              Type.bitstring([
-                Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-                Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              ]),
-              Type.bitstring([
-                Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-              ]),
-            ]),
-        };
-
-        const generator2 = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-            }),
-          ]),
-          body: (context) => context.vars.x,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([
-          Type.integer(1),
-          Type.integer(2),
-          Type.integer(3),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips an element that doesn't match its pattern", () => {
-        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, do: y
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(5), Type.integer(7)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips an element by a string literal's byte width", () => {
-        // for <<"ab", x::8 <- "abXcdYabZ">>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.string("ab"), {type: "binary"}),
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) => Type.bitstring("abXcdYabZ"),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(88), Type.integer(90)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips a utf8 string literal by its code points", () => {
-        // for <<"é"::utf8, x::8 <- <<"é", 1, ?a, 2, "é", 3>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.string("é"), {type: "utf8"}),
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) =>
-            Bitstring.fromBytes([0xc3, 0xa9, 1, 97, 2, 0xc3, 0xa9, 3]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(3)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips an element by a utf8 segment's code point width", () => {
-        // for <<?a::utf8, x::8 <- <<?a, 1, 0xC3, 0xA9, 2, ?a, 3>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(97), {type: "utf8"}),
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) =>
-            Bitstring.fromBytes([97, 1, 0xc3, 0xa9, 2, 97, 3]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(3)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips a float segment by its default size", () => {
-        // for <<1.0::float, x::8 <- <<2.0::float, 1, 1.0::float, 2>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.float(1.0), {type: "float"}),
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.float(2.0), {type: "float"}),
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.float(1.0), {type: "float"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(2)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips an element whose pinned value doesn't match", () => {
-        // a = 1
-        // for <<^a::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, do: y
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(5), Type.integer(7)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips by the width of a pinned value its binary segment can't build", () => {
-        // x = <<1::3>>
-        // for <<^x::binary, y <- <<1, 2, 3, 4>>>>, do: y
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.bitstring([0, 0, 1]), {type: "binary"}),
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 2, 3, 4]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        assert.deepStrictEqual(result, Type.list());
-      });
-
-      it("skips an element whose pinned size doesn't fit", () => {
-        // s = 1
-        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "binary",
-              size: Type.integer(1),
-            }),
-            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
-          ]),
-          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.bitstring("a"), Type.bitstring("c")]);
-
-        assertBoxedStrictEqual(result, expected);
-      });
-
-      it("skips an element that doesn't match its pattern when the unique flag is set", () => {
-        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7, 1, 5>>>>, uniq: true, do: y
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7, 1, 5]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          true,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(5), Type.integer(7)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips an element whose pinned size doesn't fit when the unique flag is set", () => {
-        // s = 1
-        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0, ?a, 0>>>>, uniq: true, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "binary",
-              size: Type.integer(1),
-            }),
-            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
-          ]),
-          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0, 97, 0]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          true,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.bitstring("a"), Type.bitstring("c")]);
-
-        assertBoxedStrictEqual(result, expected);
-      });
-
-      it("skips an element that doesn't match its pattern when collecting into a map", () => {
-        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, into: %{}, do: {y, true}
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
-        };
-
-        globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
-          Type.map(
-            Type.listToArray(enumerable).map((tuple) =>
-              Type.tupleToArray(tuple),
-            ),
-          );
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.map(),
-          false,
-          (context) => Type.tuple([context.vars.y, Type.boolean(true)]),
-          context,
-        );
-
-        const expected = Type.map([
-          [Type.integer(5), Type.boolean(true)],
-          [Type.integer(7), Type.boolean(true)],
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("skips an element whose pinned size doesn't fit when collecting into a map", () => {
-        // s = 1
-        // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, into: %{}, do: {x, true}
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "binary",
-              size: Type.integer(1),
-            }),
-            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
-          ]),
-          body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
-        };
-
-        globalThis.Elixir_Enum["into/2"] = (enumerable, _collectable) =>
-          Type.map(
-            Type.listToArray(enumerable).map((tuple) =>
-              Type.tupleToArray(tuple),
-            ),
-          );
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.map(),
-          false,
-          (context) => Type.tuple([context.vars.x, Type.boolean(true)]),
-          context,
-        );
-
-        const expected = Type.map([
-          [Type.bitstring("a"), Type.boolean(true)],
-          [Type.bitstring("c"), Type.boolean(true)],
-        ]);
-
-        assertBoxedStrictEqual(result, expected);
-      });
-
-      it("stops at an element whose pinned float size is negative", () => {
-        // s = -1
-        // for <<x::float-size(^s) <- <<1, 2, 3, 4>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "float",
-              size: Type.integer(-1),
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 2, 3, 4]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        assert.deepStrictEqual(result, Type.list());
-      });
-
-      it("stops when the bits left are too few to skip", () => {
-        // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7, 2>>>>, do: y
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.integer(1), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("y"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7, 2]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(5), Type.integer(7)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("stops at an element that can't be skipped", () => {
-        // for <<x::utf8, 0 <- <<?a, 0, ?b, 1, ?c, 0, 0xFF, 0, ?d, 0>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {type: "utf8"}),
-            Type.bitstringSegment(Type.integer(0), {type: "integer"}),
-          ]),
-          body: (_context) =>
-            Bitstring.fromBytes([97, 0, 98, 1, 99, 0, 0xff, 0, 100, 0]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(97), Type.integer(99)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("discards leftover bits that don't fill the pattern", () => {
-        // for <<x::8 <- <<1, 2, 3::4>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(3), {
-                type: "integer",
-                size: Type.integer(4),
-              }),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(2)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("returns an empty result for an empty bitstring", () => {
-        // for <<x <- <<>>>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) => Type.bitstring([]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        assert.deepStrictEqual(result, Type.list([]));
-      });
-
-      it("composes with filters", () => {
-        // for <<x <- <<1, 2, 3>>>>, rem(x, 2) == 1, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-            ]),
-        };
-
-        const filter = {
-          type: "filter",
-          filter: (context) =>
-            Erlang["==/2"](
-              Erlang["rem/2"](context.vars.x, Type.integer(2)),
-              Type.integer(1),
-            ),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator, filter],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(3)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("removes duplicate results when the unique flag is set", () => {
-        // for <<x <- <<1, 2, 1>>>>, uniq: true, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) =>
-            Type.bitstring([
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-              Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-            ]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          true,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(2)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("raises ErlangError if the source is not a bitstring", () => {
-        // for <<x <- [1, 2]>>, do: x
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {
-              type: "integer",
-            }),
-          ]),
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        assertBoxedError(
-          () =>
-            Interpreter.comprehension(
-              [generator],
-              Type.list(),
-              false,
-              (context) => context.vars.x,
-              context,
-            ),
-          "ErlangError",
-          "Erlang error: {:bad_generator, [1, 2]}",
-        );
-      });
-
-      it("the raised error carries the source it couldn't generate from", () => {
-        const context = contextFixture();
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("x"), {type: "integer"}),
-          ]),
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        let caught;
-
-        try {
-          Interpreter.comprehension(
-            [generator],
-            Type.list(),
-            false,
-            (context) => context.vars.x,
-            context,
-          );
-        } catch (e) {
-          caught = e;
-        }
-
-        assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          caught.value,
-          Type.tuple([
-            Type.atom("bad_generator"),
-            Type.list([Type.integer(1), Type.integer(2)]),
-          ]),
-        );
-      });
-
-      it("a match in the source doesn't drop items", () => {
-        // for <<b <- elem({y, y} = {<<1, 2>>, <<1, 2>>}, 0)>>, do: b
-
-        const bitstring = Type.bitstring([
-          Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-          Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-        ]);
-
-        const generator = {
-          type: "bitstring_generator",
-          match: Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("b"), {type: "integer"}),
-          ]),
-          body: (context) =>
-            Erlang["element/2"](
-              Type.integer(1),
-              Interpreter.matchOperator(
-                Type.tuple([bitstring, bitstring]),
-                Type.tuple([
-                  Type.variablePattern("y"),
-                  Type.variablePattern("y"),
-                ]),
-                context,
-              ),
-            ),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.b,
-          context,
-        );
-
-        assert.deepStrictEqual(
-          result,
-          Type.list([Type.integer(1), Type.integer(2)]),
-        );
-
-        assert.notProperty(context.vars, "y");
-        assert.notProperty(context.vars, "__matched__");
-      });
-    });
-
-    describe("guards", () => {
-      it("single guard", () => {
-        // for x when x != 2 <- [1, 2, 3],
-        //     y when y != 4 <- [4, 5, 6],
-        //     do: {x, y}
-        //
-        // for x when :erlang."/="(x, 2) <- [1, 2, 3],
-        //     y when :erlang."/="(y, 4) <- [4, 5, 6],
-        //     do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]);
-
-        const guard1a = (context) =>
-          Erlang["/=/2"](context.vars.x, Type.integer(2));
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [guard1a],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([Type.integer(4), Type.integer(5), Type.integer(6)]);
-
-        const guard2a = (context) =>
-          Erlang["/=/2"](context.vars.y, Type.integer(4));
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [guard2a],
-          body: enumerable2,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(5)]),
-          Type.tuple([Type.integer(1), Type.integer(6)]),
-          Type.tuple([Type.integer(3), Type.integer(5)]),
-          Type.tuple([Type.integer(3), Type.integer(6)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("multiple guards", () => {
-        // for x when x == 2 when x == 4 <- [1, 2, 3, 4],
-        //     y when y == 5 when y == 7 <- [5, 6, 7, 8],
-        //     do: {x, y}
-        //
-        // for x when :erlang."=="(x, 2) when :erlang."=="(x, 4) <- [1, 2, 3, 4],
-        //     y when :erlang."=="(y, 5) when :erlang."=="(y, 7) <- [5, 6, 7, 8],
-        //     do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([
-            Type.integer(1),
-            Type.integer(2),
-            Type.integer(3),
-            Type.integer(4),
-          ]);
-
-        const guard1a = (context) =>
-          Erlang["==/2"](context.vars.x, Type.integer(2));
-        const guard1b = (context) =>
-          Erlang["==/2"](context.vars.x, Type.integer(4));
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [guard1a, guard1b],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([
-            Type.integer(5),
-            Type.integer(6),
-            Type.integer(7),
-            Type.integer(8),
-          ]);
-
-        const guard2a = (context) =>
-          Erlang["==/2"](context.vars.y, Type.integer(5));
-        const guard2b = (context) =>
-          Erlang["==/2"](context.vars.y, Type.integer(7));
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [guard2a, guard2b],
-          body: enumerable2,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(2), Type.integer(5)]),
-          Type.tuple([Type.integer(2), Type.integer(7)]),
-          Type.tuple([Type.integer(4), Type.integer(5)]),
-          Type.tuple([Type.integer(4), Type.integer(7)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("can access variables from comprehension outer scope", () => {
-        // for x when x != b <- [1, 2, 3], do: x
-
-        const enumerable = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]);
-
-        const guard = (context) =>
-          Erlang["/=/2"](context.vars.x, context.vars.b);
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [guard],
-          body: enumerable,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(3)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("can access variables pattern matched in preceding guards", () => {
-        // for x <- [1, 2], y when x != 1 <- [3, 4], do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2)]);
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([Type.integer(3), Type.integer(4)]);
-
-        const guard2 = (context) =>
-          Erlang["/=/2"](context.vars.x, Type.integer(1));
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [guard2],
-          body: enumerable2,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(2), Type.integer(3)]),
-          Type.tuple([Type.integer(2), Type.integer(4)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("errors raised inside generators are not caught", () => {
-        const enumerable = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]);
-
-        const guard = (_context) =>
-          Interpreter.raiseArgumentError("my message");
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [guard],
-          body: enumerable,
-        };
-
-        assertBoxedError(
-          () =>
-            Interpreter.comprehension(
-              [generator],
-              Type.list(),
-              false,
-              (context) => context.vars.x,
-              context,
-            ),
-          "ArgumentError",
-          "my message",
-        );
-      });
-    });
-
-    describe("filters", () => {
-      it("remove combinations that don't fullfill specified conditions", () => {
-        // for x <- [1, 2, 3],
-        //     y <- [4, 5, 6],
-        //     x + y < 8,
-        //     y - x > 2,
-        //     do: {x, y}
-
-        // for x <- [1, 2, 3],
-        //     y <- [4, 5, 6],
-        //     :erlang.<(:erlang.+(x, y), 8),
-        //     :erlang.>(:erlang.-(y, x), 2),
-        //     do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]);
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([Type.integer(4), Type.integer(5), Type.integer(6)]);
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: enumerable2,
-        };
-
-        const filter1 = {
-          type: "filter",
-          filter: (context) =>
-            Erlang["</2"](
-              Erlang["+/2"](context.vars.x, context.vars.y),
-              Type.integer(8),
-            ),
-        };
-
-        const filter2 = {
-          type: "filter",
-          filter: (context) =>
-            Erlang[">/2"](
-              Erlang["-/2"](context.vars.y, context.vars.x),
-              Type.integer(2),
-            ),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2, filter1, filter2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(4)]),
-          Type.tuple([Type.integer(1), Type.integer(5)]),
-          Type.tuple([Type.integer(1), Type.integer(6)]),
-          Type.tuple([Type.integer(2), Type.integer(5)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("can access variables from comprehension outer scope", () => {
-        // for x <- [1, 2, 3], x != b, do: x
-
-        const enumerable = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]);
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable,
-        };
-
-        const filter = {
-          type: "filter",
-          filter: (context) => Erlang["/=/2"](context.vars.x, context.vars.b),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator, filter],
-          Type.list(),
-          false,
-          (context) => context.vars.x,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(3)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("placed between generators prunes the branch before the next generator runs", () => {
-        // for x <- [[1, 2], :nope, [3]], is_list(x), y <- x, do: y
-        //
-        // The filter must reject :nope before `y <- x` is evaluated -
-        // the generator body throws if it is called for the pruned branch.
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) =>
-            Type.list([
-              Type.list([Type.integer(1), Type.integer(2)]),
-              Type.atom("nope"),
-              Type.list([Type.integer(3)]),
-            ]),
-        };
-
-        const filter = {
-          type: "filter",
-          filter: (context) => Erlang["is_list/1"](context.vars.x),
-        };
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: (context) => {
-            if (!Type.isList(context.vars.x)) {
-              throw new Error(
-                "the generator body was evaluated for a filtered-out branch",
-              );
-            }
-
-            return context.vars.x;
-          },
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, filter, generator2],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([
-          Type.integer(1),
-          Type.integer(2),
-          Type.integer(3),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("binds variables that later filters and the mapper can use", () => {
-        // for x <- [1, 2], y = x * 2, y < 3, do: {x, y}
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        const filter1 = {
-          type: "filter",
-          filter: (context) =>
-            Interpreter.matchOperator(
-              Erlang["*/2"](context.vars.x, Type.integer(2)),
-              Type.variablePattern("y"),
-              context,
-            ),
-        };
-
-        const filter2 = {
-          type: "filter",
-          filter: (context) => Erlang["</2"](context.vars.y, Type.integer(3)),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator, filter1, filter2],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(2)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("binds variables that a later generator can use", () => {
-        // for x <- [1, 2], y = x, z <- [y], do: z
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        const filter = {
-          type: "filter",
-          filter: (context) =>
-            Interpreter.matchOperator(
-              context.vars.x,
-              Type.variablePattern("y"),
-              context,
-            ),
-        };
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("z"),
-          guards: [],
-          body: (context) => Type.list([context.vars.y]),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, filter, generator2],
-          Type.list(),
-          false,
-          (context) => context.vars.z,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(1), Type.integer(2)]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("a variable a filter binds shadows the outer one only inside the comprehension", () => {
-        // y = 100
-        // for x <- [1, 2], y = x * 2, do: y
-
-        context = contextFixture({vars: {y: Type.integer(100)}});
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-        };
-
-        const filter = {
-          type: "filter",
-          filter: (context) =>
-            Interpreter.matchOperator(
-              Erlang["*/2"](context.vars.x, Type.integer(2)),
-              Type.variablePattern("y"),
-              context,
-            ),
-        };
-
-        const result = Interpreter.comprehension(
-          [generator, filter],
-          Type.list(),
-          false,
-          (context) => context.vars.y,
-          context,
-        );
-
-        const expected = Type.list([Type.integer(2), Type.integer(4)]);
-
-        assert.deepStrictEqual(result, expected);
-        assert.deepStrictEqual(context.vars, {y: Type.integer(100)});
-      });
-    });
-
-    describe("unique", () => {
-      it("non-unique items are removed if 'uniq' option is set to true", () => {
-        // for x <- [1, 2, 1], y <- [3, 4, 3], do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(1)]);
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([Type.integer(3), Type.integer(4), Type.integer(3)]);
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: enumerable2,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator1, generator2],
-          Type.list(),
-          true,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(3)]),
-          Type.tuple([Type.integer(1), Type.integer(4)]),
-          Type.tuple([Type.integer(2), Type.integer(3)]),
-          Type.tuple([Type.integer(2), Type.integer(4)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-    });
-
-    describe("mapper", () => {
-      it("can access variables from comprehension outer scope", () => {
-        // for x <- [1, 2], do: {x, b}
-
-        const enumerable = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2)]);
-
-        const generator = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable,
-        };
-
-        const result = Interpreter.comprehension(
-          [generator],
-          Type.list(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.b]),
-          context,
-        );
-
-        const expected = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(2)]),
-          Type.tuple([Type.integer(2), Type.integer(2)]),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("uses Enum.into/2 to insert the comprehension result into a collectable", () => {
-        // for x <- [1, 2], y <- [3, 4], do: {x, y}
-
-        const enumerable1 = (_context) =>
-          Type.list([Type.integer(1), Type.integer(2)]);
-
-        const generator1 = {
-          type: "generator",
-          match: Type.variablePattern("x"),
-          guards: [],
-          body: enumerable1,
-        };
-
-        const enumerable2 = (_context) =>
-          Type.list([Type.integer(3), Type.integer(4)]);
-
-        const generator2 = {
-          type: "generator",
-          match: Type.variablePattern("y"),
-          guards: [],
-          body: enumerable2,
-        };
-
-        const stub = sinon
-          .stub(Elixir_Enum, "into/2")
-          .callsFake((enumerable, _collectable) => enumerable);
-
-        Interpreter.comprehension(
-          [generator1, generator2],
-          Type.map(),
-          false,
-          (context) => Type.tuple([context.vars.x, context.vars.y]),
-          context,
-        );
-
-        const expectedArg = Type.list([
-          Type.tuple([Type.integer(1), Type.integer(3)]),
-          Type.tuple([Type.integer(1), Type.integer(4)]),
-          Type.tuple([Type.integer(2), Type.integer(3)]),
-          Type.tuple([Type.integer(2), Type.integer(4)]),
-        ]);
-
-        assert.isTrue(stub.calledOnceWith(expectedArg));
-
-        Elixir_Enum["into/2"].restore();
-      });
-    });
-
-    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
-      Interpreter.comprehension(qualifiers, Type.list(), false, body, ...rest),
-    );
-  });
-
-  describe("comprehensionReduce()", () => {
-    let context, prevToListFun;
-
-    beforeEach(() => {
-      context = contextFixture({
-        vars: {a: Type.integer(1), b: Type.integer(2)},
-      });
-
-      prevToListFun = globalThis.Elixir_Enum["to_list/1"];
-
-      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
-        return enumerable;
-      };
-    });
-
-    afterEach(() => {
-      globalThis.Elixir_Enum["to_list/1"] = prevToListFun;
-    });
-
-    it("accumulates over a single enumerable generator", () => {
-      // for x <- [1, 2, 3], reduce: 0 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(6));
-    });
-
-    it("accumulates over a bitstring generator", () => {
-      // for <<x <- <<1, 2, 3>>>>, reduce: 0 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "bitstring_generator",
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.variablePattern("x"), {
-            type: "integer",
-          }),
-        ]),
-        body: (_context) =>
-          Type.bitstring([
-            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-            Type.bitstringSegment(Type.integer(2), {type: "integer"}),
-            Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-          ]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(6));
-    });
-
-    it("skips an element that doesn't match its pattern", () => {
-      // for <<1::8, y::8 <- <<1, 5, 2, 6, 1, 7>>>>, reduce: [] do
-      //   acc -> [y | acc]
-      // end
-
-      const generator = {
-        type: "bitstring_generator",
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.integer(1), {
-            type: "integer",
-            size: Type.integer(8),
-          }),
-          Type.bitstringSegment(Type.variablePattern("y"), {
-            type: "integer",
-            size: Type.integer(8),
-          }),
-        ]),
-        body: (_context) => Bitstring.fromBytes([1, 5, 2, 6, 1, 7]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) =>
-          Interpreter.consOperator(context.vars.y, context.vars.acc),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.list(),
-        [clause],
-        context,
-      );
-
-      const expected = Type.list([Type.integer(7), Type.integer(5)]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("skips an element whose pinned size doesn't fit", () => {
-      // s = 1
-      // for <<x::binary-size(^s), 0 <- <<?a, 0, ?b, 1, ?c, 0>>>>, reduce: [] do
-      //   acc -> [x | acc]
-      // end
-
-      const generator = {
-        type: "bitstring_generator",
-        match: Type.bitstringPattern([
-          Type.bitstringSegment(Type.variablePattern("x"), {
-            type: "binary",
-            size: Type.integer(1),
-          }),
-          Type.bitstringSegment(Type.integer(0), {type: "integer"}),
-        ]),
-        body: (_context) => Bitstring.fromBytes([97, 0, 98, 1, 99, 0]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) =>
-          Interpreter.consOperator(context.vars.x, context.vars.acc),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.list(),
-        [clause],
-        context,
-      );
-
-      const expected = Type.list([Type.bitstring("c"), Type.bitstring("a")]);
-
-      assertBoxedStrictEqual(result, expected);
-    });
-
-    it("accumulates over multiple enumerable generators", () => {
-      // for x <- [1, 2], y <- [10, 20], reduce: 0 do
-      //   acc -> acc + x * y
-      // end
-
-      const generator1 = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const generator2 = {
-        type: "generator",
-        match: Type.variablePattern("y"),
-        guards: [],
-        body: (_context) => Type.list([Type.integer(10), Type.integer(20)]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) =>
-          Erlang["+/2"](
-            context.vars.acc,
-            Erlang["*/2"](context.vars.x, context.vars.y),
-          ),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator1, generator2],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(90));
-    });
-
-    it("returns the initial value when the enumerable generator is empty", () => {
-      // for x <- [], reduce: 100 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) => Type.list(),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.integer(100),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(100));
-    });
-
-    it("returns the initial value when filters reject all items", () => {
-      // for x <- [1, 2], x > 10, reduce: 200 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const filter = {
-        type: "filter",
-        filter: (context) => Erlang[">/2"](context.vars.x, Type.integer(10)),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator, filter],
-        Type.integer(200),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(200));
-    });
-
-    it("filters limit which items update the accumulator", () => {
-      // for x <- [1, 2, 3, 4], rem(x, 2) == 0, reduce: 300 do
-      //   acc -> acc + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) =>
-          Type.list([
-            Type.integer(1),
-            Type.integer(2),
-            Type.integer(3),
-            Type.integer(4),
-          ]),
-      };
-
-      const filter = {
-        type: "filter",
-        filter: (context) =>
-          Erlang["==/2"](
-            Erlang["rem/2"](context.vars.x, Type.integer(2)),
-            Type.integer(0),
-          ),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator, filter],
-        Type.integer(300),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(306));
-    });
-
-    it("filters bind variables that later filters and the reducer clauses can use", () => {
-      // for x <- [1, 2], y = x * 2, y < 3, reduce: 0 do
-      //   acc -> acc + y
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
-      };
-
-      const filter1 = {
-        type: "filter",
-        filter: (context) =>
-          Interpreter.matchOperator(
-            Erlang["*/2"](context.vars.x, Type.integer(2)),
-            Type.variablePattern("y"),
-            context,
-          ),
-      };
-
-      const filter2 = {
-        type: "filter",
-        filter: (context) => Erlang["</2"](context.vars.y, Type.integer(3)),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.y),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator, filter1, filter2],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(2));
-    });
-
-    it("dispatches to the clause matching the accumulator", () => {
-      // for x <- [1, 2, 3], reduce: 0 do
-      //   0 -> x
-      //   acc -> acc * 10 + x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
-      };
-
-      const clause1 = {
-        match: Type.integer(0),
-        guards: [],
-        body: (context) => context.vars.x,
-      };
-
-      const clause2 = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) =>
-          Erlang["+/2"](
-            Erlang["*/2"](context.vars.acc, Type.integer(10)),
-            context.vars.x,
-          ),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause1, clause2],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(123));
-    });
-
-    it("dispatches to the clause whose guards pass", () => {
-      // for x <- [1, 2, 3], reduce: 0 do
-      //   acc when acc <= 1 -> acc + x
-      //   acc -> acc + x * 10
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) =>
-          Type.list([Type.integer(1), Type.integer(2), Type.integer(3)]),
-      };
-
-      const clause1 = {
-        match: Type.variablePattern("acc"),
-        guards: [
-          (context) => Erlang["=</2"](context.vars.acc, Type.integer(1)),
-        ],
-        body: (context) => Erlang["+/2"](context.vars.acc, context.vars.x),
-      };
-
-      const clause2 = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) =>
-          Erlang["+/2"](
-            context.vars.acc,
-            Erlang["*/2"](context.vars.x, Type.integer(10)),
-          ),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause1, clause2],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(33));
-    });
-
-    it("reducer clauses can access variables from comprehension outer scope", () => {
-      // a = 1
-      // for x <- [10, 20], reduce: 0 do
-      //   acc -> acc + x + a
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) => Type.list([Type.integer(10), Type.integer(20)]),
-      };
-
-      const clause = {
-        match: Type.variablePattern("acc"),
-        guards: [],
-        body: (context) =>
-          Erlang["+/2"](
-            Erlang["+/2"](context.vars.acc, context.vars.x),
-            context.vars.a,
-          ),
-      };
-
-      const result = Interpreter.comprehensionReduce(
-        [generator],
-        Type.integer(0),
-        [clause],
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(32));
-    });
-
-    it("raises CaseClauseError when no clause matches the accumulator", () => {
-      // for x <- [1], reduce: 0 do
-      //   :nomatch -> x
-      // end
-
-      const generator = {
-        type: "generator",
-        match: Type.variablePattern("x"),
-        guards: [],
-        body: (_context) => Type.list([Type.integer(1)]),
-      };
-
-      const clause = {
-        match: Type.atom("nomatch"),
-        guards: [],
-        body: (context) => context.vars.x,
-      };
-
-      assertBoxedError(
-        () =>
-          Interpreter.comprehensionReduce(
-            [generator],
-            Type.integer(0),
-            [clause],
-            context,
-          ),
-        "CaseClauseError",
-        buildCaseClauseErrorMsg(Type.integer(0)),
-      );
-    });
-
-    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
-      Interpreter.comprehensionReduce(
-        qualifiers,
-        Type.integer(0),
-        [{match: Type.variablePattern("acc"), guards: [], body: body}],
-        ...rest,
-      ),
-    );
-  });
-
   describe("consOperator()", () => {
     it("constructs a proper list when the tail param is a proper non-empty list", () => {
       const head = Type.integer(1);
@@ -9348,8 +4415,6 @@ describe("Interpreter", () => {
 
     const defineCalls = {
       defineAsyncErlangFunction: ["aaa_bbb", "my_fun", 1, fun],
-      defineElixirFunction: ["Aaa.Bbb", "my_fun", 1, "private", []],
-      defineElixirFunctionCopy: ["Aaa.Bbb", "my_fun", 1, "private", []],
       defineErlangFunction: ["aaa_bbb", "my_fun", 1, fun, false],
       defineErlangFunctionCopy: ["aaa_bbb", "my_fun", 1, fun, false],
       defineManuallyPortedFunction: ["Aaa.Bbb", "my_fun/1", "private", fun],
@@ -9559,953 +4624,6 @@ describe("Interpreter", () => {
       );
 
       assert.strictEqual(entry.newUniq, newUniq);
-    });
-  });
-
-  describe("defineElixirFunction()", () => {
-    afterEach(() => {
-      ERTS.moduleMetadata = {};
-    });
-
-    beforeEach(() => {
-      // def my_fun_a(1), do: :expr_1
-      // def my_fun_a(2), do: :expr_2
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_a", 1, "public", [
-        {
-          params: (_context) => [Type.integer(1)],
-          guards: [],
-          body: (_context) => {
-            return Type.atom("expr_1");
-          },
-        },
-        {
-          params: (_context) => [Type.integer(2)],
-          guards: [],
-          body: (_context) => {
-            return Type.atom("expr_2");
-          },
-        },
-      ]);
-    });
-
-    afterEach(() => {
-      delete globalThis.Elixir_Aaa_Bbb;
-    });
-
-    it("initiates the module global var if it is not initiated yet", () => {
-      Interpreter.defineElixirFunction("Ddd", "my_fun_d", 4, "public", []);
-
-      assert.isDefined(globalThis.Elixir_Ddd);
-      assert.isDefined(globalThis.Elixir_Ddd["my_fun_d/4"]);
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Ddd.__exModule__,
-        Type.alias("Ddd"),
-      );
-
-      assert.equal(globalThis.Elixir_Ddd.__jsName__, "Elixir_Ddd");
-
-      // cleanup
-      delete globalThis.Elixir_Ddd;
-    });
-
-    it("appends to the module global var if it is already initiated", () => {
-      globalThis.Elixir_Eee = {
-        __exModule__: Type.alias("Eee"),
-        __exports__: new Set(),
-        __jsName__: "Elixir_Eee",
-        "dummy/1": "dummy_body",
-      };
-
-      Interpreter.defineElixirFunction("Eee", "my_fun_e", 5, "public", []);
-
-      assert.isDefined(globalThis.Elixir_Eee);
-      assert.isDefined(globalThis.Elixir_Eee["my_fun_e/5"]);
-      assert.equal(globalThis.Elixir_Eee["dummy/1"], "dummy_body");
-
-      // cleanup
-      delete globalThis.Elixir_Eee;
-    });
-
-    it("defines a function with multiple params", () => {
-      // def my_fun_e(1, 2, 3), do: :ok
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_e", 3, "public", [
-        {
-          params: (_context) => [
-            Type.integer(1),
-            Type.integer(2),
-            Type.integer(3),
-          ],
-          guards: [],
-          body: (_context) => {
-            return Type.atom("ok");
-          },
-        },
-      ]);
-
-      const result = globalThis.Elixir_Aaa_Bbb["my_fun_e/3"](
-        Type.integer(1),
-        Type.integer(2),
-        Type.integer(3),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("ok"));
-    });
-
-    it("defines a function which runs the first matching clause", () => {
-      const result = globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(1));
-      assert.deepStrictEqual(result, Type.atom("expr_1"));
-    });
-
-    it("defines a function which ignores not matching clauses", () => {
-      const result = globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(2));
-      assert.deepStrictEqual(result, Type.atom("expr_2"));
-    });
-
-    it("defines a function which runs guards for each tried clause", () => {
-      // def my_fun_b(x) when x == 1, do: :expr_1
-      // def my_fun_b(y) when y == 2, do: :expr_2
-      // def my_fun_b(z) when z == 3, do: :expr_3
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_b", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [
-            (context) => Erlang["==/2"](context.vars.x, Type.integer(1)),
-          ],
-          body: (_context) => {
-            return Type.atom("expr_1");
-          },
-        },
-        {
-          params: (_context) => [Type.variablePattern("y")],
-          guards: [
-            (context) => Erlang["==/2"](context.vars.y, Type.integer(2)),
-          ],
-          body: (_context) => {
-            return Type.atom("expr_2");
-          },
-        },
-        {
-          params: (_context) => [Type.variablePattern("z")],
-          guards: [
-            (context) => Erlang["==/2"](context.vars.z, Type.integer(3)),
-          ],
-          body: (_context) => {
-            return Type.atom("expr_3");
-          },
-        },
-      ]);
-
-      const result = globalThis.Elixir_Aaa_Bbb["my_fun_b/1"](Type.integer(3));
-
-      assert.deepStrictEqual(result, Type.atom("expr_3"));
-    });
-
-    it("defines a function with multiple guards", () => {
-      // def my_fun_b(x) when x == 1 when x == 2, do: x
-      //
-      // def my_fun_b(x) when :erlang.==(x, 1) when :erlang.==(x, 2), do: x
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_b", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [
-            (context) => Erlang["==/2"](context.vars.x, Type.integer(1)),
-            (context) => Erlang["==/2"](context.vars.x, Type.integer(2)),
-          ],
-          body: (context) => {
-            return context.vars.x;
-          },
-        },
-      ]);
-
-      const result1 = globalThis.Elixir_Aaa_Bbb["my_fun_b/1"](Type.integer(1));
-      assert.deepStrictEqual(result1, Type.integer(1));
-
-      const result2 = globalThis.Elixir_Aaa_Bbb["my_fun_b/1"](Type.integer(2));
-      assert.deepStrictEqual(result2, Type.integer(2));
-
-      assertBoxedError(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun_b/1"](Type.integer(3)),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun_b/1", [Type.integer(3)]),
-      );
-    });
-
-    it("defines a function which clones vars for each clause", () => {
-      // def my_fun_c(x) when x == 1, do: :expr_1
-      // def my_fun_c(x) when x == 2, do: :expr_2
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_c", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [
-            (context) => Erlang["==/2"](context.vars.x, Type.integer(1)),
-          ],
-          body: (_context) => {
-            return Type.atom("expr_1");
-          },
-        },
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [
-            (context) => Erlang["==/2"](context.vars.x, Type.integer(2)),
-          ],
-          body: (_context) => {
-            return Type.atom("expr_2");
-          },
-        },
-      ]);
-
-      const result = globalThis.Elixir_Aaa_Bbb["my_fun_c/1"](Type.integer(2));
-
-      assert.deepStrictEqual(result, Type.atom("expr_2"));
-    });
-
-    it("raises FunctionClauseError if there are no matching clauses", () => {
-      assertBoxedError(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(3)),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun_a/1", [Type.integer(3)]),
-      );
-    });
-
-    it("raises the raw function_clause reason if there are no matching clauses", () => {
-      let caught;
-
-      try {
-        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(3));
-      } catch (error) {
-        caught = error;
-      }
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
-    });
-
-    it("raises FunctionClauseError blaming the clause heads that carry rendered sources", () => {
-      // def my_fun_f(1), do: :expr_1
-      // def my_fun_f(x) when is_atom(x), do: :expr_2
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_f", 1, "public", [
-        {
-          params: (_context) => [Type.integer(1)],
-          guards: [],
-          body: (_context) => Type.atom("expr_1"),
-          blame: {params: ["1"], guards: []},
-        },
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [(context) => Erlang["is_atom/1"](context.vars.x)],
-          body: (_context) => Type.atom("expr_2"),
-          blame: {
-            params: ["x"],
-            guards: [
-              {
-                source: "is_atom(x)",
-                test: (context) => Erlang["is_atom/1"](context.vars.x),
-              },
-            ],
-          },
-        },
-      ]);
-
-      assertBoxedError(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun_f/1"](Type.integer(3)),
-        "FunctionClauseError",
-        "no function clause matching in Aaa.Bbb.my_fun_f/1\n\nThe following arguments were given to Aaa.Bbb.my_fun_f/1:\n\n    # 1\n    3\n\nAttempted function clauses (showing 2 out of 2):\n\n    def my_fun_f(-1-)\n    def my_fun_f(x) when -is_atom(x)-\n",
-      );
-    });
-
-    it("the error frame carries the args in place of the arity, keeping the file", () => {
-      ERTS.registerModuleMetadata({"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}});
-
-      // def my_fun_g(1), do: :ok
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 1, "public", [
-        {
-          params: (_context) => [Type.integer(1)],
-          guards: [],
-          body: (_context) => Type.atom("ok"),
-        },
-      ]);
-
-      CallStack.reset();
-      globalThis.Hologram.config.stacktraces = true;
-
-      let caught;
-
-      try {
-        globalThis.Elixir_Aaa_Bbb["my_fun_g/1"](Type.integer(3));
-      } catch (e) {
-        caught = e;
-      } finally {
-        globalThis.Hologram.config.stacktraces = false;
-        CallStack.reset();
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {
-          module: "Aaa.Bbb",
-          function: "my_fun_g",
-          arityOrArgs: Type.list([Type.integer(3)]),
-          file: "lib/aaa/bbb.ex",
-          line: null,
-          errorInfo: null,
-        },
-      ]);
-    });
-
-    it("defines a function which has match operator in params", () => {
-      // def my_fun_d(x = 1 = y), do: x + y
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_d", 1, "public", [
-        {
-          params: (_context) => [
-            Type.matchPattern(
-              Type.variablePattern("x"),
-              Type.matchPattern(Type.integer(1), Type.variablePattern("y")),
-            ),
-          ],
-          guards: [],
-          body: (context) => {
-            return Erlang["+/2"](context.vars.x, context.vars.y);
-          },
-        },
-      ]);
-
-      const result = globalThis.Elixir_Aaa_Bbb["my_fun_d/1"](Type.integer(1));
-
-      assert.deepStrictEqual(result, Type.integer(2));
-    });
-
-    it("flags public functions as module exports", () => {
-      Interpreter.defineElixirFunction("Ddd", "my_fun_d", 4, "public", []);
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Ddd.__exports__,
-        new Set(["my_fun_d/4"]),
-      );
-
-      // cleanup
-      delete globalThis.Elixir_Ddd;
-    });
-
-    it("doesn't flag private functions as module exports", () => {
-      Interpreter.defineElixirFunction("Ddd", "my_fun_d", 4, "private", []);
-
-      assert.deepStrictEqual(globalThis.Elixir_Ddd.__exports__, new Set());
-
-      // cleanup
-      delete globalThis.Elixir_Ddd;
-    });
-
-    it("registers a sync function", () => {
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_sync", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: (_context) => Type.atom("sync_result"),
-        },
-      ]);
-
-      const result = globalThis.Elixir_Aaa_Bbb["my_sync/0"]();
-
-      assert.deepStrictEqual(result, Type.atom("sync_result"));
-    });
-
-    it("returns a Promise when body closure is async", async () => {
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_async", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: async (_context) => Type.atom("async_result"),
-        },
-      ]);
-
-      const result = globalThis.Elixir_Aaa_Bbb["my_async/0"]();
-      assert.instanceOf(result, Promise);
-
-      const resolved = await result;
-      assert.deepStrictEqual(resolved, Type.atom("async_result"));
-    });
-
-    it("errors raised inside function body are not caught", () => {
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_f", 0, "public", [
-        {
-          params: () => [],
-          guards: [],
-          body: (_context) => Interpreter.raiseArgumentError("my message"),
-        },
-      ]);
-
-      assertBoxedError(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun_f/0"](),
-        "ArgumentError",
-        "my message",
-      );
-    });
-
-    describe("frame tracking", () => {
-      const myFunGFrame = {
-        module: "Aaa.Bbb",
-        moduleIsAtom: false,
-        function: "my_fun_g",
-        arityOrArgs: 0,
-        file: null,
-        line: null,
-        errorInfo: null,
-        site: 0,
-      };
-
-      // The frame as the wrapper pushes it, still live on the call stack.
-      const myFunGLiveFrame = {...myFunGFrame, hidden: false};
-
-      beforeEach(() => {
-        CallStack.reset();
-        globalThis.Hologram.config = {stacktraces: true};
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.config = {stacktraces: false};
-      });
-
-      it("pushes the function's frame for the duration of the call", () => {
-        let framesDuringCall;
-
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("ok");
-            },
-          },
-        ]);
-
-        globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
-
-        assert.deepStrictEqual(framesDuringCall, [myFunGLiveFrame]);
-      });
-
-      it("pops the frame when the function returns", () => {
-        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(1));
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("pops the frame when the function raises", () => {
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => Interpreter.raiseArgumentError("my message"),
-          },
-        ]);
-
-        assertBoxedError(
-          () => globalThis.Elixir_Aaa_Bbb["my_fun_g/0"](),
-          "ArgumentError",
-          "my message",
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("pops the frame when no clause matches", () => {
-        assertBoxedError(
-          () => globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(3)),
-          "FunctionClauseError",
-          buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun_a/1", [Type.integer(3)]),
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      // A line is recorded when a clause matches, so a call matching none would
-      // otherwise report the function without saying where it is.
-      it("reports the first clause when no clause matches", () => {
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 1, "public", [
-          {
-            params: (_context) => [Type.integer(1)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-            line: 11,
-          },
-          {
-            params: (_context) => [Type.integer(2)],
-            guards: [],
-            body: (_context) => Type.atom("ok"),
-            line: 22,
-          },
-        ]);
-
-        let error;
-
-        try {
-          globalThis.Elixir_Aaa_Bbb["my_fun_g/1"](Type.integer(3));
-        } catch (thrownError) {
-          error = thrownError;
-        }
-
-        assert.deepStrictEqual(error.stacktrace, [
-          {
-            module: "Aaa.Bbb",
-            function: "my_fun_g",
-            arityOrArgs: Type.list([Type.integer(3)]),
-            file: null,
-            line: 11,
-            errorInfo: null,
-          },
-        ]);
-      });
-
-      it("an error raised in the body captures the frame on its stacktrace", () => {
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => Interpreter.raiseArgumentError("my message"),
-          },
-        ]);
-
-        let error;
-
-        try {
-          globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
-        } catch (thrownError) {
-          error = thrownError;
-        }
-
-        assert.instanceOf(error, HologramBoxedError);
-        assert.deepStrictEqual(error.stacktrace, [myFunGFrame]);
-      });
-
-      it("keeps the frame until an async body settles", async () => {
-        let framesAfterAwait;
-
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: async (_context) => {
-              await Promise.resolve();
-              framesAfterAwait = CallStack.snapshot();
-              return Type.atom("ok");
-            },
-          },
-        ]);
-
-        const resultPromise = globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
-
-        assert.deepStrictEqual(CallStack.snapshot(), [myFunGLiveFrame]);
-
-        await resultPromise;
-
-        assert.deepStrictEqual(framesAfterAwait, [myFunGLiveFrame]);
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("the frame carries the file the module registered", () => {
-        let framesDuringCall;
-
-        ERTS.registerModuleMetadata({
-          "Aaa.Bbb": {app: "my_app", file: "lib/aaa/bbb.ex"},
-        });
-
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("ok");
-            },
-          },
-        ]);
-
-        globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
-
-        assert.equal(framesDuringCall[0].file, "lib/aaa/bbb.ex");
-      });
-
-      it("the frame carries the matched clause's line", () => {
-        let framesDuringCall;
-
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 1, "public", [
-          {
-            params: (_context) => [Type.atom("a")],
-            guards: [],
-            body: (_context) => Type.atom("expr_a"),
-            line: 3,
-          },
-          {
-            params: (_context) => [Type.atom("b")],
-            guards: [],
-            body: (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("expr_b");
-            },
-            line: 5,
-          },
-        ]);
-
-        globalThis.Elixir_Aaa_Bbb["my_fun_g/1"](Type.atom("b"));
-
-        assert.equal(framesDuringCall[0].line, 5);
-      });
-
-      it("doesn't track frames when client stacktraces are disabled", () => {
-        globalThis.Hologram.config = {stacktraces: false};
-
-        let framesDuringCall;
-
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_g", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => {
-              framesDuringCall = CallStack.snapshot();
-              return Type.atom("ok");
-            },
-          },
-        ]);
-
-        globalThis.Elixir_Aaa_Bbb["my_fun_g/0"]();
-
-        assert.deepStrictEqual(framesDuringCall, []);
-      });
-    });
-
-    it("registers the function under the async key when it has no waiting copy", () => {
-      assert.strictEqual(
-        globalThis.Elixir_Aaa_Bbb["my_fun_a@async/1"],
-        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"],
-      );
-    });
-
-    describe("a waiting copy defined before it", () => {
-      const defineCopy = () =>
-        Interpreter.defineElixirFunctionCopy(
-          "Aaa.Bbb",
-          "my_fun_h",
-          0,
-          "public",
-          [
-            {
-              params: (_context) => [],
-              guards: [],
-              body: async (_context) => Type.atom("copy"),
-            },
-          ],
-        );
-
-      const definePlain = () =>
-        Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_h", 0, "public", [
-          {
-            params: (_context) => [],
-            guards: [],
-            body: (_context) => Type.atom("plain"),
-          },
-        ]);
-
-      afterEach(() => {
-        Interpreter.definingScriptDigest = null;
-      });
-
-      it("is kept, so a page loaded later doesn't take it from the page that defined it", async () => {
-        Interpreter.definingScriptDigest = "page_b_digest";
-        definePlain();
-        defineCopy();
-
-        Interpreter.definingScriptDigest = "page_a_digest";
-        definePlain();
-
-        assert.deepStrictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_h/0"](),
-          Type.atom("plain"),
-        );
-
-        assert.deepStrictEqual(
-          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
-          Type.atom("copy"),
-        );
-      });
-
-      it("is kept when defined outside a script", async () => {
-        defineCopy();
-        definePlain();
-
-        assert.deepStrictEqual(
-          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
-          Type.atom("copy"),
-        );
-      });
-
-      it("is replaced once a live reload released its script", () => {
-        Interpreter.definingScriptDigest = "page_c_digest";
-        defineCopy();
-
-        Interpreter.releaseScriptCopies("page_c_digest");
-
-        Interpreter.definingScriptDigest = "page_d_digest";
-        definePlain();
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_h/0"],
-        );
-      });
-
-      it("is kept when a live reload released another script", async () => {
-        Interpreter.definingScriptDigest = "page_e_digest";
-        defineCopy();
-
-        Interpreter.releaseScriptCopies("page_f_digest");
-        definePlain();
-
-        assert.deepStrictEqual(
-          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
-          Type.atom("copy"),
-        );
-      });
-
-      it("is kept while another script that defined it isn't released", async () => {
-        Interpreter.definingScriptDigest = "page_g_digest";
-        defineCopy();
-
-        Interpreter.definingScriptDigest = "page_h_digest";
-        defineCopy();
-
-        Interpreter.releaseScriptCopies("page_h_digest");
-
-        Interpreter.definingScriptDigest = "page_i_digest";
-        definePlain();
-
-        assert.deepStrictEqual(
-          await globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"](),
-          Type.atom("copy"),
-        );
-
-        Interpreter.releaseScriptCopies("page_g_digest");
-        definePlain();
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_h@async/0"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_h/0"],
-        );
-      });
-    });
-
-    it("replaces the alias of a function defined again", () => {
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun_a", 1, "public", [
-        {
-          params: (_context) => [Type.integer(1)],
-          guards: [],
-          body: (_context) => Type.atom("redefined"),
-        },
-      ]);
-
-      assert.strictEqual(
-        globalThis.Elixir_Aaa_Bbb["my_fun_a@async/1"],
-        globalThis.Elixir_Aaa_Bbb["my_fun_a/1"],
-      );
-    });
-
-    it("doesn't export the async key", () => {
-      assert.deepStrictEqual(
-        globalThis.Elixir_Aaa_Bbb.__exports__,
-        new Set(["my_fun_a/1"]),
-      );
-    });
-
-    it("raises UndefinedFunctionError naming the function when an undefined function's async key is called", () => {
-      assertBoxedError(
-        () =>
-          globalThis.Elixir_Aaa_Bbb["my_fun_x@async/2"](
-            Type.atom("a"),
-            Type.atom("b"),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 2),
-      );
-    });
-
-    it("raises UndefinedFunctionError when undefined Elixir/Erlang function is being called", () => {
-      assertBoxedError(
-        () =>
-          globalThis.Elixir_Aaa_Bbb["my_fun_x/2"](
-            Type.atom("a"),
-            Type.atom("b"),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun_x", 2),
-      );
-    });
-
-    it("raises UndefinedFunctionError naming an undefined function with a slash in its name when it is called", () => {
-      assertBoxedError(
-        () =>
-          globalThis.Elixir_Aaa_Bbb["..///3"](
-            Type.atom("a"),
-            Type.atom("b"),
-            Type.atom("c"),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
-      );
-    });
-
-    it("raises UndefinedFunctionError naming an undefined function with a slash in its name when its async key is called", () => {
-      assertBoxedError(
-        () =>
-          globalThis.Elixir_Aaa_Bbb["..//@async/3"](
-            Type.atom("a"),
-            Type.atom("b"),
-            Type.atom("c"),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
-      );
-    });
-
-    it("builds the report of an error raised in a replaced console when profiling", () => {
-      const {isProfilingEnabled} = globalThis.Hologram;
-      const logStub = sinon.stub(console, "log");
-      globalThis.Hologram.isProfilingEnabled = true;
-
-      try {
-        assertConsoleErrorReported(logStub, () =>
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
-        );
-      } finally {
-        globalThis.Hologram.isProfilingEnabled = isProfilingEnabled;
-        logStub.restore();
-      }
-    });
-  });
-
-  describe("defineElixirFunctionCopy()", () => {
-    beforeEach(() => {
-      // def my_fun(1), do: :plain
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 1, "public", [
-        {
-          params: (_context) => [Type.integer(1)],
-          guards: [],
-          body: (_context) => Type.atom("plain"),
-        },
-      ]);
-
-      // def my_fun(1), do: :copy
-      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun", 1, "public", [
-        {
-          params: (_context) => [Type.integer(1)],
-          guards: [],
-          body: async (_context) => Type.atom("copy"),
-        },
-      ]);
-    });
-
-    afterEach(() => {
-      delete globalThis.Elixir_Aaa_Bbb;
-      delete globalThis.Elixir_Ddd;
-      ERTS.moduleMetadata = {};
-    });
-
-    it("initiates the module global var if it is not initiated yet", () => {
-      assert.isUndefined(globalThis.Elixir_Ddd);
-
-      Interpreter.defineElixirFunctionCopy("Ddd", "my_fun_d", 4, "public", []);
-
-      assert.isDefined(globalThis.Elixir_Ddd);
-      assert.isDefined(globalThis.Elixir_Ddd["my_fun_d@async/4"]);
-    });
-
-    it("defines the copy under the async key, next to the function", async () => {
-      assert.deepStrictEqual(
-        await globalThis.Elixir_Aaa_Bbb["my_fun@async/1"](Type.integer(1)),
-        Type.atom("copy"),
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Aaa_Bbb["my_fun/1"](Type.integer(1)),
-        Type.atom("plain"),
-      );
-    });
-
-    it("replaces the alias defineElixirFunction() registered", () => {
-      assert.notStrictEqual(
-        globalThis.Elixir_Aaa_Bbb["my_fun@async/1"],
-        globalThis.Elixir_Aaa_Bbb["my_fun/1"],
-      );
-    });
-
-    it("doesn't export the copy", () => {
-      assert.deepStrictEqual(
-        globalThis.Elixir_Aaa_Bbb.__exports__,
-        new Set(["my_fun/1"]),
-      );
-
-      Interpreter.defineElixirFunctionCopy(
-        "Aaa.Bbb",
-        "my_fun_b",
-        0,
-        "public",
-        [],
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Aaa_Bbb.__exports__,
-        new Set(["my_fun/1"]),
-      );
-    });
-
-    it("raises FunctionClauseError naming the function itself", async () => {
-      await assertBoxedErrorAsync(
-        () => globalThis.Elixir_Aaa_Bbb["my_fun@async/1"](Type.integer(2)),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Aaa.Bbb.my_fun/1", [Type.integer(2)]),
-      );
-    });
-
-    it("pushes the function's own frame until the copy's promise settles", async () => {
-      CallStack.reset();
-      globalThis.Hologram.config = {stacktraces: true};
-      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
-
-      let framesDuringCall;
-
-      Interpreter.defineElixirFunctionCopy("Aaa.Bbb", "my_fun_c", 0, "public", [
-        {
-          params: (_context) => [],
-          guards: [],
-          body: async (_context) => {
-            await Promise.resolve();
-            framesDuringCall = CallStack.snapshot();
-            return Type.atom("ok");
-          },
-          line: 12,
-        },
-      ]);
-
-      try {
-        await globalThis.Elixir_Aaa_Bbb["my_fun_c@async/0"]();
-
-        assert.deepStrictEqual(framesDuringCall, [
-          {
-            module: "Aaa.Bbb",
-            moduleIsAtom: false,
-            function: "my_fun_c",
-            arityOrArgs: 0,
-            file: "lib/aaa/bbb.ex",
-            line: 12,
-            errorInfo: null,
-            hidden: false,
-            site: 0,
-          },
-        ]);
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      } finally {
-        globalThis.Hologram.config = {stacktraces: false};
-        CallStack.reset();
-      }
     });
   });
 
@@ -10852,6 +4970,64 @@ describe("Interpreter", () => {
           globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
         );
       });
+
+      describe("waiting copy defined before", () => {
+        const defineCopy = () =>
+          Interpreter.defineErlangFunctionCopy(
+            "Elixir.Aaa.Bbb",
+            "my_fun_b",
+            0,
+            () => Type.atom("copy"),
+          );
+
+        const definePlain = () =>
+          Interpreter.defineErlangFunction(
+            "Elixir.Aaa.Bbb",
+            "my_fun_b",
+            0,
+            () => Type.atom("plain"),
+          );
+
+        const callWaiting = () =>
+          globalThis.Elixir_Aaa_Bbb["my_fun_b@async/0"]();
+
+        it("is kept when defined outside a script", () => {
+          defineCopy();
+          definePlain();
+
+          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
+        });
+
+        it("is kept when a live reload released another script", () => {
+          Interpreter.definingScriptDigest = "compiled_page_e_digest";
+          defineCopy();
+
+          Interpreter.releaseScriptCopies("compiled_page_f_digest");
+          definePlain();
+
+          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
+        });
+
+        it("is kept until every script that defined it is released", () => {
+          Interpreter.definingScriptDigest = "compiled_page_g_digest";
+          defineCopy();
+
+          Interpreter.definingScriptDigest = "compiled_page_h_digest";
+          defineCopy();
+
+          Interpreter.releaseScriptCopies("compiled_page_h_digest");
+
+          Interpreter.definingScriptDigest = "compiled_page_i_digest";
+          definePlain();
+
+          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
+
+          Interpreter.releaseScriptCopies("compiled_page_g_digest");
+          definePlain();
+
+          assert.deepStrictEqual(callWaiting(), Type.atom("plain"));
+        });
+      });
     });
 
     it("doesn't register a function of an Erlang module under the async key", () => {
@@ -11088,23 +5264,51 @@ describe("Interpreter", () => {
       );
     });
 
+    it("keeps the other functions of the module", () => {
+      const define = (functionArityStr) =>
+        Interpreter.defineManuallyPortedFunction(
+          "MyModuleExName",
+          functionArityStr,
+          "public",
+          () => `${functionArityStr} result`,
+        );
+
+      define("my_defined_fun/3");
+      define("my_other_fun/0");
+
+      assert.equal(
+        globalThis.Elixir_MyModuleExName["my_defined_fun/3"](),
+        "my_defined_fun/3 result",
+      );
+    });
+
+    it("replaces the function under both keys when defined again", () => {
+      for (const result of ["first", "second"]) {
+        Interpreter.defineManuallyPortedFunction(
+          "MyModuleExName",
+          "my_defined_fun/3",
+          "public",
+          () => result,
+        );
+      }
+
+      assert.equal(
+        globalThis.Elixir_MyModuleExName["my_defined_fun/3"](),
+        "second",
+      );
+
+      assert.equal(
+        globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"](),
+        "second",
+      );
+    });
+
     it("keeps a copy defined before", async () => {
-      Interpreter.defineElixirFunctionCopy(
-        "MyModuleExName",
+      Interpreter.defineErlangFunctionCopy(
+        "Elixir.MyModuleExName",
         "my_defined_fun",
         3,
-        "public",
-        [
-          {
-            params: (_context) => [
-              Type.variablePattern("a"),
-              Type.variablePattern("b"),
-              Type.variablePattern("c"),
-            ],
-            guards: [],
-            body: async (_context) => Type.atom("copy"),
-          },
-        ],
+        async () => Type.atom("copy"),
       );
 
       Interpreter.defineManuallyPortedFunction(
@@ -11153,6 +5357,20 @@ describe("Interpreter", () => {
     });
 
     describe("frame tracking", () => {
+      const frame = {
+        module: "MyModuleExName",
+        moduleIsAtom: false,
+        function: "my_defined_fun",
+        arityOrArgs: 0,
+        file: null,
+        line: null,
+        errorInfo: null,
+        site: 0,
+      };
+
+      // The frame as the wrapper pushes it, still live on the call stack.
+      const liveFrame = {...frame, hidden: false};
+
       beforeEach(() => {
         CallStack.reset();
         globalThis.Hologram.config = {stacktraces: true};
@@ -11192,6 +5410,72 @@ describe("Interpreter", () => {
         ]);
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("pops the frame when the function raises, and the error has it", () => {
+        Interpreter.defineManuallyPortedFunction(
+          "MyModuleExName",
+          "my_defined_fun/0",
+          "public",
+          () => Interpreter.raiseArgumentError("my message"),
+        );
+
+        let error;
+
+        try {
+          globalThis.Elixir_MyModuleExName["my_defined_fun/0"]();
+        } catch (thrownError) {
+          error = thrownError;
+        }
+
+        assert.instanceOf(error, HologramBoxedError);
+        assert.deepStrictEqual(error.stacktrace, [frame]);
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("keeps the frame until the promise of an async function settles", async () => {
+        let framesAfterAwait;
+
+        Interpreter.defineManuallyPortedFunction(
+          "MyModuleExName",
+          "my_defined_fun/0",
+          "public",
+          async () => {
+            await Promise.resolve();
+            framesAfterAwait = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        const resultPromise =
+          globalThis.Elixir_MyModuleExName["my_defined_fun/0"]();
+
+        assert.deepStrictEqual(CallStack.snapshot(), [liveFrame]);
+
+        assert.deepStrictEqual(await resultPromise, Type.atom("ok"));
+
+        assert.deepStrictEqual(framesAfterAwait, [liveFrame]);
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("doesn't track frames when client stacktraces are disabled", () => {
+        globalThis.Hologram.config = {stacktraces: false};
+
+        let framesDuringCall;
+
+        Interpreter.defineManuallyPortedFunction(
+          "MyModuleExName",
+          "my_defined_fun/0",
+          "public",
+          () => {
+            framesDuringCall = CallStack.snapshot();
+            return Type.atom("ok");
+          },
+        );
+
+        globalThis.Elixir_MyModuleExName["my_defined_fun/0"]();
+
+        assert.deepStrictEqual(framesDuringCall, []);
       });
     });
   });
@@ -11955,16 +6239,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("evaluateJavaScriptExpression()", () => {
-    // %{a: 1, b: 2}.a
-    const code =
-      'Interpreter.dotOperator(Type.map([[Type.atom("a"), Type.integer(1n)], [Type.atom("b"), context.vars.x]]), Type.atom("a"))';
-
-    const result = Interpreter.evaluateJavaScriptExpression(code);
-
-    assert.deepStrictEqual(result, Type.integer(1));
-  });
-
   describe("formatBoxedError()", () => {
     beforeEach(() => {
       CallStack.reset();
@@ -12231,46 +6505,7 @@ describe("Interpreter", () => {
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
   describe("inspect()", () => {
     describe("anonymous function", () => {
-      const clauses = ["clause_dummy_1", "clause_dummy_2"];
       const context = contextFixture();
-
-      it("non-capture", () => {
-        const anonFun = Type.anonymousFunction(
-          2,
-          clauses,
-          context,
-          "-my_fun/1-fun-0-",
-        );
-
-        assert.equal(
-          Interpreter.inspect(anonFun),
-          `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule.my_fun/1>`,
-        );
-      });
-
-      it("non-capture, defined in a definition whose name isn't a valid identifier", () => {
-        const anonFun = Type.anonymousFunction(
-          2,
-          clauses,
-          context,
-          "-my fun/1-fun-0-",
-        );
-
-        assert.equal(
-          Interpreter.inspect(anonFun),
-          `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule."my fun"/1>`,
-        );
-      });
-
-      // Case not possible on the server - every fun there is defined inside a function definition.
-      it("non-capture, defined outside of a function definition", () => {
-        const anonFun = Type.anonymousFunction(2, clauses, context);
-
-        assert.equal(
-          Interpreter.inspect(anonFun),
-          `#Function<${anonFun.uniq}.${anonFun.uniq}/2 in MyModule>`,
-        );
-      });
 
       describe("compiled fun", () => {
         const compiledFun = (module, name) =>
@@ -12389,13 +6624,7 @@ describe("Interpreter", () => {
       // it("local function capture")
 
       it("remote function capture", () => {
-        const anonFun = Type.functionCapture(
-          "MyModule",
-          "my_fun",
-          2,
-          clauses,
-          context,
-        );
+        const anonFun = Type.functionCapture("MyModule", "my_fun", 2, context);
 
         assert.equal(Interpreter.inspect(anonFun), "&MyModule.my_fun/2");
       });
@@ -13024,7 +7253,7 @@ describe("Interpreter", () => {
           [Type.float(1.5), "1.5"],
           [nativeRecordFixture(), "#nr:point{x = 1,y = 2}"],
           [
-            Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+            Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
             "&MyModule.my_fun/2",
           ],
           [{entity: "MyApp.Task"}, '{"entity":"MyApp.Task"}'],
@@ -13202,6 +7431,34 @@ describe("Interpreter", () => {
       const result = Interpreter.isEqual(left, right);
 
       assert.isFalse(result);
+    });
+
+    it("returns true for references that differ only by trailing zero ID words", () => {
+      const ref = Type.reference("my_node", 0, [5]);
+
+      for (const idWords of [
+        [5, 0],
+        [5, 0, 0, 0, 0],
+      ]) {
+        const other = Type.reference("my_node", 0, idWords);
+
+        assert.isTrue(Interpreter.isEqual(ref, other));
+        assert.isTrue(Interpreter.isEqual(other, ref));
+      }
+    });
+
+    it("returns false for references that differ by a non-zero ID word", () => {
+      const ref = Type.reference("my_node", 0, [5]);
+
+      for (const idWords of [
+        [0, 5],
+        [5, 1],
+      ]) {
+        const other = Type.reference("my_node", 0, idWords);
+
+        assert.isFalse(Interpreter.isEqual(ref, other));
+        assert.isFalse(Interpreter.isEqual(other, ref));
+      }
     });
 
     // integer == integer
@@ -13404,14 +7661,14 @@ describe("Interpreter", () => {
 
     // fun == fun
     it("returns true for a boxed local function compared to itself", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
 
       assert.isTrue(Interpreter.isEqual(fun, fun));
     });
 
     // {fun} == {fun}
     it("returns true for boxed tuples holding the same local function", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
       const left = Type.tuple([fun]);
       const right = Type.tuple([fun]);
 
@@ -13420,7 +7677,7 @@ describe("Interpreter", () => {
 
     // %{a: fun} == %{a: fun}
     it("returns true for boxed maps whose value is the same local function", () => {
-      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const fun = clauseFunFixture(0, [], contextFixture());
       const left = Type.map([[Type.atom("a"), fun]]);
       const right = Type.map([[Type.atom("a"), fun]]);
 
@@ -13949,7 +8206,6 @@ describe("Interpreter", () => {
             "MyModule",
             "my_function",
             3,
-            dummyClauses,
             context,
           );
 
@@ -13957,7 +8213,6 @@ describe("Interpreter", () => {
             "MyModule",
             "my_function",
             3,
-            dummyClauses,
             context,
           );
 
@@ -13970,7 +8225,6 @@ describe("Interpreter", () => {
               "MyModule1",
               "my_function",
               3,
-              dummyClauses,
               context,
             );
 
@@ -13978,7 +8232,6 @@ describe("Interpreter", () => {
               "MyModule2",
               "my_function",
               3,
-              dummyClauses,
               context,
             );
 
@@ -13990,7 +8243,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function_1",
               3,
-              dummyClauses,
               context,
             );
 
@@ -13998,7 +8250,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function_2",
               3,
-              dummyClauses,
               context,
             );
 
@@ -14010,7 +8261,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function",
               3,
-              dummyClauses,
               context,
             );
 
@@ -14018,7 +8268,6 @@ describe("Interpreter", () => {
               "MyModule",
               "my_function",
               4,
-              dummyClauses,
               context,
             );
 
@@ -14129,55 +8378,29 @@ describe("Interpreter", () => {
               "my_module",
               "my_fun",
               1,
-              dummyClauses,
               context,
             );
 
             assert.isFalse(isStrictlyEqual(buildFun(), capture));
             assert.isFalse(isStrictlyEqual(capture, buildFun()));
           });
-
-          it("compiled function vs closure", () => {
-            const closure = Type.anonymousFunction(1, dummyClauses, context);
-
-            assert.isFalse(isStrictlyEqual(buildFun(), closure));
-            assert.isFalse(isStrictlyEqual(closure, buildFun()));
-          });
         });
       });
 
-      it("a closure is equal to itself", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
-
-        assert.isTrue(isStrictlyEqual(fun, fun));
-      });
-
-      it("not captures", () => {
-        const function1 = Type.anonymousFunction(3, dummyClauses, context);
-
-        // A distinct object with the same uniq, keeping the fun's prototype
-        const function2 = Object.assign(
-          Object.create(Object.getPrototypeOf(function1)),
-          function1,
-        );
-
-        assert.isFalse(isStrictlyEqual(function1, function2));
-      });
-
       it("the same local function", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const fun = clauseFunFixture(3, dummyClauses, context);
 
         assert.isTrue(isStrictlyEqual(fun, fun));
       });
 
       it("the same local function inside a tuple", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const fun = clauseFunFixture(3, dummyClauses, context);
 
         assert.isTrue(isStrictlyEqual(Type.tuple([fun]), Type.tuple([fun])));
       });
 
       it("the same local function as a map value", () => {
-        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const fun = clauseFunFixture(3, dummyClauses, context);
         const map1 = Type.map([[Type.atom("a"), fun]]);
         const map2 = Type.map([[Type.atom("a"), fun]]);
 
@@ -14476,6 +8699,20 @@ describe("Interpreter", () => {
         assert.isTrue(isStrictlyEqual(ref1, ref2));
       });
 
+      it("equal, different numbers of trailing zero ID words", () => {
+        const ref = Type.reference("my_node", 0, [5]);
+
+        for (const idWords of [
+          [5, 0],
+          [5, 0, 0, 0, 0],
+        ]) {
+          const other = Type.reference("my_node", 0, idWords);
+
+          assert.isTrue(isStrictlyEqual(ref, other));
+          assert.isTrue(isStrictlyEqual(other, ref));
+        }
+      });
+
       describe("not equal", () => {
         it("different node", () => {
           const ref1 = Type.reference("my_node_1", 0, [3, 2, 1]);
@@ -14510,6 +8747,20 @@ describe("Interpreter", () => {
           const ref2 = Type.reference("my_node", 0, [3, 2, 4]);
 
           assert.isFalse(isStrictlyEqual(ref1, ref2));
+        });
+
+        it("different number of ID words, the extra one not zero", () => {
+          const ref = Type.reference("my_node", 0, [5]);
+
+          for (const idWords of [
+            [0, 5],
+            [5, 1],
+          ]) {
+            const other = Type.reference("my_node", 0, idWords);
+
+            assert.isFalse(isStrictlyEqual(ref, other));
+            assert.isFalse(isStrictlyEqual(other, ref));
+          }
         });
       });
     });
@@ -14578,256 +8829,6 @@ describe("Interpreter", () => {
       set.has(Type.atom("a"));
 
       assert.equal(buildCount, 1);
-    });
-  });
-
-  describe("mapUpdateOperator()", () => {
-    const callerFrame = () => ({
-      module: "MyModule",
-      function: "my_fun",
-      arityOrArgs: 1,
-      file: "lib/my_module.ex",
-      line: 17,
-      errorInfo: null,
-    });
-
-    const outerFrame = () => ({
-      module: "MyModule",
-      function: "my_outer_fun",
-      arityOrArgs: 0,
-      file: "lib/my_module.ex",
-      line: 5,
-      errorInfo: null,
-    });
-
-    const catchError = (fun) => {
-      try {
-        fun();
-      } catch (error) {
-        return error;
-      }
-    };
-
-    const map = Type.map([
-      [Type.atom("a"), Type.integer(1)],
-      [Type.atom("b"), Type.integer(2)],
-      [Type.atom("c"), Type.integer(3)],
-    ]);
-
-    beforeEach(() => {
-      CallStack.reset();
-    });
-
-    afterEach(() => {
-      CallStack.reset();
-    });
-
-    it("updates one key", () => {
-      const result = Interpreter.mapUpdateOperator(map, [
-        [Type.atom("b"), Type.integer(20)],
-      ]);
-
-      const expected = Type.map([
-        [Type.atom("a"), Type.integer(1)],
-        [Type.atom("b"), Type.integer(20)],
-        [Type.atom("c"), Type.integer(3)],
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("updates several keys, keeping the rest", () => {
-      const result = Interpreter.mapUpdateOperator(map, [
-        [Type.atom("c"), Type.integer(30)],
-        [Type.atom("a"), Type.integer(10)],
-      ]);
-
-      const expected = Type.map([
-        [Type.atom("a"), Type.integer(10)],
-        [Type.atom("b"), Type.integer(2)],
-        [Type.atom("c"), Type.integer(30)],
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("updates a key that is not an atom", () => {
-      const stringKeyMap = Type.map([[Type.bitstring("a"), Type.integer(1)]]);
-
-      const result = Interpreter.mapUpdateOperator(stringKeyMap, [
-        [Type.bitstring("a"), Type.integer(2)],
-      ]);
-
-      const expected = Type.map([[Type.bitstring("a"), Type.integer(2)]]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("doesn't mutate the given map", () => {
-      const original = Type.map([[Type.atom("a"), Type.integer(1)]]);
-
-      Interpreter.mapUpdateOperator(original, [
-        [Type.atom("a"), Type.integer(2)],
-      ]);
-
-      assert.deepStrictEqual(
-        original,
-        Type.map([[Type.atom("a"), Type.integer(1)]]),
-      );
-    });
-
-    it("a later duplicate key wins", () => {
-      const result = Interpreter.mapUpdateOperator(map, [
-        [Type.atom("a"), Type.integer(10)],
-        [Type.atom("a"), Type.integer(100)],
-      ]);
-
-      const expected = Type.map([
-        [Type.atom("a"), Type.integer(100)],
-        [Type.atom("b"), Type.integer(2)],
-        [Type.atom("c"), Type.integer(3)],
-      ]);
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("raises BadMapError for a term that is not a map", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.mapUpdateOperator(Type.integer(1), [
-            [Type.atom("a"), Type.integer(2)],
-          ]),
-        "BadMapError",
-        "expected a map, got:\n\n    1\n",
-      );
-    });
-
-    it("raises KeyError for a key the map doesn't have", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.mapUpdateOperator(map, [
-            [Type.atom("x"), Type.integer(2)],
-          ]),
-        "KeyError",
-        "key :x not found",
-      );
-    });
-
-    it("names the first missing key in source order", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.mapUpdateOperator(map, [
-            [Type.atom("a"), Type.integer(10)],
-            [Type.atom("z"), Type.integer(2)],
-            [Type.atom("y"), Type.integer(3)],
-          ]),
-        "KeyError",
-        "key :z not found",
-      );
-    });
-
-    it("throws the raw badkey reason for a key the map doesn't have", () => {
-      const caught = catchError(() =>
-        Interpreter.mapUpdateOperator(map, [[Type.atom("x"), Type.integer(2)]]),
-      );
-
-      assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.tuple([Type.atom("badkey"), Type.atom("x")]),
-      );
-    });
-
-    it("normalizes the badkey reason to a KeyError with no term", () => {
-      CallStack.push(callerFrame());
-
-      const caught = catchError(() =>
-        Interpreter.mapUpdateOperator(
-          map,
-          [[Type.atom("x"), Type.integer(2)]],
-          16,
-        ),
-      );
-
-      const expected = Type.struct("KeyError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("key"), Type.atom("x")],
-        [Type.atom("message"), Type.nil()],
-        [Type.atom("term"), Type.nil()],
-      ]);
-
-      assert.deepStrictEqual(caught.struct, expected);
-    });
-
-    it("throws the raw badmap reason for a term that is not a map", () => {
-      const caught = catchError(() =>
-        Interpreter.mapUpdateOperator(Type.integer(1), [
-          [Type.atom("a"), Type.integer(2)],
-        ]),
-      );
-
-      assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        caught.value,
-        Type.tuple([Type.atom("badmap"), Type.integer(1)]),
-      );
-    });
-
-    it("attributes the error to the function the update sits in", () => {
-      CallStack.push(outerFrame());
-      CallStack.push(callerFrame());
-
-      const caught = catchError(() =>
-        Interpreter.mapUpdateOperator(map, [[Type.atom("x"), Type.integer(2)]]),
-      );
-
-      assert.deepStrictEqual(caught.stacktrace, [callerFrame(), outerFrame()]);
-    });
-
-    it("reports the given line on the frame the update sits in", () => {
-      CallStack.push(outerFrame());
-      CallStack.push(callerFrame());
-
-      const caught = catchError(() =>
-        Interpreter.mapUpdateOperator(
-          map,
-          [[Type.atom("x"), Type.integer(2)]],
-          16,
-        ),
-      );
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {...callerFrame(), line: 16},
-        outerFrame(),
-      ]);
-    });
-
-    it("reports the given line on the frame for a term that is not a map", () => {
-      CallStack.push(callerFrame());
-
-      const caught = catchError(() =>
-        Interpreter.mapUpdateOperator(
-          Type.integer(1),
-          [[Type.atom("a"), Type.integer(2)]],
-          16,
-        ),
-      );
-
-      assert.deepStrictEqual(caught.stacktrace, [{...callerFrame(), line: 16}]);
-    });
-
-    it("leaves the live frame's line alone", () => {
-      CallStack.push(callerFrame());
-
-      catchError(() =>
-        Interpreter.mapUpdateOperator(
-          map,
-          [[Type.atom("x"), Type.integer(2)]],
-          16,
-        ),
-      );
-
-      assert.equal(CallStack.peek().line, 17);
     });
   });
 
@@ -16820,7 +10821,7 @@ describe("Interpreter", () => {
 
     describe("bitstring segment decoding, signed modifier", () => {
       // <<value::signed>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
-      // The test would be the same as "integer type modifier", because the encoder always specifies the segment's type.
+      // The test would be the same as "integer type modifier", because the compiler always specifies the segment's type.
       // it("no type modifier")
 
       // <<value::binary-signed>> won't compile
@@ -16964,7 +10965,7 @@ describe("Interpreter", () => {
 
     describe("bitstring segment decoding, unsigned modifier", () => {
       // <<value::unsigned>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
-      // The test would be the same as "integer type modifier", because the encoder always specifies the segment's type.
+      // The test would be the same as "integer type modifier", because the compiler always specifies the segment's type.
       // it("no type modifier")
 
       // <<value::binary-unsigned>> won't compile
@@ -18482,7 +12483,7 @@ describe("Interpreter", () => {
         delete expectedVars.__matched__;
 
         // fn 2 = _placeholder -> :ok end
-        const fun = Type.anonymousFunction(
+        const fun = clauseFunFixture(
           1,
           [
             {
@@ -19711,6 +13712,19 @@ describe("Interpreter", () => {
     //   });
     // });
 
+    // ^x = y
+    it("pinned reference == right reference with more zero ID words", () => {
+      const pinned = Type.reference("my_node", 0, [5]);
+      const right = Type.reference("my_node", 0, [5, 0]);
+
+      assert.strictEqual(
+        Interpreter.matchOperator(right, pinned, context),
+        right,
+      );
+
+      assert.deepStrictEqual(context.vars, varsWithEmptyMatchedValues);
+    });
+
     describe("variable pattern", () => {
       // x = 2
       it("variable pattern == anything", () => {
@@ -19977,6 +13991,43 @@ describe("Interpreter", () => {
           globalThis.Elixir_MyModuleExName.__exports__,
           new Set(["my_defined_fun/3"]),
         );
+      });
+
+      describe("undefined function", () => {
+        beforeEach(() => {
+          Interpreter.maybeInitModuleProxy(
+            "MyModuleExName",
+            "Elixir_MyModuleExName",
+          );
+        });
+
+        const assertUndefined = (key, functionName, arity) => {
+          const args = Array.from({length: arity}, (_value, i) =>
+            Type.integer(i),
+          );
+
+          assertBoxedError(
+            () => globalThis.Elixir_MyModuleExName[key](...args),
+            "UndefinedFunctionError",
+            buildUndefinedFunctionErrorMsg(
+              Type.alias("MyModuleExName"),
+              functionName,
+              arity,
+            ),
+          );
+        };
+
+        it("is named without the async key's suffix", () => {
+          assertUndefined("my_fun_x@async/2", "my_fun_x", 2);
+        });
+
+        it("with a slash in its name", () => {
+          assertUndefined("..///3", "..//", 3);
+        });
+
+        it("with a slash in its name, called by its async key", () => {
+          assertUndefined("..//@async/3", "..//", 3);
+        });
       });
 
       it("makes an object that isn't a Proxy itself", () => {
@@ -20633,7 +14684,7 @@ describe("Interpreter", () => {
 
   describe("raiseBadArityError()", () => {
     const buildFun = (arity) =>
-      Type.anonymousFunction(arity, [], contextFixture(), "-my_fun/1-fun-0-");
+      clauseFunFixture(arity, [], contextFixture(), "-my_fun/1-fun-0-");
 
     it("called with no args", () => {
       const fun = buildFun(1);
@@ -20712,7 +14763,7 @@ describe("Interpreter", () => {
 
   // The function may rescue the error and carry on, recording other lines on its live frame,
   // which must not move the line the error reports.
-  it("raiseBadMapError() puts a copy of the running function's frame on the error", () => {
+  it("raiseBadFunctionError() puts a copy of the running function's frame on the error", () => {
     const frame = {
       module: "MyModule",
       moduleIsAtom: false,
@@ -20730,7 +14781,7 @@ describe("Interpreter", () => {
     let caught;
 
     try {
-      Interpreter.raiseBadMapError(Type.atom("abc"));
+      Interpreter.raiseBadFunctionError(Type.atom("abc"));
     } catch (e) {
       caught = e;
     } finally {
@@ -20741,29 +14792,6 @@ describe("Interpreter", () => {
 
     // The site is one that no live frame has.
     assert.deepStrictEqual(caught.stacktrace, [{...frame, line: 11, site: -1}]);
-  });
-
-  it("raiseBadMapError()", () => {
-    const term = Type.atom("abc");
-
-    let caught;
-
-    try {
-      Interpreter.raiseBadMapError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.tuple([Type.atom("badmap"), term]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(BadMapError) expected a map, got:\n\n    :abc\n",
-    );
   });
 
   describe("raiseBifError()", () => {
@@ -21412,14 +15440,6 @@ describe("Interpreter", () => {
     );
   });
 
-  it("raiseCompileError()", () => {
-    assertBoxedError(
-      () => Interpreter.raiseCompileError("abc"),
-      "CompileError",
-      "abc",
-    );
-  });
-
   it("raiseError()", () => {
     assertBoxedError(
       () => Interpreter.raiseError("Aaa.Bbb", "abc"),
@@ -21858,6 +15878,38 @@ describe("Interpreter", () => {
       );
     });
 
+    it("keeps the file and line of the function's own frame", () => {
+      CallStack.push({
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      });
+
+      const args = [Type.atom("a")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError("MyModule", "my_fun", 1, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "MyModule",
+          function: "my_fun",
+          arityOrArgs: Type.list(args),
+          file: "lib/my_module.ex",
+          line: 11,
+          errorInfo: null,
+        },
+      ]);
+    });
+
     it("keeps a frame of the calling function under the raising frame", () => {
       const callerFrame = {
         module: "MyModule",
@@ -21890,7 +15942,6 @@ describe("Interpreter", () => {
           "my_raising_fun",
           1,
           args,
-          null,
           {function: "my_helper", arityOrArgs: 2},
         );
       } catch (e) {
@@ -21925,7 +15976,6 @@ describe("Interpreter", () => {
           "my_raising_fun",
           1,
           args,
-          null,
           {function: "my_helper", arityOrArgs: 2},
         );
       } catch (e) {
@@ -22213,35 +16263,37 @@ describe("Interpreter", () => {
         );
       });
 
-      it("finds the heads given with the raise again when the caught error is raised again", () => {
+      it("finds the heads again when the caught error is raised again", () => {
         // defp my_fun(1)
-        const clauseHeads = {
-          visibility: "private",
-          clauses: [
+        Interpreter.defineFunctionClauseHeads(
+          "MyReraisedModule",
+          "my_fun",
+          1,
+          "private",
+          [
             {
               params: (_context) => [Type.integer(1)],
               guards: [],
               blame: {params: ["1"], guards: []},
             },
           ],
-        };
+        );
 
         let caught;
 
         try {
           Interpreter.raiseFunctionClauseError(
-            "MyGivenHeadsModule",
+            "MyReraisedModule",
             "my_fun",
             1,
             [Type.integer(2)],
-            clauseHeads,
           );
         } catch (e) {
           caught = e;
         }
 
         const expectedMessage =
-          "(FunctionClauseError) no function clause matching in MyGivenHeadsModule.my_fun/1\n\nThe following arguments were given to MyGivenHeadsModule.my_fun/1:\n\n    # 1\n    2\n\nAttempted function clauses (showing 1 out of 1):\n\n    defp my_fun(-1-)\n";
+          "(FunctionClauseError) no function clause matching in MyReraisedModule.my_fun/1\n\nThe following arguments were given to MyReraisedModule.my_fun/1:\n\n    # 1\n    2\n\nAttempted function clauses (showing 1 out of 1):\n\n    defp my_fun(-1-)\n";
 
         assert.equal(boxedErrorMessage(caught), expectedMessage);
 
@@ -22518,32 +16570,6 @@ describe("Interpreter", () => {
     );
   });
 
-  it("raiseTryClauseError()", () => {
-    const term = Type.atom("abc");
-
-    let caught;
-
-    try {
-      Interpreter.raiseTryClauseError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.struct("TryClauseError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(TryClauseError) no try clause matching:\n\n    :abc\n",
-    );
-  });
-
   describe("raiseUndefinedFunctionError()", () => {
     const callerFrame = {
       module: "my_caller",
@@ -22716,32 +16742,6 @@ describe("Interpreter", () => {
         "function Aaa.Bbb.__changeset__/1 is undefined or private",
       );
     });
-  });
-
-  it("raiseWithClauseError()", () => {
-    const term = Type.atom("abc");
-
-    let caught;
-
-    try {
-      Interpreter.raiseWithClauseError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.struct("WithClauseError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(WithClauseError) no with clause matching:\n\n    :abc\n",
-    );
   });
 
   describe("rawRaise()", () => {
@@ -23213,7 +17213,7 @@ describe("Interpreter", () => {
     });
 
     it("merges bindings when module proxy already exists", () => {
-      Interpreter.defineElixirFunction("Aaa.Bbb", "my_fun", 0, "public", []);
+      defineFunctionFixture("Aaa.Bbb", "my_fun", 0, "public", []);
       Interpreter.registerJsBindings({"Aaa.Bbb": {existing_alias: $1}});
 
       Interpreter.registerJsBindings({"Aaa.Bbb": {new_alias: $2}});
@@ -23456,54 +17456,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("setFrameLine()", () => {
-    beforeEach(() => {
-      CallStack.reset();
-    });
-
-    afterEach(() => {
-      CallStack.reset();
-    });
-
-    it("records the line on the frame the call is being made from", () => {
-      CallStack.push({
-        module: "MyModule",
-        function: "my_fun",
-        arityOrArgs: 1,
-        file: "lib/my_module.ex",
-        line: 11,
-        errorInfo: null,
-      });
-
-      Interpreter.setFrameLine(22);
-
-      assert.equal(CallStack.peek().line, 22);
-    });
-
-    it("clears the site that a failed apply left on the frame", () => {
-      const frame = {
-        module: "MyModule",
-        function: "my_fun",
-        arityOrArgs: 1,
-        line: 11,
-        site: 0,
-      };
-
-      CallStack.push(frame);
-      CallStack.revealApplyCaller(true);
-      assert.equal(frame.site, -1);
-
-      Interpreter.setFrameLine(22);
-      assert.equal(frame.site, 0);
-    });
-
-    it("records nothing when no frame is being tracked", () => {
-      Interpreter.setFrameLine(22);
-
-      assert.deepStrictEqual(CallStack.snapshot(), []);
-    });
-  });
-
   describe("setFrameLocation()", () => {
     beforeEach(() => {
       CallStack.reset();
@@ -23609,29 +17561,21 @@ describe("Interpreter", () => {
       assert.isTrue(Interpreter.toBoolean(Type.boolean(true)));
     });
 
-    it("attributes the error to the function the call is made from", () => {
+    // The function may rescue the error and carry on, recording other lines on its live frame,
+    // which must not move the line the error reports.
+    it("attributes the error to the function the call is made from, with a copy of its frame", () => {
       CallStack.push(outerFrame());
       CallStack.push(callerFrame());
 
       const caught = catchError(() => Interpreter.toBoolean(Type.nil()));
 
-      assert.deepStrictEqual(caught.stacktrace, [callerFrame(), outerFrame()]);
-    });
+      CallStack.peek().line = 18;
 
-    it("keeps the frame's own line when no line is given", () => {
-      CallStack.push(callerFrame());
-
-      const caught = catchError(() => Interpreter.toBoolean(Type.nil()));
-
-      assert.equal(caught.stacktrace[0].line, 17);
-    });
-
-    it("leaves the live frame's line alone", () => {
-      CallStack.push(callerFrame());
-
-      catchError(() => Interpreter.toBoolean(Type.nil(), 16));
-
-      assert.equal(CallStack.peek().line, 17);
+      // The site is one that no live frame has.
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...callerFrame(), site: -1},
+        outerFrame(),
+      ]);
     });
 
     it("raises ArgumentError for a term that is not a boolean", () => {
@@ -23651,7 +17595,7 @@ describe("Interpreter", () => {
     });
 
     it("raises with an empty trace when no frame is being tracked", () => {
-      const caught = catchError(() => Interpreter.toBoolean(Type.nil(), 16));
+      const caught = catchError(() => Interpreter.toBoolean(Type.nil()));
 
       assert.deepStrictEqual(caught.stacktrace, []);
 
@@ -23659,1456 +17603,6 @@ describe("Interpreter", () => {
         boxedErrorMessage(caught),
         "(ArgumentError) argument error: nil",
       );
-    });
-
-    it("reports the given line on the frame the call is made from", () => {
-      CallStack.push(outerFrame());
-      CallStack.push(callerFrame());
-
-      const caught = catchError(() => Interpreter.toBoolean(Type.nil(), 16));
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        {...callerFrame(), line: 16},
-        outerFrame(),
-      ]);
-    });
-  });
-
-  // Tests here that mirror an Elixir consistency test in test/elixir/hologram/ex_js_consistency/try_test.exs
-  // share its exact name; always update both together.
-  describe("try()", () => {
-    let context;
-
-    beforeEach(() => {
-      context = contextFixture({
-        vars: {
-          a: Type.integer(1),
-          b: Type.integer(2),
-        },
-      });
-    });
-
-    it("body without any errors, throws or exists / vars are not mutated in body", () => {
-      // try do
-      //   a = 3
-      //   :ok
-      // end
-      const body = (context) => {
-        Interpreter.matchOperator(
-          Type.integer(3),
-          Type.variablePattern("a"),
-          context,
-        );
-        return Type.atom("ok");
-      };
-
-      const result = Interpreter.try(body, [], [], [], null, context);
-
-      assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.deepStrictEqual(context.vars.a, Type.integer(1));
-    });
-
-    it("does not leak rescue clause bindings into the outer context", () => {
-      const body = (_context) => {
-        throw new HologramBoxedError(Type.errorStruct("RuntimeError", "boom"));
-      };
-
-      const rescueClauses = [
-        {
-          variable: null,
-          modules: [],
-          body: (context) => {
-            Interpreter.matchOperator(
-              Type.integer(3),
-              Type.variablePattern("a"),
-              context,
-            );
-
-            Interpreter.updateVarsToMatchedValues(context);
-
-            return context.vars.a;
-          },
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.integer(3));
-      assert.deepStrictEqual(context.vars.a, Type.integer(1));
-    });
-
-    it("binds the captured boxed stacktrace in rescue clause scope", () => {
-      const error = new HologramBoxedError(
-        Type.errorStruct("RuntimeError", "boom"),
-      );
-
-      error.stacktrace = [
-        {
-          module: "MyModule",
-          function: "my_fun",
-          arityOrArgs: 2,
-          file: "lib/my_module.ex",
-          line: 11,
-          errorInfo: null,
-        },
-      ];
-
-      const body = (_context) => {
-        throw error;
-      };
-
-      const rescueClauses = [
-        {
-          variable: null,
-          modules: [],
-          body: (context) => context.stacktrace,
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.list([
-          Type.tuple([
-            Type.alias("MyModule"),
-            Type.atom("my_fun"),
-            Type.integer(2),
-            Type.list([
-              Type.tuple([
-                Type.atom("file"),
-                Type.charlist("lib/my_module.ex"),
-              ]),
-              Type.tuple([Type.atom("line"), Type.integer(11)]),
-            ]),
-          ]),
-        ]),
-      );
-
-      // The binding is clause-scoped and doesn't leak into the outer context.
-      assert.isNull(context.stacktrace);
-    });
-
-    it("binds the captured boxed stacktrace in catch clause scope", () => {
-      const error = new HologramBoxedError(
-        Type.atom("my_value"),
-        Type.atom("throw"),
-      );
-
-      error.stacktrace = [
-        {
-          module: "MyModule",
-          function: "my_fun",
-          arityOrArgs: 2,
-          file: "lib/my_module.ex",
-          line: 11,
-          errorInfo: null,
-        },
-      ];
-
-      const body = (_context) => {
-        throw error;
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.variablePattern("kind"),
-          value: Type.variablePattern("value"),
-          guards: [],
-          body: (context) => context.stacktrace,
-        },
-      ];
-
-      const result = Interpreter.try(body, [], catchClauses, [], null, context);
-
-      assert.deepStrictEqual(
-        result,
-        Type.list([
-          Type.tuple([
-            Type.alias("MyModule"),
-            Type.atom("my_fun"),
-            Type.integer(2),
-            Type.list([
-              Type.tuple([
-                Type.atom("file"),
-                Type.charlist("lib/my_module.ex"),
-              ]),
-              Type.tuple([Type.atom("line"), Type.integer(11)]),
-            ]),
-          ]),
-        ]),
-      );
-    });
-
-    it("runs the after block on success without changing the return value", () => {
-      const body = (_context) => Type.atom("ok");
-
-      let afterRan = false;
-
-      const afterBlock = (_context) => {
-        afterRan = true;
-        return Type.atom("after");
-      };
-
-      const result = Interpreter.try(body, [], [], [], afterBlock, context);
-
-      assert.deepStrictEqual(result, Type.atom("ok"));
-      assert.isTrue(afterRan);
-    });
-
-    it("runs the after block and re-propagates the error when no clause matches", () => {
-      const boxedError = new HologramBoxedError(
-        Type.errorStruct("MyError", "my message"),
-      );
-
-      const body = (_context) => {
-        throw boxedError;
-      };
-
-      let afterRan = false;
-
-      const afterBlock = (_context) => {
-        afterRan = true;
-      };
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], [], [], afterBlock, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-      assert.isTrue(afterRan);
-    });
-
-    describe("when an exit signal ended the process", () => {
-      const processExit = new ProcessExit(Type.atom("my_reason"));
-
-      const exit = (_context) => {
-        throw processExit;
-      };
-
-      function assertExits(body, catchClauses, elseClauses) {
-        const afterBlock = sinon.spy();
-
-        let thrown;
-
-        try {
-          Interpreter.try(
-            body,
-            [],
-            catchClauses,
-            elseClauses,
-            afterBlock,
-            context,
-          );
-        } catch (error) {
-          thrown = error;
-        }
-
-        assert.strictEqual(thrown, processExit);
-        sinon.assert.notCalled(afterBlock);
-      }
-
-      const catchAll = (body) => ({
-        kind: Type.variablePattern("k"),
-        value: Type.variablePattern("v"),
-        guards: [],
-        body,
-      });
-
-      it("runs no catch clause and no after block", () => {
-        assertExits(exit, [catchAll((_context) => Type.atom("caught"))], []);
-      });
-
-      it("runs no after block when it happened in a catch clause", () => {
-        const raise = (_context) => {
-          throw new HologramBoxedError(Type.atom("a"), Type.atom("throw"));
-        };
-
-        assertExits(raise, [catchAll(exit)], []);
-      });
-
-      it("runs no after block when it happened in an else clause", () => {
-        assertExits(
-          (_context) => Type.atom("ok"),
-          [],
-          [{match: Type.atom("ok"), guards: [], body: exit}],
-        );
-      });
-    });
-
-    it("carries out a thrown value whose class can't be checked and runs the after block", () => {
-      const {proxy, revoke} = Proxy.revocable({}, {});
-      revoke();
-
-      const elseClauses = [
-        {
-          match: Type.atom("ok"),
-          guards: [],
-          body: (_context) => {
-            throw proxy;
-          },
-        },
-      ];
-
-      const afterBlock = sinon.spy();
-
-      let thrown;
-
-      try {
-        Interpreter.try(
-          (_context) => Type.atom("ok"),
-          [],
-          [],
-          elseClauses,
-          afterBlock,
-          context,
-        );
-      } catch (error) {
-        thrown = error;
-      }
-
-      assert.strictEqual(thrown, proxy);
-      sinon.assert.calledOnce(afterBlock);
-    });
-
-    it("re-propagates a non-HologramBoxedError and still runs the after block", () => {
-      const nativeError = new HologramInterpreterError("native error");
-
-      const body = (_context) => {
-        throw nativeError;
-      };
-
-      let afterRan = false;
-
-      const afterBlock = (_context) => {
-        afterRan = true;
-      };
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], [], [], afterBlock, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, nativeError);
-      assert.isTrue(afterRan);
-    });
-
-    it("propagates an error raised by the after block on the success path", () => {
-      const body = (_context) => Type.atom("ok");
-
-      const afterError = new HologramBoxedError(
-        Type.errorStruct("RuntimeError", "after ran"),
-      );
-
-      const afterBlock = (_context) => {
-        throw afterError;
-      };
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], [], [], afterBlock, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, afterError);
-    });
-
-    it("an after-block error replaces the do-block error on the failure path", () => {
-      const bodyError = new HologramBoxedError(
-        Type.errorStruct("ArgumentError", "boom"),
-      );
-
-      const body = (_context) => {
-        throw bodyError;
-      };
-
-      const afterError = new HologramBoxedError(
-        Type.errorStruct("RuntimeError", "after ran"),
-      );
-
-      const afterBlock = (_context) => {
-        throw afterError;
-      };
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], [], [], afterBlock, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, afterError);
-    });
-
-    it("matches the do block result against the else clauses", () => {
-      const body = (_context) => Type.integer(2);
-
-      const elseClauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: (_context) => Type.atom("one"),
-        },
-        {
-          match: Type.integer(2),
-          guards: [],
-          body: (_context) => Type.atom("two"),
-        },
-      ];
-
-      const result = Interpreter.try(body, [], [], elseClauses, null, context);
-
-      assert.deepStrictEqual(result, Type.atom("two"));
-    });
-
-    it("raises TryClauseError when no else clause matches", () => {
-      const body = (_context) => Type.integer(3);
-
-      const elseClauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: (_context) => Type.atom("one"),
-        },
-      ];
-
-      assertBoxedError(
-        () => Interpreter.try(body, [], [], elseClauses, null, context),
-        "TryClauseError",
-        "no try clause matching:\n\n    3\n",
-      );
-    });
-
-    it("runs the after block when an else clause does not match", () => {
-      const body = (_context) => Type.integer(3);
-
-      const elseClauses = [
-        {
-          match: Type.integer(1),
-          guards: [],
-          body: (_context) => Type.atom("one"),
-        },
-      ];
-
-      let afterRan = false;
-
-      const afterBlock = (_context) => {
-        afterRan = true;
-      };
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], [], elseClauses, afterBlock, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.instanceOf(caught, HologramBoxedError);
-      assert.isTrue(afterRan);
-    });
-
-    it("rescues an :error-kind failure with a bare rescue clause", () => {
-      const struct = Type.errorStruct("ArgumentError", "bad arg");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const rescueClauses = [
-        {variable: null, modules: [], body: (_context) => Type.atom("rescued")},
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("rescued"));
-    });
-
-    it("binds the rescued exception struct to the clause variable", () => {
-      const struct = Type.errorStruct("ArgumentError", "bad arg");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const rescueClauses = [
-        {
-          variable: Type.variablePattern("e"),
-          modules: [],
-          body: (context) => context.vars.e,
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, struct);
-    });
-
-    it("rescues an exception whose module is listed in the rescue clause", () => {
-      const struct = Type.errorStruct("ArgumentError", "bad arg");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const rescueClauses = [
-        {
-          variable: null,
-          modules: [Type.alias("ArgumentError")],
-          body: (_context) => Type.atom("rescued"),
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("rescued"));
-    });
-
-    it("rescues a bare :error reason normalized into an exception struct", () => {
-      const body = (_context) => {
-        throw new HologramBoxedError(Type.atom("badarg"));
-      };
-
-      const rescueClauses = [
-        {
-          variable: Type.variablePattern("e"),
-          modules: [Type.alias("ArgumentError")],
-          body: (context) => context.vars.e,
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.errorStruct("ArgumentError", "argument error"),
-      );
-    });
-
-    describe("bare reason raised with error details", () => {
-      // Gives an ErlangError the details of the raising frame, which the test double of
-      // Exception.normalize/3 leaves out.
-      const normalizeWithDetails = (kind, reason, stacktrace) => {
-        const struct = normalize.wrappedMethod(kind, reason, stacktrace);
-
-        return Type.isStruct(struct, "ErlangError") &&
-          !Type.isEmptyList(stacktrace)
-          ? Type.errorStruct("ErlangError", "with details")
-          : struct;
-      };
-
-      const rescueMessage = (body) =>
-        Interpreter.try(
-          body,
-          [
-            {
-              variable: Type.variablePattern("e"),
-              modules: [],
-              body: (context) => Elixir_Exception["message/1"](context.vars.e),
-            },
-          ],
-          [],
-          [],
-          null,
-          context,
-        );
-
-      let normalize;
-
-      beforeEach(() => {
-        normalize = sinon
-          .stub(Elixir_Exception, "normalize/3")
-          .callsFake(normalizeWithDetails);
-      });
-
-      afterEach(() => {
-        normalize.restore();
-      });
-
-      it("rescues it normalized with the stacktrace", () => {
-        const result = rescueMessage(() =>
-          Erlang["atom_to_list/1"](Type.integer(1)),
-        );
-
-        assert.deepStrictEqual(
-          result,
-          Type.bitstring(buildArgumentErrorMsg(1, "not an atom")),
-        );
-      });
-
-      it("rescues it normalized without the stacktrace", () => {
-        const result = rescueMessage(() =>
-          Erlang["open_port/2"](
-            Type.tuple([
-              Type.atom("spawn_executable"),
-              Type.bitstring("/nosuch_hologram"),
-            ]),
-            Type.list(),
-          ),
-        );
-
-        assert.deepStrictEqual(
-          result,
-          Type.bitstring(buildErlangErrorMsg(":enoent")),
-        );
-      });
-    });
-
-    // Case not possible on the server - normalizing a reason there always
-    // succeeds, so every error reaching a rescue carries its exception struct.
-    describe("error that never derived its exception struct", () => {
-      let normalizeErrorStub;
-
-      // Mirrors the derivation machinery faulting, which leaves a bare reason
-      // with no normalized form (see HologramBoxedError).
-      const buildStructlessError = () => {
-        normalizeErrorStub = sinon
-          .stub(Interpreter, "normalizeError")
-          .callsFake(() => {
-            throw new TypeError("my fault");
-          });
-
-        const error = new HologramBoxedError(Type.atom("badarg"));
-
-        normalizeErrorStub.restore();
-        normalizeErrorStub = null;
-
-        return error;
-      };
-
-      afterEach(() => {
-        normalizeErrorStub?.restore();
-        normalizeErrorStub = null;
-      });
-
-      it("isn't claimed by a bare rescue clause", () => {
-        const error = buildStructlessError();
-
-        const body = (_context) => {
-          throw error;
-        };
-
-        const rescueClauses = [
-          {
-            variable: Type.variablePattern("e"),
-            modules: [],
-            body: (context) => context.vars.e,
-          },
-        ];
-
-        let caught;
-
-        try {
-          Interpreter.try(body, rescueClauses, [], [], null, context);
-        } catch (thrownError) {
-          caught = thrownError;
-        }
-
-        assert.equal(caught, error);
-      });
-
-      it("isn't claimed by a rescue clause listing modules", () => {
-        const error = buildStructlessError();
-
-        const body = (_context) => {
-          throw error;
-        };
-
-        const rescueClauses = [
-          {
-            variable: null,
-            modules: [Type.alias("ArgumentError")],
-            body: (_context) => Type.atom("rescued"),
-          },
-        ];
-
-        let caught;
-
-        try {
-          Interpreter.try(body, rescueClauses, [], [], null, context);
-        } catch (thrownError) {
-          caught = thrownError;
-        }
-
-        assert.equal(caught, error);
-      });
-    });
-
-    it("reraise re-raises the rescued exception", () => {
-      // try (raise ArgumentError) rescue error -> reraise error, __STACKTRACE__
-      // reraise expands to :erlang.raise(:error, error, __STACKTRACE__), so the
-      // rescued exception propagates unchanged, preserving the stacktrace of
-      // the original raise site - not the rescue clause that re-raises.
-      CallStack.reset();
-
-      CallStack.push({
-        module: "MyModule",
-        function: "my_fun",
-        arityOrArgs: 0,
-        file: "lib/my_module.ex",
-        line: 11,
-        errorInfo: null,
-      });
-
-      const struct = Type.errorStruct("ArgumentError", "my message");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const rescueClauses = [
-        {
-          variable: Type.variablePattern("error"),
-          modules: [],
-          body: (context) =>
-            Erlang["raise/3"](
-              Type.atom("error"),
-              context.vars.error,
-              context.stacktrace,
-            ),
-        },
-      ];
-
-      let caught;
-
-      try {
-        Interpreter.try(body, rescueClauses, [], [], null, context);
-      } catch (e) {
-        caught = e;
-      }
-
-      CallStack.reset();
-
-      assert.instanceOf(caught, HologramBoxedError);
-      assert.deepStrictEqual(caught.struct, struct);
-
-      assert.deepStrictEqual(
-        caught.stacktrace,
-        Type.list([
-          Type.tuple([
-            Type.alias("MyModule"),
-            Type.atom("my_fun"),
-            Type.integer(0),
-            Type.list([
-              Type.tuple([
-                Type.atom("file"),
-                Type.charlist("lib/my_module.ex"),
-              ]),
-              Type.tuple([Type.atom("line"), Type.integer(11)]),
-            ]),
-          ]),
-        ]),
-      );
-    });
-
-    it("__STACKTRACE__ holds the stacktrace pointing to where the error was raised", () => {
-      // Mirrors the consistency test (try_test.exs "__STACKTRACE__ holds the
-      // stacktrace pointing to where the error was raised"): the raise-site
-      // frame is on the call stack when the error is constructed, and
-      // __STACKTRACE__ (compiled to context.stacktrace) evaluates to the boxed
-      // captured trace in rescue clause scope.
-      CallStack.reset();
-
-      CallStack.push({
-        module: "MyModule",
-        function: "my_fun",
-        arityOrArgs: 0,
-        file: "lib/my_module.ex",
-        line: 11,
-        errorInfo: null,
-      });
-
-      const body = (_context) => {
-        throw new HologramBoxedError(Type.errorStruct("RuntimeError", "boom"));
-      };
-
-      // rescue _exception -> __STACKTRACE__
-      const rescueClauses = [
-        {
-          variable: Type.variablePattern("_exception"),
-          modules: [],
-          body: (context) => context.stacktrace,
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        [],
-        [],
-        null,
-        context,
-      );
-
-      CallStack.reset();
-
-      assert.deepStrictEqual(
-        result,
-        Type.list([
-          Type.tuple([
-            Type.alias("MyModule"),
-            Type.atom("my_fun"),
-            Type.integer(0),
-            Type.list([
-              Type.tuple([
-                Type.atom("file"),
-                Type.charlist("lib/my_module.ex"),
-              ]),
-              Type.tuple([Type.atom("line"), Type.integer(11)]),
-            ]),
-          ]),
-        ]),
-      );
-    });
-
-    it("does not rescue an exception whose module is not listed", () => {
-      const boxedError = new HologramBoxedError(
-        Type.errorStruct("RuntimeError", "boom"),
-      );
-
-      const body = (_context) => {
-        throw boxedError;
-      };
-
-      const rescueClauses = [
-        {
-          variable: null,
-          modules: [Type.alias("ArgumentError")],
-          body: (_context) => Type.atom("rescued"),
-        },
-      ];
-
-      let caught;
-
-      try {
-        Interpreter.try(body, rescueClauses, [], [], null, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-    });
-
-    it("does not rescue a :throw-kind failure", () => {
-      const boxedError = new HologramBoxedError(
-        Type.atom("thrown"),
-        Type.atom("throw"),
-      );
-
-      const body = (_context) => {
-        throw boxedError;
-      };
-
-      const rescueClauses = [
-        {variable: null, modules: [], body: (_context) => Type.atom("rescued")},
-      ];
-
-      let caught;
-
-      try {
-        Interpreter.try(body, rescueClauses, [], [], null, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-    });
-
-    it("catches a :throw failure, binding the thrown value", () => {
-      const thrown = Type.atom("thrown_value");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(thrown, Type.atom("throw"));
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.variablePattern("v"),
-          guards: [],
-          body: (context) => context.vars.v,
-        },
-      ];
-
-      const result = Interpreter.try(body, [], catchClauses, [], null, context);
-
-      assert.deepStrictEqual(result, thrown);
-    });
-
-    it("catches an :exit failure", () => {
-      const reason = Type.atom("reason");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(reason, Type.atom("exit"));
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.atom("exit"),
-          value: Type.variablePattern("r"),
-          guards: [],
-          body: (context) => context.vars.r,
-        },
-      ];
-
-      const result = Interpreter.try(body, [], catchClauses, [], null, context);
-
-      assert.deepStrictEqual(result, reason);
-    });
-
-    it("catches an :error failure, binding the exception struct", () => {
-      const struct = Type.errorStruct("ArgumentError", "bad arg");
-
-      const body = (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.atom("error"),
-          value: Type.variablePattern("e"),
-          guards: [],
-          body: (context) => context.vars.e,
-        },
-      ];
-
-      const result = Interpreter.try(body, [], catchClauses, [], null, context);
-
-      assert.deepStrictEqual(result, struct);
-    });
-
-    it("catches when the clause guard passes", () => {
-      const body = (_context) => {
-        throw new HologramBoxedError(Type.integer(5), Type.atom("throw"));
-      };
-
-      const guard = (context) =>
-        Erlang["==/2"](context.vars.n, Type.integer(5));
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.variablePattern("n"),
-          guards: [guard],
-          body: (_context) => Type.atom("caught"),
-        },
-      ];
-
-      const result = Interpreter.try(body, [], catchClauses, [], null, context);
-
-      assert.deepStrictEqual(result, Type.atom("caught"));
-    });
-
-    it("does not catch when the clause guard fails", () => {
-      const boxedError = new HologramBoxedError(
-        Type.integer(5),
-        Type.atom("throw"),
-      );
-
-      const body = (_context) => {
-        throw boxedError;
-      };
-
-      const guard = (context) =>
-        Erlang["==/2"](context.vars.n, Type.integer(0));
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.variablePattern("n"),
-          guards: [guard],
-          body: (_context) => Type.atom("caught"),
-        },
-      ];
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], catchClauses, [], null, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-    });
-
-    it("does not catch when the clause kind does not match", () => {
-      const boxedError = new HologramBoxedError(
-        Type.atom("x"),
-        Type.atom("exit"),
-      );
-
-      const body = (_context) => {
-        throw boxedError;
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.variablePattern("v"),
-          guards: [],
-          body: (_context) => Type.atom("caught"),
-        },
-      ];
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], catchClauses, [], null, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-    });
-
-    it("does not catch when the value pattern does not match", () => {
-      const boxedError = new HologramBoxedError(
-        Type.atom("actual"),
-        Type.atom("throw"),
-      );
-
-      const body = (_context) => {
-        throw boxedError;
-      };
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.atom("expected"),
-          guards: [],
-          body: (_context) => Type.atom("caught"),
-        },
-      ];
-
-      let caught;
-
-      try {
-        Interpreter.try(body, [], catchClauses, [], null, context);
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.equal(caught, boxedError);
-    });
-
-    it("falls through from rescue to catch for a :throw failure", () => {
-      const body = (_context) => {
-        throw new HologramBoxedError(Type.atom("thrown"), Type.atom("throw"));
-      };
-
-      const rescueClauses = [
-        {variable: null, modules: [], body: (_context) => Type.atom("rescued")},
-      ];
-
-      const catchClauses = [
-        {
-          kind: Type.atom("throw"),
-          value: Type.variablePattern("v"),
-          guards: [],
-          body: (context) => context.vars.v,
-        },
-      ];
-
-      const result = Interpreter.try(
-        body,
-        rescueClauses,
-        catchClauses,
-        [],
-        null,
-        context,
-      );
-
-      assert.deepStrictEqual(result, Type.atom("thrown"));
-    });
-
-    describe("error reports", () => {
-      const struct = Type.errorStruct("MyError", "my message");
-
-      const catchAll = (body) => ({
-        kind: Type.variablePattern("k"),
-        value: Type.variablePattern("v"),
-        guards: [],
-        body,
-      });
-
-      const rescueAll = (body) => ({
-        variable: Type.variablePattern("e"),
-        modules: [],
-        body,
-      });
-
-      const rescueOther = {
-        variable: null,
-        modules: [Type.alias("ArgumentError")],
-        body: (_context) => Type.atom("rescued"),
-      };
-
-      const raise = (_context) => {
-        throw new HologramBoxedError(struct);
-      };
-
-      const hasMessage = (error) => Object.hasOwn(error, "message");
-
-      const reportWithLine = (line) =>
-        `\n\n** (MyError) my message\n    lib/my_module.ex:${line}: MyModule.my_fun/0\n\nJavaScript stacktrace:`;
-
-      const boxedTraceWithLine = (line) =>
-        Type.list([CallStack.boxFrame({...frame, line})]);
-
-      const thrownBy = (fn) => {
-        try {
-          fn();
-        } catch (error) {
-          return error;
-        }
-
-        return assert.fail("nothing was thrown");
-      };
-
-      let frame;
-
-      beforeEach(() => {
-        CallStack.reset();
-
-        frame = {
-          module: "MyModule",
-          function: "my_fun",
-          arityOrArgs: 0,
-          file: "lib/my_module.ex",
-          line: 11,
-          errorInfo: null,
-        };
-
-        CallStack.push(frame);
-      });
-
-      afterEach(() => {
-        CallStack.reset();
-        sinon.restore();
-      });
-
-      describe("of an error a clause takes", () => {
-        let blameError, formatBoxedError;
-
-        beforeEach(() => {
-          blameError = sinon.spy(Interpreter, "blameError");
-          formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
-        });
-
-        afterEach(() => {
-          sinon.assert.notCalled(blameError);
-          sinon.assert.notCalled(formatBoxedError);
-        });
-
-        it("isn't built when it's rescued", () => {
-          const result = Interpreter.try(
-            raise,
-            [rescueAll((context) => context.vars.e)],
-            [],
-            [],
-            null,
-            context,
-          );
-
-          assert.deepStrictEqual(result, struct);
-        });
-
-        for (const kind of ["error", "throw", "exit"]) {
-          it(`isn't built when it's caught, ${kind} kind`, () => {
-            const result = Interpreter.try(
-              (_context) => {
-                throw new HologramBoxedError(struct, Type.atom(kind));
-              },
-              [],
-              [catchAll((context) => context.vars.v)],
-              [],
-              null,
-              context,
-            );
-
-            assert.deepStrictEqual(result, struct);
-          });
-        }
-
-        it("isn't built when an outer try rescues it", () => {
-          const result = Interpreter.try(
-            (context) =>
-              Interpreter.try(raise, [rescueOther], [], [], null, context),
-            [rescueAll((context) => context.vars.e)],
-            [],
-            [],
-            null,
-            context,
-          );
-
-          assert.deepStrictEqual(result, struct);
-        });
-      });
-
-      it("is built once the error leaves the outermost try, and not before", () => {
-        const seen = [];
-
-        const inner = (context) => {
-          try {
-            return Interpreter.try(raise, [rescueOther], [], [], null, context);
-          } catch (error) {
-            seen.push(hasMessage(error));
-            throw error;
-          }
-        };
-
-        const thrown = thrownBy(() =>
-          Interpreter.try(inner, [rescueOther], [], [], null, context),
-        );
-
-        assert.deepStrictEqual(seen, [false]);
-        assert.isTrue(hasMessage(thrown));
-        assert.equal(thrown.message, reportWithLine(11));
-      });
-
-      it("is built for an error raised in a rescue clause, an else clause and the after block", () => {
-        const ok = (_context) => Type.atom("ok");
-        const elseClause = {match: Type.atom("ok"), guards: [], body: raise};
-
-        const runs = [
-          () =>
-            Interpreter.try(raise, [rescueAll(raise)], [], [], null, context),
-          () => Interpreter.try(ok, [], [], [elseClause], null, context),
-          () => Interpreter.try(ok, [], [], [], raise, context),
-        ];
-
-        for (const run of runs) {
-          assert.isTrue(hasMessage(thrownBy(run)));
-        }
-      });
-
-      it("keeps the line of the raise when a rescue clause moves the frame's line", () => {
-        let error;
-
-        const rescueClause = rescueAll((context) => {
-          frame.line = 22;
-
-          return Type.tuple([
-            context.stacktrace,
-            Interpreter.boxStacktrace(error),
-            Type.bitstring(error.message),
-          ]);
-        });
-
-        const result = Interpreter.try(
-          (_context) => {
-            error = new HologramBoxedError(struct);
-            throw error;
-          },
-          [rescueClause],
-          [],
-          [],
-          null,
-          context,
-        );
-
-        assert.deepStrictEqual(
-          result,
-          Type.tuple([
-            boxedTraceWithLine(11),
-            boxedTraceWithLine(11),
-            Type.bitstring(reportWithLine(11)),
-          ]),
-        );
-      });
-
-      it("keeps the line of the raise when the after block moves the frame's line", () => {
-        const afterBlock = (_context) => {
-          frame.line = 22;
-        };
-
-        const thrown = thrownBy(() =>
-          Interpreter.try(raise, [], [], [], afterBlock, context),
-        );
-
-        assert.equal(thrown.message, reportWithLine(11));
-
-        assert.deepStrictEqual(
-          Interpreter.boxStacktrace(thrown),
-          boxedTraceWithLine(11),
-        );
-      });
-
-      it("keeps the line of a raise in a rescue clause when the after block moves the frame's line", () => {
-        const rescueClause = rescueAll((context) => {
-          frame.line = 15;
-          raise(context);
-        });
-
-        const afterBlock = (_context) => {
-          frame.line = 22;
-        };
-
-        const thrown = thrownBy(() =>
-          Interpreter.try(raise, [rescueClause], [], [], afterBlock, context),
-        );
-
-        assert.equal(thrown.message, reportWithLine(15));
-      });
-
-      describe("deferring flag", () => {
-        let flags;
-
-        const recordFlag = () => flags.push(HologramBoxedError.deferring);
-
-        beforeEach(() => {
-          flags = [];
-        });
-
-        it("is on in the body, the clauses and the after block, and off after a return", () => {
-          const recordAndRaise = (context) => {
-            recordFlag();
-            raise(context);
-          };
-
-          const recordAndReturn = (_context) => {
-            recordFlag();
-            return Type.atom("ok");
-          };
-
-          Interpreter.try(
-            recordAndRaise,
-            [rescueAll(recordAndReturn)],
-            [],
-            [],
-            recordAndReturn,
-            context,
-          );
-
-          assert.deepStrictEqual(flags, [true, true, true]);
-          assert.isFalse(HologramBoxedError.deferring);
-        });
-
-        it("stays on after a nested try, whether it returns or throws", () => {
-          const body = (context) => {
-            Interpreter.try(
-              (_context) => Type.atom("ok"),
-              [],
-              [],
-              [],
-              null,
-              context,
-            );
-            recordFlag();
-
-            thrownBy(() => Interpreter.try(raise, [], [], [], null, context));
-            recordFlag();
-          };
-
-          Interpreter.try(body, [], [], [], null, context);
-
-          assert.deepStrictEqual(flags, [true, true]);
-          assert.isFalse(HologramBoxedError.deferring);
-        });
-
-        it("is off after a throw", () => {
-          const {proxy, revoke} = Proxy.revocable({}, {});
-          revoke();
-
-          const elseClause = (thrown) => ({
-            match: Type.atom("ok"),
-            guards: [],
-            body: (_context) => {
-              throw thrown;
-            },
-          });
-
-          const values = [
-            new HologramBoxedError(struct),
-            new HologramInterpreterError("my message"),
-            new ProcessExit(Type.atom("my_reason")),
-            proxy,
-          ];
-
-          for (const value of values) {
-            const thrown = thrownBy(() =>
-              Interpreter.try(
-                (_context) => Type.atom("ok"),
-                [],
-                [],
-                [elseClause(value)],
-                null,
-                context,
-              ),
-            );
-
-            assert.isTrue(thrown === value);
-            assert.isFalse(HologramBoxedError.deferring);
-          }
-        });
-
-        it("is off after the report couldn't be derived", () => {
-          sinon.stub(Interpreter, "blameError").callsFake(() => {
-            throw new HologramBoxedError(Type.atom("badarg"));
-          });
-
-          const thrown = thrownBy(() =>
-            Interpreter.try(raise, [], [], [], null, context),
-          );
-
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          assert.deepStrictEqual(thrown.value, Type.atom("badarg"));
-          assert.isFalse(HologramBoxedError.deferring);
-        });
-      });
     });
   });
 
@@ -25231,10 +17725,6 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  // IMPORTANT!
-  // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/with_test.exs
-  // and a related feature test in test/features/test/control_flow/with_test.exs.
-  // Always update all three together.
   describe("waitingFunction()", () => {
     beforeEach(() => {
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
@@ -25287,570 +17777,5 @@ describe("Interpreter", () => {
         buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
       );
     });
-  });
-
-  describe("with()", () => {
-    let context, body;
-
-    beforeEach(() => {
-      context = contextFixture({
-        vars: {
-          a: Type.atom("ok"),
-        },
-      });
-
-      body = (context) => {
-        return Type.tuple([context.vars.a, context.vars.b]);
-      };
-    });
-
-    it("evaluates the body when there are no clauses", () => {
-      // with do: nil
-      const result = Interpreter.with(
-        (_context) => {
-          return Type.atom("nil");
-        },
-        [],
-        [],
-        context,
-      );
-
-      const expected = Type.atom("nil");
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    it("returns the unmatched value when there are no else clauses", () => {
-      // with :error <- a do
-      //   :body
-      // end
-      const result = Interpreter.with(
-        (_context) => Type.atom("body"),
-        [
-          {
-            match: Type.atom("error"),
-            guards: [],
-            expression: (context) => context.vars.a,
-          },
-        ],
-        [],
-        context,
-      );
-
-      const expected = Type.atom("ok");
-
-      assert.deepStrictEqual(result, expected);
-    });
-
-    describe("match clauses", () => {
-      it("returns the body result for a single matching clause", () => {
-        // with b <- a do
-        //   {a, b}
-        // end
-        const result = Interpreter.with(
-          body,
-          [
-            {
-              match: Type.variablePattern("b"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.tuple([Type.atom("ok"), Type.atom("ok")]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("returns the body result for multiple matching clauses", () => {
-        // with b <- a,
-        //      :ok <- b do
-        //   {a, b}
-        // end
-        const result = Interpreter.with(
-          body,
-          [
-            {
-              match: Type.variablePattern("b"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-            {
-              match: Type.atom("ok"),
-              guards: [],
-              expression: (context) => context.vars.b,
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.tuple([Type.atom("ok"), Type.atom("ok")]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("returns the body result for a clause with a passing guard", () => {
-        // with b when b == :ok <- a do
-        //   {a, b}
-        // end
-
-        const guard = (context) =>
-          Erlang["==/2"](context.vars.b, Type.atom("ok"));
-
-        const result = Interpreter.with(
-          body,
-          [
-            {
-              match: Type.variablePattern("b"),
-              guards: [guard],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.tuple([Type.atom("ok"), Type.atom("ok")]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-    });
-
-    describe("bare clauses", () => {
-      it("evaluates a bare expression clause that binds a variable", () => {
-        // with b = a do
-        //   {a, b}
-        // end
-        const result = Interpreter.with(
-          body,
-          [
-            {
-              expression: (context) =>
-                Interpreter.matchOperator(
-                  context.vars.a,
-                  Type.variablePattern("b"),
-                  context,
-                ),
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.tuple([Type.atom("ok"), Type.atom("ok")]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("evaluates a bare expression clause that does not bind a variable", () => {
-        // with b <- a,
-        //      :noop do
-        //   {a, b}
-        // end
-        const result = Interpreter.with(
-          body,
-          [
-            {
-              match: Type.variablePattern("b"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-            {
-              expression: (_context) => Type.atom("noop"),
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.tuple([Type.atom("ok"), Type.atom("ok")]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("evaluates multiple bare expression clauses", () => {
-        // with b = a,
-        //      c = b do
-        //   {a, b, c}
-        // end
-        const result = Interpreter.with(
-          (context) =>
-            Type.tuple([context.vars.a, context.vars.b, context.vars.c]),
-          [
-            {
-              expression: (context) =>
-                Interpreter.matchOperator(
-                  context.vars.a,
-                  Type.variablePattern("b"),
-                  context,
-                ),
-            },
-            {
-              expression: (context) =>
-                Interpreter.matchOperator(
-                  context.vars.b,
-                  Type.variablePattern("c"),
-                  context,
-                ),
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.tuple([
-          Type.atom("ok"),
-          Type.atom("ok"),
-          Type.atom("ok"),
-        ]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("raises a MatchError when a bare clause fails to match", () => {
-        // with :error = a do
-        //   :body
-        // end
-        assertBoxedError(
-          () =>
-            Interpreter.with(
-              (_context) => Type.atom("body"),
-              [
-                {
-                  expression: (context) =>
-                    Interpreter.matchOperator(
-                      context.vars.a,
-                      Type.atom("error"),
-                      context,
-                    ),
-                },
-              ],
-              [],
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(context.vars.a),
-        );
-      });
-    });
-
-    describe("else clauses", () => {
-      it("routes a failed match to a single else clause", () => {
-        // with :error <- a do
-        //   :body
-        // else
-        //   :ok -> :match
-        // end
-        const result = Interpreter.with(
-          (_context) => Type.atom("body"),
-          [
-            {
-              match: Type.atom("error"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [
-            {
-              match: Type.atom("ok"),
-              guards: [],
-              body: (_context) => Type.atom("match"),
-            },
-          ],
-          context,
-        );
-
-        const expected = Type.atom("match");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("selects the matching clause among multiple else clauses", () => {
-        // with :error <- a do
-        //   :body
-        // else
-        //   :a -> :first
-        //   :ok -> :second
-        //   :c -> :third
-        // end
-        const result = Interpreter.with(
-          (_context) => Type.atom("body"),
-          [
-            {
-              match: Type.atom("error"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [
-            {
-              match: Type.atom("a"),
-              guards: [],
-              body: (_context) => Type.atom("first"),
-            },
-            {
-              match: Type.atom("ok"),
-              guards: [],
-              body: (_context) => Type.atom("second"),
-            },
-            {
-              match: Type.atom("c"),
-              guards: [],
-              body: (_context) => Type.atom("third"),
-            },
-          ],
-          context,
-        );
-
-        const expected = Type.atom("second");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("selects a guarded else clause when its guard passes", () => {
-        // with :error <- a do
-        //   :body
-        // else
-        //   e when e == :ok -> {:guarded, e}
-        // end
-
-        const guard = (context) =>
-          Erlang["==/2"](context.vars.e, Type.atom("ok"));
-
-        const result = Interpreter.with(
-          (_context) => Type.atom("body"),
-          [
-            {
-              match: Type.atom("error"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [
-            {
-              match: Type.variablePattern("e"),
-              guards: [guard],
-              body: (context) =>
-                Type.tuple([Type.atom("guarded"), context.vars.e]),
-            },
-          ],
-          context,
-        );
-
-        const expected = Type.tuple([Type.atom("guarded"), Type.atom("ok")]);
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("routes a failed guard to the else clauses", () => {
-        // with b when b == :no <- a do
-        //   :body
-        // else
-        //   :ok -> {:error, :nomatch}
-        // end
-
-        const guard = (context) =>
-          Erlang["==/2"](context.vars.b, Type.atom("no"));
-
-        const expected = Type.tuple([Type.atom("error"), Type.atom("nomatch")]);
-
-        const result = Interpreter.with(
-          (_context) => Type.atom("body"),
-          [
-            {
-              match: Type.variablePattern("b"),
-              guards: [guard],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [
-            {
-              match: Type.atom("ok"),
-              guards: [],
-              body: (_context) => expected,
-            },
-          ],
-          context,
-        );
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("raises WithClauseError when no else clause matches", () => {
-        // with :error <- a do
-        //   :body
-        // else
-        //   :other -> nil
-        // end
-        assertBoxedError(
-          () =>
-            Interpreter.with(
-              (_context) => Type.atom("body"),
-              [
-                {
-                  match: Type.atom("error"),
-                  guards: [],
-                  expression: (context) => context.vars.a,
-                },
-              ],
-              [
-                {
-                  match: Type.atom("other"),
-                  guards: [],
-                  body: (_context) => Type.nil(),
-                },
-              ],
-              context,
-            ),
-          "WithClauseError",
-          buildWithClauseErrorMsg(context.vars.a),
-        );
-      });
-    });
-
-    describe("variable scoping", () => {
-      it("does not leak assignments into the original context", () => {
-        // a = :ok
-        //
-        // with b <- a do
-        //   a = 2
-        //   {a, b}
-        // end
-        //
-        // a == :ok
-
-        Interpreter.with(
-          (context) => {
-            Interpreter.matchOperator(
-              Type.integer(2),
-              Type.variablePattern("a"),
-              context,
-            );
-
-            Interpreter.updateVarsToMatchedValues(context);
-
-            return Type.tuple([context.vars.a, context.vars.b]);
-          },
-          [
-            {
-              match: Type.variablePattern("b"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-          ],
-          [],
-          context,
-        );
-
-        assert.deepStrictEqual(context.vars.a, Type.atom("ok"));
-        assert.deepStrictEqual(context.vars.b, undefined);
-      });
-
-      it("evaluates else clauses in the original context", () => {
-        // x = :original
-        //
-        // with x <- a,
-        //      :fail <- :mismatch do
-        //   x
-        // else
-        //   _fallback -> x
-        // end
-
-        const contextWithX = contextFixture({
-          vars: {
-            a: Type.atom("ok"),
-            x: Type.atom("original"),
-          },
-        });
-
-        const result = Interpreter.with(
-          (context) => context.vars.x,
-          [
-            {
-              match: Type.variablePattern("x"),
-              guards: [],
-              expression: (context) => context.vars.a,
-            },
-            {
-              match: Type.atom("fail"),
-              guards: [],
-              expression: (_context) => Type.atom("mismatch"),
-            },
-          ],
-          [
-            {
-              match: Type.matchPlaceholder(),
-              guards: [],
-              body: (context) => context.vars.x,
-            },
-          ],
-          contextWithX,
-        );
-
-        const expected = Type.atom("original");
-
-        assert.deepStrictEqual(result, expected);
-      });
-
-      it("lets a later clause shadow an earlier binding", () => {
-        // with a <-
-        //        (
-        //          b = 1
-        //          _var = b
-        //          1
-        //        ),
-        //      b <- 2 do
-        //   a + b
-        // end
-        const result = Interpreter.with(
-          (context) => Erlang["+/2"](context.vars.a, context.vars.b),
-          [
-            {
-              match: Type.variablePattern("a"),
-              guards: [],
-              expression: (context) => {
-                Interpreter.matchOperator(
-                  Type.integer(1),
-                  Type.variablePattern("b"),
-                  context,
-                );
-
-                Interpreter.updateVarsToMatchedValues(context);
-
-                // `_var = b` is a no-op here. It is kept so this test stays
-                // identical to its Elixir consistency counterpart, where it marks
-                // `b` as used to avoid the unused-variable compiler warning.
-                Interpreter.matchOperator(
-                  context.vars.b,
-                  Type.matchPlaceholder(),
-                  context,
-                );
-
-                Interpreter.updateVarsToMatchedValues(context);
-
-                return Type.integer(1);
-              },
-            },
-            {
-              match: Type.variablePattern("b"),
-              guards: [],
-              expression: (_context) => Type.integer(2),
-            },
-          ],
-          [],
-          context,
-        );
-
-        const expected = Type.integer(3);
-
-        assert.deepStrictEqual(result, expected);
-      });
-    });
-
-    defineWithFrameTests((...args) => Interpreter.with(...args));
   });
 });

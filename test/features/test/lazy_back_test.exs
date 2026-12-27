@@ -43,7 +43,10 @@ defmodule HologramFeatureTests.LazyBackTest do
     globalThis.__syncOps = recorded;
 
     globalThis.fetch = async (...args) => {
-      const ops = args[0] === "/hologram/sync" ? JSON.parse(args[1].body).ops : [];
+      const ops =
+        args[0] === "/hologram/sync"
+          ? JSON.parse(new TextDecoder().decode(args[1].body)).ops
+          : [];
 
       for (const [op, key] of ops) {
         if (op === "subscribe") {

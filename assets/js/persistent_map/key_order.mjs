@@ -139,31 +139,25 @@ export default class KeyOrder {
 
   // A capture is the same key as another capture of the same function, and a
   // compiled fun as another compiled fun with the same module, index, oldUniq,
-  // arity, newUniq and env. Any other fun is the same key only as itself.
-  // Captures come first, then compiled funs, then other funs. That isn't the
-  // BEAM's order, it only has to agree with which funs are the same key.
+  // arity, newUniq and env. Captures come first, then compiled funs. That isn't
+  // the BEAM's order, it only has to agree with which funs are the same key.
   static #compareFuns(fun1, fun2, depth) {
-    const kindRank1 = KeyOrder.#funKindRank(fun1);
-    const kindRank2 = KeyOrder.#funKindRank(fun2);
+    const isCapture1 = fun1.capturedModule !== null;
+    const isCapture2 = fun2.capturedModule !== null;
 
-    if (kindRank1 !== kindRank2) {
-      return kindRank1 < kindRank2 ? -1 : 1;
+    if (isCapture1 !== isCapture2) {
+      return isCapture1 ? -1 : 1;
     }
 
-    switch (kindRank1) {
-      case 0:
-        return (
-          StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
-          StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
-          KeyOrder.#compareValues(fun1.arity, fun2.arity)
-        );
-
-      case 1:
-        return KeyOrder.#compareCompiledFuns(fun1, fun2, depth);
-
-      default:
-        return KeyOrder.#compareValues(fun1.uniq, fun2.uniq);
+    if (isCapture1) {
+      return (
+        StringOrder.compare(fun1.capturedModule, fun2.capturedModule) ||
+        StringOrder.compare(fun1.capturedFunction, fun2.capturedFunction) ||
+        KeyOrder.#compareValues(fun1.arity, fun2.arity)
+      );
     }
+
+    return KeyOrder.#compareCompiledFuns(fun1, fun2, depth);
   }
 
   // Compares by module name, index, oldUniq, arity, newUniq (null first), env
@@ -186,14 +180,6 @@ export default class KeyOrder {
     }
 
     return KeyOrder.#compareTermArrays(fun1.env, fun2.env, depth);
-  }
-
-  // 0 for a capture, 1 for a compiled fun and 2 for any other fun.
-  static #funKindRank(fun) {
-    if (fun.capturedModule !== null) return 0;
-    if (fun.lambda !== null) return 1;
-
-    return 2;
   }
 
   // Lists compare element by element. When the shared elements are equal,
@@ -245,9 +231,11 @@ export default class KeyOrder {
   }
 
   // Maps compare by size, then by their keys in ascending order, then by the
-  // values in that key order. A map never holds two keys that key order calls
+  // values in that key order. A map doesn't hold two keys that key order calls
   // equal, as it is keyed by KeyOrder itself, so sorting by key alone gives one
-  // order whatever the map's iteration order.
+  // order whatever the map's iteration order. The one exception is a map that
+  // holds equal references with different numbers of ID words, big or shrunk
+  // from a big one (see KeyHash.#feedReference).
   static #compareMaps(map1, map2, depth) {
     const entries1 = Type.mapEntries(map1);
     const entries2 = Type.mapEntries(map2);
@@ -350,7 +338,10 @@ export default class KeyOrder {
     return (
       StringOrder.compare(ref1.node, ref2.node) ||
       KeyOrder.#compareValues(ref1.creation, ref2.creation) ||
-      KeyOrder.#compareArraysFromLast(ref1.idWords, ref2.idWords)
+      KeyOrder.#compareArraysFromLast(
+        Type.significantIdWords(ref1),
+        Type.significantIdWords(ref2),
+      )
     );
   }
 

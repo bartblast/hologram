@@ -7,6 +7,7 @@ import {
   assertBoxedStrictEqual,
   assertCallbackCantWaitError,
   asyncFunFixture,
+  clauseFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
@@ -16,6 +17,7 @@ import {
   collectGarbage,
   contextFixture,
   countDecodeCalls,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
@@ -3985,7 +3987,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello world");
         const pattern = Bitstring.fromText("world");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4014,7 +4016,7 @@ describe("Erlang_Binary", () => {
         const pattern = Bitstring.fromText("ab");
         let callCount = 0;
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4247,7 +4249,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4272,7 +4274,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           2,
           [
             {
@@ -4300,7 +4302,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("z");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           2,
           [
             {
@@ -4328,7 +4330,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           0,
           [
             {
@@ -4353,7 +4355,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4379,7 +4381,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4404,7 +4406,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -4429,7 +4431,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
-        const replacement = Type.anonymousFunction(
+        const replacement = clauseFunFixture(
           1,
           [
             {
@@ -5349,7 +5351,7 @@ describe("Erlang_Binary", () => {
       const pattern = Type.bitstring("b");
       const options = Type.list();
 
-      const replacement = Type.anonymousFunction(
+      const replacement = clauseFunFixture(
         1,
         [
           {
@@ -5648,23 +5650,27 @@ describe("Erlang_Binary", () => {
     });
 
     it("replaces with a capture", async () => {
-      const replacement = Type.functionCapture(
-        "MyModule",
-        "my_fun",
+      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", [
+        {
+          params: (_context) => [Type.variablePattern("matched")],
+          guards: [],
+          body: bracket,
+        },
+      ]);
+
+      const replacement = Interpreter.buildFunctionCapture(
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
         1,
-        [
-          {
-            params: (_context) => [Type.variablePattern("matched")],
-            guards: [],
-            body: bracket,
-          },
-        ],
-        contextFixture(),
       );
 
-      const result = await replace(subject, pattern, replacement, global);
+      try {
+        const result = await replace(subject, pattern, replacement, global);
 
-      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+        assertBoxedStrictEqual(result, Bitstring.fromText("a[b]ca[b]c"));
+      } finally {
+        delete globalThis.Elixir_Aaa_Bbb;
+      }
     });
 
     it("doesn't call the callback when nothing matches", async () => {

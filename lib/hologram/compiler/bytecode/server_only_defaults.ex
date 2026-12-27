@@ -1,9 +1,9 @@
 defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   @moduledoc """
-  Hides the defaults and the validation options of server-only attributes in an Elixir module's
-  BEAM, so that the code compiled from it to JS (see `Hologram.Compiler.Bytecode`) holds none of
-  them where the rules below apply. The bytecode counterpart of
-  `Hologram.Compiler.hide_server_only_defaults/2`.
+  Hides the defaults and the validation options of server-only attributes, and the values policy
+  rules compare attributes with, in an Elixir module's BEAM, so that the code compiled from it to JS
+  (see `Hologram.Compiler.Bytecode`) holds none of them where the rules below apply. The bytecode
+  counterpart of `Hologram.Compiler.hide_server_only_defaults/2`.
 
   The module is rewritten before it's compiled to JS, not its instructions: its Erlang abstract
   forms are read from the BEAM's debug info, `%ServerOnly{}` is put in them, and they are compiled
@@ -13,9 +13,10 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   comparison per field, shared with the patterns of some fields, which keep the value the code
   spells.
 
-  The options of attributes (rule 5) are rewritten before the forms are made, in the Elixir code
-  the debug info keeps the module's functions as. In the forms, a list put in front of another one
-  is a single list with it, so a copy of the options couldn't be told from the code around it.
+  The options of attributes (rule 5) and the policy rules (rule 6) are rewritten before the forms
+  are made, in the Elixir code the debug info keeps the module's functions as. In the forms, a list
+  put in front of another one is a single list with it, so a copy of the options couldn't be told
+  from the code around it.
 
   The rewrite puts `%ServerOnly{__meta__: %{field: name}}` in place of a default:
 
@@ -40,6 +41,12 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
        app's own options can't be told apart from a copy, so they are changed too. Options that
        hold code a copied value can't stay as they are: a variable, a pin, `_`, an anonymous
        function, a comprehension, a `with`, a `try` or `__STACKTRACE__`
+    6. a literal policy rule, like the ones in an entity type's `__policies__/0` or a copy of one in
+       a module attribute, holds `%ServerOnly{}` in place of each value it compares an attribute
+       with, server-only or not, in the same places as rule 5. The names, the operators and the
+       search options stay. The same goes for the `:when` of a literal allow declaration, like the
+       ones in a policy module's `__declarations__/0`. An app's own tuple of the same shape is
+       changed too, and a rule that holds code a copied value can't stays as it is
 
   A value equals a default when it's a literal of the same term, compared with `===`, so `-0.0`
   isn't `0.0`. The MD5 and fun hashes of a rewritten module differ from the server's:
@@ -64,6 +71,7 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Compiler.Bytecode.ErlangForms
   alias Hologram.Entity.ServerOnly
+  alias Hologram.Policy
   alias Hologram.Reflection
 
   # The names of the keys of a map __info__(:struct) lists a field with. Elixir 1.19 may leave out
@@ -95,6 +103,8 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
       attribute's placeholder in its place
     * options with `server_only: true`, with the default and the validation options hidden as rule 5
       of the moduledoc says. All such options in a term have to be hidden, or none
+    * policy rules, with the values they compare attributes with hidden as rule 6 of the moduledoc
+      says, along with the options above
 
   A term that `hide/1` made in another way gives `false`, so `true` always means that the values are
   the same apart from the hidden ones.
@@ -109,9 +119,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   @doc """
   Returns the given BEAM binary with the defaults and the validation options of server-only
-  attributes hidden (see the moduledoc), or the same binary when there is nothing to hide, or the
-  module isn't compiled by Elixir: values written by hand in an Erlang source file aren't struct
-  defaults.
+  attributes, and the values policy rules compare attributes with, hidden (see the moduledoc), or
+  the same binary when there is nothing to hide, or the module isn't compiled by Elixir: values
+  written by hand in an Erlang source file aren't struct defaults.
 
   A rewritten BEAM carries its forms as Erlang debug info when the module was compiled with
   `:debug_info` in its compile options, and has no debug info at all otherwise. Either way it has
@@ -273,6 +283,21 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         do: {name, opts[:default]}
   end
 
+  # Rule 6 of the moduledoc: the given options of a {name, operation, options} tuple, when it's a
+  # literal allow declaration. Any other options stay as they are.
+  #
+  # The kind tells how the values are given: :ast for Elixir AST, :term for terms. The functions below
+  # that take it work on both.
+  defp hide_allow_opts(opts, :allow, operation, kind) do
+    if policy_operation?(operation, kind) and literal_value?([operation, opts], kind) do
+      map_items(opts, &hide_when_opt(&1, kind))
+    else
+      opts
+    end
+  end
+
+  defp hide_allow_opts(opts, _name, _operation, _kind), do: opts
+
   # Rule 5 of the moduledoc: the given items of a literal list or pairs of a map literal, as Elixir
   # AST, when they are options of a server-only attribute. Any other items stay as they are, and so
   # do options with nothing to hide, or hide/1 would rewrite a module for a pair's form alone.
@@ -289,9 +314,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     end
   end
 
-  # Rule 5 of the moduledoc in the given Elixir AST of an expression or a pattern, outermost options
-  # first. The args of a call or a special form, the elements of a tuple and the params of a clause
-  # are lists of expressions, not list literals, so they are walked item by item.
+  # Rules 5 and 6 of the moduledoc in the given Elixir AST of an expression or a pattern, outermost
+  # options first. The args of a call or a special form, the elements of a tuple and the params of a
+  # clause are lists of expressions, not list literals, so they are walked item by item.
   defp hide_code_opts({:->, meta, [params, body]}) do
     {:->, meta, [hide_each_code_opts(params), hide_code_opts(body)]}
   end
@@ -299,10 +324,20 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   defp hide_code_opts({:{}, meta, [name, type, opts]}) when is_atom(name) and is_list(opts) do
     new_opts =
       opts
+      |> hide_allow_opts(name, type, :ast)
       |> hide_ast_opts(%{field: name})
       |> hide_each_code_opts()
 
     {:{}, meta, [name, hide_code_opts(type), new_opts]}
+  end
+
+  defp hide_code_opts({:{}, meta, [_operation, _to, _via, _predicates, _name, _fields] = items}) do
+    new_items =
+      items
+      |> hide_policy_values(:ast)
+      |> hide_each_code_opts()
+
+    {:{}, meta, new_items}
   end
 
   # The pairs of a struct are its fields, not options.
@@ -337,8 +372,8 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp hide_code_opts(ast), do: ast
 
-  # Rule 5 of the moduledoc in a module's Elixir debug info: in its functions and macros, and in the
-  # struct defaults, which __info__(:struct) is made from.
+  # Rules 5 and 6 of the moduledoc in a module's Elixir debug info: in its functions and macros, and
+  # in the struct defaults, which __info__(:struct) is made from.
   defp hide_data_opts({:elixir_v1, meta, specs}) do
     definitions =
       Enum.map(meta.definitions, fn {function, kind, function_meta, clauses} ->
@@ -359,6 +394,22 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         end)
 
     {:elixir_v1, %{meta | definitions: definitions, struct: struct_fields}, specs}
+  end
+
+  # The given value a predicate compares an attribute with, as the client may have it: an attribute
+  # operand and the actor hold no value, so they stay, and so do an operator and a search's options.
+  # Anything else, like a bare value or a list of operator tuples, gives way to the placeholder whole.
+  defp hide_compared_value(value, kind) do
+    case tuple_items(value, kind) do
+      [operator, operand] when is_atom(operator) and operator != :attribute ->
+        put_tuple_items(value, [operator, hide_operand(operand, kind)], kind)
+
+      [operator, operand, opts] when operator in [:contains, :starts_with] ->
+        put_tuple_items(value, [operator, hide_operand(operand, kind), opts], kind)
+
+      _other ->
+        hide_operand(value, kind)
+    end
   end
 
   defp hide_each_code_opts(asts), do: Enum.map(asts, &hide_code_opts/1)
@@ -499,6 +550,15 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp hide_own_struct(form, module, names), do: walk(form, &hide_own_struct(&1, module, names))
 
+  # The given operand of an operator as the client may have it, see hide_compared_value/2.
+  defp hide_operand(operand, kind) do
+    case tuple_items(operand, kind) do
+      [:actor] -> operand
+      [:attribute, _name] -> operand
+      _other -> placeholder(kind)
+    end
+  end
+
   # The pairs of a map or a struct, or of an update of one, whose pairs are never options.
   defp hide_pairs_code_opts([{:|, meta, [map, pairs]}]) do
     [{:|, meta, [hide_code_opts(map), hide_each_code_opts(pairs)]}]
@@ -506,14 +566,74 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp hide_pairs_code_opts(pairs), do: hide_each_code_opts(pairs)
 
-  # Rule 5 of the moduledoc in a term, where every option is a literal, see hide_code_opts/1.
+  # Rule 6 of the moduledoc: the given items of a 6-tuple, when it's a literal policy rule, as
+  # __policies__/0 lists it. Any other items stay as they are.
+  defp hide_policy_values([operation, to, via, predicates, name, fields] = items, kind) do
+    if policy_items?(items, kind) and literal_value?(items, kind) do
+      [operation, to, via, hide_predicates_values(predicates, kind), name, fields]
+    else
+      items
+    end
+  end
+
+  # The given entry of a rule's predicates as the client may have it. An alternative and a quantifier
+  # are told by their shape, as the stages tell them (see scoped_triples!/3 in Hologram.Query.Stage),
+  # since an attribute can have the same name. An entry of no known shape is hidden whole.
+  defp hide_predicate_values(entry, kind) do
+    case tuple_items(entry, kind) do
+      [:logged_in] ->
+        entry
+
+      [name, value] ->
+        if role_or_operation_check?(name, value, kind),
+          do: entry,
+          else: put_tuple_items(entry, [name, hide_predicate_value(name, value, kind)], kind)
+
+      _other ->
+        placeholder(kind)
+    end
+  end
+
+  defp hide_predicate_value(:or, alternatives, kind) when is_list(alternatives) do
+    if proper_list?(alternatives, kind) and Enum.all?(alternatives, &proper_list?(&1, kind)),
+      do: Enum.map(alternatives, &hide_predicates_values(&1, kind)),
+      else: hide_compared_value(alternatives, kind)
+  end
+
+  defp hide_predicate_value(quantifier, value, kind) when quantifier in [:all, :any, :none] do
+    with [source, predicates] when is_list(predicates) <- tuple_items(value, kind),
+         true <- quantifier_source?(source, kind) do
+      put_tuple_items(value, [source, hide_predicates_values(predicates, kind)], kind)
+    else
+      _other -> hide_compared_value(value, kind)
+    end
+  end
+
+  defp hide_predicate_value(_name, value, kind), do: hide_compared_value(value, kind)
+
+  defp hide_predicates_values(entries, kind) do
+    if proper_list?(entries, kind),
+      do: Enum.map(entries, &hide_predicate_values(&1, kind)),
+      else: placeholder(kind)
+  end
+
+  # Rules 5 and 6 of the moduledoc in a term, where every option is a literal, see hide_code_opts/1.
   defp hide_term_opts({name, type, opts}) when is_atom(name) and is_list(opts) do
     new_opts =
       opts
+      |> hide_allow_opts(name, type, :term)
       |> hide_term_opts(%{field: name})
       |> hide_each_term_opts()
 
     {name, hide_term_opts(type), new_opts}
+  end
+
+  defp hide_term_opts({_operation, _to, _via, _predicates, _name, _fields} = rule) do
+    rule
+    |> Tuple.to_list()
+    |> hide_policy_values(:term)
+    |> hide_each_term_opts()
+    |> List.to_tuple()
   end
 
   defp hide_term_opts(tuple) when is_tuple(tuple) do
@@ -546,6 +666,18 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     if server_only_opts?(items),
       do: hide_opts(items, %ServerOnly{__meta__: sentinel_meta}),
       else: items
+  end
+
+  # The given option of an allow declaration, with the values its condition compares hidden when it's
+  # the :when one.
+  defp hide_when_opt(opt, kind) do
+    case tuple_items(opt, kind) do
+      [:when, predicates] when is_list(predicates) ->
+        put_tuple_items(opt, [:when, hide_predicates_values(predicates, kind)], kind)
+
+      _other ->
+        opt
+    end
   end
 
   # The type of the module's Inspect implementation, when it is one.
@@ -612,6 +744,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   defp literal_segment_spec?(_spec), do: true
 
+  # Whether the given value holds only what a copied one can. A term always does.
+  defp literal_value?(ast, :ast), do: literal_ast?(ast)
+
+  defp literal_value?(_term, :term), do: true
+
+  # Maps the items of a list, or returns it as it is when it's an improper one.
+  defp map_items(items, fun) do
+    if List.improper?(items), do: items, else: Enum.map(items, fun)
+  end
+
   # The term a literal form spells, or :error when the form isn't a literal. Fields of a map
   # pattern are made assoc ones first, which :erl_parse.normalise/1 requires.
   defp literal_term(form) do
@@ -646,10 +788,66 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
     Enum.any?(forms, &match?({:function, _anno, :__is_hologram_entity__, 0, _clauses}, &1))
   end
 
+  defp placeholder(:ast), do: Macro.escape(%ServerOnly{})
+
+  defp placeholder(:term), do: %ServerOnly{}
+
   # A macro can give a pair in the form of the other tuples, which the IR doesn't tell apart.
   defp plain_pair({:{}, _meta, [left, right]}), do: {left, right}
 
   defp plain_pair(ast), do: ast
+
+  defp policy_fields?(nil, _kind), do: true
+
+  defp policy_fields?(fields, kind) do
+    case tuple_items(fields, kind) do
+      [option, names] when option in [:except, :only] -> proper_list?(names, kind)
+      _other -> false
+    end
+  end
+
+  # Whether the given items of a 6-tuple have the shape of a policy rule, as __policies__/0 lists it.
+  defp policy_items?([operation, _to, _via, predicates, name, fields], kind) do
+    policy_operation?(operation, kind) and proper_list?(predicates, kind) and is_atom(name) and
+      policy_fields?(fields, kind)
+  end
+
+  # Whether the given value is an operation an allow line can grant, bare or with the roles it is
+  # about.
+  defp policy_operation?(name, _kind) when is_atom(name) do
+    name in Policy.framework_operations() or name in Policy.job_operations()
+  end
+
+  defp policy_operation?(operation, kind) do
+    case tuple_items(operation, kind) do
+      [name, _roles] when is_atom(name) -> policy_operation?(name, kind)
+      _other -> false
+    end
+  end
+
+  # Whether the given value is a list with no tail of its own. In Elixir AST a tail is in the last
+  # item.
+  defp proper_list?(items, :ast) when is_list(items) do
+    not Enum.any?(items, &match?({:|, _meta, [_head, _tail]}, &1))
+  end
+
+  defp proper_list?(items, :term) when is_list(items), do: not List.improper?(items)
+
+  defp proper_list?(_value, _kind), do: false
+
+  # The given tuple with the given items in place of its own. In Elixir AST it keeps its form, so that
+  # a tuple with nothing hidden stays the same.
+  defp put_tuple_items({:{}, meta, _items}, items, :ast), do: {:{}, meta, items}
+
+  defp put_tuple_items({_left, _right}, [left, right], :ast), do: {left, right}
+
+  defp put_tuple_items(_tuple, items, :term), do: List.to_tuple(items)
+
+  # Whether the given value is a quantifier's source: a list of relationships, or one read on a row
+  # above.
+  defp quantifier_source?(source, kind) do
+    proper_list?(source, kind) or match?([:outer, _levels, _hops], tuple_items(source, kind))
+  end
 
   # The module, its debug info's backend and data, or nil when the module isn't compiled by Elixir or
   # is the grant type. A module is compiled by Elixir when it exports __info__/1 and its debug info
@@ -694,6 +892,13 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   end
 
   defp reduce_maps(_term, acc, _fun), do: acc
+
+  # Whether the given pair of a rule's predicates asks a role or an operation of the row after the
+  # change, along a chain of relationship names.
+  defp role_or_operation_check?(name, hops, kind) do
+    match?([check, _asked] when check in [:can, :has_role], tuple_items(name, kind)) and
+      proper_list?(hops, kind)
+  end
 
   # Only function forms are rewritten and searched: attribute forms hold raw terms, like the values
   # of persisted module attributes, which can be improper lists.
@@ -811,6 +1016,15 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   defp to_assoc_fields(forms) when is_list(forms), do: Enum.map(forms, &to_assoc_fields/1)
 
   defp to_assoc_fields(term), do: term
+
+  # The items of the given tuple, or nil when the value isn't one.
+  defp tuple_items({:{}, _meta, items}, :ast) when is_list(items), do: items
+
+  defp tuple_items({left, right}, :ast), do: [left, right]
+
+  defp tuple_items(tuple, :term) when is_tuple(tuple), do: Tuple.to_list(tuple)
+
+  defp tuple_items(_value, _kind), do: nil
 
   # Applies the function to each element of a form or a list of forms.
   defp walk(form, fun) when is_tuple(form) do

@@ -10,10 +10,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
   @families [Moves, Calls]
 
-  # A fun needs a module in its context, or Interpreter.inspect/1 crashes on it.
-  @context_js ~s/Interpreter.buildContext({module: Type.alias("MovesTest")})/
-
-  @fun_js "Type.anonymousFunction(2, [], #{@context_js})"
+  @fun_js ~s/Type.compiledFunction(Type.alias("MovesTest"), null, 2, 0, 0, [], () => null)/
   @pid_js ~s/Type.pid("nonode@nohost", [11, 222, 0])/
   @port_js ~s/Type.port("nonode@nohost", [11, 0])/
   @ref_js ~s/Type.reference("nonode@nohost", 0, [3, 2, 1])/
@@ -332,6 +329,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                  "default: label = 3; continue body;\n}\n"
     end
 
+    test "select_val on integers past 128 bits, which are literals" do
+      list = [
+        {:integer, 1},
+        {:f, 3},
+        {:literal, 340_282_366_920_938_463_463_374_607_431_768_211_456},
+        {:f, 3},
+        {:literal, -340_282_366_920_938_463_463_374_607_431_768_211_456},
+        {:f, 3}
+      ]
+
+      assert compile([{:select_val, {:x, 0}, {:f, 3}, {:list, list}}]) =~
+               "\nswitch (x0) {\n" <>
+                 "case 1: label = 3; continue body;\n" <>
+                 "case 340282366920938463463374607431768211456n: label = 3; continue body;\n" <>
+                 "case -340282366920938463463374607431768211456n: label = 3; continue body;\n" <>
+                 "default: label = 3; continue body;\n}\n"
+    end
+
     test "select_val on floats is an if-chain that tells -0.0 from 0.0" do
       list = [{:float, -0.0}, {:f, 3}, {:float, 0.0}, {:f, 4}, {:float, 1.0e20}, {:f, 4}]
 
@@ -347,6 +362,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
     test "select_val on mixed values raises" do
       list = [{:atom, :a}, {:f, 3}, {:integer, 1}, {:f, 3}]
+
+      assert_raise UnsupportedError, ~r/can't compile \{:select_val, .* in :m\.f\/1/, fn ->
+        compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}])
+      end
+    end
+
+    test "select_val on literals that aren't integers raises" do
+      list = [{:literal, {1, 2}}, {:f, 3}, {:literal, "a"}, {:f, 3}]
 
       assert_raise UnsupportedError, ~r/can't compile \{:select_val, .* in :m\.f\/1/, fn ->
         compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}])
@@ -434,7 +457,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
       assert_runs_like_beam(source, [{:fun2, [:a]}, {:fun2, [{1, 2}]}], tmp_dir)
 
-      fun1_js = "Type.anonymousFunction(1, [], #{@context_js})"
+      fun1_js = ~s/Type.compiledFunction(Type.alias("MovesTest"), null, 1, 0, 0, [], () => null)/
 
       assert run_js(binary, [{:fun2, [{:js, @fun_js}]}, {:fun2, [{:js, fun1_js}]}], tmp_dir) ==
                [{:ok, :yes}, {:ok, :no}]
@@ -785,6 +808,60 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
             do: {:prev, [arg]}
 
       assert_runs_like_beam(source, sel ++ sel_int ++ next ++ prev, tmp_dir)
+    end
+
+    test "select_val on integers past 128 bits", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_select_big).
+      -export([big/1, mixed/1, next/1]).
+      big(340282366920938463463374607431768211456) -> a;
+      big(340282366920938463463374607431768211457) -> b;
+      big(-340282366920938463463374607431768211456) -> neg_a;
+      big(-340282366920938463463374607431768211457) -> neg_b;
+      big(_) -> other.
+      mixed(-1) -> neg_one; mixed(0) -> zero; mixed(9007199254740992) -> above_safe;
+      mixed(340282366920938463463374607431768211456) -> big;
+      mixed(-340282366920938463463374607431768211456) -> neg_big;
+      mixed(_) -> other.
+      next(X) -> big(X + 1).
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:select_val])
+
+      {:beam_file, _module, _exports, _attributes, _info, functions} = :beam_disasm.file(binary)
+
+      # Shows that both functions switch on literals, the case this test is for.
+      for name <- [:big, :mixed] do
+        {:function, ^name, 1, _entry, code} = List.keyfind(functions, name, 1)
+        {:select_val, _selector, _fail, {:list, list}} = List.keyfind(code, :select_val, 0)
+        assert {:literal, 340_282_366_920_938_463_463_374_607_431_768_211_456} in list
+      end
+
+      args = [
+        340_282_366_920_938_463_463_374_607_431_768_211_456,
+        340_282_366_920_938_463_463_374_607_431_768_211_457,
+        -340_282_366_920_938_463_463_374_607_431_768_211_456,
+        -340_282_366_920_938_463_463_374_607_431_768_211_457,
+        340_282_366_920_938_463_463_374_607_431_768_211_455,
+        340_282_366_920_938_463_463_374_607_431_768_211_458,
+        -340_282_366_920_938_463_463_374_607_431_768_211_458,
+        9_007_199_254_740_992,
+        -1,
+        0,
+        1,
+        3.402_823_669_209_385e38,
+        -3.402_823_669_209_385e38,
+        :a
+      ]
+
+      calls = for name <- [:big, :mixed], arg <- args, do: {name, [arg]}
+
+      # Integers made at run time.
+      next =
+        for arg <- [340_282_366_920_938_463_463_374_607_431_768_211_455, 1], do: {:next, [arg]}
+
+      assert_runs_like_beam(source, calls ++ next, tmp_dir)
     end
 
     test "select_val on floats", %{tmp_dir: tmp_dir} do

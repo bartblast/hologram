@@ -30,6 +30,9 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="inspect"> Inspect term </button>
       <button $click="inspect_to_unknown_device"> Inspect to unknown device </button>
       <button $click="inspect_with_label"> Inspect with label </button>
+      <button $click="list_narrow_page"> List narrow page </button>
+      <button $click="list_page"> List page </button>
+      <button $click="list_table"> List table </button>
       <button $click="puts"> Puts line </button>
       <button $click="puts_to_dead_process"> Puts to dead process </button>
       <button $click="puts_to_stderr"> Puts to stderr </button>
@@ -134,6 +137,18 @@ defmodule HologramFeatureTests.IOPage do
     component
   end
 
+  def action(:list_narrow_page, _params, component) do
+    put_state(component, :result, with_table(&:ets.i(&1, 3, 20)))
+  end
+
+  def action(:list_page, _params, component) do
+    put_state(component, :result, with_table(&:ets.i(&1, 3)))
+  end
+
+  def action(:list_table, _params, component) do
+    put_state(component, :result, with_table(&:ets.i(&1)))
+  end
+
   def action(:puts, _params, component) do
     # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
     put_state(component, :result, IO.puts("abc"))
@@ -213,5 +228,15 @@ defmodule HologramFeatureTests.IOPage do
     click_count = component.state.click_count + 1
 
     put_state(component, click_count: click_count, result: click_count)
+  end
+
+  defp with_table(fun) do
+    table = :ets.new(:my_table, [:ordered_set])
+    :ets.insert(table, [{1, :a}, {2, "abcdef"}, {3, :c}, {4, :d}])
+
+    result = fun.(table)
+    :ets.delete(table)
+
+    result
   end
 end

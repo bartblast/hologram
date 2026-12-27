@@ -14,7 +14,7 @@ import Type from "../type.mjs";
 const Erlang_Persistent_Term = {
   // Start erase/1
   "erase/1": (key) => {
-    return Type.boolean(MemoryStorage.delete(Type.encodeMapKey(key)));
+    return Type.boolean(MemoryStorage.delete(Type.encodeHashedKey(key)));
   },
   // End erase/1
   // Deps: []
@@ -28,7 +28,7 @@ const Erlang_Persistent_Term = {
 
   // Start get/1
   "get/1": (key) => {
-    const entry = MemoryStorage.get(Type.encodeMapKey(key));
+    const entry = MemoryStorage.get(Type.encodeHashedKey(key));
 
     if (entry === null) {
       Interpreter.raiseBifError("badarg", "persistent_term", "get", [key]);
@@ -41,7 +41,7 @@ const Erlang_Persistent_Term = {
 
   // Start get/2
   "get/2": (key, defaultValue) => {
-    const entry = MemoryStorage.get(Type.encodeMapKey(key));
+    const entry = MemoryStorage.get(Type.encodeHashedKey(key));
 
     return entry !== null ? Type.tupleGet(entry, 1) : defaultValue;
   },
@@ -60,7 +60,7 @@ const Erlang_Persistent_Term = {
 
   // Start put/2
   "put/2": (key, value) => {
-    MemoryStorage.put(Type.encodeMapKey(key), Type.tuple([key, value]));
+    MemoryStorage.put(Type.encodeHashedKey(key), Type.tuple([key, value]));
 
     return Type.atom("ok");
   },
@@ -69,7 +69,7 @@ const Erlang_Persistent_Term = {
 
   // Start put_new/2
   "put_new/2": (key, value) => {
-    const encodedKey = Type.encodeMapKey(key);
+    const encodedKey = Type.encodeHashedKey(key);
     const entry = MemoryStorage.get(encodedKey);
 
     if (entry === null) {

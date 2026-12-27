@@ -10,6 +10,7 @@ defmodule Hologram.Query.Expression do
   # held in a variable), so it judges the spelling only. Whether a name is declared, and whether a
   # value suits it, stays with the stage, which judges the data it is given.
 
+  alias Hologram.Query.Stage
   alias Hologram.Query.Words
 
   @comparison_operators [:!=, :<, :<=, :==, :>, :>=]
@@ -893,7 +894,7 @@ defmodule Hologram.Query.Expression do
   # A keyword predicate means equality, so the data form's other shapes are refused where they are
   # written, with the expression that says the same thing. Only a written-out value is judged: a
   # pinned one is an equality operand whatever it holds, and the stage refuses one that can't be.
-  defp keyword_value!(_key, {:^, _meta, [expr]}, _env), do: expr
+  defp keyword_value!(_key, {:^, _meta, [expr]}, _env), do: pinned_value(expr)
 
   defp keyword_value!(key, value, env) do
     cond do
@@ -997,13 +998,7 @@ defmodule Hologram.Query.Expression do
   end
 
   defp membership!({operator, meta, bounds}, names, env) when operator in @range_operators do
-    lowered_bounds =
-      Enum.map(
-        bounds,
-        &value!(&1, "a range bound is a literal or a pinned expression", names, env)
-      )
-
-    {operator, meta, lowered_bounds}
+    {operator, meta, Enum.map(bounds, &range_bound!(&1, names, env))}
   end
 
   defp membership!({:user_id, _meta, []} = ast, %{kind: :filter}, env),
@@ -1446,11 +1441,17 @@ defmodule Hologram.Query.Expression do
           compile_error!(extra_pin_message(ast, expr, root, rest, names), ast, env)
         end
 
-        expr
-
       nil ->
-        expr
+        :ok
     end
+
+    pinned_value(expr)
+  end
+
+  # A pinned value stands where the lowering writes notation of its own, like an attribute
+  # reference, so the stage takes it through a function that lets only a value pass.
+  defp pinned_value(expr) do
+    quote do: Stage.pinned_value(unquote(expr))
   end
 
   # Whether the surrounding code reads a value through the bare name: a variable, looked up the way
@@ -1723,6 +1724,14 @@ defmodule Hologram.Query.Expression do
       location_ast,
       env
     )
+  end
+
+  # A pinned bound stays as it's written, since a range takes only integers and holds no notation of
+  # the lowering's own.
+  defp range_bound!({:^, _meta, [expr]}, _names, _env), do: expr
+
+  defp range_bound!(ast, names, env) do
+    value!(ast, "a range bound is a literal or a pinned expression", names, env)
   end
 
   # A name as the row it is read on spells it, and how many quantifiers out that row is - nil for
@@ -2026,10 +2035,10 @@ defmodule Hologram.Query.Expression do
   # Both sides naming the same field of the same row tell nothing about the row but whether the
   # field is set. The lowering spells each row its own way - a name of the row a condition is about
   # as it is, one of a row above wrapped in {:outer, levels, name} - so equal names are one field,
-  # and the same name on two rows stays two. A pinned operand is the stage's to judge, whatever it
-  # holds. When the right side starts at a variable of the surrounding code, or at a name marked
-  # pinnable, the pin it forgot is the likelier meaning, so the fix names it - unless a quantifier
-  # around the comparison bound that name to its row, which the variable can't be read as there.
+  # and the same name on two rows stays two. A pinned operand names no field. When the right side
+  # starts at a variable of the surrounding code, or at a name marked pinnable, the pin it forgot is
+  # the likelier meaning, so the fix names it - unless a quantifier around the comparison bound that
+  # name to its row, which the variable can't be read as there.
   defp validate_distinct_sides!(
          {operator, _meta, [left, right | _opts]} = ast,
          name,
@@ -2037,7 +2046,7 @@ defmodule Hologram.Query.Expression do
          names,
          env
        ) do
-    if operand == {:attribute, name} and not match?({:^, _pin_meta, [_expr]}, right) do
+    if operand == {:attribute, name} do
       field = Macro.to_string(left)
       {root, _meta, _context} = root_node = root_name(right)
 
@@ -2098,7 +2107,7 @@ defmodule Hologram.Query.Expression do
 
   defp logged_in_call?(_ast), do: false
 
-  defp value!({:^, _meta, [expr]}, _description, _names, _env), do: expr
+  defp value!({:^, _meta, [expr]}, _description, _names, _env), do: pinned_value(expr)
 
   defp value!({:user_id, _meta, []} = ast, _description, %{kind: :filter}, env),
     do: acting_user_error!(ast, env)

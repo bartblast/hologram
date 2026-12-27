@@ -246,37 +246,7 @@ describe("MemorySize", () => {
     });
 
     describe("anonymous function", () => {
-      it("with variables in scope", () => {
-        const context = contextFixture({
-          vars: {a: Type.integer(1), b: Type.float(1.5)},
-        });
-
-        const fun = Type.anonymousFunction(1, [], context);
-
-        assert.equal(estimate(fun), 128 + 2 * 4 + FLOAT_SIZE);
-      });
-
-      it("with a stacktrace in scope", () => {
-        const context = contextFixture({
-          stacktrace: Type.list([Type.float(1.5)]),
-        });
-
-        const fun = Type.anonymousFunction(1, [], context);
-
-        assert.equal(estimate(fun), 128 + 32 + FLOAT_SIZE);
-      });
-
-      it("with a variable entry that isn't a term", () => {
-        const context = contextFixture({
-          vars: {a: Type.integer(1), __matched__: {b: Type.float(1.5)}},
-        });
-
-        const fun = Type.anonymousFunction(1, [], context);
-
-        assert.equal(estimate(fun), 128 + 2 * 4);
-      });
-
-      it("compiled, with captured values", () => {
+      it("with captured values", () => {
         const fun = Type.compiledFunction(
           Type.atom("my_module"),
           "my_fun",
@@ -288,6 +258,17 @@ describe("MemorySize", () => {
         );
 
         assert.equal(estimate(fun), 128 + 2 * 4 + FLOAT_SIZE);
+      });
+
+      it("capture", () => {
+        const fun = Type.functionCapture(
+          "MyModule",
+          "my_fun",
+          1,
+          contextFixture(),
+        );
+
+        assert.equal(estimate(fun), 128);
       });
     });
 

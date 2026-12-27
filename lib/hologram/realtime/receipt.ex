@@ -23,17 +23,26 @@ defmodule Hologram.Realtime.Receipt do
   """
   @spec issue(atom | tuple, String.t(), String.t(), term | nil) :: String.t()
   def issue(channel, cid, instance_id, user_id) do
+    issue(channel, cid, instance_id, user_id, System.system_time(:millisecond))
+  end
+
+  @doc """
+  Like `issue/4`, but stamps the given `created_at` (in milliseconds). A tombstone at or after it
+  refuses the receipt.
+  """
+  @spec issue(atom | tuple, String.t(), String.t(), term | nil, integer) :: String.t()
+  def issue(channel, cid, instance_id, user_id, created_at) do
     sign(%__MODULE__{
       channel: channel,
       cid: cid,
-      created_at: System.system_time(:millisecond),
+      created_at: created_at,
       instance_id: instance_id,
       user_id: user_id
     })
   end
 
   @doc """
-  Verifies and decodes a token previously produced by `issue/4`. Returns
+  Verifies and decodes a token previously produced by `issue/4` or `issue/5`. Returns
   `{:ok, receipt}` on success, or `{:error, reason}` from `Phoenix.Token.verify/4`
   on tampering or expiry.
 

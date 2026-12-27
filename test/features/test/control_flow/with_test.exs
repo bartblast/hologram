@@ -3,11 +3,6 @@ defmodule HologramFeatureTests.ControlFlow.WithTest do
 
   alias HologramFeatureTests.ControlFlow.WithPage
 
-  # IMPORTANT!
-  # Each feature test has a related JavaScript test in test/javascript/interpreter_test.mjs (with() section)
-  # and a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/with_test.exs.
-  # Always update all three together.
-
   feature "evaluates the body when there are no clauses", %{session: session} do
     session
     |> visit(WithPage)
@@ -126,6 +121,20 @@ defmodule HologramFeatureTests.ControlFlow.WithTest do
       |> visit(WithPage)
       |> click(button("Failed guard to else"))
       |> assert_text(css("#result"), "{:error, :nomatch}")
+    end
+
+    feature "routes the value to the else clauses when a guard raises", %{session: session} do
+      session
+      |> visit(WithPage)
+      |> click(button("Raising guard to else"))
+      |> assert_text(css("#result"), ":recovered")
+    end
+
+    feature "moves on to the next else clause when a guard raises", %{session: session} do
+      session
+      |> visit(WithPage)
+      |> click(button("Raising else guard"))
+      |> assert_text(css("#result"), ":second")
     end
 
     feature "raises WithClauseError when no else clause matches", %{

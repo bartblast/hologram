@@ -31,8 +31,8 @@ defmodule Hologram.Conformance.ERTS.HashSuiteTest do
           {"overflows the browser's stack until compiled code can pause (#2304)", [:otp_5292]}
         ] ++
           from_otp(29, [
-            {"calls the records module, which the client doesn't have yet (#2816)",
-             [:test_native_record]},
+            {"asks for the BEAM's own hash of a term with erts_debug:get_internal_state/1, which the " <>
+               "client doesn't have", [:test_native_record]},
             {"compares the hashes of native records, which depend on the order the VM made its atoms " <>
                "in, so they differ between VMs too", [:test_phash2]}
           ]),

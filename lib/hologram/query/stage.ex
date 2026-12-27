@@ -469,6 +469,17 @@ defmodule Hologram.Query.Stage do
     scoped_triples!(scope, predicates, %{entries: hints, outer_rows: 0})
   end
 
+  # A pinned value is only ever a value, never a tuple the stages read as notation of their own.
+  @doc false
+  @spec pinned_value(any) :: any
+  def pinned_value(value) when is_tuple(value) do
+    raise MisuseError,
+      message:
+        "a pinned value can't be a tuple, got: #{inspect(value)} - to compare with another attribute, write its name without the pin"
+  end
+
+  def pinned_value(value), do: value
+
   @doc false
   @spec put_attribute(Entity.t(), keyword | map) :: Entity.t()
   def put_attribute(entity, values) when is_list(values) or is_map(values) do
