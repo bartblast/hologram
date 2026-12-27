@@ -10227,23 +10227,33 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.variablePattern("r"), {type: "binary"}),
           ]);
 
-          const result = Interpreter.matchOperator(right, left, context, false);
-
-          return {right, result};
+          return Interpreter.matchOperator(right, left, context, false);
         };
 
-        // The compiler gives a variable that's never read, with or without the underscore, a match
-        // placeholder, so a variable pattern stands for one that's read.
         // <<_h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
         it("value past the limit, read variable with a leading underscore", () => {
-          const {result} = matchBeforeRest(Type.variablePattern("_h"));
+          const result = matchBeforeRest(Type.variablePattern("_h"));
 
           assert.isTrue(result === false);
         });
 
-        // <<h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
-        it("value past the limit, unused variable", () => {
-          const {right, result} = matchBeforeRest(Type.matchPlaceholder());
+        // <<_::size(4_194_248), r::binary>> = <<0::size(4_194_248), 1, 2>>
+        it("value that fits, match placeholder", () => {
+          const bytes = new Uint8Array(524_283);
+          bytes[524_281] = 1;
+          bytes[524_282] = 2;
+
+          const right = Bitstring.fromBytes(bytes);
+
+          const left = Type.bitstringPattern([
+            Type.bitstringSegment(Type.matchPlaceholder(), {
+              type: "integer",
+              size: Type.integer(4_194_248),
+            }),
+            Type.bitstringSegment(Type.variablePattern("r"), {type: "binary"}),
+          ]);
+
+          const result = Interpreter.matchOperator(right, left, context, false);
 
           assert.isTrue(result === right);
 
@@ -10251,6 +10261,13 @@ describe("Interpreter", () => {
             Bitstring.toBytes(context.vars.__matched__.r),
             new Uint8Array([1, 2]),
           );
+        });
+
+        // <<_::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, match placeholder", () => {
+          const result = matchBeforeRest(Type.matchPlaceholder());
+
+          assert.isTrue(result === false);
         });
       });
 
@@ -12131,6 +12148,7 @@ describe("Interpreter", () => {
         }
       });
 
+      // JavaScript only, there's no related Elixir test.
       it("doesn't change the pattern", () => {
         // <<n, x::binary-size(n)>>
         const pattern = Type.bitstringPattern([

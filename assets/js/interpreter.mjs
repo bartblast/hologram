@@ -3533,8 +3533,14 @@ export default class Interpreter {
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
-        // The compiler also gives it to an integer segment whose variable is never read, so an
-        // integer too big for the BEAM matches there, as on the BEAM
+        // An integer too big for the BEAM fails the match here too: the server evaluates the
+        // patterns of the attempted clauses, which builds the integer, unlike compiled code
+        if (
+          segmentType === "integer" &&
+          Bitstring.decodeSegmentChunk(segment, chunk) === null
+        ) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
         // literal that doesn't fit the segment's size never matches, and -0.0
