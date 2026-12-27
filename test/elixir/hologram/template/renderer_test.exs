@@ -6589,6 +6589,61 @@ defmodule Hologram.Template.RendererTest do
       assert encode_tree(nil) == []
     end
 
+    test "text that isn't valid UTF-8" do
+      tree = {:text, <<"a", 0xFF, "b">>}
+
+      assert encode_tree(tree) == ["a\uFFFDb"]
+    end
+
+    test "text with a cut-off character" do
+      # The two bytes left of the three-byte character make one replacement, as in a browser.
+      tree = {:text, <<"a", 0xE2, 0x82, "b">>}
+
+      assert encode_tree(tree) == ["a\uFFFDb"]
+    end
+
+    test "valid text with multi-byte characters" do
+      tree = {:text, "ą€😀\uFFFD"}
+
+      assert encode_tree(tree) == ["ą€😀\uFFFD"]
+    end
+
+    test "doctype content that isn't valid UTF-8" do
+      tree = {:doctype, <<"html", 0xFF>>}
+
+      assert encode_tree(tree) == [["d", "html\uFFFD"]]
+    end
+
+    test "tag name that isn't valid UTF-8" do
+      tree = {:element, <<"my-", 0xFF>>, [], []}
+
+      assert encode_tree(tree) == [["my-\uFFFD", [], []]]
+    end
+
+    test "attribute name that isn't valid UTF-8" do
+      tree = {:element, "div", [{<<"a", 0xFF>>, [text: "x"]}, {<<"b", 0xFF>>, []}], []}
+
+      assert encode_tree(tree) == [["div", ["a\uFFFD", "x", "b\uFFFD", nil], []]]
+    end
+
+    test "attribute value that isn't valid UTF-8" do
+      tree = {:element, "div", [{"title", [text: <<"a", 0xFF, "b">>]}], []}
+
+      assert encode_tree(tree) == [["div", ["title", "a\uFFFDb"], []]]
+    end
+
+    test "text in a public comment that isn't valid UTF-8" do
+      tree = {:public_comment, [{:text, <<"a", 0xFF, "b">>}]}
+
+      assert encode_tree(tree) == [["c", ["a\uFFFDb"]]]
+    end
+
+    test "trusted HTML that isn't valid UTF-8" do
+      tree = {:trusted_html, <<"<b>", 0xFF, "</b>">>}
+
+      assert encode_tree(tree) == [["h", "<b>\uFFFD</b>"]]
+    end
+
     test "result survives JSON encoding" do
       tree = [
         {:doctype, "html"},

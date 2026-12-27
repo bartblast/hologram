@@ -401,6 +401,9 @@ defmodule Hologram.Template.Renderer do
   `["d", content]` and trusted HTML `["h", html]`, all of length two. Trusted HTML travels as the
   string it was given, not normalized: the client parses it itself.
 
+  JSON holds only valid UTF-8, so each invalid sequence in a string becomes U+FFFD, the way a
+  browser decodes it in the page's HTML.
+
   Unlike `print_dom/1` this is not a markup projection, so nothing is escaped and nothing is
   dropped: `$key` travels, because it is what carries element identity across a navigation, and a
   void element keeps the children the tree gave it.
@@ -1150,24 +1153,28 @@ defmodule Hologram.Template.Renderer do
   # attribute object the client builds out of it.
   defp encode_attributes(attributes) do
     Enum.flat_map(attributes, fn
-      {name, [text: value]} -> [name, value]
-      {name, []} -> [name, nil]
+      {name, [text: value]} -> [encode_text(name), encode_text(value)]
+      {name, []} -> [encode_text(name), nil]
     end)
   end
 
-  defp encode_node({:doctype, content}), do: ["d", content]
+  defp encode_node({:doctype, content}), do: ["d", encode_text(content)]
 
   defp encode_node({:element, tag_name, attributes, children}) do
-    [tag_name, encode_attributes(attributes), Enum.map(children, &encode_node/1)]
+    [encode_text(tag_name), encode_attributes(attributes), Enum.map(children, &encode_node/1)]
   end
 
   defp encode_node({:public_comment, children}) do
     ["c", Enum.map(children, &encode_node/1)]
   end
 
-  defp encode_node({:text, text}), do: text
+  defp encode_node({:text, text}), do: encode_text(text)
 
-  defp encode_node({:trusted_html, html}), do: ["h", html]
+  defp encode_node({:trusted_html, html}), do: ["h", encode_text(html)]
+
+  defp encode_text(text) do
+    if String.valid?(text, :fast_ascii), do: text, else: String.replace_invalid(text)
+  end
 
   # Whether the last "<!--" of a script's literal text is still open at its end. The two dashes of a "<!--"
   # can be those of the "-->" too, as in "<!-->".
