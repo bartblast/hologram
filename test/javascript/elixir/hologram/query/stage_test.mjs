@@ -11,7 +11,9 @@ import {
 } from "../../../support/helpers.mjs";
 
 import Bitstring from "../../../../../assets/js/bitstring.mjs";
-import Elixir_Hologram_Query_Stage from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
+import Elixir_Hologram_Query_Stage, {
+  structFromTerm,
+} from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Model from "../../../../../assets/js/model.mjs";
 import Type from "../../../../../assets/js/type.mjs";
@@ -6693,6 +6695,411 @@ describe("Elixir_Hologram_Query_Stage", () => {
           ),
         "Hologram.MisuseError",
         "unknown attribute :sort_field in MyApp.Task - known attributes: :created_at, :done, :due_on, :id, :position, :starts_at, :status, :title",
+      );
+    });
+  });
+
+  // The struct is what Interpreter.inspect prints for a query, so its text is what's compared.
+  describe("structFromTerm()", () => {
+    const channel = Type.alias(CHANNEL);
+    const shelf = Type.alias(SHELF);
+
+    const atoms = (...names) => Type.list(names.map(Type.atom));
+
+    const attribute = (name) =>
+      Type.tuple([Type.atom("attribute"), nameTerm(name)]);
+
+    const nameTerm = (name) =>
+      typeof name === "string" ? Type.atom(name) : name;
+
+    const op = (operator, value) => Type.tuple([Type.atom(operator), value]);
+
+    const outer = (levels, name) =>
+      Type.tuple([Type.atom("outer"), Type.integer(levels), nameTerm(name)]);
+
+    const pairs = (...entries) =>
+      Type.list(
+        entries.map(([name, value]) => Type.tuple([nameTerm(name), value])),
+      );
+
+    const quantified = (kind, source, ...entries) =>
+      pairs([kind, Type.tuple([source, pairs(...entries)])]);
+
+    // The same way back: the stages build the struct again as the term it was made from.
+    const assertStruct = (term, expected) => {
+      const struct = structFromTerm(term);
+
+      assert.equal(Interpreter.inspect(struct), expected);
+      assert.deepStrictEqual(normalize(struct), normalize(term));
+    };
+
+    // The test stand-in for Macro.inspect_atom/3 quotes an operator's name, which the bundle's
+    // transpiled function doesn't.
+    const assertFilter = (query, spec, expected) => {
+      const term = filter(query, spec);
+
+      assertStruct(
+        term,
+        `%Hologram.Query{entity: ${term.entity}, filter: ${expected}}`,
+      );
+    };
+
+    it("holds every field of the server's struct", () => {
+      const expected = Type.struct("Hologram.Query", [
+        [Type.atom("cardinality"), Type.atom("set")],
+        [Type.atom("entity"), task],
+        [Type.atom("filter"), Type.list()],
+        [Type.atom("include"), Type.map()],
+        [Type.atom("skip"), Type.nil()],
+        [Type.atom("sort"), Type.list()],
+        [Type.atom("source"), Type.nil()],
+        [Type.atom("take"), Type.nil()],
+        [Type.atom("trust"), Type.boolean(false)],
+      ]);
+
+      assert.deepStrictEqual(structFromTerm(freshTerm), expected);
+    });
+
+    it("converts a query with only an entity type", () => {
+      assertStruct(freshTerm, "%Hologram.Query{entity: MyApp.Task}");
+    });
+
+    it("converts the cardinality", () => {
+      assertStruct(
+        count(task),
+        "%Hologram.Query{cardinality: :count, entity: MyApp.Task}",
+      );
+
+      assertStruct(
+        one(task),
+        "%Hologram.Query{cardinality: :one, entity: MyApp.Task}",
+      );
+    });
+
+    it("converts an include with a nested query", () => {
+      const spec = Type.list([
+        Type.tuple([Type.atom("owner"), Type.atom("manager")]),
+      ]);
+
+      assertStruct(
+        include(project, spec),
+        "%Hologram.Query{entity: MyApp.Project, include: %{owner: %Hologram.Query{entity: MyApp.User, include: %{manager: %Hologram.Query{entity: MyApp.User}}}}}",
+      );
+    });
+
+    it("converts an include of a derived value", () => {
+      assertStruct(
+        include(room, Type.atom("message_count")),
+        "%Hologram.Query{entity: MyApp.Room, include: %{message_count: nil}}",
+      );
+    });
+
+    it("converts the sort", () => {
+      const spec = Type.list([
+        Type.tuple([Type.atom("title"), Type.atom("desc")]),
+        Type.atom("position"),
+      ]);
+
+      assertStruct(
+        sort(task, spec),
+        "%Hologram.Query{entity: MyApp.Task, sort: [title: :desc, position: :asc]}",
+      );
+    });
+
+    it("converts the skip and the take", () => {
+      assertStruct(
+        take(skip(task, Type.integer(0)), Type.integer(5)),
+        "%Hologram.Query{entity: MyApp.Task, skip: 0, take: 5}",
+      );
+    });
+
+    it("converts a view bound past what a Number holds", () => {
+      assertStruct(
+        take(task, Type.integer(9007199254740993n)),
+        "%Hologram.Query{entity: MyApp.Task, take: 9007199254740993}",
+      );
+    });
+
+    it("converts a disjunction", () => {
+      assertFilter(
+        task,
+        pairs([
+          "or",
+          disjunction(
+            [
+              ["done", Type.boolean(true)],
+              ["position", op(">", Type.integer(3))],
+            ],
+            [["title", Type.bitstring("a")]],
+          ),
+        ]),
+        '[or: [[{:done, :"==", true}, {:position, :">", 3}], [{:title, :"==", "a"}]]]',
+      );
+    });
+
+    for (const quantifier of ["all", "any", "none"]) {
+      it(`converts the ${quantifier} quantifier`, () => {
+        assertFilter(
+          channel,
+          quantified(quantifier, atoms("messages"), [
+            "position",
+            Type.integer(1),
+          ]),
+          `[${quantifier}: {[:messages], [{:position, :"==", 1}]}]`,
+        );
+      });
+    }
+
+    it("converts a quantifier with no condition", () => {
+      assertFilter(
+        channel,
+        quantified("none", atoms("messages")),
+        "[none: {[:messages], []}]",
+      );
+    });
+
+    it("converts a disjunction inside a quantifier, a name of the row above in it", () => {
+      const alternatives = Type.list([
+        pairs([outer(1, "tier"), Type.atom("high")]),
+        pairs(["priority", Type.atom("low")]),
+      ]);
+
+      assertFilter(
+        shelf,
+        quantified("any", atoms("items"), ["or", alternatives]),
+        '[any: {[:items], [or: [[{{:outer, 1, :tier}, :"==", :high}], [{:priority, :"==", :low}]]]}]',
+      );
+    });
+
+    it("converts a quantifier over a derived set", () => {
+      assertFilter(
+        room,
+        quantified("any", atoms("recent_messages"), [
+          "position",
+          Type.integer(1),
+        ]),
+        '[any: {[:recent_messages], [{:position, :"==", 1}]}]',
+      );
+    });
+
+    it("converts nested quantifiers, the inner one's source on a row above", () => {
+      const inner = Type.tuple([
+        outer(1, atoms("projects")),
+        pairs(["name", Type.bitstring("a")]),
+      ]);
+
+      assertFilter(
+        user,
+        quantified("any", atoms("projects", "tasks"), ["none", inner]),
+        '[any: {[:projects, :tasks], [none: {{:outer, 1, [:projects]}, [{:name, :"==", "a"}]}]}]',
+      );
+    });
+
+    it("converts a path", () => {
+      assertFilter(
+        booking,
+        pairs([atoms("owner", "starts_on"), Type.nil()]),
+        '[{[:owner, :starts_on], :"==", nil}]',
+      );
+
+      assertFilter(
+        booking,
+        pairs([atoms("owner", "manager", "logins"), Type.integer(2)]),
+        '[{[:owner, :manager, :logins], :"==", 2}]',
+      );
+    });
+
+    // The row the clause is about has no attribute of that name, so by that row's type the value would
+    // be read as an id, and print as a string.
+    it("converts a name of a row above, its value read by that row's type", () => {
+      assertFilter(
+        shelf,
+        quantified("any", atoms("items"), [
+          outer(1, "tier"),
+          Type.atom("high"),
+        ]),
+        '[any: {[:items], [{{:outer, 1, :tier}, :"==", :high}]}]',
+      );
+
+      const inner = Type.tuple([
+        atoms("tasks"),
+        pairs([
+          outer(2, atoms("manager", "logins")),
+          op("in", Type.list([Type.integer(1), Type.integer(2)])),
+        ]),
+      ]);
+
+      assertFilter(
+        user,
+        quantified("any", atoms("projects"), ["any", inner]),
+        "[any: {[:projects], [any: {[:tasks], [{{:outer, 2, [:manager, :logins]}, :in, [1, 2]}]}]}]",
+      );
+    });
+
+    it("converts an attribute operand", () => {
+      assertFilter(
+        booking,
+        pairs(["check_in", op("<", attribute("check_out"))]),
+        '[{:check_in, :"<", {:attribute, :check_out}}]',
+      );
+
+      assertFilter(
+        booking,
+        pairs(["name", attribute(atoms("owner", "email"))]),
+        '[{:name, :"==", {:attribute, [:owner, :email]}}]',
+      );
+
+      assertFilter(
+        shelf,
+        quantified("any", atoms("items"), [
+          "priority",
+          attribute(outer(1, "floor")),
+        ]),
+        '[any: {[:items], [{:priority, :"==", {:attribute, {:outer, 1, :floor}}}]}]',
+      );
+    });
+
+    it("converts a membership list, each item by the attribute's type", () => {
+      const statuses = Type.list([Type.atom("open"), Type.nil()]);
+
+      assertFilter(
+        task,
+        pairs(["status", statuses]),
+        "[{:status, :in, [:open, nil]}]",
+      );
+
+      assertFilter(
+        task,
+        pairs(["status", op("not_in", statuses)]),
+        "[{:status, :not_in, [:open, nil]}]",
+      );
+    });
+
+    it("converts a search, an exact one with the operator the server holds", () => {
+      const exact = Type.keywordList([[Type.atom("mode"), Type.atom("exact")]]);
+      const text = Type.bitstring("ab");
+
+      for (const operator of ["contains", "starts_with"]) {
+        assertFilter(
+          task,
+          pairs(["title", op(operator, text)]),
+          `[{:title, :${operator}, "ab"}]`,
+        );
+
+        assertFilter(
+          task,
+          pairs(["title", Type.tuple([Type.atom(operator), text, exact])]),
+          `[{:title, :${operator}_exact, "ab"}]`,
+        );
+      }
+    });
+
+    it("converts a value of each attribute type", () => {
+      const id = "02wLIRxqmq3AUo6vl2OW37";
+      const uuid = "018f0000-0000-7000-8000-000000000001";
+
+      for (const [query, name, value, expected] of [
+        [task, "done", Type.boolean(false), "false"],
+        [task, "id", Type.bitstring(id), `"${id}"`],
+        [task, "position", Type.integer(-3), "-3"],
+        [task, "position", Type.integer(9007199254740993n), "9007199254740993"],
+        [task, "status", Type.atom("blocked"), ":blocked"],
+        [task, "title", Type.bitstring("ż"), '"ż"'],
+        [task, "title", Type.nil(), "nil"],
+        [booking, "external_ref", Type.bitstring(uuid), `"${uuid}"`],
+        [booking, "owner_id", Type.bitstring(id), `"${id}"`],
+        [booking, "rating", Type.float(1.5), "1.5"],
+        // The term holds a float for an integer given for a float attribute.
+        [booking, "rating", Type.integer(1), "1.0"],
+        [Type.alias(ORDER), "state", Type.alias("Status.Done"), "Status.Done"],
+        [post, "later_count", Type.integer(2), "2"],
+        [post, "tier", Type.atom("low"), ":low"],
+      ]) {
+        assertFilter(
+          query,
+          pairs([name, value]),
+          `[{:${name}, :"==", ${expected}}]`,
+        );
+      }
+    });
+
+    it("converts a date, a datetime and a time", () => {
+      const calendar = [Type.atom("calendar"), Type.alias("Calendar.ISO")];
+
+      const microsecond = [
+        Type.atom("microsecond"),
+        Type.tuple([Type.integer(120000), Type.integer(6)]),
+      ];
+
+      const date = [
+        [Type.atom("day"), Type.integer(16)],
+        [Type.atom("month"), Type.integer(8)],
+        [Type.atom("year"), Type.integer(2026)],
+      ];
+
+      const time = [
+        [Type.atom("hour"), Type.integer(9)],
+        [Type.atom("minute"), Type.integer(30)],
+        [Type.atom("second"), Type.integer(5)],
+        microsecond,
+      ];
+
+      const zone = [
+        [Type.atom("std_offset"), Type.integer(0)],
+        [Type.atom("time_zone"), Type.bitstring("Etc/UTC")],
+        [Type.atom("utc_offset"), Type.integer(0)],
+        [Type.atom("zone_abbr"), Type.bitstring("UTC")],
+      ];
+
+      for (const [name, value] of [
+        [
+          "created_at",
+          Type.struct("DateTime", [calendar, ...date, ...time, ...zone]),
+        ],
+        ["due_on", Type.struct("Date", [calendar, ...date])],
+        ["starts_at", Type.struct("Time", [calendar, ...time])],
+      ]) {
+        const term = filter(task, pairs([name, value]));
+        const struct = structFromTerm(term);
+        const [clause] = Type.listToArray(field(struct, "filter"));
+
+        assert.isTrue(
+          Interpreter.isStrictlyEqual(Type.tupleGet(clause, 2), value),
+        );
+
+        assert.deepStrictEqual(normalize(struct), normalize(term));
+      }
+    });
+
+    it("returns null for an object with other keys than a term's", () => {
+      const {take: _take, ...missingKey} = freshTerm;
+      const extraKey = {...freshTerm, source: null};
+
+      for (const object of [missingKey, extraKey]) {
+        assert.isNull(structFromTerm(object));
+
+        assert.isNull(
+          structFromTerm({...baseTerm(PROJECT), include: {tasks: object}}),
+        );
+      }
+    });
+
+    it("raises for a filter on an entity type the model doesn't hold", () => {
+      const term = {
+        ...baseTerm("MyApp.Unknown"),
+        filter: [["title", "==", "a"]],
+      };
+
+      assert.throws(
+        () => structFromTerm(term),
+        "entity type MyApp.Unknown is not part of this build's data model",
+      );
+    });
+
+    it("converts a query of an entity type the model doesn't hold when no value's type is read", () => {
+      assert.equal(
+        Interpreter.inspect(structFromTerm(baseTerm("MyApp.Unknown"))),
+        "%Hologram.Query{entity: MyApp.Unknown}",
       );
     });
   });
