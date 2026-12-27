@@ -61,6 +61,12 @@ updates:
       - "*"
 
   - package-ecosystem: "mix"
+    directory: "/test/no_user"
+    multi-ecosystem-group: "dependencies"
+    patterns:
+      - "*"
+
+  - package-ecosystem: "mix"
     directory: "/test/sync"
     multi-ecosystem-group: "dependencies"
     patterns:
