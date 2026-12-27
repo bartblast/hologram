@@ -3695,6 +3695,37 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("global returns the span of a capture with a negative length", () => {
+      const result = run(
+        Type.bitstring("éx"),
+        Type.bitstring("^\\C(.*)\\1{0,3}éx"),
+        [Type.atom("global"), Type.atom("unicode"), Type.atom("caseless")],
+      );
+
+      assertGlobalMatchResult(result, [
+        [
+          [0, 3],
+          [1, -1],
+        ],
+      ]);
+    });
+
+    it("raises MatchError on a capture with a negative length with the binary and list types", () => {
+      for (const type of ["binary", "list"]) {
+        assertBoxedError(
+          () =>
+            run(Type.bitstring("éx"), Type.bitstring("^\\C(.*)\\1{0,3}éx"), [
+              Type.atom("global"),
+              Type.atom("unicode"),
+              Type.atom("caseless"),
+              captureOption(Type.list([Type.integer(1)]), type),
+            ]),
+          "MatchError",
+          'no match of right hand side value:\n\n    "éx"\n',
+        );
+      }
+    });
+
     it("global returns tuples for parts of characters with the list type in unicode mode", () => {
       const result = run(Type.bitstring("a😀b"), Type.bitstring("(\\C)(\\C)"), [
         Type.atom("global"),

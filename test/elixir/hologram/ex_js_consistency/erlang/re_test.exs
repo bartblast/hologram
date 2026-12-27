@@ -1581,6 +1581,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                 ]}
     end
 
+    test "global returns the span of a capture with a negative length" do
+      assert :re.run("éx", "^\\C(.*)\\1{0,3}éx", [:global, :unicode, :caseless]) ==
+               {:match, [[{0, 3}, {1, -1}]]}
+    end
+
+    test "raises MatchError on a capture with a negative length with the binary and list types" do
+      for type <- [:binary, :list] do
+        opts = [:global, :unicode, :caseless, {:capture, [1], type}]
+
+        assert_error MatchError,
+                     "no match of right hand side value:\n\n    \"éx\"\n",
+                     fn -> :re.run("éx", "^\\C(.*)\\1{0,3}éx", opts) end
+      end
+    end
+
     test "global returns tuples for parts of characters with the list type in unicode mode" do
       assert :re.run("a😀b", "(\\C)(\\C)", [:global, :unicode, {:capture, :all, :list}]) ==
                {:match,

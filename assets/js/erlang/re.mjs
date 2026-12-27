@@ -715,6 +715,16 @@ const Erlang_Re = {
         );
 
       const buildValue = (capture) => {
+        // After \C a group can end before its own start, like in PCRE2. The server
+        // gives such a span, but fails to take the text of a negative length out of the subject.
+        if (
+          captureType !== "index" &&
+          capture !== null &&
+          capture.end < capture.start
+        ) {
+          Interpreter.raiseMatchError(Type.bitstring(subjectText));
+        }
+
         switch (captureType) {
           case "binary": {
             if (capture === null) return Type.bitstring("");
@@ -762,7 +772,7 @@ const Erlang_Re = {
           }
 
           case "list": {
-            if (capture === null || capture.end <= capture.start) {
+            if (capture === null || capture.end === capture.start) {
               return Type.list();
             }
 
