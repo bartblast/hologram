@@ -23,7 +23,7 @@ const integer = Type.integer;
 const tuple = Type.tuple;
 
 function fromIntegers(count) {
-  let map = PersistentMap.empty();
+  let map = FlatMap.EMPTY;
 
   for (let i = 0; i < count; ++i) {
     map = PersistentMap.put(map, integer(i), integer(i * 10));
@@ -33,7 +33,7 @@ function fromIntegers(count) {
 }
 
 function fromKeys(keys) {
-  let map = PersistentMap.empty();
+  let map = FlatMap.EMPTY;
 
   for (const key of keys) {
     map = PersistentMap.put(map, key, atom("v"));
@@ -64,6 +64,33 @@ function assertHasIntegers(map, count) {
 }
 
 describe("PersistentMap", () => {
+  describe("compact()", () => {
+    it("turns a trie of 32 keys into a flat map sorted by key", () => {
+      let trie = HashMap.EMPTY;
+
+      for (let i = 31; i >= 0; --i) {
+        trie = HashMap.put(trie, integer(i), integer(i * 10));
+      }
+
+      const map = PersistentMap.compact(trie);
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
+    });
+
+    it("returns a trie of 33 keys as it is", () => {
+      const map = fromIntegers(33);
+
+      assert.strictEqual(PersistentMap.compact(map), map);
+    });
+
+    it("returns a flat map as it is", () => {
+      const map = fromIntegers(32);
+
+      assert.strictEqual(PersistentMap.compact(map), map);
+    });
+  });
+
   describe("delete()", () => {
     it("removes a key from a flat map", () => {
       const map = PersistentMap.delete(fromIntegers(5), integer(2));
@@ -103,7 +130,7 @@ describe("PersistentMap", () => {
     it("gives the same flat map as a fresh build when deleting a middle key", () => {
       const map = PersistentMap.delete(fromIntegers(33), integer(5));
 
-      let expected = PersistentMap.empty();
+      let expected = FlatMap.EMPTY;
 
       for (let i = 0; i < 33; ++i) {
         if (i !== 5) {
@@ -131,7 +158,7 @@ describe("PersistentMap", () => {
         map = PersistentMap.delete(map, integer(i));
       }
 
-      assert.strictEqual(map, PersistentMap.empty());
+      assert.strictEqual(map, FlatMap.EMPTY);
     });
 
     it("round-trips a delete and a put of the same key back to a trie", () => {
@@ -145,14 +172,58 @@ describe("PersistentMap", () => {
     });
   });
 
-  describe("empty()", () => {
-    it("returns the shared empty flat map", () => {
-      const map = PersistentMap.empty();
+  describe("emptyFor()", () => {
+    it("returns the shared empty flat map for up to 32 pairs", () => {
+      assert.strictEqual(PersistentMap.emptyFor(0), FlatMap.EMPTY);
+      assert.strictEqual(PersistentMap.emptyFor(32), FlatMap.EMPTY);
+    });
 
-      assert.strictEqual(map, FlatMap.EMPTY);
-      assert.equal(PersistentMap.size(map), 0);
-      assert.isFalse(PersistentMap.has(map, integer(1)));
-      assert.isUndefined(PersistentMap.get(map, integer(1)));
+    it("returns the shared empty trie for more than 32 pairs", () => {
+      assert.strictEqual(PersistentMap.emptyFor(33), HashMap.EMPTY);
+    });
+
+    it("returns a map with no keys either way", () => {
+      for (const map of [
+        PersistentMap.emptyFor(0),
+        PersistentMap.emptyFor(33),
+      ]) {
+        assert.equal(PersistentMap.size(map), 0);
+        assert.isFalse(PersistentMap.has(map, integer(1)));
+        assert.isUndefined(PersistentMap.get(map, integer(1)));
+      }
+    });
+  });
+
+  describe("fromPairs()", () => {
+    const pairs = (count) =>
+      Array.from({length: count}, (_item, i) => [integer(i), integer(i * 10)]);
+
+    it("returns the shared empty flat map for no pairs", () => {
+      assert.strictEqual(PersistentMap.fromPairs([]), FlatMap.EMPTY);
+    });
+
+    it("builds a flat map from 32 pairs", () => {
+      const map = PersistentMap.fromPairs(pairs(32).toReversed());
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
+    });
+
+    it("builds the same trie from 33 pairs as puts do", () => {
+      const map = PersistentMap.fromPairs(pairs(33).toReversed());
+
+      assert.instanceOf(map, HashMap);
+      assert.deepStrictEqual(map, fromIntegers(33));
+    });
+
+    it("builds a flat map from more than 32 pairs with 32 distinct keys", () => {
+      const map = PersistentMap.fromPairs([
+        [integer(0), atom("old")],
+        ...pairs(32),
+      ]);
+
+      assert.instanceOf(map, FlatMap);
+      assert.deepStrictEqual(map, fromIntegers(32));
     });
   });
 
@@ -246,8 +317,8 @@ describe("PersistentMap", () => {
     });
 
     it("finds a map key by one keyed with a separately built capture of the same function", () => {
-      const capture1 = Type.functionCapture("Enum", "reverse", 1, [], context);
-      const capture2 = Type.functionCapture("Enum", "reverse", 1, [], context);
+      const capture1 = Type.functionCapture("Enum", "reverse", 1, context);
+      const capture2 = Type.functionCapture("Enum", "reverse", 1, context);
 
       const key1 = Type.map([[capture1, integer(1)]]);
       const key2 = Type.map([[capture2, integer(1)]]);
@@ -318,6 +389,93 @@ describe("PersistentMap", () => {
     }
   });
 
+  // The BEAM hashes the number of ID words, so only a big map tells such keys apart (see
+  // KeyHash.#feedReference).
+  describe("reference keys that differ only by trailing zero ID words", () => {
+    const ref1 = Type.reference("a@host", 1, [5]);
+    const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+    // A trie of 34 keys that holds both references.
+    function trieWithBoth() {
+      let map = PersistentMap.put(fromIntegers(32), ref1, atom("v1"));
+      map = PersistentMap.put(map, ref2, atom("v2"));
+
+      assert.instanceOf(map, HashMap);
+      assert.equal(PersistentMap.size(map), 34);
+
+      return map;
+    }
+
+    it("are one key in a flat map", () => {
+      const map = PersistentMap.put(
+        PersistentMap.put(FlatMap.EMPTY, ref1, atom("v1")),
+        ref2,
+        atom("v2"),
+      );
+
+      assert.equal(PersistentMap.size(map), 1);
+      assert.strictEqual(PersistentMap.keys(map)[0], ref1);
+
+      for (const ref of [ref1, ref2]) {
+        assert.strictEqual(PersistentMap.get(map, ref), atom("v2"));
+        assert.isTrue(PersistentMap.has(map, ref));
+
+        assert.strictEqual(PersistentMap.delete(map, ref), FlatMap.EMPTY);
+      }
+    });
+
+    it("are two keys in a trie", () => {
+      const mapWithOne = PersistentMap.put(fromIntegers(33), ref1, atom("v1"));
+
+      assert.isUndefined(PersistentMap.get(mapWithOne, ref2));
+      assert.isFalse(PersistentMap.has(mapWithOne, ref2));
+      assert.strictEqual(PersistentMap.delete(mapWithOne, ref2), mapWithOne);
+
+      const map = trieWithBoth();
+
+      assert.strictEqual(PersistentMap.get(map, ref1), atom("v1"));
+      assert.strictEqual(PersistentMap.get(map, ref2), atom("v2"));
+
+      const mapWithoutRef1 = PersistentMap.delete(map, ref1);
+
+      assert.equal(PersistentMap.size(mapWithoutRef1), 33);
+      assert.isFalse(PersistentMap.has(mapWithoutRef1, ref1));
+      assert.strictEqual(PersistentMap.get(mapWithoutRef1, ref2), atom("v2"));
+    });
+
+    it("both stay in a trie deleted back to 32 keys, where either finds one of them", () => {
+      let map = trieWithBoth();
+      map = PersistentMap.delete(map, integer(0));
+      map = PersistentMap.delete(map, integer(1));
+
+      assert.instanceOf(map, FlatMap);
+      assert.equal(PersistentMap.size(map), 32);
+
+      const refKeys = PersistentMap.keys(map).filter(Type.isReference);
+      assert.sameMembers(refKeys, [ref1, ref2]);
+
+      for (const ref of [ref1, ref2]) {
+        assert.isTrue(PersistentMap.has(map, ref));
+        assert.include([atom("v1"), atom("v2")], PersistentMap.get(map, ref));
+
+        const mapAfterPut = PersistentMap.put(map, ref, atom("v3"));
+        assert.equal(PersistentMap.size(mapAfterPut), 32);
+        assert.strictEqual(PersistentMap.get(mapAfterPut, ref), atom("v3"));
+
+        const mapAfterDelete = PersistentMap.delete(map, ref);
+        assert.equal(PersistentMap.size(mapAfterDelete), 31);
+        assert.isTrue(PersistentMap.has(mapAfterDelete, ref));
+      }
+
+      for (let i = 2; i < 32; ++i) {
+        assert.deepStrictEqual(
+          PersistentMap.get(map, integer(i)),
+          integer(i * 10),
+        );
+      }
+    });
+  });
+
   describe("deeply nested keys", () => {
     for (const shape of DEEP_TERM_SHAPES) {
       it(`${shape}, in both layouts`, () => {
@@ -360,7 +518,7 @@ describe("PersistentMap", () => {
 
   describe("entries()", () => {
     it("gives a flat map's entries in KeyOrder", () => {
-      let map = PersistentMap.empty();
+      let map = FlatMap.EMPTY;
 
       for (const i of [3, 0, 4, 1, 2]) {
         map = PersistentMap.put(map, integer(i), integer(i * 10));
@@ -404,7 +562,7 @@ describe("PersistentMap", () => {
     });
 
     it("gives the empty map no entries", () => {
-      assert.deepStrictEqual(PersistentMap.entries(PersistentMap.empty()), []);
+      assert.deepStrictEqual(PersistentMap.entries(FlatMap.EMPTY), []);
     });
   });
 
@@ -583,6 +741,25 @@ describe("PersistentMap", () => {
       );
 
       assert.equal(expected.length, 32);
+    });
+
+    it("replaces the value and keeps the key when putting a reference with more zero ID words", () => {
+      const ref1 = Type.reference("a@host", 1, [5]);
+      const ref2 = Type.reference("a@host", 1, [5, 0]);
+
+      let map = PersistentMap.put(FlatMap.EMPTY, ref1, integer(1));
+      map = PersistentMap.put(map, ref2, integer(2));
+
+      assert.equal(PersistentMap.size(map), 1);
+
+      // The two references are equal, so their numbers of words tell which one the map holds.
+      assert.deepStrictEqual(PersistentMap.keys(map)[0].idWords, [5]);
+
+      for (const ref of [ref1, ref2]) {
+        assert.deepStrictEqual(PersistentMap.get(map, ref), integer(2));
+        assert.isTrue(PersistentMap.has(map, ref));
+        assert.equal(PersistentMap.size(PersistentMap.delete(map, ref)), 0);
+      }
     });
   });
 });

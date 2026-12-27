@@ -26,8 +26,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # that way, except one that runs only on the server, like a page's init/3.
   #
   # And it finds the functions named by the calls of the functions in Hologram.Compiler.MFARunners,
-  # like a spawn, with everything written out, and the ones those run in turn, which the call graph of a
-  # module built from its BEAM file has edges to (see list_named_targets/1).
+  # like a spawn, with everything written out, and the ones those run in turn, which the call graph
+  # has edges to (see list_named_targets/1).
 
   import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
@@ -259,9 +259,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   # The call graph has an edge to the function an apply or a call of a function in
-  # Hologram.Compiler.MFARunners with everything written out names. In a module built from its BEAM
-  # file, the latter's comes from list_named_targets/1. A start function written out gets its edge
-  # from Hologram.Compiler.OtpChildren.list/1.
+  # Hologram.Compiler.MFARunners with everything written out names. The latter's comes from
+  # list_named_targets/1. A start function written out gets its edge from
+  # Hologram.Compiler.OtpChildren.list/1.
   defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
 
   defp add_indirect_apply(calls, module, function, args, params) do

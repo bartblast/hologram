@@ -118,8 +118,7 @@ defmodule Hologram do
   Returns how many bytes the JSON of the writes one action makes may take.
 
   Controlled by the `:max_write_batch_size` key of the `:sync` config, which
-  defaults to 8,000,000, the same as the default length of Phoenix's
-  `Plug.Parsers`:
+  defaults to 8,000,000:
 
       config :hologram, :sync, max_write_batch_size: 1_000_000
 
@@ -130,8 +129,13 @@ defmodule Hologram do
   the browser sends to a proxy in front of the app that refuses bigger
   requests, and the proxy has to let through requests that much bigger than
   the limit. Lowering it also refuses the batches browsers queued before
-  the change whose request is over the new limit plus 64,000 bytes. Setting it higher lets one write request take
-  more of the server's memory while it's read.
+  the change whose request is over the new limit plus 64,000 bytes.
+
+  Decoding a write request may take up to 128 MB of the server's memory, or 16
+  bytes for each byte of this limit when that's more, so setting it higher lets
+  one request take more memory. The server refuses a batch that needs more than
+  that, even one under this limit. A batch of up to about 2 MB fits
+  whatever it holds.
 
   The value must be a positive integer, otherwise this raises
   `ArgumentError`. The runtime bundle gets the value at compile time, so it

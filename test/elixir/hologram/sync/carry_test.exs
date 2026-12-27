@@ -74,6 +74,7 @@ defmodule Hologram.Sync.CarryTest do
   setup do
     on_exit(fn ->
       take(nil)
+      take_answers()
       take_counts()
       take_grant_scopes()
       take_lazy_keys()
@@ -443,6 +444,97 @@ defmodule Hologram.Sync.CarryTest do
       collect_count(Module2, :total, c_count_term("p1"), 9)
 
       assert take_counts() == %{count_key(:total, c_count_term("p1")) => 9}
+    end
+  end
+
+  describe "collect_answer/2" do
+    setup do
+      lazy_types([Module1])
+    end
+
+    test "records the ids of the rows of a set in its order" do
+      term = Stage.normalize(Module2)
+
+      collect_answer(term, [%Module2{id: "r2"}, %Module2{id: "r1"}])
+
+      assert take_answers() == %{spell_query(term) => ["r2", "r1"]}
+    end
+
+    test "records no ids for a set that matched no row" do
+      term = Stage.normalize(Module2)
+
+      collect_answer(term, [])
+
+      assert take_answers() == %{spell_query(term) => []}
+    end
+
+    test "records the id of the row a query of one row answered with" do
+      term =
+        Module2
+        |> Stage.one()
+        |> Stage.normalize()
+
+      collect_answer(term, %Module2{id: "r1"})
+
+      assert take_answers() == %{spell_query(term) => ["r1"]}
+    end
+
+    test "records no ids for a query of one row that matched none" do
+      term =
+        Module2
+        |> Stage.one()
+        |> Stage.normalize()
+
+      collect_answer(term, nil)
+
+      assert take_answers() == %{spell_query(term) => []}
+    end
+
+    test "records nothing for a count" do
+      collect_answer(total_term(), 3)
+
+      assert take_answers() == %{}
+    end
+
+    test "records nothing for a query reading a lazy type" do
+      lazy_types([Module2])
+
+      collect_answer(Stage.normalize(Module2), [])
+
+      assert take_answers() == %{}
+    end
+
+    test "records nothing for a query whose path reads a lazy type" do
+      term =
+        Module3
+        |> Stage.filter([{[:c, :id], {:!=, nil}}])
+        |> Stage.normalize()
+
+      collect_answer(term, [])
+
+      assert take_answers() == %{}
+    end
+
+    # The client never runs a term it can't build.
+    test "records nothing for a trusted term" do
+      collect_answer(%{Stage.normalize(Module2) | trust: true}, [])
+
+      assert take_answers() == %{}
+    end
+
+    test "records nothing for a term with a source" do
+      collect_answer(%{Stage.normalize(Module2) | source: {Module26, [:messages]}}, [])
+
+      assert take_answers() == %{}
+    end
+
+    test "records a query run twice once" do
+      term = Stage.normalize(Module2)
+
+      collect_answer(term, [%Module2{id: "r1"}])
+      collect_answer(term, [%Module2{id: "r1"}])
+
+      assert take_answers() == %{spell_query(term) => ["r1"]}
     end
   end
 
@@ -1056,6 +1148,16 @@ defmodule Hologram.Sync.CarryTest do
   end
 
   describe "start/0" do
+    test "clears the answers a previous render gathered" do
+      lazy_types([])
+
+      collect_answer(Stage.normalize(Module2), [])
+
+      start()
+
+      assert take_answers() == %{}
+    end
+
     test "clears the counts a previous render gathered, and their types" do
       collect_count(Module2, :total, total_term(), 7)
 
@@ -1121,6 +1223,22 @@ defmodule Hologram.Sync.CarryTest do
       take(nil)
 
       assert take(nil) == %{}
+    end
+  end
+
+  describe "take_answers/0" do
+    test "returns nothing when no answer was collected" do
+      assert take_answers() == %{}
+    end
+
+    test "leaves nothing behind for the next render" do
+      lazy_types([])
+
+      collect_answer(Stage.normalize(Module2), [])
+
+      take_answers()
+
+      assert take_answers() == %{}
     end
   end
 

@@ -43,7 +43,7 @@ function assertInOrder(terms) {
 }
 
 function capture(module, fun, arity) {
-  return Type.functionCapture(module, fun, arity, [], context);
+  return Type.functionCapture(module, fun, arity, context);
 }
 
 function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
@@ -59,10 +59,6 @@ function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
   );
 }
 
-function closure(arity) {
-  return Type.anonymousFunction(arity, [], context);
-}
-
 describe("KeyOrder", () => {
   describe("compare()", () => {
     it("orders the types by rank", () => {
@@ -71,7 +67,7 @@ describe("KeyOrder", () => {
         float(1.0),
         atom("a"),
         Type.reference("nonode@nohost", 0, [3, 2, 1]),
-        closure(0),
+        compiled("Elixir.MyModule", 0, 123, []),
         Type.port("nonode@nohost", [0, 11]),
         Type.pid("nonode@nohost", [0, 11, 222]),
         tuple([]),
@@ -341,10 +337,6 @@ describe("KeyOrder", () => {
       );
     });
 
-    it("puts captures before other funs", () => {
-      assertBefore(capture("Enum", "reverse", 1), closure(1));
-    });
-
     it("orders captures by module, function and arity", () => {
       assertInOrder([
         capture("Enum", "reverse", 1),
@@ -354,14 +346,14 @@ describe("KeyOrder", () => {
       ]);
     });
 
-    // Each test builds its funs last to first, so an order by creation fails it.
-    it("puts compiled funs after captures and before other funs", () => {
-      const otherFun = closure(1);
-      const compiledFun = compiled("Elixir.MyModule", 0, 123, []);
-
-      assertInOrder([capture("Enum", "reverse", 1), compiledFun, otherFun]);
+    it("puts captures before compiled funs", () => {
+      assertBefore(
+        capture("Enum", "reverse", 1),
+        compiled("Elixir.MyModule", 0, 123, []),
+      );
     });
 
+    // Each test builds its funs last to first, so an order by creation fails it.
     it("orders compiled funs by module, index, oldUniq, arity, env length, then env", () => {
       const funs = [
         compiled("Elixir.B", 1, 1, [integer(1)], 1),
@@ -409,10 +401,6 @@ describe("KeyOrder", () => {
       assertBefore(funA, funB);
     });
 
-    it("orders other funs by when they were created", () => {
-      assertBefore(closure(1), closure(1));
-    });
-
     it("orders pids by their segments, from the last one", () => {
       assertInOrder([
         Type.pid("nonode@nohost", [9, 9, 1]),
@@ -450,10 +438,17 @@ describe("KeyOrder", () => {
       ]);
     });
 
-    it("orders references with fewer id words first", () => {
+    it("treats references that differ only by trailing zero id words as equal", () => {
+      const ref = Type.reference("a@host", 0, [5]);
+
+      assertEqual(ref, Type.reference("a@host", 0, [5, 0]));
+      assertEqual(ref, Type.reference("a@host", 0, [5, 0, 0, 0, 0]));
+    });
+
+    it("orders references with fewer id words first, not counting trailing zeros", () => {
       assertInOrder([
-        Type.reference("a@host", 0, [9, 9]),
         Type.reference("a@host", 0, [1, 2, 0]),
+        Type.reference("a@host", 0, [9, 9]),
         Type.reference("a@host", 0, [0, 0, 1]),
       ]);
     });
@@ -658,12 +653,6 @@ describe("KeyOrder", () => {
           compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
           compiled("Elixir.MyModule", 0, 123, [atom("a"), integer(1)]),
         );
-      });
-
-      it("other fun with itself", () => {
-        const fun = closure(1);
-
-        assertEqual(fun, fun);
       });
 
       it("pid", () => {

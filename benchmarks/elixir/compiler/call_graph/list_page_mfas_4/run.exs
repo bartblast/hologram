@@ -11,7 +11,9 @@ Benchee.run(
     end
   },
   before_scenario: fn _input ->
-    call_graph = Compiler.build_call_graph()
+    call_graph =
+      Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), Reflection.list_pages())
+
     graph = CallGraph.get_graph(call_graph)
     module_info_plt = CallGraph.module_info_plt(call_graph)
     templatables = Reflection.list_pages() ++ Reflection.list_components()

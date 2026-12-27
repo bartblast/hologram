@@ -762,15 +762,11 @@ function callableFunEntry(fun, args) {
     return loadEntry(fun.lambda, args, fun.env);
   }
 
-  if (fun.capturedModule !== null) {
-    const module = fun.capturedModule.startsWith(":")
-      ? Type.atom(fun.capturedModule.slice(1))
-      : Type.alias(fun.capturedModule);
+  const module = fun.capturedModule.startsWith(":")
+    ? Type.atom(fun.capturedModule.slice(1))
+    : Type.alias(fun.capturedModule);
 
-    return namedFunctionEntry(module, fun.capturedFunction, args);
-  }
-
-  return null;
+  return namedFunctionEntry(module, fun.capturedFunction, args);
 }
 
 function isAtomNamed(term, name) {

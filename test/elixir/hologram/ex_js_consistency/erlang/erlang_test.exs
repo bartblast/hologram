@@ -754,6 +754,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.--(left, right) == [fun_2, %{a: 2}, {1, 2.0}, "abd"]
     end
 
+    test "long lists, references that differ only by trailing zero ID words" do
+      left = [build_ref(:a@host, 1, [5]), build_ref(:a@host, 1, [0, 5]) | Enum.to_list(1..9)]
+      right = [build_ref(:a@host, 1, [5, 0]) | Enum.to_list(1..9)]
+
+      assert :erlang.--(left, right) == [build_ref(:a@host, 1, [0, 5])]
+    end
+
     test "second list is empty" do
       assert :erlang.--([1, 2], []) == [1, 2]
     end
@@ -1624,6 +1631,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang."=:="(%{}, %{a: 1}) == false
     end
 
+    test "references that differ only by trailing zero ID words" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [5, 0])
+      ref_3 = build_ref(:a@host, 1, [5, 0, 0, 0, 0])
+
+      assert :erlang."=:="(ref_1, ref_2) == true
+      assert :erlang."=:="(ref_3, ref_1) == true
+    end
+
+    test "references that differ by a non-zero ID word" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [0, 5])
+      ref_3 = build_ref(:a@host, 1, [5, 1])
+
+      assert :erlang."=:="(ref_1, ref_2) == false
+      assert :erlang."=:="(ref_3, ref_1) == false
+    end
+
     # TODO: reference, function, port, list, bitstring
   end
 
@@ -2008,6 +2033,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "map keys that are an integer and a float of the same value" do
       assert :erlang.==(%{1 => :x}, %{1.0 => :x}) == false
+    end
+
+    test "references that differ only by trailing zero ID words" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [5, 0])
+      ref_3 = build_ref(:a@host, 1, [5, 0, 0, 0, 0])
+
+      assert :erlang.==(ref_1, ref_2) == true
+      assert :erlang.==(ref_3, ref_1) == true
+    end
+
+    test "references that differ by a non-zero ID word" do
+      ref_1 = build_ref(:a@host, 1, [5])
+      ref_2 = build_ref(:a@host, 1, [0, 5])
+      ref_3 = build_ref(:a@host, 1, [5, 1])
+
+      assert :erlang.==(ref_1, ref_2) == false
+      assert :erlang.==(ref_3, ref_1) == false
     end
 
     # TODO: reference, function, port, bitstring
@@ -4514,6 +4557,46 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "raises ArgumentError for MAP_EXT with duplicate keys" do
       # MAP_EXT (116) arity=2, key1=:a value=1, key2=:a value=2 (duplicate).
       binary = <<131, 116, 0, 0, 0, 2, 100, 0, 1, ?a, 97, 1, 100, 0, 1, ?a, 97, 2>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "raises ArgumentError for MAP_EXT with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=2, the keys are NEWER_REFERENCE_EXT (90) of node a@host, Creation=1,
+      # ID words [5] and [5, 0]
+      binary =
+        <<131, 116, 2::32, 90, 1::16, 119, 6, "a@host", 1::32, 5::32, 97, 1, 90, 2::16, 119, 6,
+          "a@host", 1::32, 5::32, 0::32, 97, 2>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "decodes a map of more than 32 pairs with reference keys that differ only by trailing zero ID words" do
+      # MAP_EXT (116) arity=34, the first two keys are NEWER_REFERENCE_EXT (90) of node a@host,
+      # Creation=1, ID words [5] and [5, 0], the other ones the integers from 0 to 31
+      ref_bytes_1 = <<90, 1::16, 119, 6, "a@host", 1::32, 5::32>>
+      ref_bytes_2 = <<90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+      integer_pairs = for i <- 0..31, into: <<>>, do: <<97, i, 97, i>>
+
+      binary =
+        <<131, 116, 34::32, ref_bytes_1::binary, 97, 1, ref_bytes_2::binary, 97, 2,
+          integer_pairs::binary>>
+
+      result = :erlang.binary_to_term(binary)
+
+      assert map_size(result) == 34
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_1::binary>>)] == 1
+      assert result[:erlang.binary_to_term(<<131, ref_bytes_2::binary>>)] == 2
+    end
+
+    test "raises ArgumentError for MAP_EXT of more than 32 pairs with duplicate keys" do
+      # MAP_EXT (116) arity=34, the keys are the integers from 0 to 32 and 0 again
+      pairs = for i <- 0..33, into: <<>>, do: <<97, rem(i, 33), 97, i>>
+      binary = <<131, 116, 34::32, pairs::binary>>
 
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid external representation of a term"),
@@ -8085,8 +8168,139 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert error_info == %{module: :my_format_module}
     end
 
+    test "uses the last error_info when several are given" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, %{a: 1}}, {:error_info, %{b: 1}}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line, error_info: error_info]} =
+               top_frame
+
+      assert error_info == %{b: 1}
+    end
+
     test "ignores options other than error_info" do
       caller = fn -> :erlang.error(:my_reason, :none, wrap_term([:my_option])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores tuples other than error_info" do
+      caller = fn -> :erlang.error(:my_reason, :none, wrap_term([{:bad, :tuple}])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info that is not a map" do
+      caller = fn -> :erlang.error(:my_reason, :none, wrap_term([{:error_info, :not_map}])) end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given before an invalid option" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([{:error_info, %{a: 1}}, :bad]))
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given after an invalid option" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([:bad, {:error_info, %{a: 1}}]))
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given before error_info that is not a map" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, %{a: 1}}, {:error_info, :not_map}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info given after error_info that is not a map" do
+      caller = fn ->
+        :erlang.error(
+          :my_reason,
+          :none,
+          wrap_term([{:error_info, :not_map}, {:error_info, %{a: 1}}])
+        )
+      end
+
+      top_frame =
+        try do
+          caller.()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {_module, _function, 0, [file: _file, line: _line]} = top_frame
+    end
+
+    test "ignores error_info in an improper list" do
+      caller = fn ->
+        :erlang.error(:my_reason, :none, wrap_term([{:error_info, %{a: 1}} | :x]))
+      end
 
       top_frame =
         try do
@@ -9952,6 +10166,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       fun = fn x -> x + 1 end
 
       assert :erlang.fun_info(fun, :arity) == {:arity, 1}
+    end
+
+    test "external function, refc item" do
+      assert :erlang.fun_info(&Module1.fun_1/1, :refc) == {:refc, :undefined}
+    end
+
+    test "local function just made, refc item" do
+      my_var = wrap_term(123)
+      fun = fn x -> x + my_var end
+
+      assert :erlang.fun_info(fun, :refc) == {:refc, 1}
     end
 
     test "raises ArgumentError if the first arg is not a fun" do
@@ -21478,6 +21703,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.term_to_binary(term) == binary
       assert_term_to_binary_round_trip(term)
+    end
+
+    test "references that differ only by trailing zero ID words" do
+      for binary <- [
+            <<131, 90, 1::16, 119, 6, "a@host", 1::32, 5::32>>,
+            <<131, 90, 2::16, 119, 6, "a@host", 1::32, 5::32, 0::32>>
+          ] do
+        ref = :erlang.binary_to_term(binary)
+
+        assert :erlang.term_to_binary(ref) == binary
+      end
     end
 
     test "own reference" do

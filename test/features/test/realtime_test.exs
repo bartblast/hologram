@@ -29,12 +29,16 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page30
   alias HologramFeatureTests.Realtime.Page31
   alias HologramFeatureTests.Realtime.Page32
+  alias HologramFeatureTests.Realtime.Page33
+  alias HologramFeatureTests.Realtime.Page35
+  alias HologramFeatureTests.Realtime.Page36
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
   alias HologramFeatureTests.Realtime.Page7
   alias HologramFeatureTests.Realtime.Page8
   alias HologramFeatureTests.Realtime.Page9
+  alias Phoenix.PubSub
 
   @channel_1 {:room, 1}
   @channel_2 {:room, 2}
@@ -49,6 +53,13 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_33 {:room, 33}
   @channel_34 {:room, 34}
   @channel_35 {:room, 35}
+  @channel_36 {:room, 36}
+  @channel_37 {:room, 37}
+  @channel_38 {:room, 38}
+  @channel_39 {:room, 39}
+  @channel_40 {:room, 40}
+  @channel_41 {:room, 41}
+  @channel_42 {:room, 42}
   @channel_9 {:room, 9}
 
   # Counts the page requests that were answered, since a request is listed once its response is in.
@@ -455,6 +466,50 @@ defmodule HologramFeatureTests.RealtimeTest do
 
       assert_text(session, css("#received"), "delivered after boot subscribe")
     end
+
+    # The other session's broadcast arrives over the stream, so it shows that the server took the
+    # subscription in. The sender's own broadcast comes back only as a self echo, which the server
+    # builds from the receipts the tab sends, so it shows that the client took them in.
+    @sessions 2
+    feature "from middleware that ends the command with a 204", %{
+      sessions: [session_1, session_2]
+    } do
+      session_2 = visit(session_2, Page33)
+
+      session_1 =
+        session_1
+        |> visit(Page33)
+        |> click(button("Subscribe with 204"))
+        |> wait_for_own_subscription(@channel_36)
+
+      click(session_2, button("Broadcast"))
+
+      session_1
+      |> assert_text(css("#deliveries"), "deliveries: 1")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#deliveries"), "deliveries: 2")
+    end
+
+    @sessions 2
+    feature "from middleware that ends the command with a 403", %{
+      sessions: [session_1, session_2]
+    } do
+      session_1 = visit(session_1, Page33)
+      session_2 = visit(session_2, Page33)
+
+      assert_js_error(session_1, "command failed: 403", fn ->
+        click(session_1, button("Subscribe with 403"))
+      end)
+
+      wait_for_own_subscription(session_1, @channel_36)
+
+      click(session_2, button("Broadcast"))
+
+      session_1
+      |> assert_text(css("#deliveries"), "deliveries: 1")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#deliveries"), "deliveries: 2")
+    end
   end
 
   describe "dropping subscriptions" do
@@ -805,6 +860,150 @@ defmodule HologramFeatureTests.RealtimeTest do
       refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
 
       Realtime.broadcast_action(@channel_34, :show, message: "for the shown page")
+
+      assert_text(session, css("#received"), "for the shown page")
+    end
+
+    # The page's own subscription shows that the switch to its subscriptions is over.
+    feature "include one made from outside a handler while the page's request was under way",
+            %{session: session} do
+      session = visit(session, Page30)
+
+      session
+      |> current_instance_id()
+      |> wait_for_connection()
+
+      session
+      |> click(button("Put Page 35"))
+      |> assert_page(Page35)
+      |> wait_for_own_subscription(@channel_37)
+
+      Realtime.broadcast_action(@channel_40, :show, message: "for the subscribed tab")
+
+      assert_text(session, css("#received"), "for the subscribed tab")
+    end
+
+    feature "include one made from outside a handler while a page that redirects was asked for",
+            %{session: session} do
+      session = visit(session, Page30)
+
+      session
+      |> current_instance_id()
+      |> wait_for_connection()
+
+      session
+      |> click(button("Put Page 34"))
+      |> assert_page(Page32)
+      |> wait_for_own_subscription(@channel_35)
+
+      Realtime.broadcast_action(@channel_38, :show, message: "for the subscribed tab")
+
+      assert_text(session, css("#received"), "for the subscribed tab")
+    end
+
+    # The first broadcast shows that the browser has heard of the subscription before it leaves.
+    feature "don't include one made from outside a handler before the navigation",
+            %{session: session} do
+      session = visit(session, Page30)
+      instance_id = current_instance_id(session)
+
+      wait_for_connection(instance_id)
+      Realtime.subscribe({:instance, instance_id}, @channel_39, "page")
+      wait_for_own_subscription(session, @channel_39)
+
+      Realtime.broadcast_action(@channel_39, :show, message: "for the left page")
+
+      session
+      |> assert_text(css("#received"), "for the left page")
+      |> click(button("Put Page 32"))
+      |> assert_page(Page32)
+      |> wait_for_own_subscription(@channel_35)
+
+      Realtime.broadcast_action(@channel_39, :show, message: "for the left page")
+
+      refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
+
+      Realtime.broadcast_action(@channel_35, :show, message: "for the shown page")
+
+      assert_text(session, css("#received"), "for the shown page")
+    end
+
+    # Page 36 subscribes to both channels and is then slow to answer, so the removal lands while its
+    # request runs. The subscription to the other channel shows that the switch to the page's
+    # subscriptions is over.
+    feature "don't include one removed with unsubscribe_all while the page's request was under way",
+            %{session: session} do
+      PubSub.subscribe(Hologram.PubSub, "page_36")
+
+      session = visit(session, Page30)
+      instance_id = current_instance_id(session)
+
+      wait_for_connection(instance_id)
+      click(session, button("Put Page 36"))
+
+      assert_receive {:page_36_subscribed, ^instance_id, request_pid}, 5_000
+      Realtime.unsubscribe_all({:instance, instance_id}, @channel_41)
+      send(request_pid, :continue_page_36)
+
+      session
+      |> assert_page(Page36)
+      |> wait_for_own_subscription(@channel_42)
+
+      Realtime.broadcast_action(@channel_41, :show, message: "for the removed subscription")
+      Realtime.broadcast_action(@channel_42, :show, message: "for the kept subscription")
+
+      # The page keeps every message, and the first one would have come before the second.
+      session
+      |> assert_text(css("#received"), "for the kept subscription")
+      |> refute_text(css("#received"), "for the removed subscription")
+    end
+
+    feature "don't include one removed with unsubscribe while the page's request was under way",
+            %{session: session} do
+      PubSub.subscribe(Hologram.PubSub, "page_36")
+
+      session = visit(session, Page30)
+      instance_id = current_instance_id(session)
+
+      wait_for_connection(instance_id)
+      click(session, button("Put Page 36"))
+
+      assert_receive {:page_36_subscribed, ^instance_id, request_pid}, 5_000
+      Realtime.unsubscribe({:instance, instance_id}, @channel_41, "page")
+      send(request_pid, :continue_page_36)
+
+      session
+      |> assert_page(Page36)
+      |> wait_for_own_subscription(@channel_42)
+
+      Realtime.broadcast_action(@channel_41, :show, message: "for the removed subscription")
+      Realtime.broadcast_action(@channel_42, :show, message: "for the kept subscription")
+
+      # The page keeps every message, and the first one would have come before the second.
+      session
+      |> assert_text(css("#received"), "for the kept subscription")
+      |> refute_text(css("#received"), "for the removed subscription")
+    end
+
+    feature "include one the page makes after a removal that came before its request",
+            %{session: session} do
+      PubSub.subscribe(Hologram.PubSub, "page_36")
+
+      session = visit(session, Page30)
+      instance_id = current_instance_id(session)
+
+      wait_for_connection(instance_id)
+      Realtime.unsubscribe_all({:instance, instance_id}, @channel_41)
+      click(session, button("Put Page 36"))
+
+      assert_receive {:page_36_subscribed, ^instance_id, request_pid}, 5_000
+      send(request_pid, :continue_page_36)
+
+      session
+      |> assert_page(Page36)
+      |> wait_for_own_subscription(@channel_41)
+
+      Realtime.broadcast_action(@channel_41, :show, message: "for the shown page")
 
       assert_text(session, css("#received"), "for the shown page")
     end

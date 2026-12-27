@@ -35,7 +35,8 @@ Benchee.run(
        end}
   },
   before_scenario: fn _input ->
-    call_graph = Compiler.build_call_graph()
+    call_graph =
+      Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), Reflection.list_pages())
 
     dump_dir = Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "call_graph", "dump_2"])
     dump_path = Path.join(dump_dir, Reflection.call_graph_dump_file_name())

@@ -45,6 +45,18 @@ export default class Batch {
   // is kept of a batch is filed by being kept.
   filed = null;
 
+  // The writes the page's copy of their row already includes, by their position in `writes`, as the
+  // page or the row's revisions tell (see Batches.landIncluded). Folding such a write whole would
+  // count a moved counter twice, so only the values it sets still fold (see `unlanded`).
+  //
+  // Apart from syncedWriteIndexes, since these say something of one copy of the row and hold only
+  // while it stands: another copy, like a frame's older whole row, can lack the write (see
+  // LocalDatabase.forgetPageCopy), and so can a patch's value of a counter the write moves or of the
+  // status of a job it cancels (see forgetIncludedMoves). Not part of `record()`: beside a stored row without the write, a stored
+  // mark would hide it whole. They are stored only together with the copy they say it of, as settled
+  // ones (see Batches.includedOn).
+  includedWriteIndexes = new Set();
+
   // Which batch this is, whatever identity sends it. The number only says so under one replica
   // id, and a batch kept across a switch of identity goes out again under another one.
   //
@@ -191,8 +203,68 @@ export default class Batch {
     return batch;
   }
 
+  // Takes back what `include` marked of the given row, whose copy the page brought is gone.
+  forgetIncluded(type, id) {
+    for (const index of this.includedWriteIndexes) {
+      const write = this.writes[index];
+
+      if (write.entity_type === type && write.entity_id === id) {
+        this.includedWriteIndexes.delete(index);
+      }
+    }
+  }
+
+  // Takes back what `include` marked of the given row's writes moving any of the given fields, whose
+  // values another delivery replaced in the page's copy. A cancel moves the job's status.
+  forgetIncludedMoves(type, id, fields) {
+    for (const index of this.includedWriteIndexes) {
+      const write = this.writes[index];
+
+      if (
+        write.entity_type === type &&
+        write.entity_id === id &&
+        fields.some(
+          (field) =>
+            Object.hasOwn(write.attribute_ops ?? {}, field) ||
+            (write.op === "cancel" && field === "status"),
+        )
+      ) {
+        this.includedWriteIndexes.delete(index);
+      }
+    }
+  }
+
+  // Marks every write naming one of the given rows as already in the copy of it a page brought. Not
+  // an edge write: a page's row states only the relationships its query included, so the edge can be
+  // missing from it, and one it does have folds to the same set.
+  include(rowKeys) {
+    this.writes.forEach((write, index) => {
+      if (
+        write.relationship === undefined &&
+        rowKeys.has(`${write.entity_type} ${write.entity_id}`)
+      ) {
+        this.includedWriteIndexes.add(index);
+      }
+    });
+  }
+
+  // The positions of the writes naming one of the given rows that the given function picks.
+  indexesOn(rowKeys, picks) {
+    return Array.from(this.writes.keys()).filter(
+      (index) =>
+        picks(index) &&
+        rowKeys.has(
+          `${this.writes[index].entity_type} ${this.writes[index].entity_id}`,
+        ),
+    );
+  }
+
+  // Whether the base holds the write already, by what the server settled or by the page's copy. The
+  // values of one only the page's copy holds can still fold (see `unlanded`).
   isLanded(index) {
-    return this.syncedWriteIndexes.has(index);
+    return (
+      this.syncedWriteIndexes.has(index) || this.includedWriteIndexes.has(index)
+    );
   }
 
   // Marks every write naming one of the given rows as already in the base. Called with what a
@@ -217,6 +289,13 @@ export default class Batch {
 
   mark(state) {
     this.state = state;
+  }
+
+  // Whether any of its writes moves a counter.
+  movesCounter() {
+    return this.writes.some(
+      (write) => Object.keys(write.attribute_ops ?? {}).length > 0,
+    );
   }
 
   // What is kept of this batch, and the whole of what a later page load rebuilds it from.
@@ -265,5 +344,30 @@ export default class Batch {
   seal(seq) {
     this.seq = seq;
     this.state = "pending";
+  }
+
+  // The write at the given position as it still folds over the base, or null when nothing of it does.
+  //
+  // An update only the page's copy includes keeps the values it sets and loses its counter moves. A
+  // patch read before the write can put an older value in that copy, and the revisions tell so: over
+  // the page's own value the write's loses, and over the older one it wins. Nothing tells so of a
+  // move or a cancel, which is why a patch naming the counter or the job's status takes the mark away
+  // (see forgetIncludedMoves).
+  unlanded(index) {
+    const write = this.writes[index];
+
+    if (!this.isLanded(index)) {
+      return write;
+    }
+
+    if (
+      this.syncedWriteIndexes.has(index) ||
+      write.op !== "update" ||
+      Object.keys(write.new_data ?? {}).length === 0
+    ) {
+      return null;
+    }
+
+    return {...write, attribute_ops: {}};
   }
 }

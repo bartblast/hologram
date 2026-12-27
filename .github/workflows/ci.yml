@@ -19,9 +19,17 @@ on:
       - master
   workflow_dispatch:
 
-# Sets the ENV `MIX_ENV` to `test` for running tests
+# - `MIX_ENV` is set to `test` for running tests.
+# - `MIX_OS_CONCURRENCY_LOCK` set to 0 turns off the lock Mix takes so that commands running at
+#   the same time don't write to the same deps and build folders. The lock has a bug: a command
+#   that gets the same port as the lock's last holder waits for itself forever, which hangs the
+#   job. Turning it off is safe, because no job runs Mix commands at the same time. A step that
+#   does must set the variable to 1 in its own `env`.
+#   TODO: remove `MIX_OS_CONCURRENCY_LOCK` when every Elixir version in the matrix is 1.21 or
+#   newer, since 1.21 fixes the bug.
 env:
   MIX_ENV: test
+  MIX_OS_CONCURRENCY_LOCK: 0
 
 permissions:
   contents: read

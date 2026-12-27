@@ -414,7 +414,7 @@ function chainTargetId(entityType, entity, relationshipNames) {
 // The type a name is declared with - an attribute's, or a derived field's holding a value - or
 // null for a reference field, which carries an entity id.
 function declaredType(entityType, name) {
-  const derived = Model.derivedField(entityType, name);
+  const derived = Model.checkedDerivedField(entityType, name);
 
   return (
     Model.own(Model.entry(entityType).attributes, name) ??
@@ -448,7 +448,7 @@ function entityValue(entityType, entity, name) {
     return UNKNOWN;
   }
 
-  const derived = Model.derivedField(entityType, name);
+  const derived = Model.checkedDerivedField(entityType, name);
 
   if (derived) {
     return derivedValue(entityType, entity, derived);
@@ -461,7 +461,7 @@ function entityValue(entityType, entity, name) {
 // derived field's declared values.
 function enumRanks(entityType, name) {
   const entry = Model.entry(entityType);
-  const derived = Model.derivedField(entityType, name);
+  const derived = Model.checkedDerivedField(entityType, name);
   // eslint-disable-next-line hologram/no-term-field-access -- not a term
   const derivedType = derived?.type;
 
@@ -528,7 +528,7 @@ function fieldValue(entityType, row, name) {
     return UNKNOWN;
   }
 
-  const derived = Model.derivedField(entityType, name);
+  const derived = Model.checkedDerivedField(entityType, name);
 
   if (derived === null) {
     return row[name] ?? null;
@@ -678,7 +678,7 @@ function nameEnd(entityType, name) {
 
   return {
     name: name.at(-1),
-    type: Model.pathTarget(entityType, name.slice(0, -1)),
+    type: Model.pathTarget(entityType, name.slice(0, -1), {isCheck: true}),
   };
 }
 
@@ -808,7 +808,9 @@ function quantifierHolds(entityType, entity, clause, actorUserId, outer) {
     return UNKNOWN;
   }
 
-  const relatedType = Model.pathTarget(start.entityType, start.hops);
+  const relatedType = Model.pathTarget(start.entityType, start.hops, {
+    isCheck: true,
+  });
   const innerOuter = [{entity, entityType}, ...outer];
 
   const related = QueryKernel.chainRows(
@@ -836,12 +838,7 @@ function changeReachesSet({entityType, hops}, change) {
   let type = entityType;
 
   return hops.some((name) => {
-    const declaration =
-      Model.own(Model.relationships(type), name) ??
-      Model.own(Model.inverses(type), name);
-
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    type = declaration.type;
+    type = Model.pathTarget(type, [name], {isCheck: true});
 
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return type === change.type;
@@ -1050,16 +1047,11 @@ function throughDerivedSet(entityType, names) {
   let type = entityType;
 
   for (const name of names) {
-    if (Model.derivedField(type, name) !== null) {
+    if (Model.checkedDerivedField(type, name) !== null) {
       return true;
     }
 
-    const declaration =
-      Model.own(Model.relationships(type), name) ??
-      Model.own(Model.inverses(type), name);
-
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    type = declaration.type;
+    type = Model.pathTarget(type, [name], {isCheck: true});
   }
 
   return false;

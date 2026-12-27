@@ -68,7 +68,7 @@ describe("ERTS", () => {
 
         const copy = (() => {
           const ref = ERTS.uniqueReference();
-          registry.put(ref, "dummy");
+          registry.put(ref, {a: 1});
 
           return ERTS.copiedReference(ref.node, ref.creation, ref.idWords);
         })();
@@ -76,7 +76,7 @@ describe("ERTS", () => {
         await collectGarbage();
 
         assert.equal(registry.size, 1);
-        assert.equal(registry.get(copy), "dummy");
+        assert.deepStrictEqual(registry.get(copy), {a: 1});
       });
     }
 
@@ -308,11 +308,11 @@ describe("ERTS", () => {
 
     it("takes in the entries of a bundle", () => {
       ERTS.registerModuleMetadata({
-        "Aaa.Bbb": {app: "my_app", file: "lib/aaa/bbb.ex"},
+        "Aaa.Bbb": {app: "my_app"},
       });
 
       assert.deepStrictEqual(ERTS.moduleMetadata, {
-        "Aaa.Bbb": {app: "my_app", file: "lib/aaa/bbb.ex"},
+        "Aaa.Bbb": {app: "my_app"},
       });
     });
 
@@ -320,16 +320,16 @@ describe("ERTS", () => {
     // its own, so what a later bundle brings joins what is already there.
     it("keeps the entries of the bundles registered before it", () => {
       ERTS.registerModuleMetadata({
-        "Aaa.Bbb": {app: "my_app", file: "lib/aaa/bbb.ex"},
+        "Aaa.Bbb": {app: "my_app"},
       });
 
       ERTS.registerModuleMetadata({
-        "Ccc.Ddd": {app: "my_app", file: "lib/ccc/ddd.ex"},
+        "Ccc.Ddd": {app: "my_app"},
       });
 
       assert.deepStrictEqual(ERTS.moduleMetadata, {
-        "Aaa.Bbb": {app: "my_app", file: "lib/aaa/bbb.ex"},
-        "Ccc.Ddd": {app: "my_app", file: "lib/ccc/ddd.ex"},
+        "Aaa.Bbb": {app: "my_app"},
+        "Ccc.Ddd": {app: "my_app"},
       });
     });
   });
@@ -354,6 +354,17 @@ describe("ERTS", () => {
       const ref2 = ERTS.registerNativeObject({b: 2});
 
       assert.isFalse(Interpreter.isEqual(ref1, ref2));
+    });
+
+    it("returns an equal reference for an object that is already registered", () => {
+      ERTS.nativeObjectRegistry.clear();
+
+      const obj = {a: 1};
+      const ref1 = ERTS.registerNativeObject(obj);
+      const ref2 = ERTS.registerNativeObject(obj);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(ref1, ref2));
+      assert.equal(ERTS.nativeObjectRegistry.size, 1);
     });
   });
 

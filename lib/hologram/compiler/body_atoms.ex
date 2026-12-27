@@ -6,7 +6,7 @@ defmodule Hologram.Compiler.BodyAtoms do
   # term only when the code runs, or never when the code just compares the atom's text.
   #
   # The atoms are found in the JS text, by the forms that Hologram.Compiler.Bytecode and
-  # Hologram.Compiler.Encoder write and the ones hand-written ports use. A wrong hit only gives an
+  # Hologram.Compiler.JsCode write and the ones hand-written ports use. A wrong hit only gives an
   # atom too many. Calls to the runtime classes can have their short names (see
   # Hologram.Compiler.Bytecode.SharedNames).
 
@@ -27,13 +27,12 @@ defmodule Hologram.Compiler.BodyAtoms do
 
   @missing_module "#{@interpreter}missingModule\\(\\s*"
 
-  # A module's global, plain or in the forms Hologram.Compiler.Encoder.encode_module_ref/2 and
+  # A module's global, plain or in the forms Hologram.Compiler.JsCode.encode_module_ref/2 and
   # Hologram.Compiler.Bytecode.SharedNames give it.
   @module_ref "(?:[\\w$]+(?:\\(\\))?|\\(globalThis\\.[\\w$]+ \\?\\? #{@missing_module}#{@string}\\)\\))"
 
   # The define functions that put a function on a module.
   @define_erlang "#{@interpreter}define(?:(?:Async|NotImplemented)?Erlang|Pausable)Function(?:Copy)?\\(\\s*"
-  @define_elixir "#{@interpreter}defineElixirFunction(?:Copy)?\\(\\s*"
 
   @doc """
   Returns the sorted texts of the atoms that the function bodies in the given JS name, without the
@@ -98,12 +97,9 @@ defmodule Hologram.Compiler.BodyAtoms do
   defp defined_names(js) do
     erlang_modules = strings("#{@define_erlang}(#{@string})", js)
     compiled_modules = strings("(?m:^)const m = (#{@string});", js)
-    elixir_modules = strings("#{@define_elixir}(#{@string})", js)
+    functions = strings("#{@define_erlang}(?:m|#{@string}),\\s*(#{@string})", js)
 
-    functions =
-      strings("(?:#{@define_erlang}|#{@define_elixir})(?:m|#{@string}),\\s*(#{@string})", js)
-
-    erlang_modules ++ compiled_modules ++ Enum.map(elixir_modules, &"Elixir.#{&1}") ++ functions
+    erlang_modules ++ compiled_modules ++ functions
   end
 
   # The module, record and field names in the native record calls. The fields are the first array of a
@@ -191,7 +187,7 @@ defmodule Hologram.Compiler.BodyAtoms do
   end
 
   # The text of a string, without its quotes and with the escapes that
-  # Hologram.Compiler.Encoder.encode_as_string/1 writes undone.
+  # Hologram.Compiler.JsCode.encode_as_string/2 writes undone.
   defp string_text(string) do
     text = binary_part(string, 1, byte_size(string) - 2)
 

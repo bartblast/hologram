@@ -6284,15 +6284,6 @@ describe("Scheduler", () => {
           assertNoEntry(getEntry(fun, [a]));
         });
 
-        it("gives null for a fun encoded from IR", () => {
-          assertNoEntry(
-            getEntry(
-              syncFunFixture(["p"], () => a),
-              [a],
-            ),
-          );
-        });
-
         it("gives null for a capture of a plain function", () => {
           assertNoEntry(getEntry(buildCapture("plain"), [a, b]));
         });

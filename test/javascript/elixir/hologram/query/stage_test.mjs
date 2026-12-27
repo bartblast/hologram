@@ -4,6 +4,7 @@ import {
   DEEP_NESTING,
   assert,
   assertBoxedError,
+  clauseFunFixture,
   contextFixture,
   deepTermFixture,
   defineRuntimeGlobals,
@@ -148,7 +149,7 @@ describe("Elixir_Hologram_Query_Stage", () => {
 
   // A function in a pinned include spec is an ordinary Elixir function, so it arrives boxed.
   const boxedFunction = (build) =>
-    Type.anonymousFunction(
+    clauseFunFixture(
       1,
       [
         {
@@ -6404,6 +6405,31 @@ describe("Elixir_Hologram_Query_Stage", () => {
         () => one(count(task)),
         "Hologram.MisuseError",
         "cardinality is already set to :count",
+      );
+    });
+  });
+
+  describe("pinned_value/1", () => {
+    const pinnedValue = Elixir_Hologram_Query_Stage["pinned_value/1"];
+
+    it("returns a value that is no tuple", () => {
+      for (const value of [
+        Type.nil(),
+        Type.bitstring("my_value"),
+        Type.integer(7),
+        Type.atom("my_value"),
+        Type.list([Type.integer(1)]),
+      ]) {
+        assert.strictEqual(pinnedValue(value), value);
+      }
+    });
+
+    it("raises on a tuple", () => {
+      assertBoxedError(
+        () =>
+          pinnedValue(Type.tuple([Type.atom("attribute"), Type.atom("title")])),
+        "Hologram.MisuseError",
+        "a pinned value can't be a tuple, got: {:attribute, :title} - to compare with another attribute, write its name without the pin",
       );
     });
   });

@@ -2,13 +2,19 @@
 
 import {putState} from "../../../helpers.mjs";
 
+import {
+  clauseFunFixture,
+  contextFixture,
+  defineFunctionFixture,
+} from "../../../helpers.mjs";
+
 import Interpreter from "../../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../../assets/js/type.mjs";
 
 // init/2 reads component.props rather than the props argument it is also given, so a test can tell
 // whether the struct the renderer hands to init already carries them.
 export function defineClientOnlyModule3Fixture() {
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module3",
     "__props__",
     0,
@@ -26,7 +32,7 @@ export function defineClientOnlyModule3Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module3",
     "__state__",
     0,
@@ -48,7 +54,7 @@ export function defineClientOnlyModule3Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module3",
     "init",
     2,
@@ -78,7 +84,7 @@ export function defineClientOnlyModule3Fixture() {
     ],
   );
 
-  Interpreter.defineElixirFunction(
+  defineFunctionFixture(
     "Hologram.Test.Fixtures.Template.Renderer.ClientOnly.Module3",
     "template",
     0,
@@ -88,7 +94,7 @@ export function defineClientOnlyModule3Fixture() {
         params: (_context) => [],
         guards: [],
         body: (_context) => {
-          return Type.anonymousFunction(
+          return clauseFunFixture(
             1,
             [
               {
@@ -111,7 +117,7 @@ export function defineClientOnlyModule3Fixture() {
                 },
               },
             ],
-            {vars: {}},
+            contextFixture(),
           );
         },
       },

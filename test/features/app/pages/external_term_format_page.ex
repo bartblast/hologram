@@ -16,6 +16,7 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
   state :fun_new_uniq, :any
   state :identifiers, :any
   state :other_version_fun_binary, :any
+  state :reference_binaries, :any
   state :result, :any
   state :unbundled_fun_binary, :any
   state :voucher_fun_binary, :any
@@ -37,6 +38,7 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       fun_new_uniq: new_uniq(fun),
       identifiers: identifiers(),
       other_version_fun_binary: other_version(fun_binary),
+      reference_binaries: {reference_binary([5]), reference_binary([5, 0])},
       result: nil,
       unbundled_fun_binary: :erlang.term_to_binary(unbundled_fun),
       voucher_fun_binary: :erlang.term_to_binary(voucher_fun),
@@ -60,6 +62,7 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
       <button $click="check_voucher_fun_new_uniq"> Check voucher fun new_uniq </button>
       <button $click="call_voucher_fun"> Call voucher fun </button>
       <button $click="call_brancher_fun"> Call brancher fun </button>
+      <button $click="compare_references"> Compare references </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -158,6 +161,23 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
     put_state(component, :result, {brancher.(1), call_error(fun)})
   end
 
+  # The references differ only by a zero ID word at the end, and the BEAM counts a missing word as
+  # zero. Each one still encodes with its own number of words, and a word takes 4 bytes.
+  def action(:compare_references, _params, component) do
+    {binary_1, binary_2} = component.state.reference_binaries
+    x = :erlang.binary_to_term(binary_1)
+    y = :erlang.binary_to_term(binary_2)
+
+    size_difference =
+      byte_size(:erlang.term_to_binary(y)) - byte_size(:erlang.term_to_binary(x))
+
+    put_state(
+      component,
+      :result,
+      {x == y, match?(^x, y), map_size(%{x => 1, y => 2}), size_difference == 4}
+    )
+  end
+
   def action(:put_result, params, component) do
     put_state(component, :result, params.result)
   end
@@ -235,6 +255,13 @@ defmodule HologramFeatureTests.ExternalTermFormatPage do
   # The 16 new_uniq bytes follow the version byte, the fun tag, the size and the arity.
   defp other_version(<<prefix::binary-size(7), _new_uniq::binary-size(16), rest::binary>>) do
     <<prefix::binary, 0::128, rest::binary>>
+  end
+
+  # A reference of another node with the given ID words, the least significant one first.
+  defp reference_binary(id_words) do
+    id_words_binary = for word <- id_words, into: <<>>, do: <<word::32>>
+
+    <<131, 90, length(id_words)::16, 119, 6, "a@host", 1::32, id_words_binary::binary>>
   end
 
   defp repetitive_term, do: List.duplicate({:item, "Hologram", 1.5}, 200)

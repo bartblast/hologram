@@ -396,6 +396,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_boolean: "not a boolean value",
       bad_char: "not a valid character",
       bad_char_data: "not valid character data (an iodata term)",
+      bad_continuation: "invalid continuation",
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
@@ -878,12 +879,38 @@ const Erlang_Erl_Stdlib_Errors = {
     };
 
     // Mirrors OTP's format_non_negative_integer/1, which takes no 0 despite its name.
-    const formatPosition = (term) => {
+    const formatPositiveInteger = (term) => {
       if (!Type.isInteger(term)) {
         return "not_integer";
       }
 
       return Type.integerToBigInt(term) < 1n ? "range" : "";
+    };
+
+    // Mirrors OTP's is_match_spec/1, but gives null for a spec past the system limit, for which OTP
+    // raises.
+    const isMatchSpec = (term) => {
+      if (Type.isReference(term)) {
+        return ERTS.matchSpecRegistry.get(term) !== null;
+      }
+
+      // The compiler ships only with the functions that take a match spec, so it's no dependency
+      // here, which would put it in every app. A page that can raise an error about a spec has it.
+      // Looked up for each error, since a page's bundle can bring the module later. A missing
+      // function reads as one that raises, hence the check for an own property.
+      const etsModule = globalThis.Erlang_Ets ?? {};
+
+      if (!Object.hasOwn(etsModule, "_ms_compile/1")) {
+        return true;
+      }
+
+      const {errors, reason} = etsModule["_ms_compile/1"](term);
+
+      if (reason === "system_limit") {
+        return null;
+      }
+
+      return !errors;
     };
 
     const isElementSpec = (term) =>
@@ -1000,7 +1027,7 @@ const Erlang_Erl_Stdlib_Errors = {
       Type.isProperList(argsOrArity)
     ) {
       const tableError = formatCause();
-      const positionError = formatPosition(args[2]);
+      const positionError = formatPositiveInteger(args[2]);
 
       if (causeName === "badkey") {
         return [tableError, "bad_key", positionError];
@@ -1009,6 +1036,22 @@ const Erlang_Erl_Stdlib_Errors = {
       return tableError === "" && positionError === ""
         ? ["", "", "position is greater than the size of the object"]
         : [tableError, "", positionError];
+    }
+
+    if (
+      ["match", "match_object", "select", "select_reverse"].includes(funName) &&
+      args?.length === 1 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return ["bad_continuation"];
+    }
+
+    if (
+      ["match", "match_object"].includes(funName) &&
+      args?.length === 3 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      return [formatCause(), "", formatPositiveInteger(args[2])];
     }
 
     if (
@@ -1069,6 +1112,24 @@ const Erlang_Erl_Stdlib_Errors = {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "bad_matchspec"] : [tableError];
+    }
+
+    if (
+      ["select", "select_reverse"].includes(funName) &&
+      args?.length === 3 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const limitError = formatPositiveInteger(args[2]);
+      const isValidSpec = isMatchSpec(args[1]);
+
+      // OTP's formatter crashes here. Elixir rescues that into the bare "argument error", which no
+      // fragments give.
+      if (isValidSpec === null) {
+        return [];
+      }
+
+      return [tableError, isValidSpec ? "" : "bad_matchspec", limitError];
     }
 
     if (funName === "setopts") {

@@ -15,30 +15,59 @@ import HashMap from "./hash_map.mjs";
 // numbered by first use in the running client, so for keys holding atoms the
 // order can differ between page loads.
 export default class PersistentMap {
+  // Turns a trie of 32 keys or fewer into a flat map, and returns any other map
+  // as it is.
+  static compact(map) {
+    return map instanceof HashMap && HashMap.size(map) <= FlatMap.MAX_SIZE
+      ? HashMap.toFlatMap(map)
+      : map;
+  }
+
   // Deleting a missing key returns the same map.
   static delete(map, key) {
     if (map instanceof FlatMap) {
       return FlatMap.delete(map, key);
     }
 
-    const result = HashMap.delete(map, key);
-
-    if (result === map) {
-      return map;
-    }
-
-    return HashMap.size(result) <= FlatMap.MAX_SIZE
-      ? HashMap.toFlatMap(result)
-      : result;
+    return PersistentMap.compact(HashMap.delete(map, key));
   }
 
-  static empty() {
-    return FlatMap.EMPTY;
+  // Returns the empty map to put the given number of pairs in. More than 32
+  // pairs go to a hash trie from the first one, as on the BEAM: a flat map would
+  // merge two references that a trie keeps apart (see KeyHash.#feedReference).
+  // When duplicate keys leave such a trie with 32 keys or fewer, it has to be
+  // turned flat with compact.
+  static emptyFor(pairCount) {
+    return pairCount > FlatMap.MAX_SIZE ? HashMap.EMPTY : FlatMap.EMPTY;
   }
 
   // Returns new [key, value] pairs in iteration order.
   static entries(map) {
     return map instanceof FlatMap ? FlatMap.entries(map) : HashMap.entries(map);
+  }
+
+  // Builds a map from an array of [key, value] pairs. For a duplicate key, the
+  // later value wins and the first key object stays. Each kind of map has a loop
+  // of its own, since one loop with PersistentMap.put is slower for flat maps.
+  // More than 32 pairs go to a trie from the first one (see emptyFor).
+  static fromPairs(pairs) {
+    if (pairs.length > FlatMap.MAX_SIZE) {
+      let trie = HashMap.EMPTY;
+
+      for (const [key, value] of pairs) {
+        trie = HashMap.put(trie, key, value);
+      }
+
+      return PersistentMap.compact(trie);
+    }
+
+    let map = FlatMap.EMPTY;
+
+    for (const [key, value] of pairs) {
+      map = FlatMap.put(map, key, value);
+    }
+
+    return map;
   }
 
   static get(map, key) {

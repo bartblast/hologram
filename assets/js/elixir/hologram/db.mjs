@@ -12,8 +12,8 @@ import {grantEntry, grantId, refuseDeniedChange} from "./auth.mjs";
 import Interpreter from "../../interpreter.mjs";
 import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
+import QueryAnswers from "../../query_answers.mjs";
 import QueryCheck from "../../query_check.mjs";
-import QueryKernel from "../../query_kernel.mjs";
 import StringOrder from "../../string_order.mjs";
 import Type from "../../type.mjs";
 import Utils from "../../utils.mjs";
@@ -990,9 +990,7 @@ const Elixir_Hologram_DB = {
       );
     }
 
-    const result = QueryKernel.run(term);
-
-    return Model.boxResult(term, result);
+    return Model.boxResult(term, QueryAnswers.eager(term));
   },
 
   "read/2": (entityType, id) => {

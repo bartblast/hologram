@@ -5,12 +5,15 @@ defmodule Hologram.Compiler.QueryExtractorTest do
   import Hologram.Compiler.QueryExtractor
 
   alias Hologram.Commons.PLT
+  alias Hologram.Commons.TestUtils
   alias Hologram.Query
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module142
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module146
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module147
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module148
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module150
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151
+  alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module53
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module54
   alias Hologram.Test.Fixtures.Compiler.QueryExtractor.Module55
@@ -513,6 +516,754 @@ defmodule Hologram.Compiler.QueryExtractorTest do
         derived_definition(Module146, :closures_from_one_fn, ir_plt)
 
       assert query.take == 1
+    end
+
+    test "gives equal remote captures made on two lines", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :captures_on_two_lines, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a capture of a computed module equal to one naming the module", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :computed_module, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a function made inside another one equal to one made outside it", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :fn_made_inside_fn, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a remote capture equal to one a helper the build runs made", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :made_by_helper, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a remote capture made in the field's own clause equal to one in a query builder",
+         %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :made_in_own_clause, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "refuses a capture of an undefined function where it's made", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "&module.not_a_function/1")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :undefined in .+ calls undefined function String\.not_a_function\/1/,
+                   fn -> derived_definition(Module152, :undefined, ir_plt) end
+    end
+
+    test "refuses a capture of a computed module that is no module", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "&module.not_a_module_fun/1")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :not_a_module in .+ captures not_a_module_fun\/1 of "x", which is not a module/,
+                   fn -> derived_definition(Module152, :not_a_module, ir_plt) end
+    end
+
+    test "reports the module of a captured function nothing calls", %{ir_plt: ir_plt} do
+      {_definition, read_modules} = derived_definition(Module152, :read_module, ir_plt)
+
+      assert read_modules == [TestUtils, Module151]
+    end
+
+    test "gives equal functions of one fn made on two lines when they hold equal values", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :fn_on_two_lines, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "compares the values functions hold as == does", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :equal_values, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "tells apart two fns with the same text on one line", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :fns_on_one_line, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "tells apart two fns with the same text on one line bound to variables", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :bound_fns_on_one_line, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "tells apart fns with the same text on one line in two clauses of a function", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :fns_in_two_clauses, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "tells apart two fns with the same text on one line inside another fn", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :fns_in_fn, ir_plt)
+
+      assert query.take == 2
+    end
+
+    # Elixir makes a fn of its own of each.
+    test "tells apart two captures of a macro on one line", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :macro_captures, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "gives equal local captures made on two lines", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :local_captures, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives a local capture made in the field's own clause equal to one in a query builder",
+         %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :local_capture_in_own_clause, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "gives equal captures of a query stage made on two lines", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :stage_captures, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "puts equal functions made on two lines under one map key", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :map_keys, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "refuses comparing the order of two functions", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "if first < second, do: 1, else: 2")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :compared_functions in .+ orders functions with :erlang\.<\/2/,
+                   fn -> derived_definition(Module152, :compared_functions, ir_plt) end
+    end
+
+    test "refuses comparing the order of two maps with one function key each", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :compared_maps in .+ orders functions with :erlang\.<\/2/,
+                   fn -> derived_definition(Module152, :compared_maps, ir_plt) end
+    end
+
+    test "refuses comparing the order of two functions in a guard", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "lesser_count(wrap(1), wrap(2))")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :functions_in_guard in .+ orders functions with :erlang\.<\/2/,
+                   fn -> derived_definition(Module152, :functions_in_guard, ir_plt) end
+    end
+
+    test "refuses comparing the order of two functions in a guard when the other one is false", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :functions_in_guard_before_false_one in .+ orders functions with :erlang\.<\/2/,
+                   fn ->
+                     derived_definition(Module152, :functions_in_guard_before_false_one, ir_plt)
+                   end
+    end
+
+    test "takes a clause whose first guard is true when the second one orders functions", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_in_guard_after_true_one, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "takes a clause whose second guard is true when the first one orders functions", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_in_guard_before_true_one, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "refuses picking the greater of two functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :greater_function in .+ orders functions with :erlang\.max\/2/,
+                   fn -> derived_definition(Module152, :greater_function, ir_plt) end
+    end
+
+    test "refuses picking the greatest of a list of functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :greatest_function in .+ orders functions with Enum\.max\/1/,
+                   fn -> derived_definition(Module152, :greatest_function, ir_plt) end
+    end
+
+    test "refuses picking the least and the greatest of a list of functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :least_and_greatest_function in .+ orders functions with Enum\.min_max\/1/,
+                   fn -> derived_definition(Module152, :least_and_greatest_function, ir_plt) end
+    end
+
+    test "refuses sorting functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_functions in .+ orders functions with Enum\.sort\/1/,
+                   fn -> derived_definition(Module152, :sorted_functions, ir_plt) end
+    end
+
+    test "refuses sorting functions with an Erlang function", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_by_erlang in .+ orders functions with :lists\.usort\/1/,
+                   fn -> derived_definition(Module152, :sorted_by_erlang, ir_plt) end
+    end
+
+    test "refuses sorting functions in descending order", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_descending in .+ orders functions with Enum\.sort\/2/,
+                   fn -> derived_definition(Module152, :sorted_descending, ir_plt) end
+    end
+
+    test "refuses sorting a captured query stage among remote captures", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :sorted_stage_capture in .+ orders functions with Enum\.sort\/1/,
+                   fn -> derived_definition(Module152, :sorted_stage_capture, ir_plt) end
+    end
+
+    test "refuses a call reading the order of a map keyed by functions", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :keyed_by_functions in .+ passes a map with functions in its keys to :maps\.values\/1/,
+                   fn -> derived_definition(Module152, :keyed_by_functions, ir_plt) end
+    end
+
+    test "reads the size of a set of functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :function_set, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "counts a list of maps keyed by functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :size_of_list_of_maps_keyed_by_functions, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "picks a map keyed by functions from a list", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :last_map_keyed_by_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "reads the size of a map keyed by functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :size_of_map_keyed_by_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "reads the type and size of a map keyed by functions in a guard", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :map_in_guard, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "sorts tuples holding functions when their other elements decide the order", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :sorted_tuples, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "sorts equal functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :sorted_equal_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "sorts a fn before a remote capture", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :sorted_capture_and_fn, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "picks the greatest value when only lesser ones differ by a function", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_tied_below_greatest, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "runs a call given a keyword list holding functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :functions_in_keywords, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "reads an option next to a map keyed by functions", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :nested_map_in_keywords, ir_plt)
+
+      assert query.take == 3
+    end
+
+    test "sorts by a mapper and a sorter", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :sorted_by_functions, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "refuses comparing a followed function with the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_fn_by_real_code in .+ passes two functions made in \S+Module151\.wrap\/1 to Enum\.uniq\/1/,
+                   fn -> derived_definition(Module152, :same_fn_by_real_code, ir_plt) end
+    end
+
+    test "refuses comparing a followed function with the same one real code made in a guard", %{
+      ir_plt: ir_plt
+    } do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "equal_count(__MODULE__.wrap(1), wrap(1))")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :same_fn_in_guard in .+ passes two functions made in \S+Module151\.wrap\/1 to :erlang\.==\/2/,
+                   fn -> derived_definition(Module152, :same_fn_in_guard, ir_plt) end
+    end
+
+    test "refuses comparing a followed function with the same one real code made in a function head",
+         %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      line = source_line(fixture, "same_count(__MODULE__.wrap(1), wrap(1))")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :same_fn_in_head in .+ passes two functions made in \S+Module151\.wrap\/1 to a function head comparing them/,
+                   fn -> derived_definition(Module152, :same_fn_in_head, ir_plt) end
+    end
+
+    test "refuses a map keyed by a followed function and the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_fn_in_keys in .+ passes two functions made in \S+Module151\.wrap\/1 to :erlang\.map_size\/1/,
+                   fn -> derived_definition(Module152, :same_fn_in_keys, ir_plt) end
+    end
+
+    test "refuses comparing a local capture with the same one real code made", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_capture_by_real_code in .+ passes two captures of \S+Module151\.wrap\/1 to Enum\.uniq\/1/,
+                   fn -> derived_definition(Module152, :same_capture_by_real_code, ir_plt) end
+    end
+
+    test "refuses comparing a captured query stage with the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :same_stage_capture_by_real_code in .+ passes two captures of Hologram\.Query\.Stage\.count\/1 to Enum\.uniq\/1/,
+                   fn ->
+                     derived_definition(Module152, :same_stage_capture_by_real_code, ir_plt)
+                   end
+    end
+
+    test "tells a followed function from one real code made in another function", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :other_fn_by_real_code, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "tells a followed function from one of another arity real code made in the same function",
+         %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :other_arity_by_real_code, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "merges keywords sharing the functions a followed call and real code made", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :merged_keywords, ir_plt)
+
+      assert query.take == 31
+    end
+
+    test "merges maps sharing the functions a followed call and real code made", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :merged_maps, ir_plt)
+
+      assert query.take == 31
+    end
+
+    test "reads concatenated keywords sharing the functions a followed call and real code made",
+         %{
+           ir_plt: ir_plt
+         } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :concatenated_keywords, ir_plt)
+
+      assert query.take == 31
+    end
+
+    test "reads a map with a default sharing a function a followed call and real code made", %{
+      ir_plt: ir_plt
+    } do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :option_with_default, ir_plt)
+
+      assert query.take == 2
+    end
+
+    test "refuses comparing keywords sharing the functions a followed call and real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :compared_keywords in .+ passes two .+ to Keyword\.equal\?\/2/,
+                   fn -> derived_definition(Module152, :compared_keywords, ir_plt) end
+    end
+
+    test "refuses merging maps keyed by a followed function and the same one real code made", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :merged_maps_keyed_by_functions in .+ passes two functions made in \S+Module151\.wrap\/1 to :maps\.merge\/2/,
+                   fn ->
+                     derived_definition(Module152, :merged_maps_keyed_by_functions, ir_plt)
+                   end
+    end
+
+    test "locates a refusal in a function on the stack of the call running it", %{ir_plt: ir_plt} do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      fn_line = source_line(fixture, "fn opts -> Map.new(opts).missing end")
+      run_line = source_line(fixture, "|> Enum.map(function)")
+      call_line = source_line(fixture, "run_function(function, [%{missing: 1}")
+
+      expected_msg =
+        normalize_newlines("""
+        #{fixture}:#{fn_line}: derived field :refusal_in_fn in Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 reads field :missing off a value that has no such field - known fields: :limit
+
+            #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.missing_reader/0
+            #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
+            #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn/1
+            #{@app} lib/my_app/member.ex:68: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+        """)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        derived_definition(Module152, :refusal_in_fn, ir_plt)
+      end
+    end
+
+    # A capture is equal to any other of its function, so it holds no line of its own.
+    test "locates a refusal of a captured function's arguments where the capture is called", %{
+      ir_plt: ir_plt
+    } do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_153.ex"
+      line = source_line(fixture, "|> Enum.map(function)")
+
+      assert_raise Hologram.CompileError,
+                   ~r/#{fixture}:#{line}: derived field :refusal_in_capture in .+ calls .+Module151\.only_one\/1 with 2, which no clause matches/,
+                   fn -> derived_definition(Module152, :refusal_in_capture, ir_plt) end
+    end
+
+    test "follows a helper called inside a function given to the same helper", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :nested_helper, ir_plt)
+
+      assert query.take == 5
+    end
+
+    test "follows a helper calling one that's already running", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :reentered_helper, ir_plt)
+
+      assert query.take == 4
+    end
+
+    test "follows a helper called again once by the function it runs", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :reentry_ending_after_one_round, ir_plt)
+
+      assert query.take == 7
+    end
+
+    test "follows a function wrapped twice at one place", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :wrapped_twice, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "follows a function wrapped forty times at one place", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :wrapped_forty_times, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "follows a function used inside its own argument", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :reused_in_its_argument, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "follows a function used inside an equal one made at another place", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :reused_from_two_places, ir_plt)
+
+      assert query.take == 1
+    end
+
+    test "follows a function called twice when its helper makes an equal one", %{ir_plt: ir_plt} do
+      {{:query, query}, _read_modules} = derived_definition(Module152, :called_twice, ir_plt)
+
+      assert query.take == 3
+    end
+
+    test "refuses a helper calling itself through a capture for one round", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :capture_ending_after_one_round in .+ recursively calls .+Module154\.count_down\/1/,
+                   fn ->
+                     derived_definition(Module152, :capture_ending_after_one_round, ir_plt)
+                   end
+    end
+
+    test "refuses a helper calling itself through a capture for three rounds", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :capture_ending_after_three_rounds in .+ recursively calls .+Module154\.count_down\/1/,
+                   fn ->
+                     derived_definition(Module152, :capture_ending_after_three_rounds, ir_plt)
+                   end
+    end
+
+    test "doesn't refuse a function for a helper that made an equal one in an earlier build", %{
+      ir_plt: ir_plt
+    } do
+      derived_definition(Module152, :making_picker, ir_plt)
+
+      {{:query, query}, _read_modules} =
+        derived_definition(Module152, :nested_same_fn_alone, ir_plt)
+
+      assert query.take == 2
+    end
+
+    # A known limit: there's no loop here, and the walk built it when functions held the stack they were
+    # made on. The function runs inside another one of its fn, and the helper it calls made an equal one.
+    test "refuses a function run inside another one of its fn when it calls a helper that made an equal one",
+         %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :nested_same_fn in .+ recursively calls .+Module154\.make_or_same\/1/,
+                   fn -> derived_definition(Module152, :nested_same_fn, ir_plt) end
+    end
+
+    # The timeout is for a walk that follows the loop instead of refusing it.
+    @tag timeout: 10_000
+    test "refuses an endless loop through a fn written in the helper it calls", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_fn in .+ recursively calls .+Module154\.loop\/1/,
+                   fn -> derived_definition(Module152, :endless_fn, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop through a fn and another helper", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_through_helper in .+ recursively calls .+Module154\.ping\/1/,
+                   fn -> derived_definition(Module152, :endless_through_helper, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop through a capture made outside it", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_capture in .+ recursively calls .+Module154\.step\/1/,
+                   fn -> derived_definition(Module152, :endless_capture, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop capturing a new value each round", %{ir_plt: ir_plt} do
+      error =
+        assert_raise Hologram.CompileError,
+                     ~r/derived field :endless_through_two_helpers in .+ recursively calls .+Module154\./,
+                     fn -> derived_definition(Module152, :endless_through_two_helpers, ir_plt) end
+
+      listed_functions =
+        Enum.map(error.stack, fn {_module, function, _arity, _location} -> function end)
+
+      assert listed_functions == [
+               :count_odd,
+               :apply_one,
+               :count_odd,
+               :count_even,
+               :apply_one,
+               :count_even,
+               :endless_through_two_helpers,
+               :__derived_definition__
+             ]
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop doubling its value each round", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_doubling in .+ recursively calls .+Module154\.double_even\/1/,
+                   fn -> derived_definition(Module152, :endless_doubling, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop doubling its value through three helpers", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_through_three_helpers in .+ recursively calls .+Module154\.double_first\/1/,
+                   fn -> derived_definition(Module152, :endless_through_three_helpers, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop calling a function kept from an earlier field", %{
+      ir_plt: ir_plt
+    } do
+      derived_definition(Module152, :keeping_function, ir_plt)
+
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :kept_function in .+ recursively calls .+Module154\.step_calling_kept_function\/1/,
+                   fn -> derived_definition(Module152, :kept_function, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop through a capture also written outside it", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_through_capture_written_twice in .+ recursively calls .+Module154\.restart\/1/,
+                   fn ->
+                     derived_definition(Module152, :endless_through_capture_written_twice, ir_plt)
+                   end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop through a capture also written outside it, with a new value each round",
+         %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_through_counting_capture_written_twice in .+ recursively calls .+Module154\.counting_restart\/1/,
+                   fn ->
+                     derived_definition(
+                       Module152,
+                       :endless_through_counting_capture_written_twice,
+                       ir_plt
+                     )
+                   end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop in another process through a function made in the walk's own",
+         %{
+           ir_plt: ir_plt
+         } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_across_processes in .+ runs a function in another process/,
+                   fn -> derived_definition(Module152, :endless_across_processes, ir_plt) end
+    end
+
+    # The equal function is made where other helpers run than where the looping one was made.
+    @tag timeout: 10_000
+    test "refuses an endless loop in another process when an equal function was made there", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_across_processes_with_equal_functions in .+ runs a function in another process/,
+                   fn ->
+                     derived_definition(
+                       Module152,
+                       :endless_across_processes_with_equal_functions,
+                       ir_plt
+                     )
+                   end
+    end
+
+    # The first build keeps the function, the second one calls it.
+    @tag timeout: 10_000
+    test "refuses an endless loop through a function kept from an earlier build", %{
+      ir_plt: ir_plt
+    } do
+      derived_definition(Module152, :endless_through_kept_function, ir_plt)
+
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_through_kept_function in .+ recursively calls .+Module154\.call_kept_function\/1/,
+                   fn -> derived_definition(Module152, :endless_through_kept_function, ir_plt) end
+    end
+
+    # The second build also makes an equal function, outside the loop.
+    @tag timeout: 10_000
+    test "refuses an endless loop through a function kept from an earlier build when an equal one was made",
+         %{ir_plt: ir_plt} do
+      derived_definition(Module152, :endless_through_kept_function_with_equal_one, ir_plt)
+
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_through_kept_function_with_equal_one in .+ recursively calls .+Module154\.call_kept_function\/1/,
+                   fn ->
+                     derived_definition(
+                       Module152,
+                       :endless_through_kept_function_with_equal_one,
+                       ir_plt
+                     )
+                   end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop in another process", %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_in_another_process in .+ runs a function in another process/,
+                   fn -> derived_definition(Module152, :endless_in_another_process, ir_plt) end
+    end
+
+    @tag timeout: 10_000
+    test "refuses an endless loop at once when a helper the build runs rescues the refusal", %{
+      ir_plt: ir_plt
+    } do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :endless_rescued in .+ recursively calls .+Module154\.rescued_/,
+                   fn -> derived_definition(Module152, :endless_rescued, ir_plt) end
+    end
+
+    # The timeout is for a walk that goes on after the refusal, calling 2^40 functions.
+    @tag timeout: 10_000
+    test "refuses at once a call many functions deep when a helper the build runs rescues the refusal",
+         %{ir_plt: ir_plt} do
+      assert_raise Hologram.CompileError,
+                   ~r/derived field :refused_forty_calls_deep in .+ calls .+Module154\.only_zero\/1 with 1, which no clause matches/,
+                   fn -> derived_definition(Module152, :refused_forty_calls_deep, ir_plt) end
+    end
+
+    # The task is linked to the process running the walk, which crashes with it.
+    @tag :capture_log
+    test "names the other process when it refuses a nested function in a linked task", %{
+      ir_plt: ir_plt
+    } do
+      {pid, ref} =
+        spawn_monitor(fn -> derived_definition(Module152, :wrapped_in_failing_task, ir_plt) end)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, {%Hologram.CompileError{} = error, _stack}},
+                     5_000
+
+      assert Exception.message(error) =~
+               ~r/derived field :wrapped_in_failing_task in .+ runs a function in another process/
     end
 
     test "reads a value holding an improper list", %{ir_plt: ir_plt} do
