@@ -19,6 +19,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
     [{:m, :f, 1, [error_info: error_info_map]}]
   end
 
+  defp counters_array(size, tag), do: :counters.new(size, [tag])
+
   defp expected_bs_result(general) do
     %{general: general, reason: "construction of binary failed"}
   end
@@ -1177,6 +1179,136 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
         assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
                  2 => "not an integer",
                  3 => "not an integer"
+               }
+      end
+    end
+
+    test "counters get: index out of range" do
+      for tag <- [:atomics, :write_concurrency], index <- [0, 4] do
+        stacktrace = [{:counters, :get, [counters_array(3, tag), index], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+      end
+    end
+
+    test "counters get: good args" do
+      # OTP blames a third argument, which the function doesn't have.
+      for tag <- [:atomics, :write_concurrency] do
+        stacktrace = [{:counters, :get, [counters_array(3, tag), 3], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "out of range"}
+      end
+    end
+
+    test "counters get: wrong reference" do
+      stacktrace = [{:counters, :get, [:a, 0], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid atomics reference",
+               2 => "out of range"
+             }
+    end
+
+    test "counters info: wrong reference" do
+      stacktrace = [{:counters, :info, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid atomics reference"
+             }
+    end
+
+    test "counters new: bad size" do
+      for {size, text} <- [{0, "out of range"}, {1.0, "not an integer"}] do
+        stacktrace = [{:counters, :new, [size, []], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => text}
+      end
+    end
+
+    test "counters new: bad options" do
+      for {options, text} <- [
+            {[:a], "invalid option in list"},
+            {:a, "not a list"},
+            {[:atomics | :a], "not a proper list"}
+          ] do
+        stacktrace = [{:counters, :new, [0, options], @badopt_error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "out of range",
+                 2 => text
+               }
+      end
+    end
+
+    test "counters new: size over the limit" do
+      stacktrace = [{:counters, :new, [0x10000000000000000, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:system_limit, stacktrace) == %{
+               1 => "counters array size reached a system limit"
+             }
+    end
+
+    test "counters functions with a value: value out of range" do
+      for tag <- [:atomics, :write_concurrency], function <- [:add, :put, :sub] do
+        args = [counters_array(3, tag), 3, 0x10000000000000000]
+        stacktrace = [{:counters, function, args, @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "out of range"}
+      end
+    end
+
+    test "counters functions with a value: value not an integer" do
+      for tag <- [:atomics, :write_concurrency], function <- [:add, :put, :sub] do
+        stacktrace = [{:counters, function, [counters_array(3, tag), 1, 1.0], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not an integer"}
+      end
+    end
+
+    test "counters functions with a value: wrong index and value" do
+      # The error of the index hides the one of the value.
+      for tag <- [:atomics, :write_concurrency],
+          {index, text} <- [{4, "out of range"}, {1.0, "not an integer"}],
+          function <- [:add, :put, :sub] do
+        stacktrace = [{:counters, function, [counters_array(3, tag), index, :a], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => text}
+      end
+    end
+
+    test "counters functions with a value: wrong reference, index and value" do
+      {:atomics, atomics_ref} = counters_array(3, :atomics)
+      {:write_concurrency, counters_ref} = counters_array(3, :write_concurrency)
+
+      for ref <- [
+            :a,
+            counters_ref,
+            {:a, counters_ref},
+            {:atomics, make_ref()},
+            {:atomics, counters_ref},
+            {:atomics, atomics_ref, :a},
+            {:write_concurrency, atomics_ref}
+          ],
+          function <- [:add, :put, :sub] do
+        stacktrace = [{:counters, function, [ref, 0, :a], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid atomics reference",
+                 2 => "out of range",
+                 3 => "not an integer"
+               }
+      end
+    end
+
+    test "counters functions with a value: wrong reference, index and value good for any array" do
+      # Without an array there is no range to check the index and value against.
+      args = [:a, 0x10000000000000000, 0x10000000000000000]
+
+      for function <- [:add, :put, :sub] do
+        stacktrace = [{:counters, function, args, @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid atomics reference"
                }
       end
     end

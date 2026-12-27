@@ -60,6 +60,26 @@ function buildErrorInfo(cause = null) {
   return Type.keywordList([[Type.atom("error_info"), Type.map(data)]]);
 }
 
+function countersArray(size, tag) {
+  const ref =
+    tag === "atomics"
+      ? atomicsArray(size, 1)
+      : Erlang_Erts_Internal["counters_new/1"](Type.integer(size));
+
+  return Type.tuple([Type.atom(tag), ref]);
+}
+
+function countersStacktrace(functionName, argsOrArity, cause = null) {
+  return Type.list([
+    Type.tuple([
+      Type.atom("counters"),
+      Type.atom(functionName),
+      argsOrArity,
+      buildErrorInfo(cause),
+    ]),
+  ]);
+}
+
 function erlangStacktrace(functionName, argsOrArity, cause = null) {
   return Type.list([
     Type.tuple([
@@ -2337,20 +2357,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    // The texts are given by the argument number.
+    const assertTexts = (stacktrace, texts, reason = "badarg") => {
+      const expected = Object.entries(texts).map(([number, text]) => [
+        Type.integer(Number(number)),
+        Type.bitstring(text),
+      ]);
+
+      assert.deepStrictEqual(
+        format_error(Type.atom(reason), stacktrace),
+        Type.map(expected),
+      );
+    };
+
     describe("atomics", () => {
-      // The texts are given by the argument number.
-      const assertTexts = (stacktrace, texts, reason = "badarg") => {
-        const expected = Object.entries(texts).map(([number, text]) => [
-          Type.integer(Number(number)),
-          Type.bitstring(text),
-        ]);
-
-        assert.deepStrictEqual(
-          format_error(Type.atom(reason), stacktrace),
-          Type.map(expected),
-        );
-      };
-
       it("compare_exchange: args out of range, signed array", () => {
         const args = Type.list([
           atomicsArray(3, 1),
@@ -2485,6 +2505,192 @@ describe("Erlang_Erl_Erts_Errors", () => {
       // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
       it("add: arity instead of args", () => {
         assertTexts(atomicsStacktrace("add", Type.integer(3)), {});
+      });
+    });
+
+    describe("counters", () => {
+      const tags = ["atomics", "write_concurrency"];
+
+      it("get: index out of range", () => {
+        for (const tag of tags) {
+          for (const index of [0, 4]) {
+            const args = Type.list([
+              countersArray(3, tag),
+              Type.integer(index),
+            ]);
+
+            assertTexts(countersStacktrace("get", args), {2: "out of range"});
+          }
+        }
+      });
+
+      it("get: good args", () => {
+        // OTP blames a third argument, which the function doesn't have.
+        for (const tag of tags) {
+          const args = Type.list([countersArray(3, tag), Type.integer(3)]);
+
+          assertTexts(countersStacktrace("get", args), {3: "out of range"});
+        }
+      });
+
+      it("get: wrong reference", () => {
+        const args = Type.list([Type.atom("a"), Type.integer(0)]);
+
+        assertTexts(countersStacktrace("get", args), {
+          1: "invalid atomics reference",
+          2: "out of range",
+        });
+      });
+
+      it("info: wrong reference", () => {
+        const args = Type.list([Type.atom("a")]);
+
+        assertTexts(countersStacktrace("info", args), {
+          1: "invalid atomics reference",
+        });
+      });
+
+      it("new: bad size", () => {
+        for (const [size, text] of [
+          [Type.integer(0), "out of range"],
+          [Type.float(1.0), "not an integer"],
+        ]) {
+          const args = Type.list([size, Type.list()]);
+
+          assertTexts(countersStacktrace("new", args), {1: text});
+        }
+      });
+
+      it("new: bad options", () => {
+        for (const [options, text] of [
+          [Type.list([Type.atom("a")]), "invalid option in list"],
+          [Type.atom("a"), "not a list"],
+          [
+            Type.improperList([Type.atom("atomics"), Type.atom("a")]),
+            "not a proper list",
+          ],
+        ]) {
+          const args = Type.list([Type.integer(0), options]);
+
+          assertTexts(countersStacktrace("new", args, "badopt"), {
+            1: "out of range",
+            2: text,
+          });
+        }
+      });
+
+      it("new: size over the limit", () => {
+        const args = Type.list([Type.integer(2n ** 64n), Type.list()]);
+
+        assertTexts(
+          countersStacktrace("new", args),
+          {1: "counters array size reached a system limit"},
+          "system_limit",
+        );
+      });
+
+      describe("functions with a value", () => {
+        const functionNames = ["add", "put", "sub"];
+
+        it("value out of range", () => {
+          for (const tag of tags) {
+            const args = Type.list([
+              countersArray(3, tag),
+              Type.integer(3),
+              Type.integer(2n ** 64n),
+            ]);
+
+            for (const functionName of functionNames) {
+              assertTexts(countersStacktrace(functionName, args), {
+                3: "out of range",
+              });
+            }
+          }
+        });
+
+        it("value not an integer", () => {
+          for (const tag of tags) {
+            const args = Type.list([
+              countersArray(3, tag),
+              Type.integer(1),
+              Type.float(1.0),
+            ]);
+
+            for (const functionName of functionNames) {
+              assertTexts(countersStacktrace(functionName, args), {
+                3: "not an integer",
+              });
+            }
+          }
+        });
+
+        it("wrong index and value", () => {
+          // The error of the index hides the one of the value.
+          for (const tag of tags) {
+            for (const [index, text] of [
+              [Type.integer(4), "out of range"],
+              [Type.float(1.0), "not an integer"],
+            ]) {
+              const args = Type.list([
+                countersArray(3, tag),
+                index,
+                Type.atom("a"),
+              ]);
+
+              for (const functionName of functionNames) {
+                assertTexts(countersStacktrace(functionName, args), {2: text});
+              }
+            }
+          }
+        });
+
+        it("wrong reference, index and value", () => {
+          const atomicsRef = atomicsArray(3, 1);
+
+          const countersRef = Erlang_Erts_Internal["counters_new/1"](
+            Type.integer(3),
+          );
+
+          for (const ref of [
+            Type.atom("a"),
+            countersRef,
+            Type.tuple([Type.atom("a"), countersRef]),
+            Type.tuple([Type.atom("atomics"), Erlang["make_ref/0"]()]),
+            Type.tuple([Type.atom("atomics"), countersRef]),
+            Type.tuple([Type.atom("atomics"), atomicsRef, Type.atom("a")]),
+            Type.tuple([Type.atom("write_concurrency"), atomicsRef]),
+          ]) {
+            const args = Type.list([ref, Type.integer(0), Type.atom("a")]);
+
+            for (const functionName of functionNames) {
+              assertTexts(countersStacktrace(functionName, args), {
+                1: "invalid atomics reference",
+                2: "out of range",
+                3: "not an integer",
+              });
+            }
+          }
+        });
+
+        it("wrong reference, index and value good for any array", () => {
+          // Without an array there is no range to check the index and value against.
+          const args = Type.list([
+            Type.atom("a"),
+            Type.integer(2n ** 64n),
+            Type.integer(2n ** 64n),
+          ]);
+
+          for (const functionName of functionNames) {
+            assertTexts(countersStacktrace(functionName, args), {
+              1: "invalid atomics reference",
+            });
+          }
+        });
+      });
+
+      // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+      it("add: arity instead of args", () => {
+        assertTexts(countersStacktrace("add", Type.integer(3)), {});
       });
     });
 
