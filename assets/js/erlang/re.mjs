@@ -82,11 +82,6 @@ const Erlang_Re = {
         }
       }
 
-      // The option clash beats UTF-8 validation of a binary pattern
-      if (engineOpts.never_utf) {
-        return buildErrorTuple("using UTF is disabled by the application", 0);
-      }
-
       if (patternText === null) {
         source = pattern;
         result = ERTS.regexCompiler.compileBinary(source, engineOpts);
@@ -581,7 +576,8 @@ const Erlang_Re = {
     // Char data conversion failures mirror the server's split: a binary
     // term fails inside the BIF, which raises with stdlib error_info,
     // while any other term fails inside OTP's urun wrapper, whose frame
-    // carries no error_info.
+    // carries no error_info. A binary subject that the wrapper converts,
+    // since it returns captures as lists, is raised for at that conversion.
     const raiseCharDataError = (term) => {
       Interpreter.raiseBifError(
         "badarg",
@@ -936,13 +932,41 @@ const Erlang_Re = {
       // error, not a conversion failure
       const compilesFromBinary = reportErrors && Type.isBinary(pattern);
 
+      // The server returns captures as lists from OTP's urun wrapper, which
+      // converts the subject itself. In a global run the wrapper isn't used.
+      const capturesListsInWrapper =
+        !isGlobal &&
+        captureOption !== null &&
+        Type.tupleSize(captureOption) === 3 &&
+        Interpreter.isStrictlyEqual(
+          Type.tupleGet(captureOption, 2),
+          Type.atom("list"),
+        );
+
       // The subject char data converts before the pattern compiles, except for
-      // a binary subject of a pattern compiled from its binary, which converts
-      // after it
-      if (!compilesFromBinary || !Type.isBitstring(subject)) {
+      // a bitstring subject of a pattern compiled from its binary, which
+      // converts after it unless the wrapper returns the captures as lists
+      if (
+        !compilesFromBinary ||
+        !Type.isBitstring(subject) ||
+        capturesListsInWrapper
+      ) {
         subjectText = subjectCharDataToText();
 
-        if (subjectText === null) raiseCharDataError(subject);
+        if (subjectText === null) {
+          // This raise comes from the wrapper, so it carries no error_info
+          if (compilesFromBinary) {
+            Interpreter.raiseBifError(
+              "badarg",
+              "re",
+              "run",
+              [subject, pattern, options],
+              null,
+            );
+          }
+
+          raiseCharDataError(subject);
+        }
       }
 
       let patternText = null;
@@ -951,19 +975,6 @@ const Erlang_Re = {
         patternText = ERTS.regex.charDataToText(pattern);
 
         if (patternText === null) raiseCharDataError(pattern);
-      }
-
-      // Without report_errors the option clash raises instead of returning a
-      // compile error tuple
-      if (acc.engineOpts.never_utf) {
-        if (reportErrors) {
-          return buildCompileErrorTuple(
-            "using UTF is disabled by the application",
-            0,
-          );
-        }
-
-        raiseArgumentError();
       }
 
       const result = compilesFromBinary
@@ -990,7 +1001,8 @@ const Erlang_Re = {
     // --- Capture spec (validation phase) ---
 
     // The spec content is validated before matching, so an invalid spec
-    // raises even when the subject wouldn't match
+    // raises even when the subject wouldn't match. The server doesn't raise
+    // then for an invalid capture type in a global run.
     const {captureKind, captureTargets, captureType} = parseCaptureSpec();
 
     // --- Subject resolution ---

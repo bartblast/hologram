@@ -3503,6 +3503,24 @@ describe("RegexParser", () => {
           {never_utf: true},
         );
       });
+
+      it("raises past the last verb on UTF verb followed by other verbs with never UTF option", () => {
+        assertRegexParseError(
+          "(*UTF)(*CR)a",
+          "using UTF is disabled by the application",
+          11,
+          {never_utf: true},
+        );
+      });
+
+      it("raises past the last verb with unicode and never UTF options", () => {
+        assertRegexParseError(
+          "(*CR)a",
+          "using UTF is disabled by the application",
+          5,
+          {never_utf: true, unicode: true},
+        );
+      });
     });
 
     describe("subroutine calls", () => {

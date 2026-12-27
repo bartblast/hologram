@@ -225,6 +225,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:error, {~c"using UTF is disabled by the application", 6}}
     end
 
+    test "returns a disabled UTF error past the last start verb with never_utf option" do
+      assert :re.compile("(*UTF)(*CR)a", [:never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 11}}
+    end
+
+    test "returns a disabled UTF error past the start verbs with unicode and never_utf options" do
+      assert :re.compile("(*CR)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 5}}
+
+      assert :re.compile("(*UTF)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 6}}
+
+      assert :re.compile("(*UCP)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 6}}
+
+      assert :re.compile("(*CR)(*UTF)a", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 11}}
+    end
+
+    test "returns a disabled UTF error past the start verbs of a charlist pattern with unicode and never_utf options" do
+      assert :re.compile(~c"(*CR)é", [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 5}}
+    end
+
+    test "disabled UTF error past the start verbs beats UTF-8 validation with unicode and never_utf options" do
+      assert :re.compile(<<"(*CR)", 255>>, [:unicode, :never_utf]) ==
+               {:error, {~c"using UTF is disabled by the application", 5}}
+    end
+
     test "disabled UTF error beats UTF-8 validation" do
       assert :re.compile(["(*UTF)" | <<255>>], [:never_utf]) ==
                {:error, {~c"using UTF is disabled by the application", 6}}
@@ -1643,6 +1672,76 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
     end
 
+    test "returns a disabled UTF error past the last start verb with never_utf and report_errors" do
+      assert :re.run("", "(*UTF)(*CR)a", [:report_errors, :never_utf]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 11}}}
+    end
+
+    test "returns a disabled UTF error past the start verbs with never_utf, unicode and report_errors" do
+      opts = [:report_errors, :never_utf, :unicode]
+
+      assert :re.run("", "(*CR)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 5}}}
+
+      assert :re.run("", "(*UTF)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 6}}}
+
+      assert :re.run("", "(*UCP)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 6}}}
+
+      assert :re.run("", "(*CR)(*UTF)a", opts) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 11}}}
+    end
+
+    test "returns a disabled UTF error past the start verbs of a charlist pattern with never_utf, unicode and report_errors" do
+      assert :re.run("", ~c"(*CR)é", [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 5}}}
+    end
+
+    test "disabled UTF error past the start verbs wins over invalid UTF-8 pattern with report_errors" do
+      assert :re.run("", <<"(*CR)", 255>>, [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 5}}}
+    end
+
+    test "invalid UTF-8 subject wins over compile error with capture type list and report_errors" do
+      for value_spec <- [:all, :none] do
+        opts = [:report_errors, :unicode, {:capture, value_spec, :list}]
+
+        assert_error ArgumentError, "argument error", fn -> :re.run(<<255>>, "(", opts) end
+      end
+    end
+
+    test "non-binary bitstring subject wins over compile error with capture type list and report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<1::1>>, "(", [:report_errors, :unicode, {:capture, :all, :list}])
+      end
+    end
+
+    test "invalid UTF-8 subject wins over never_utf and unicode option clash with capture type list and report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, "a", [:report_errors, :never_utf, :unicode, {:capture, :all, :list}])
+      end
+    end
+
+    test "returns a compile error of a valid subject with capture type list and report_errors" do
+      assert :re.run("é", "(", [:report_errors, :unicode, {:capture, :all, :list}]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over invalid UTF-8 subject in a global run with capture type list and report_errors" do
+      opts = [:report_errors, :unicode, :global, {:capture, :all, :list}]
+
+      assert :re.run(<<255>>, "(", opts) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over invalid UTF-8 subject when the last capture type isn't list with report_errors" do
+      opts = [:report_errors, :unicode, {:capture, :all, :list}, {:capture, :all}]
+
+      assert :re.run(<<255>>, "(", opts) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
     test "returns a compile error on invalid UTF-8 pattern in unicode mode with report_errors" do
       assert :re.run("", <<255>>, [:report_errors, :unicode]) ==
                {:error, {:compile, {~c"UTF-8 error: illegal byte (0xfe or 0xff)", 0}}}
@@ -2316,6 +2415,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       # location also carries the corresponding file and line, which the
       # client doesn't mirror.
       assert {:re, :run, [:abc, "a", [:unicode]], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an invalid UTF-8 binary subject with capture type list and report_errors" do
+      opts = [:report_errors, :unicode, {:capture, :all, :list}]
+
+      top_frame =
+        try do
+          :re.run(<<255>>, "(", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [<<255>>, "(", ^opts], location} = wrap_term(top_frame)
       assert location[:error_info] == nil
     end
 
