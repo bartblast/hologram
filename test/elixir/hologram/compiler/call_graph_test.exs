@@ -4873,6 +4873,75 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([from])
     end
 
+    test "leads through a manually ported function with a waiting version" do
+      port = {String, :replace, 3}
+      compiled = {String, :replace, 4}
+
+      call_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
+        |> add_edge({MyModule, :action, 3}, port)
+        |> add_edge(port, compiled)
+        |> add_edge(compiled, callback_call_vertex())
+
+      async_mfas = list_async_mfas(call_graph)
+      copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
+      mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
+      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
+
+      assert port in async_manually_ported_elixir_mfas()
+      assert Digraph.has_edge?(waiting_graph, {MyModule, :action, 3}, compiled)
+      refute Digraph.has_vertex?(waiting_graph, port)
+
+      page_mfas = [{MyModule, :action, 3}, port, compiled]
+
+      assert Compiler.list_page_copy_mfas(page_mfas, mfa_sets, waiting_graph) ==
+               MapSet.new([compiled])
+    end
+
+    test "leads through a manually ported function to a compiled one that waits itself" do
+      port = {String, :replace, 3}
+      compiled = {String, :replace, 4}
+
+      call_graph =
+        start()
+        |> add_edge({MyModule, :helper, 1}, port)
+        |> add_edge(port, compiled)
+        |> add_edge(compiled, {Task, :await, 1})
+
+      mfa_sets = %{
+        async_mfas: list_async_mfas(call_graph),
+        copy_mfas: MapSet.new(),
+        pausable_mfas: MapSet.new()
+      }
+
+      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
+
+      assert Digraph.sorted_edges(waiting_graph) ==
+               Enum.sort([{{MyModule, :helper, 1}, compiled}, {compiled, {Task, :await, 1}}])
+    end
+
+    test "doesn't lead through a manually ported function without a waiting version" do
+      port = {IO, :inspect, 3}
+      helper = {MyModule, :helper, 1}
+
+      mfa_sets = %{
+        async_mfas: MapSet.new([{MyModule, :action, 3}]),
+        copy_mfas: MapSet.new([helper]),
+        pausable_mfas: MapSet.new()
+      }
+
+      waiting_graph =
+        start()
+        |> add_edge({MyModule, :action, 3}, port)
+        |> add_edge(port, helper)
+        |> build_waiting_graph(mfa_sets)
+
+      assert port in manually_ported_elixir_mfas()
+      refute port in async_manually_ported_elixir_mfas()
+      assert Digraph.sorted_edges(waiting_graph) == []
+    end
+
     test "leaves out the waiting functions the graph doesn't hold" do
       mfa_sets = %{
         async_mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}]),
@@ -5415,6 +5484,67 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 
+    test "lists what a manually ported function with a waiting version calls, but not the port" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {String, :replace, 3})
+        |> add_edge({String, :replace, 3}, {String, :replace, 4})
+        |> add_edge({String, :replace, 4}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert {String, :replace, 3} in async_manually_ported_elixir_mfas()
+      assert result == MapSet.new([{String, :replace, 4}])
+    end
+
+    test "lists a function that reaches a callback call only through a manually ported function with a waiting version" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 2})
+        |> add_edge({MyModule, :helper, 2}, {String, :replace, 3})
+        |> add_edge({String, :replace, 3}, {String, :replace, 4})
+        |> add_edge({String, :replace, 4}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{MyModule, :helper, 2}, {String, :replace, 4}])
+    end
+
+    test "lists the functions of String that call the replacement function of String.replace/3",
+         %{
+           full_call_graph: full_call_graph
+         } do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      call_graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({MyModule, :action, 3}, {String, :replace, 3})
+
+      copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
+
+      graph = get_graph(call_graph)
+
+      reached_in_string =
+        Digraph.reachable(graph, [{String, :replace, 4}],
+          opaque_vertex?: &(not match?({String, _function, _arity}, &1))
+        )
+
+      callback_callers =
+        for {mfa, _target} <- Digraph.incoming_edges(graph, callback_call_vertex()),
+            match?({String, _function, _arity}, mfa),
+            mfa in reached_in_string,
+            do: mfa
+
+      assert {String, :replace, 4} in copy_mfas
+      refute {String, :replace, 3} in copy_mfas
+
+      assert callback_callers != []
+      assert Enum.all?(callback_callers, &(&1 in copy_mfas))
+    end
+
     test "doesn't list what only the Elixir body of Task.await/1 calls" do
       async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
 
@@ -5801,6 +5931,20 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_async_mfas()
 
       assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
+    end
+
+    test "goes through a manually ported function with a waiting version, but excludes the port" do
+      result =
+        start()
+        |> add_edge({MyModule, :helper, 1}, {String, :replace, 3})
+        |> add_edge({String, :replace, 3}, {String, :replace, 4})
+        |> add_edge({String, :replace, 4}, {Task, :await, 1})
+        |> list_async_mfas()
+
+      assert {String, :replace, 3} in async_manually_ported_elixir_mfas()
+
+      assert result ==
+               MapSet.new([{MyModule, :helper, 1}, {String, :replace, 4}, {Task, :await, 1}])
     end
 
     test "excludes manually ported functions and what reaches Task.await/1 only through one" do
@@ -9350,6 +9494,35 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> Enum.sort()
 
     assert defined_module_names == ported_module_names
+  end
+
+  describe "async_manually_ported_elixir_mfas/0" do
+    test "lists manually ported functions" do
+      result = async_manually_ported_elixir_mfas()
+
+      assert {String, :replace, 3} in result
+      assert result -- manually_ported_elixir_mfas() == []
+    end
+
+    # A port listed here without its waiting version in PortedFunctions would run its plain version.
+    test "lists the functions whose waiting version is registered" do
+      ported_functions_js =
+        [Reflection.root_dir(), "assets", "js", "ported_functions.mjs"]
+        |> Path.join()
+        |> File.read!()
+
+      registered =
+        ~r/ManuallyPorted\w+\["([^"]+)@async\/(\d+)"\]/
+        |> Regex.scan(ported_functions_js, capture: :all_but_first)
+        |> Enum.map(fn [function, arity] -> {function, String.to_integer(arity)} end)
+
+      listed =
+        Enum.map(async_manually_ported_elixir_mfas(), fn {_module, function, arity} ->
+          {to_string(function), arity}
+        end)
+
+      assert Enum.sort(registered) == Enum.sort(listed)
+    end
   end
 
   test "async_ported_erlang_mfas/0" do

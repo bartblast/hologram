@@ -127,6 +127,16 @@ function replaceBytes(subject, pattern, replacement) {
   return Bitstring.concat(parts);
 }
 
+// Whether String.replace/3 with these args is one for the compiled String.replace/4: any but a
+// non-empty binary pattern with a binary replacement.
+function needsCompiledReplace(pattern, replacement) {
+  return (
+    !Type.isBinary(pattern) ||
+    Bitstring.isEmpty(pattern) ||
+    !Type.isBinary(replacement)
+  );
+}
+
 // Removes the characters Elixir takes for whitespace from the end of the text.
 function trimEnd(text) {
   let end = text.length;
@@ -196,11 +206,7 @@ const Elixir_String = {
 
     // The compiled function takes the other patterns and replacements, and raises for the wrong ones.
     // It's on the global, which this module's constant hides.
-    if (
-      !Type.isBinary(pattern) ||
-      Bitstring.isEmpty(pattern) ||
-      !Type.isBinary(replacement)
-    ) {
+    if (needsCompiledReplace(pattern, replacement)) {
       Interpreter.markTailCall();
 
       return globalThis.Elixir_String["replace/4"](
@@ -225,6 +231,25 @@ const Elixir_String = {
     }
 
     return replaceBytes(subject, pattern, replacement);
+  },
+
+  // What waiting code calls in place of replace/3, so a replacement function that waits is waited for.
+  "replace@async/3": async function (subject, pattern, replacement) {
+    if (
+      !Type.isBinary(subject) ||
+      !needsCompiledReplace(pattern, replacement)
+    ) {
+      return Elixir_String["replace/3"](subject, pattern, replacement);
+    }
+
+    Interpreter.markTailCall();
+
+    return globalThis.Elixir_String["replace@async/4"](
+      subject,
+      pattern,
+      replacement,
+      Type.list(),
+    );
   },
 
   // Hand-ported, not compiled: Elixir's version was 3 to 44 times slower when measured, except on

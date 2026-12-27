@@ -25,6 +25,8 @@ defmodule Hologram.Compiler.JsCode do
   # read it.
   @escapable_chars_pattern_key {__MODULE__, :escapable_chars_pattern}
 
+  @async_manually_ported_elixir_mfas CallGraph.async_manually_ported_elixir_mfas()
+
   # Looked up at every call site in waiting code, so they're maps built once at compile time.
   @async_ported_erlang_mfas Map.new(CallGraph.async_ported_erlang_mfas(), &{&1, true})
   @manually_ported_elixir_mfas Map.new(CallGraph.manually_ported_elixir_mfas(), &{&1, true})
@@ -240,13 +242,14 @@ defmodule Hologram.Compiler.JsCode do
   the callee's MFA, the JavaScript of the args and the build's async set:
 
   1. a function in the async set is awaited, called the plain way, since that's its only version
-  2. an Elixir function that isn't manually ported, or an Erlang function with an async port, is
-     awaited through its waiting version, keyed "<fun>@async/<arity>"
+  2. an Elixir function that isn't manually ported or whose port has a waiting version (see
+     `Hologram.Compiler.CallGraph.async_manually_ported_elixir_mfas/0`), or an Erlang function with an
+     async port, is awaited through its waiting version, keyed "<fun>@async/<arity>"
   3. another Erlang function outside the `:erlang` module is awaited through what
      `Interpreter.waitingFunction()` finds at run time: its waiting copy when it is a compiled
      function that has one, else the function itself
-  4. anything else, like a manually ported Elixir function or an `:erlang` function, is called the
-     plain way
+  4. anything else, like any other manually ported Elixir function or an `:erlang` function, is called
+     the plain way
 
   ## Examples
 
@@ -365,11 +368,12 @@ defmodule Hologram.Compiler.JsCode do
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
-  # copy, or else an alias of the function itself), and so do the Erlang functions that have an
-  # async port.
+  # copy, or else an alias of the function itself), and so do the manually ported ones and the Erlang
+  # functions that have an async port.
   defp waiting_version?({module, _function, _arity} = mfa) do
     if Reflection.alias?(module) do
-      not is_map_key(@manually_ported_elixir_mfas, mfa)
+      not is_map_key(@manually_ported_elixir_mfas, mfa) or
+        mfa in @async_manually_ported_elixir_mfas
     else
       is_map_key(@async_ported_erlang_mfas, mfa)
     end

@@ -1,9 +1,17 @@
 defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
   use Hologram.Test.BasicCase, async: true
-  import Hologram.Test.BytecodeRunner, only: [assert_runs_like_beam: 4, import_url: 1]
+
+  import Hologram.Test.BytecodeRunner,
+    only: [assert_runs_like_beam: 4, compile_erlang: 1, import_url: 1, load_beam: 1, run_js: 4]
+
   import Hologram.Test.Differential
 
+  alias Hologram.Commons.PLT
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Reflection
+
+  @erlang_js_dir Path.join(Reflection.root_dir(), "assets/js/erlang")
 
   @moduletag :tmp_dir
 
@@ -137,17 +145,68 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
       contains_compiled: [:abc, "b"]
     ]
 
-    # The runner has only the Erlang ports.
-    setup_js = """
-    const {default: PortedFunctions} = await import("#{import_url("assets/js/ported_functions.mjs")}");
-    PortedFunctions.define();
-    """
-
     assert_runs_like_beam(source, calls, tmp_dir,
       other_modules: object_codes(elixir_modules(:string_test_ports)),
       ported: CallGraph.manually_ported_elixir_mfas(),
-      setup_js: setup_js
+      setup_js: ported_functions_js()
     )
+  end
+
+  # A fun that waits has no counterpart on the BEAM, where the same calls get a fun that returns the
+  # same value at once.
+  test "port of String.replace/3 waits for a replacement fun", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(string_test_waiting_ports).
+    -export([replace/3, replace_regex/3]).
+
+    replace(Subject, Pattern, Replacement) ->
+      {'Elixir.String':replace(Subject, Pattern, Replacement), done}.
+
+    replace_regex(Subject, Source, Replacement) ->
+      {'Elixir.String':replace(Subject, 'Elixir.Regex':'compile!'(Source), Replacement), done}.
+    """
+
+    binary = compile_erlang(source)
+    load_beam(binary)
+
+    # Its plain version raises, so a call that doesn't go through the waiting code fails.
+    waiting_fun = """
+    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
+      () => { throw new Error("plain version called"); }, null, null,
+      async (match) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return Type.bitstring("<" + Bitstring.toText(match) + ">");
+      })
+    """
+
+    calls = [
+      replace: ["abcb", "b", :fun],
+      replace: ["abc", "", :fun],
+      replace: ["abc", ["b", "c"], :fun],
+      replace: ["abc", "z", :fun],
+      replace: ["abc", "b", "x"],
+      replace: ["abc", ["b", "c"], "x"],
+      replace_regex: ["a1b2", "\\d", :fun]
+    ]
+
+    waiting_names = %{replace: :replace@async, replace_regex: :replace_regex@async}
+
+    js_calls =
+      for {function, args} <- calls,
+          do: {waiting_names[function], replace_fun_arg(args, {:js, waiting_fun})}
+
+    expected =
+      for {function, args} <- calls do
+        plain_args = replace_fun_arg(args, &"<#{&1}>")
+        {:ok, apply(:string_test_waiting_ports, function, plain_args)}
+      end
+
+    assert run_js(binary, js_calls, tmp_dir,
+             copy_mfas: waiting_copies(binary, :string_test_waiting_ports, calls, tmp_dir),
+             other_modules: object_codes(elixir_modules(:string_test_waiting_ports)),
+             ported: CallGraph.manually_ported_elixir_mfas(),
+             setup_js: ported_functions_js()
+           ) == expected
   end
 
   defp object_codes(modules) do
@@ -155,5 +214,54 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
       {^module, binary, _file} = :code.get_object_code(module)
       binary
     end
+  end
+
+  # The runner has only the Erlang ports.
+  defp ported_functions_js do
+    """
+    const {default: PortedFunctions} = await import("#{import_url("assets/js/ported_functions.mjs")}");
+    PortedFunctions.define();
+    """
+  end
+
+  defp replace_fun_arg(args, fun) do
+    Enum.map(args, fn
+      :fun -> fun
+      arg -> arg
+    end)
+  end
+
+  # The copies a build makes when waiting code makes the given calls of the module.
+  defp waiting_copies(binary, module, calls, tmp_dir) do
+    beam_path = Path.join(tmp_dir, "#{module}.beam")
+    File.write!(beam_path, binary)
+
+    infos =
+      for listed_module <- [module | elixir_modules(module)],
+          into: %{},
+          do:
+            {listed_module,
+             CompiledErlang.info(listed_module, @erlang_js_dir, %{
+               module => to_charlist(beam_path)
+             })}
+
+    erlang_infos = Enum.reject(infos, fn {module, _info} -> Reflection.alias?(module) end)
+
+    call_graph =
+      CallGraph.start(
+        erlang_info_plt: PLT.start(items: erlang_infos),
+        erlang_js_dir: @erlang_js_dir
+      )
+
+    for {module, info} <- infos, do: CallGraph.build_beam_module(call_graph, module, info, nil)
+
+    waiting_mfa = {WaitingModule, :action, 3}
+
+    for {function, args} <- calls,
+        do: CallGraph.add_edge(call_graph, waiting_mfa, {module, function, length(args)})
+
+    call_graph
+    |> CallGraph.add_non_discoverable_edges()
+    |> CallGraph.list_async_copy_mfas(MapSet.new([waiting_mfa]))
   end
 end
