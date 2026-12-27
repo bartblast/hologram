@@ -1030,8 +1030,8 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    timeout-minutes: 30
-    name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    timeout-minutes: 35
+    name: Elixir and OTP Test Suites (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       # Runs test suites of OTP and Elixir themselves on the client runtime, in headless Chrome.
@@ -1040,14 +1040,37 @@ jobs:
       # The versions must stay in sync with the lib_tests matrix. These two of its tiers cover
       # every Elixir and Erlang/OTP version there. The third one is left out, because every job
       # takes a slot of the 40-job limit.
+      #
+      # Each tier is split across two runners, because all the suites together take too long on
+      # one. Mix deals the files out by name, not by how long they take, so a new file can move the
+      # slow ones to the other partition, and the time limits have to fit either of them.
+      #
+      # Every tier must list each partition from 1 to its partitions value: a missing one
+      # silently skips its files.
       matrix:
         include:
           - elixir: "1.19.7"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - elixir: "1.19.7"
+            otp: "28.5"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
           - elixir: "1.20.5"
             otp: "29.2"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - elixir: "1.20.5"
+            otp: "29.2"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
+    env:
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -1115,13 +1138,15 @@ jobs:
       - name: Compile lib project
         run: mix compile
 
-      # Step: Execute the stdlib suites and the tests of their runner.
+      # Step: Execute this partition's share of the stdlib suites and the tests of their runner.
+      # Mix sorts the test files and deals them out in turn across the partitions, selecting
+      # this runner's share with MIX_TEST_PARTITION.
       # The files are named, because selecting by tag alone makes ExUnit load every test file of
       # the suite before it excludes the tests in them. --exclude database tells the suite's test
       # helper not to boot the database, so this job needs no server.
       - name: Run lib stdlib tests
-        timeout-minutes: 20
-        run: mix test --warnings-as-errors --only stdlib --exclude database test/conformance test/elixir/support/stdlib_runner_test.exs
+        timeout-minutes: 30
+        run: mix test --warnings-as-errors --only stdlib --exclude database test/conformance test/elixir/support/stdlib_runner_test.exs --partitions ${{ matrix.partitions }}
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs
@@ -1129,7 +1154,7 @@ jobs:
         if: ${{ !cancelled() && (failure() || hashFiles('tmp/chromedriver/**/hangs.txt') != '') }}
         uses: actions/upload-artifact@v7
         with:
-          name: stdlib-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          name: stdlib-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}-partition-${{ matrix.partition }}
           path: tmp/chromedriver
 
   feature_tests:
