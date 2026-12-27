@@ -89,8 +89,8 @@ defmodule Hologram.Compiler.QueryChains do
   a pinned value, with its arguments after the query and its line, whether its order is the one it is
   read in, the line of its first call, which a chain cut before any step is told at, and the database
   read it is handed to, if any, with that call's line. A pinned include is no stage of it. A chain
-  with no stage call has the line of the call its start is handed to, if any. A bare one is an entity
-  module handed to a database read with no stage.
+  with no stage call has the line of the call its start is handed to, or of its function clause's head
+  when there is none. A bare one is an entity module handed to a database read with no stage.
   """
   @type t :: %{
           bare?: boolean,
@@ -110,13 +110,17 @@ defmodule Hologram.Compiler.QueryChains do
   @type shape :: {module | Query.t(), [{atom, list}]}
 
   @doc """
-  Returns the query chains the given function clauses write, outermost first.
+  Returns the query chains the given function clauses write, outermost first. One nothing else gives
+  a line, like a module attribute's query returned as it is, has the line of its clause's head.
   """
   @spec collect([IR.FunctionClause.t()], mfa) :: [t]
   def collect(clauses, mfa) do
-    clauses
-    |> Enum.reduce([], &walk_clause(&1, mfa, &2))
-    |> Enum.reverse()
+    Enum.flat_map(clauses, fn clause ->
+      clause
+      |> walk_clause(mfa, [])
+      |> Enum.reverse()
+      |> Enum.map(&%{&1 | line: &1.line || clause.line})
+    end)
   end
 
   @doc """

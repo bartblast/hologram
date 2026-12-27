@@ -223,13 +223,14 @@ defmodule Hologram.Compiler.QueryChainsTest do
 
     test "collects a query a module attribute holds, returned as it is" do
       recent = Module5.returned()
+      line = source_line(Module5, "def returned,")
 
       assert [
                %{
                  bare?: false,
                  db_read: nil,
                  final_sort?: false,
-                 line: nil,
+                 line: ^line,
                  root: Entity2,
                  start: ^recent,
                  steps: []
@@ -950,9 +951,12 @@ defmodule Hologram.Compiler.QueryChainsTest do
     end
 
     test "refuses the sort of a module attribute's query a derived field returns" do
-      assert_raise Hologram.CompileError,
-                   ~r/derived field :attribute_secrets in .+ filters or sorts on server_only attributes/,
-                   fn -> validate_all!(Module5, :__derived_attribute_secrets__, 0) end
+      error =
+        assert_raise Hologram.CompileError,
+                     ~r/derived field :attribute_secrets in .+ filters or sorts on server_only attributes/,
+                     fn -> validate_all!(Module5, :__derived_attribute_secrets__, 0) end
+
+      assert error.line == source_line(Module5, "derived :attribute_secrets")
     end
 
     test "passes the sort of a module attribute's query that can be sorted again" do
@@ -962,9 +966,14 @@ defmodule Hologram.Compiler.QueryChainsTest do
     end
 
     test "refuses a module attribute's query claiming trust" do
-      assert_raise Hologram.CompileError, ~r/claims the server's authority with trust\(\)/, fn ->
-        validate_all!(Module5, :returned_trusted, 0)
-      end
+      error =
+        assert_raise Hologram.CompileError,
+                     ~r/claims the server's authority with trust\(\)/,
+                     fn ->
+                       validate_all!(Module5, :returned_trusted, 0)
+                     end
+
+      assert error.line == source_line(Module5, "def returned_trusted")
     end
 
     test "names a derived field by its name" do
