@@ -17,6 +17,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
@@ -28,6 +29,8 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Test.NodeRunner
 
   @root Path.expand("../../..", __DIR__)
+
+  @erlang_js_dir Path.join([@root, "assets", "js", "erlang"])
 
   @result_marker "BYTECODE_RUNNER_RESULT "
 
@@ -517,6 +520,30 @@ defmodule Hologram.Test.BytecodeRunner do
     |> IR.for_module(beam_source)
     |> transform.()
     |> Encoder.encode_ir(%Context{module: module})
+  end
+
+  @doc """
+  Returns the options that make `run_js/4` run the given OTP modules compiled from their BEAM files,
+  with their hand ports, as in a build with pausable execution on, which compiles
+  `io:execute_request/3` instead of using its port.
+  """
+  @spec otp_module_opts([module]) :: keyword
+  def otp_module_opts(modules) do
+    other_modules =
+      for module <- modules do
+        {^module, binary, _file} = :code.get_object_code(module)
+        binary
+      end
+
+    ported =
+      for module <- modules,
+          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
+          mfa = {module, name, arity},
+          mfa != {:io, :execute_request, 3} do
+        mfa
+      end
+
+    [other_modules: other_modules, ported: ported]
   end
 
   @doc """
