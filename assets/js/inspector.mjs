@@ -16,6 +16,9 @@ import Utils from "./utils.mjs";
 // dot-separated segments, each starting with an uppercase letter.
 const ALIAS_REGEX = /^Elixir(\.[A-Z][a-zA-Z0-9_]*)*$/;
 
+// The default of the printable_limit option, the same in every supported Elixir version.
+const DEFAULT_PRINTABLE_LIMIT = 4096;
+
 // The radix and the prefix of each value of the base option.
 const INTEGER_BASES = new Map([
   ["binary", {prefix: "0b", radix: 2}],
@@ -53,6 +56,10 @@ const TEXT_ESCAPE_REGEX =
   // combined character is two that the text really holds.
   // eslint-disable-next-line no-control-regex, no-misleading-character-class
   /#\{|[\x00-\x1F"\\\x7F-\u00A0\u034F\u061C\u2000-\u200F\u2028-\u202E\u205F-\u2064\u2066-\u2069\uFEFF\uFFF9-\uFFFC\uFFFE\uFFFF]/g;
+
+// What counts as one character against the printable limit of a string: the interpolation opener or
+// a code point.
+const TEXT_UNIT_REGEX = /#\{|./gsu;
 
 // Prints terms the way Kernel.inspect/2 and IO.inspect/3 do.
 export default class Inspector {
@@ -115,10 +122,10 @@ export default class Inspector {
   // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
   // the limit, the bytes of any other bitstring count against it.
   // Based on Inspect.BitString.inspect/2
-  static #bitstringDoc(term, limit, {base, binaries}) {
-    if (Inspector.#isPrintedAsString(term, base, binaries)) {
+  static #bitstringDoc(term, limit, options) {
+    if (Inspector.#isPrintedAsString(term, options)) {
       return {
-        doc: Type.bitstring(`"${Inspector.#escapeBinary(term)}"`),
+        doc: Type.bitstring(Inspector.#stringText(term, options)),
         limit,
       };
     }
@@ -136,7 +143,7 @@ export default class Inspector {
     const leftoverBitCount = Bitstring.leftoverBitCount(term);
 
     const itemTexts = Array.from(shownBytes, (byte) =>
-      Inspector.#integerText(byte, base),
+      Inspector.#integerText(byte, options.base),
     );
 
     // Elixir prints a byte before it subtracts from the limit, so a refused base raises first
@@ -146,7 +153,7 @@ export default class Inspector {
       itemTexts.push("...");
     } else if (leftoverBitCount > 0) {
       const leftoverBits = bytes.at(-1) >>> (8 - leftoverBitCount);
-      const leftoverText = Inspector.#integerText(leftoverBits, base);
+      const leftoverText = Inspector.#integerText(leftoverBits, options.base);
 
       itemTexts[itemTexts.length - 1] =
         `${leftoverText}::size(${leftoverBitCount})`;
@@ -240,22 +247,6 @@ export default class Inspector {
     Inspector.#assertNumericLimit(limit);
 
     return limit <= 0 ? limit : limit - 1;
-  }
-
-  // Spells a binary the way a string literal does. It doesn't have to be valid UTF-8.
-  // Based on Code.Identifier.escape/4
-  static #escapeBinary(binary) {
-    const text = Bitstring.toText(binary);
-
-    if (text !== false) return Inspector.#escapeText(text);
-
-    return Bitstring.toUtf8Runs(binary)
-      .map((run) =>
-        typeof run === "string"
-          ? Inspector.#escapeText(run)
-          : Array.from(run, (byte) => Inspector.#escapeByte(byte)).join(""),
-      )
-      .join("");
   }
 
   // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't
@@ -470,22 +461,65 @@ export default class Inspector {
     );
   }
 
+  // Whether none of the first limit characters of a binary is an invalid byte or a character that
+  // isn't printable.
+  // Based on String.printable?/2
+  static #isPrintableBinary(binary, limit) {
+    const shortText = Inspector.#shortText(binary, limit);
+
+    const runs =
+      shortText === null
+        ? Bitstring.leadingUtf8Runs(binary, limit)
+        : [shortText];
+
+    let remaining = limit;
+
+    for (const run of runs) {
+      if (remaining === 0) return true;
+      if (typeof run !== "string") return false;
+
+      for (const char of run) {
+        if (remaining === 0) return true;
+        if (!Bitstring.isPrintableCodePoint(char.codePointAt(0))) return false;
+
+        --remaining;
+      }
+    }
+
+    return true;
+  }
+
   // An unknown value of the binaries option acts as :as_binaries, as in Elixir.
-  static #isPrintedAsString(term, base, binaries) {
+  static #isPrintedAsString(term, options) {
     if (!Type.isBinary(term)) return false;
+
+    const {base, binaries, printableLimit, printableLimitTerm} = options;
 
     switch (Type.atomText(binaries)) {
       case "as_strings":
         return true;
 
       case "infer":
+        // Elixir reads the printable limit before the base
+        if (!Inspector.#isValidPrintableLimit(printableLimit)) {
+          Interpreter.raiseFunctionClauseError("String", "printable?", 2, [
+            term,
+            printableLimitTerm,
+          ]);
+        }
+
         return (
-          Bitstring.isPrintableText(term) && Type.atomText(base) === "decimal"
+          Type.atomText(base) === "decimal" &&
+          Inspector.#isPrintableBinary(term, printableLimit)
         );
 
       default:
         return false;
     }
+  }
+
+  static #isValidPrintableLimit(printableLimit) {
+    return printableLimit !== null && printableLimit >= 0;
   }
 
   static #joinDocs(docs, isFlex, separator = ",") {
@@ -661,7 +695,9 @@ export default class Inspector {
   // ones are ignored. The limit is a JS number, or the term itself when it isn't one: Elixir
   // compares the limit with 0 and raises only when it subtracts from it. A float is moved to half
   // below the next integer, which shows as many items and stays distinct from an integer limit. The
-  // base isn't checked: Elixir raises for it only when it prints an integer or a byte.
+  // base isn't checked: Elixir raises for it only when it prints an integer or a byte. The printable
+  // limit isn't checked either: it is a JS number, or null when it isn't an integer or :infinity,
+  // next to its term.
   // Based on Inspect.Opts.new/1, Kernel.inspect/2 and IO.inspect/3
   static #parseOptions(opts, followsWidthAlways) {
     const values = {
@@ -670,6 +706,7 @@ export default class Inspector {
       custom_options: Type.list(),
       limit: Type.integer(Config.inspectLimit()),
       pretty: Type.boolean(false),
+      printable_limit: Type.integer(DEFAULT_PRINTABLE_LIMIT),
       width: Type.integer(80),
     };
 
@@ -709,11 +746,21 @@ export default class Inspector {
       limit = Infinity;
     }
 
+    let printableLimit = null;
+
+    if (Type.isInteger(values.printable_limit)) {
+      printableLimit = Number(Type.integerToBigInt(values.printable_limit));
+    } else if (Type.atomText(values.printable_limit) === "infinity") {
+      printableLimit = Infinity;
+    }
+
     return {
       base: values.base,
       binaries: values.binaries,
       customOptions: values.custom_options,
       limit,
+      printableLimit,
+      printableLimitTerm: values.printable_limit,
       width:
         followsWidthAlways || Type.isTrue(values.pretty)
           ? values.width
@@ -752,6 +799,53 @@ export default class Inspector {
       ),
       limit,
     };
+  }
+
+  // The text of a binary that is valid UTF-8 and can't have more characters than the limit, null for
+  // any other. Such a binary needs no counting.
+  static #shortText(binary, limit) {
+    let text = Bitstring.cachedText(binary);
+
+    if (text === null && Bitstring.byteCount(binary) <= limit) {
+      text = Bitstring.toText(binary);
+    }
+
+    return typeof text === "string" && text.length <= limit ? text : null;
+  }
+
+  // Spells a binary the way a string literal does, up to the printable limit. It doesn't have to be
+  // valid UTF-8.
+  // Based on Inspect.BitString.inspect/2 and Code.Identifier.escape/4
+  static #stringText(binary, {printableLimit}) {
+    if (!Inspector.#isValidPrintableLimit(printableLimit)) {
+      Interpreter.raiseFunctionClauseError("Code.Identifier", "escape", 4);
+    }
+
+    const shortText = Inspector.#shortText(binary, printableLimit);
+
+    if (shortText !== null) return `"${Inspector.#escapeText(shortText)}"`;
+
+    // One character more than the limit tells whether something is left
+    const runs = Bitstring.leadingUtf8Runs(binary, printableLimit + 1);
+
+    let text = "";
+    let remaining = printableLimit;
+
+    for (const run of runs) {
+      const isText = typeof run === "string";
+      const units = isText ? run.match(TEXT_UNIT_REGEX) : Array.from(run);
+      const shownUnits = units.slice(0, remaining);
+
+      text += isText
+        ? Inspector.#escapeText(shownUnits.join(""))
+        : shownUnits.map((byte) => Inspector.#escapeByte(byte)).join("");
+
+      if (shownUnits.length < units.length) return `"${text}" <> ...`;
+
+      remaining -= shownUnits.length;
+    }
+
+    return `"${text}"`;
   }
 
   // Returns the document of the term. The generators of the containers being printed are kept in an

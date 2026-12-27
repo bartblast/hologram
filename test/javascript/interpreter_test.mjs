@@ -8379,6 +8379,158 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("printable_limit option", () => {
+      const inspectWithLimit = (term, limit, opts = {}) =>
+        Interpreter.inspect(
+          term,
+          Type.keywordList(
+            Object.entries({
+              printable_limit:
+                typeof limit === "number" ? Type.integer(limit) : limit,
+              ...opts,
+            }).map(([name, value]) => [Type.atom(name), value]),
+          ),
+        );
+
+      it("cuts a string longer than the limit", () => {
+        // "abc", from text and from bytes
+        for (const buildTerm of [
+          () => Type.bitstring("abc"),
+          () => Bitstring.fromBytes([97, 98, 99]),
+        ]) {
+          assert.equal(inspectWithLimit(buildTerm(), 2), '"ab" <> ...');
+          assert.equal(inspectWithLimit(buildTerm(), 3), '"abc"');
+          assert.equal(inspectWithLimit(buildTerm(), 4), '"abc"');
+        }
+      });
+
+      it("zero", () => {
+        assert.equal(inspectWithLimit(Type.bitstring("abc"), 0), '"" <> ...');
+        assert.equal(inspectWithLimit(Type.bitstring(""), 0), '""');
+
+        // No character is checked for being printable
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([255]), 0),
+          '"" <> ...',
+        );
+      });
+
+      it(":infinity", () => {
+        const text = "a".repeat(5000);
+        const infinity = Type.atom("infinity");
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring(text), infinity),
+          `"${text}"`,
+        );
+
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([97, 255]), infinity, {
+            binaries: Type.atom("as_strings"),
+          }),
+          '"a\\xFF"',
+        );
+      });
+
+      it("defaults to 4096", () => {
+        const text = "a".repeat(4096);
+
+        assert.equal(Interpreter.inspect(Type.bitstring(text)), `"${text}"`);
+
+        assert.equal(
+          Interpreter.inspect(Type.bitstring(text + "a")),
+          `"${text}" <> ...`,
+        );
+      });
+
+      it("counts code points", () => {
+        const text = "é全😀b";
+
+        for (const buildTerm of [
+          () => Type.bitstring(text),
+          () => Bitstring.fromBytes(new TextEncoder().encode(text)),
+        ]) {
+          assert.equal(inspectWithLimit(buildTerm(), 2), '"é全" <> ...');
+          assert.equal(inspectWithLimit(buildTerm(), 3), '"é全😀" <> ...');
+          assert.equal(inspectWithLimit(buildTerm(), 4), '"é全😀b"');
+        }
+      });
+
+      it("counts an escaped character as one", () => {
+        assert.equal(
+          inspectWithLimit(Type.bitstring('\n"\u200Bab'), 3),
+          '"\\n\\"\\u200B" <> ...',
+        );
+      });
+
+      it("counts an interpolation opener as one", () => {
+        assert.equal(
+          inspectWithLimit(Type.bitstring("#{#{a"), 1),
+          '"\\#{" <> ...',
+        );
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("#{#{a"), 2),
+          '"\\#{\\#{" <> ...',
+        );
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("#{#{a"), 3),
+          '"\\#{\\#{a"',
+        );
+        assert.equal(inspectWithLimit(Type.bitstring("#a"), 1), '"#" <> ...');
+      });
+
+      it("shows an invalid byte that an interpolation opener brings within the limit", () => {
+        // "#{" and an invalid byte
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([35, 123, 255]), 2),
+          '"\\#{\\xFF"',
+        );
+      });
+
+      it("checks only the characters within the limit for being printable", () => {
+        for (const term of [
+          Bitstring.fromBytes([97, 98, 255]),
+          Type.bitstring("ab\x01"),
+        ]) {
+          assert.equal(inspectWithLimit(term, 2), '"ab" <> ...');
+        }
+
+        assert.equal(
+          inspectWithLimit(Bitstring.fromBytes([97, 98, 255]), 3),
+          "<<97, 98, 255>>",
+        );
+
+        assert.equal(
+          inspectWithLimit(Type.bitstring("ab\x01"), 3),
+          "<<97, 98, 1>>",
+        );
+      });
+
+      it("counts each invalid byte with :as_strings", () => {
+        const term = Bitstring.fromBytes([97, 255, 254, 98]);
+        const opts = {binaries: Type.atom("as_strings")};
+
+        assert.equal(inspectWithLimit(term, 2, opts), '"a\\xFF" <> ...');
+        assert.equal(inspectWithLimit(term, 3, opts), '"a\\xFF\\xFE" <> ...');
+        assert.equal(inspectWithLimit(term, 4, opts), '"a\\xFF\\xFEb"');
+      });
+
+      it("isn't shared by nested strings", () => {
+        const term = Type.list([
+          Type.bitstring("abc"),
+          Type.map([[Type.atom("a"), Type.bitstring("def")]]),
+          Type.tuple([Type.bitstring("gh")]),
+        ]);
+
+        assert.equal(
+          inspectWithLimit(term, 2),
+          '["ab" <> ..., %{a: "de" <> ...}, {"gh"}]',
+        );
+      });
+    });
+
     describe("refused options", () => {
       const list = Type.list([Type.integer(1)]);
 
@@ -8579,6 +8731,69 @@ describe("Interpreter", () => {
             }),
           "ArithmeticError",
           "bad argument in arithmetic expression: :abc - 1",
+        );
+      });
+
+      it("raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is checked for being printable", () => {
+        for (const limit of [
+          Type.integer(-1),
+          Type.atom("abc"),
+          Type.float(1.0),
+        ]) {
+          for (const term of [Type.bitstring("abc"), Type.bitstring("")]) {
+            for (const base of ["decimal", "hex"]) {
+              assertBoxedError(
+                () =>
+                  inspectWith(term, {
+                    base: Type.atom(base),
+                    printable_limit: limit,
+                  }),
+                "FunctionClauseError",
+                buildFunctionClauseErrorMsg("String.printable?/2", [
+                  term,
+                  limit,
+                ]),
+              );
+            }
+          }
+        }
+      });
+
+      it("raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is printed with :as_strings", () => {
+        for (const limit of [
+          Type.integer(-1),
+          Type.atom("abc"),
+          Type.float(1.0),
+        ]) {
+          for (const term of [Type.bitstring("abc"), Type.bitstring("")]) {
+            assertBoxedError(
+              () =>
+                inspectWith(term, {
+                  binaries: Type.atom("as_strings"),
+                  printable_limit: limit,
+                }),
+              "FunctionClauseError",
+              "no function clause matching in Code.Identifier.escape/4",
+            );
+          }
+        }
+      });
+
+      it("doesn't read the printable limit when no binary is printed as a string", () => {
+        const opts = {printable_limit: Type.atom("abc")};
+
+        assert.equal(inspectWith(Type.integer(1), opts), "1");
+        assert.equal(
+          inspectWith(Type.bitstring([1, 1]), opts),
+          "<<3::size(2)>>",
+        );
+
+        assert.equal(
+          inspectWith(Type.bitstring("abc"), {
+            binaries: Type.atom("as_binaries"),
+            ...opts,
+          }),
+          "<<97, 98, 99>>",
         );
       });
 

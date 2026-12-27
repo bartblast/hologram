@@ -1012,6 +1012,81 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "%{__exception__: 1, __struct__: 2}"
     end
 
+    test "printable_limit option, cuts a string longer than the limit" do
+      assert Kernel.inspect("abc", printable_limit: 2) == ~s'"ab" <> ...'
+      assert Kernel.inspect("abc", printable_limit: 3) == ~s'"abc"'
+      assert Kernel.inspect("abc", printable_limit: 4) == ~s'"abc"'
+    end
+
+    test "printable_limit option, zero" do
+      assert Kernel.inspect("abc", printable_limit: 0) == ~s'"" <> ...'
+      assert Kernel.inspect("", printable_limit: 0) == ~s'""'
+
+      # No character is checked for being printable
+      assert Kernel.inspect(<<255>>, printable_limit: 0) == ~s'"" <> ...'
+    end
+
+    test "printable_limit option, :infinity" do
+      text = String.duplicate("a", 5000)
+
+      assert Kernel.inspect(text, printable_limit: :infinity) == ~s'"#{text}"'
+
+      assert Kernel.inspect(<<97, 255>>, printable_limit: :infinity, binaries: :as_strings) ==
+               ~S'"a\xFF"'
+    end
+
+    test "printable_limit option, defaults to 4096" do
+      text = String.duplicate("a", 4096)
+
+      assert Kernel.inspect(text) == ~s'"#{text}"'
+      assert Kernel.inspect(text <> "a") == ~s'"#{text}" <> ...'
+    end
+
+    test "printable_limit option, counts code points" do
+      assert Kernel.inspect("é全😀b", printable_limit: 2) == ~s'"é全" <> ...'
+      assert Kernel.inspect("é全😀b", printable_limit: 3) == ~s'"é全😀" <> ...'
+      assert Kernel.inspect("é全😀b", printable_limit: 4) == ~s'"é全😀b"'
+    end
+
+    test "printable_limit option, counts an escaped character as one" do
+      assert Kernel.inspect("\n\"\u200Bab", printable_limit: 3) == ~S'"\n\"\u200B" <> ...'
+    end
+
+    test "printable_limit option, counts an interpolation opener as one" do
+      assert Kernel.inspect("\#{\#{a", printable_limit: 1) == ~S'"\#{" <> ...'
+      assert Kernel.inspect("\#{\#{a", printable_limit: 2) == ~S'"\#{\#{" <> ...'
+      assert Kernel.inspect("\#{\#{a", printable_limit: 3) == ~S'"\#{\#{a"'
+      assert Kernel.inspect("#a", printable_limit: 1) == ~S'"#" <> ...'
+    end
+
+    test "printable_limit option, shows an invalid byte that an interpolation opener brings within the limit" do
+      assert Kernel.inspect("\#{" <> <<255>>, printable_limit: 2) == ~S'"\#{\xFF"'
+    end
+
+    test "printable_limit option, checks only the characters within the limit for being printable" do
+      assert Kernel.inspect(<<97, 98, 255>>, printable_limit: 2) == ~s'"ab" <> ...'
+      assert Kernel.inspect("ab\x01", printable_limit: 2) == ~s'"ab" <> ...'
+      assert Kernel.inspect(<<97, 98, 255>>, printable_limit: 3) == "<<97, 98, 255>>"
+      assert Kernel.inspect("ab\x01", printable_limit: 3) == "<<97, 98, 1>>"
+    end
+
+    test "printable_limit option, counts each invalid byte with :as_strings" do
+      term = <<97, 255, 254, 98>>
+
+      assert Kernel.inspect(term, printable_limit: 2, binaries: :as_strings) ==
+               ~S'"a\xFF" <> ...'
+
+      assert Kernel.inspect(term, printable_limit: 3, binaries: :as_strings) ==
+               ~S'"a\xFF\xFE" <> ...'
+
+      assert Kernel.inspect(term, printable_limit: 4, binaries: :as_strings) == ~S'"a\xFF\xFEb"'
+    end
+
+    test "printable_limit option, isn't shared by nested strings" do
+      assert Kernel.inspect(["abc", %{a: "def"}, {"gh"}], printable_limit: 2) ==
+               ~s'["ab" <> ..., %{a: "de" <> ...}, {"gh"}]'
+    end
+
     # The client's message has no arguments
     test "refused options, raises FunctionClauseError if an option isn't a pair" do
       expected_msg = ~r"^no function clause matching in anonymous fn/2 in Kernel\.struct/2"
@@ -1116,6 +1191,41 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert_error ArithmeticError, "bad argument in arithmetic expression: :abc - 1", fn ->
         Kernel.inspect([1], limit: wrap_term(:abc), pretty: true, width: wrap_term(:abc))
       end
+    end
+
+    test "refused options, raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is checked for being printable" do
+      for limit <- [-1, :abc, 1.0], term <- ["abc", ""], base <- [:decimal, :hex] do
+        expected_msg =
+          "String.printable?/2"
+          |> build_function_clause_error_msg([term, limit])
+          |> Regex.escape()
+          |> then(&Regex.compile!("^" <> &1))
+
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect(term, base: base, printable_limit: wrap_term(limit))
+        end
+      end
+    end
+
+    # The client's message has no arguments
+    test "refused options, raises FunctionClauseError if the printable limit isn't :infinity or a non-negative integer and a binary is printed with :as_strings" do
+      expected_msg = ~r"^no function clause matching in Code\.Identifier\.escape/4"
+
+      for limit <- [-1, :abc, 1.0], term <- ["abc", ""] do
+        assert_error FunctionClauseError, expected_msg, fn ->
+          Kernel.inspect(term, binaries: :as_strings, printable_limit: wrap_term(limit))
+        end
+      end
+    end
+
+    test "refused options, doesn't read the printable limit when no binary is printed as a string" do
+      limit = wrap_term(:abc)
+
+      assert Kernel.inspect(1, printable_limit: limit) == "1"
+      assert Kernel.inspect(<<3::size(2)>>, printable_limit: limit) == "<<3::size(2)>>"
+
+      assert Kernel.inspect("abc", binaries: :as_binaries, printable_limit: limit) ==
+               "<<97, 98, 99>>"
     end
 
     test "refused options, raises FunctionClauseError if custom_options isn't a list and a map is printed" do

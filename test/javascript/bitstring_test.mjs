@@ -9024,53 +9024,6 @@ describe("Bitstring", () => {
     });
   });
 
-  describe("isPrintableText()", () => {
-    it("empty text", () => {
-      assert.isTrue(Bitstring.isPrintableText(Type.bitstring("")));
-    });
-
-    it("ASCII text", () => {
-      assert.isTrue(Bitstring.isPrintableText(Type.bitstring("abc")));
-    });
-
-    it("Unicode text (Chinese)", () => {
-      assert.isTrue(Bitstring.isPrintableText(Type.bitstring("全息图")));
-    });
-
-    it("with non-printable character", () => {
-      // \x01 is not printable
-      assert.isFalse(Bitstring.isPrintableText(Type.bitstring("a\x01b")));
-    });
-
-    it("with invalid UTF-8 sequence", () => {
-      const bitstring = Bitstring.fromBytes([255, 255]);
-      assert.isFalse(Bitstring.isPrintableText(bitstring));
-    });
-
-    it("with leftover bits", () => {
-      // prettier-ignore
-      const bits = [
-        0, 1, 1, 0, 0, 0, 0, 1, // "a"
-        0, 1, 1, 0, 0, 0, 1, 0, // "b"
-        1, 0, 1
-      ];
-
-      const bitstring = Bitstring.fromBits(bits);
-
-      assert.isFalse(Bitstring.isPrintableText(bitstring));
-    });
-
-    it("sets the text field if the bytes sequence is representable as text", () => {
-      // "abc"
-      const bitstring = Bitstring.fromBytes([97, 98, 99]);
-
-      assert.isNull(bitstring.text);
-
-      Bitstring.isPrintableText(bitstring);
-      assert.equal(bitstring.text, "abc");
-    });
-  });
-
   describe("isText()", () => {
     describe("based on text field", () => {
       it("empty text", () => {
@@ -9166,6 +9119,97 @@ describe("Bitstring", () => {
 
     it("not an integer or a bigint", () => {
       assert.isFalse(Bitstring.isUnicodeScalarValue("abc"));
+    });
+  });
+
+  describe("leadingUtf8Runs()", () => {
+    it("text-backed", () => {
+      const bitstring = Type.bitstring("abcdef");
+
+      assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, 2), ["abcd"]);
+      assert.isNull(bitstring.bytes);
+    });
+
+    it("text-backed, characters of 2 UTF-16 code units", () => {
+      const bitstring = Type.bitstring("😀😁😂");
+
+      assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, 2), ["😀😁"]);
+    });
+
+    it("bytes-backed", () => {
+      const bitstring = Bitstring.fromBytes([97, 98, 99, 100, 101, 102]);
+
+      assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, 1), ["abcd"]);
+      assert.isNull(bitstring.text);
+    });
+
+    it("bytes-backed, not starting at bit 0", () => {
+      const bitstring = bitstringView([97, 255, 98, 99, 100, 101], 5);
+
+      assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, 1), [
+        "a",
+        new Uint8Array([255]),
+        "bc",
+      ]);
+    });
+
+    it("bytes-backed, known not to be text", () => {
+      const bitstring = Bitstring.fromBytes([97, 98, 99, 100, 255]);
+      Bitstring.markNotText(bitstring);
+
+      assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, 1), ["abcd"]);
+    });
+
+    it("invalid bytes", () => {
+      const bitstring = Bitstring.fromBytes([255, 97, 254, 253, 98]);
+
+      assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, 1), [
+        new Uint8Array([255]),
+        "a",
+        new Uint8Array([254, 253]),
+      ]);
+    });
+
+    it("character cut at the end of the part", () => {
+      // "全😀"
+      const bytes = [0xe5, 0x85, 0xa8, 0xf0, 0x9f, 0x98, 0x80];
+
+      assert.deepStrictEqual(
+        Bitstring.leadingUtf8Runs(Type.bitstring("a😀b"), 1),
+        ["a\uD83D"],
+      );
+
+      assert.deepStrictEqual(
+        Bitstring.leadingUtf8Runs(Bitstring.fromBytes(bytes), 1),
+        ["全", new Uint8Array([0xf0])],
+      );
+    });
+
+    it("count past the end", () => {
+      const bytes = [97, 98, 255];
+
+      for (const count of [3, 100, Infinity]) {
+        assert.deepStrictEqual(
+          Bitstring.leadingUtf8Runs(Type.bitstring("abc"), count),
+          ["abc"],
+        );
+
+        assert.deepStrictEqual(
+          Bitstring.leadingUtf8Runs(Bitstring.fromBytes(bytes), count),
+          ["ab", new Uint8Array([255])],
+        );
+      }
+    });
+
+    it("no characters", () => {
+      for (const [bitstring, count] of [
+        [Type.bitstring("abc"), 0],
+        [Bitstring.fromBytes([97, 98]), 0],
+        [Type.bitstring(""), 1],
+        [Bitstring.fromBytes([]), 1],
+      ]) {
+        assert.deepStrictEqual(Bitstring.leadingUtf8Runs(bitstring, count), []);
+      }
     });
   });
 
