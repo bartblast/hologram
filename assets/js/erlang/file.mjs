@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import ERTS from "../erts.mjs";
 import Type from "../type.mjs";
 
 // IMPORTANT!
@@ -56,6 +57,136 @@ const Erlang_File = {
     return true;
   },
   // End _is_path/1
+  // Deps: []
+
+  // Writes a term the way ~w does in io_lib:format/2: as a charlist that nests other lists the way
+  // io_lib:write/1 nests them.
+  // A map with more than 32 keys is written in the client's key order, not in the BEAM's hash order.
+  // Start _write_term/1
+  "_write_term/1": (term) => {
+    const comma = Type.integer(44);
+
+    const enclose = (opening, items, closing) =>
+      Type.list([
+        ...Type.listToArray(Type.charlist(opening)),
+        Type.list(items),
+        ...Type.listToArray(Type.charlist(closing)),
+      ]);
+
+    const separate = (items) =>
+      items.flatMap((item, index) => (index === 0 ? [item] : [comma, item]));
+
+    const writeBitstring = (bitstring) => {
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+      const values = Array.from(Bitstring.toBytes(bitstring));
+
+      if (leftoverBitCount > 0) {
+        values.push(values.pop() >>> (8 - leftoverBitCount));
+      }
+
+      const items = separate(
+        values.map((value) => Type.charlist(String(value))),
+      );
+
+      if (leftoverBitCount > 0) {
+        items.push(Type.integer(58), Type.charlist(String(leftoverBitCount)));
+      }
+
+      return enclose("<<", items, ">>");
+    };
+
+    // The walk doesn't recurse, as a term can nest deeper than the JS stack allows. An entry is a
+    // term to write, or a function that builds the text of a container once its items are written.
+    const pending = [term];
+    const written = [];
+
+    const writeItems = (items, build) => {
+      pending.push(() => {
+        // The last item is written first.
+        const texts = written.splice(written.length - items.length).reverse();
+        written.push(build(texts));
+      });
+
+      for (const item of items) {
+        pending.push(item);
+      }
+    };
+
+    while (pending.length > 0) {
+      const entry = pending.pop();
+
+      if (typeof entry === "function") {
+        entry();
+      } else if (Type.isBitstring(entry)) {
+        written.push(writeBitstring(entry));
+      } else if (Type.isNonemptyList(entry)) {
+        writeItems(Type.listToArray(entry), (texts) => {
+          const items = separate(texts);
+
+          if (!Type.isProperList(entry)) {
+            items[items.length - 2] = Type.integer(124);
+          }
+
+          return enclose("[", items, "]");
+        });
+      } else if (Type.isTuple(entry) && Type.tupleSize(entry) > 0) {
+        writeItems(Type.tupleToArray(entry), (texts) =>
+          enclose("{", separate(texts), "}"),
+        );
+      } else if (Type.isMap(entry) && Type.mapSize(entry) > 0) {
+        writeItems(Type.mapEntries(entry).flat(), (texts) => {
+          const pairs = [];
+
+          for (let i = 0; i < texts.length; i += 2) {
+            pairs.push(
+              Type.list([texts[i], Type.charlist(" => "), texts[i + 1]]),
+            );
+          }
+
+          return enclose("#{", separate(pairs), "}");
+        });
+      } else if (Type.isNativeRecord(entry)) {
+        const names = [
+          Type.nativeRecordModule(entry),
+          Type.nativeRecordName(entry),
+          ...Type.nativeRecordFieldNames(entry),
+        ];
+
+        writeItems(
+          [...names, ...Type.nativeRecordValues(entry)],
+          ([module, name, ...texts]) => {
+            const fieldCount = texts.length / 2;
+
+            const fields = texts
+              .slice(0, fieldCount)
+              .flatMap((fieldName, index) => [
+                ...(index === 0 ? [] : [Type.charlist(",")]),
+                fieldName,
+                Type.charlist(" = "),
+                texts[fieldCount + index],
+              ]);
+
+            return Type.list([
+              Type.integer(35),
+              module,
+              Type.integer(58),
+              name,
+              Type.integer(123),
+              Type.list(fields),
+              Type.integer(125),
+            ]);
+          },
+        );
+      } else {
+        // ~p writes a term that holds no other terms the way ~w does.
+        const text = ERTS.erlangTermPrinter.printAfter("", entry);
+        written.push(Type.charlist(text));
+      }
+    }
+
+    return written[0];
+  },
+  // End _write_term/1
   // Deps: []
 
   // Start get_cwd/0
