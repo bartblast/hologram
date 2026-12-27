@@ -1085,6 +1085,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # The sizes are given, since the BEAM aborts when it can't allocate an array, and the run would draw
+  # them from any positive integers.
+  test ":counters", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_modes(:counters, tmp_dir,
+      args: counters_args(),
+      calls: 0,
+      other_modules: [:atomics]
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
       groups?: true,
@@ -2359,6 +2369,35 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       ],
       {:sub, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
       {:sub_get, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]]
+    }
+  end
+
+  # An array is a tuple with a reference, which no arg can be, so all but new/2 only raise.
+  defp counters_args do
+    %{
+      {:add, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
+      {:get, 2} => [[:not_ref, 1], [:not_ref, :abc]],
+      {:info, 1} => [[:not_ref]],
+      {:new, 2} => [
+        [1, []],
+        [10, [:atomics]],
+        [1, [:write_concurrency]],
+        [17, [:write_concurrency]],
+        [0, []],
+        [-1, [:atomics]],
+        [0, [:write_concurrency]],
+        [:abc, []],
+        [:abc, [:write_concurrency]],
+        [2 ** 61, []],
+        [2 ** 64, [:atomics]],
+        [2 ** 59, [:write_concurrency]],
+        [2 ** 64, [:write_concurrency]],
+        [1, [:abc]],
+        [1, [:atomics, :write_concurrency]],
+        [1, :abc]
+      ],
+      {:put, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
+      {:sub, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]]
     }
   end
 

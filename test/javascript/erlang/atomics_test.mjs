@@ -76,17 +76,12 @@ describe("Erlang_Atomics", () => {
     });
   };
 
-  const buildWrongRefs = () => {
-    const countersArray = new BigInt64Array(3);
-    countersArray[Symbol.for("hologram.atomic_array")] = "counters";
-
-    return [
-      Type.atom("abc"),
-      Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
-      ERTS.registerNativeObject(countersArray),
-      ERTS.registerNativeObject({}),
-    ];
-  };
+  const buildWrongRefs = () => [
+    Type.atom("abc"),
+    Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+    Erlang_Erts_Internal["counters_new/1"](Type.integer(3)),
+    ERTS.registerNativeObject({}),
+  ];
 
   // The other args are valid.
   const testWrongRefOrIndex = (functionName, otherArgs) => {

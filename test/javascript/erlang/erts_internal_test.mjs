@@ -437,6 +437,143 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("counters_info/1", () => {
+    const countersInfo = Erlang_Erts_Internal["counters_info/1"];
+    const countersNew = Erlang_Erts_Internal["counters_new/1"];
+
+    it("returns the size and the memory of the array", () => {
+      for (const [size, memory] of [
+        [1, 160],
+        [8, 160],
+        [9, 288],
+      ]) {
+        assert.deepStrictEqual(
+          countersInfo(countersNew(Type.integer(size))),
+          Type.map([
+            [Type.atom("memory"), Type.integer(memory)],
+            [Type.atom("size"), Type.integer(size)],
+          ]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the argument is not a reference of a counters array", () => {
+      const atomicsRef = Erlang_Erts_Internal["atomics_new/2"](
+        Type.integer(3),
+        Type.integer(1),
+      );
+
+      for (const ref of [
+        Type.atom("abc"),
+        Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+        atomicsRef,
+        ERTS.registerNativeObject({}),
+      ]) {
+        assertBoxedError(
+          () => countersInfo(ref),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("abc")];
+      let caught;
+
+      try {
+        countersInfo(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "counters_info",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
+  });
+
+  describe("counters_new/1", () => {
+    const countersNew = Erlang_Erts_Internal["counters_new/1"];
+
+    it("returns a new reference on each call", () => {
+      const ref1 = countersNew(Type.integer(1));
+      const ref2 = countersNew(Type.integer(1));
+
+      assert.isTrue(Type.isReference(ref1));
+      assert.isTrue(Type.isReference(ref2));
+      assert.notDeepEqual(ref1, ref2);
+    });
+
+    it("raises ArgumentError if the size is not a positive integer", () => {
+      for (const size of [
+        Type.integer(0),
+        Type.integer(-1),
+        Type.integer(-(2n ** 70n)),
+        Type.float(1.0),
+        Type.atom("abc"),
+      ]) {
+        assertBoxedError(
+          () => countersNew(size),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises SystemLimitError if the size is too big", () => {
+      for (const size of [2n ** 59n, 2n ** 64n]) {
+        assertBoxedError(
+          () => countersNew(Type.integer(size)),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM aborts when it can't allocate the array.
+    it("raises SystemLimitError if the browser can't allocate the array", () => {
+      assertBoxedError(
+        () => countersNew(Type.integer(2n ** 59n - 1n)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.integer(0)];
+      let caught;
+
+      try {
+        countersNew(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "counters_new",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
+  });
+
   describe("create_dist_channel/3", () => {
     const createDistChannel = Erlang_Erts_Internal["create_dist_channel/3"];
 

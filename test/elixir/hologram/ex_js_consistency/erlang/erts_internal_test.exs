@@ -302,6 +302,82 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "counters_info/1" do
+    # The BEAM's memory depends on the number of schedulers, while the client has one.
+    test "returns the size and the memory of the array" do
+      for {size, cache_lines} <- [{1, 1}, {8, 1}, {9, 2}] do
+        ref = :erts_internal.counters_new(size)
+        memory = 32 + 64 * (System.schedulers() + 1) * cache_lines
+
+        assert :erts_internal.counters_info(ref) == %{memory: memory, size: size}
+      end
+    end
+
+    test "raises ArgumentError if the argument is not a reference of a counters array" do
+      atomics_ref = :erts_internal.atomics_new(3, 1)
+
+      for ref <- [:abc, make_ref(), atomics_ref, :ets.new(:my_table, [])] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :counters_info, [ref]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      ref = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erts_internal.counters_info(ref)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :counters_info, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "counters_new/1" do
+    # The client-only test has no counterpart here, as the BEAM aborts when it can't allocate the array:
+    # "raises SystemLimitError if the browser can't allocate the array"
+
+    test "returns a new reference on each call" do
+      ref_1 = :erts_internal.counters_new(1)
+      ref_2 = :erts_internal.counters_new(1)
+
+      assert is_reference(ref_1)
+      assert is_reference(ref_2)
+      refute ref_1 == ref_2
+    end
+
+    test "raises ArgumentError if the size is not a positive integer" do
+      for size <- [0, -1, -(2 ** 70), 1.0, :abc] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :counters_new, [size]}
+      end
+    end
+
+    test "raises SystemLimitError if the size is too big" do
+      for size <- [2 ** 59, 2 ** 64] do
+        assert_error SystemLimitError,
+                     "a system limit has been reached",
+                     {:erts_internal, :counters_new, [size]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      size = wrap_term(0)
+
+      top_frame =
+        try do
+          :erts_internal.counters_new(size)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :counters_new, [0], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "create_dist_channel/3" do
     test "plausible args" do
       assert :erts_internal.create_dist_channel(:a@host, self(), {0, 1}) == :badarg
