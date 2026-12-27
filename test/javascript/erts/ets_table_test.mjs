@@ -1587,6 +1587,86 @@ describe("EtsTable", () => {
       assertChunks(table, left);
     });
 
+    describe("objectsBefore() and objectsFrom()", () => {
+      // The first numbers of the second and the third chunk.
+      const [edge1, edge2] = buildNumbersTable(ascending)
+        .chunks.slice(1, 3)
+        .map(([object]) => Type.integerToNumber(Type.tupleGet(object, 0)));
+
+      function isBelow(number) {
+        return (key) => Interpreter.compareTerms(key, float(number)) < 0;
+      }
+
+      // Checks both walks from the given place, which splits the numbers at the given index.
+      function assertWalks(number, index) {
+        const table = buildNumbersTable(ascending);
+        const objects = ascending.map((other) => tuple([integer(other)]));
+
+        assert.deepStrictEqual(
+          [...table.objectsBefore(isBelow(number))],
+          objects.slice(0, index).reverse(),
+        );
+
+        assert.deepStrictEqual(
+          [...table.objectsFrom(isBelow(number))],
+          objects.slice(index),
+        );
+      }
+
+      it("empty table", () => {
+        const table = buildTable("ordered_set");
+
+        assert.deepStrictEqual([...table.objectsBefore(isBelow(0))], []);
+        assert.deepStrictEqual([...table.objectsFrom(isBelow(0))], []);
+      });
+
+      it("at the start", () => {
+        assertWalks(-1, 0);
+        assertWalks(0, 0);
+        assertWalks(0.5, 1);
+      });
+
+      it("in the middle", () => {
+        assertWalks(3, 3);
+        assertWalks(edge1 + 2.5, edge1 + 3);
+      });
+
+      it("at a chunk's edge", () => {
+        for (const edge of [edge1, edge2]) {
+          assertWalks(edge - 1, edge - 1);
+          assertWalks(edge - 0.5, edge);
+          assertWalks(edge, edge);
+          assertWalks(edge + 0.5, edge + 1);
+        }
+      });
+
+      it("at the end", () => {
+        assertWalks(count - 1, count - 1);
+        assertWalks(count - 0.5, count);
+        assertWalks(count, count);
+      });
+
+      it("search for the start once", () => {
+        const table = buildNumbersTable(ascending);
+
+        for (const name of ["objectsBefore", "objectsFrom"]) {
+          let callCount = 0;
+
+          const walk = table[name]((key) => {
+            ++callCount;
+            return isBelow(edge1)(key);
+          });
+
+          walk.next();
+          const searchCallCount = callCount;
+          assert.isBelow(searchCallCount, 25);
+
+          assert.isAbove([...walk].length, 1);
+          assert.strictEqual(callCount, searchCallCount);
+        }
+      });
+    });
+
     describe("objectsInRange()", () => {
       // The objects with keys from low to high, both included.
       function rangeOf(table, low, high) {

@@ -13204,6 +13204,34 @@ describe("Interpreter", () => {
       assert.isFalse(result);
     });
 
+    it("returns true for references that differ only by trailing zero ID words", () => {
+      const ref = Type.reference("my_node", 0, [5]);
+
+      for (const idWords of [
+        [5, 0],
+        [5, 0, 0, 0, 0],
+      ]) {
+        const other = Type.reference("my_node", 0, idWords);
+
+        assert.isTrue(Interpreter.isEqual(ref, other));
+        assert.isTrue(Interpreter.isEqual(other, ref));
+      }
+    });
+
+    it("returns false for references that differ by a non-zero ID word", () => {
+      const ref = Type.reference("my_node", 0, [5]);
+
+      for (const idWords of [
+        [0, 5],
+        [5, 1],
+      ]) {
+        const other = Type.reference("my_node", 0, idWords);
+
+        assert.isFalse(Interpreter.isEqual(ref, other));
+        assert.isFalse(Interpreter.isEqual(other, ref));
+      }
+    });
+
     // integer == integer
     it("returns true for a boxed integer equal to another boxed integer", () => {
       const left = Type.integer(1);
@@ -14476,6 +14504,20 @@ describe("Interpreter", () => {
         assert.isTrue(isStrictlyEqual(ref1, ref2));
       });
 
+      it("equal, different numbers of trailing zero ID words", () => {
+        const ref = Type.reference("my_node", 0, [5]);
+
+        for (const idWords of [
+          [5, 0],
+          [5, 0, 0, 0, 0],
+        ]) {
+          const other = Type.reference("my_node", 0, idWords);
+
+          assert.isTrue(isStrictlyEqual(ref, other));
+          assert.isTrue(isStrictlyEqual(other, ref));
+        }
+      });
+
       describe("not equal", () => {
         it("different node", () => {
           const ref1 = Type.reference("my_node_1", 0, [3, 2, 1]);
@@ -14510,6 +14552,20 @@ describe("Interpreter", () => {
           const ref2 = Type.reference("my_node", 0, [3, 2, 4]);
 
           assert.isFalse(isStrictlyEqual(ref1, ref2));
+        });
+
+        it("different number of ID words, the extra one not zero", () => {
+          const ref = Type.reference("my_node", 0, [5]);
+
+          for (const idWords of [
+            [0, 5],
+            [5, 1],
+          ]) {
+            const other = Type.reference("my_node", 0, idWords);
+
+            assert.isFalse(isStrictlyEqual(ref, other));
+            assert.isFalse(isStrictlyEqual(other, ref));
+          }
         });
       });
     });
@@ -19710,6 +19766,19 @@ describe("Interpreter", () => {
     //     assert.deepStrictEqual(vars, expectedVars);
     //   });
     // });
+
+    // ^x = y
+    it("pinned reference == right reference with more zero ID words", () => {
+      const pinned = Type.reference("my_node", 0, [5]);
+      const right = Type.reference("my_node", 0, [5, 0]);
+
+      assert.strictEqual(
+        Interpreter.matchOperator(right, pinned, context),
+        right,
+      );
+
+      assert.deepStrictEqual(context.vars, varsWithEmptyMatchedValues);
+    });
 
     describe("variable pattern", () => {
       // x = 2

@@ -22,6 +22,11 @@ defmodule Hologram.Compiler.OtpChildren do
   # It isn't found when the function that starts the server is itself named as data, like in
   # Task.start_link(:gen_server, :enter_loop, [:my_server, [], state]).
   #
+  # One that a running server switches to is found too, in a tuple that a callback returns, like
+  # {:change_callback_module, :my_server} (see Hologram.Compiler.OtpBehaviours.switch_tuples/0). The
+  # tuple counts wherever it's written, since a helper can build it, and its tag and size are specific
+  # enough to tell it apart from other data. A module held in a variable isn't found there either.
+  #
   # The start functions of the child specs are read as calls too, also when they aren't written out,
   # since a child spec passes args to its start function like a call does (see list_start_calls/1). A
   # start function can run the function its args name, like :proc_lib.start_link/3 or :erlang.apply/3,
@@ -89,9 +94,13 @@ defmodule Hologram.Compiler.OtpChildren do
   # The highest arity of a function named start* in OTP.
   @max_start_arity 8
 
+  @child_types [:supervisor, :worker]
+
   @restarts OtpBehaviours.restarts()
 
   @start_functions OtpBehaviours.start_functions()
+
+  @switch_tuples OtpBehaviours.switch_tuples()
 
   # A call that a start function in the code makes: the one of the start function itself, or one that it
   # runs, or that a function it runs does. It's :unknown for one that can run any function.
@@ -101,8 +110,8 @@ defmodule Hologram.Compiler.OtpChildren do
           | :unknown
 
   @doc """
-  Lists the call graph vertices of the children and of the servers written in Erlang in the given IR,
-  each once, sorted.
+  Lists the call graph vertices of the children, of the servers written in Erlang and of the Erlang
+  modules that running servers switch to in the given IR, each once, sorted.
 
   A child is the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
   is written in one of these places, and each start function:
@@ -152,6 +161,12 @@ defmodule Hologram.Compiler.OtpChildren do
   `{:gen_server, :start_link, [:my_server]}`, the server is taken from the written args of the one with
   the fewest args that has an atom in the server's place, since a supervisor can add the rest after them.
   An Elixir module in such a call isn't listed, since the module's own vertex leads to its OTP vertex.
+
+  An Erlang module that a running server switches to is the OTP vertex of the one in a tuple like
+  `{:change_callback_module, :my_server}` (see `Hologram.Compiler.OtpBehaviours.switch_tuples/0`),
+  anywhere in the code. An Elixir module there isn't listed either, for the same reason. Such a tuple is
+  taken for the old 6-tuple form of a child spec only when it has a child's type, `:supervisor` or
+  `:worker`, in the module's place.
 
   Patterns and guards are skipped, since they can't give a supervisor anything, and so is a tuple of
   two atoms under a `:label` key, which names the module a log report is about.
@@ -312,9 +327,10 @@ defmodule Hologram.Compiler.OtpChildren do
     end
   end
 
-  # Collects the vertices of the children and of the servers, and a {:start, ir, place} entry for each
-  # start function and for each value in the place of a start tuple, whatever it is, the last found first.
-  # The place is :child_spec for the one of a start tuple in a child spec, and :anywhere for any other.
+  # Collects the vertices of the children, of the servers and of the modules that servers switch to, and a
+  # {:start, ir, place} entry for each start function and for each value in the place of a start tuple,
+  # whatever it is, the last found first. The place is :child_spec for the one of a start tuple in a child
+  # spec, and :anywhere for any other.
   defp collect(%IR.AnonymousFunctionCall{function: function, args: args}, vertices),
     do: collect([function, args], add_neighbours_with_list(vertices, args))
 
@@ -384,19 +400,44 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp collect(%IR.TryRescueClause{body: body}, vertices), do: collect_result(body, vertices)
 
+  # A child spec's 6-tuple can look like a :swap_handler tuple when the child's id is :swap_handler. The
+  # child's type tells them apart, since it's where the other tuple has the handler's module. So a tuple
+  # with a type written there is read as a child spec, and any other :swap_handler tuple as a switch.
+  defp collect(
+         %IR.TupleType{
+           data:
+             [
+               _id,
+               _start,
+               %IR.AtomType{value: restart},
+               _shutdown,
+               %IR.AtomType{value: type},
+               _modules
+             ] = data
+         },
+         vertices
+       )
+       when restart in @restarts and type in @child_types,
+       do: collect_child_spec(data, vertices)
+
+  defp collect(%IR.TupleType{data: [%IR.AtomType{value: tag} | _rest] = data}, vertices)
+       when is_map_key(@switch_tuples, {tag, length(data)}) do
+    {index, kind} = @switch_tuples[{tag, length(data)}]
+    collect(data, add_server(vertices, Enum.at(data, index), kind))
+  end
+
   defp collect(%IR.TupleType{data: [first, second]}, vertices) do
     collect_option({first, second}, add_module(vertices, first))
   end
 
   defp collect(
          %IR.TupleType{
-           data: [id, start, %IR.AtomType{value: restart}, shutdown, type, modules]
+           data: [_id, _start, %IR.AtomType{value: restart}, _shutdown, _type, _modules] = data
          },
          vertices
        )
-       when restart in @restarts do
-    collect([shutdown, type, modules], collect_start(start, collect(id, vertices)))
-  end
+       when restart in @restarts,
+       do: collect_child_spec(data, vertices)
 
   defp collect(%IR.TupleType{data: [_module, _function, _args] = data}, vertices),
     do: collect(data, add_start(vertices, data))
@@ -425,6 +466,9 @@ defmodule Hologram.Compiler.OtpChildren do
   end
 
   defp collect(_ir, vertices), do: vertices
+
+  defp collect_child_spec([id, start, _restart, shutdown, type, modules], vertices),
+    do: collect([shutdown, type, modules], collect_start(start, collect(id, vertices)))
 
   defp collect_fields(ir, vertices) do
     ir

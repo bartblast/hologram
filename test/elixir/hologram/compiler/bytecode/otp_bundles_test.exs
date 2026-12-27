@@ -509,6 +509,11 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   # Only the functions of the module that starts the servers are given, so the callbacks are there
   # only when the call graph finds them.
   describe "servers written in Erlang" do
+    # OTP skips some callbacks without an error when they're missing, so a run doesn't show it.
+    defp assert_all_reached(mfas, callbacks) do
+      assert callbacks -- reached_mfas(mfas) == []
+    end
+
     # Writes the BEAM file of each module to the dir and puts the dir on the code path.
     defp write_beams(sources, dir) do
       for {module, source} <- sources do
@@ -600,6 +605,266 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
                ok: {{1, 1, 6, 6}, :ok}
              ]
+    end
+
+    test "gen_statem that switches to other modules", %{tmp_dir: tmp_dir} do
+      statem_1 = :otp_bundles_test_erlang_statem_1
+      statem_2 = :otp_bundles_test_erlang_statem_2
+      statem_3 = :otp_bundles_test_erlang_statem_3
+
+      statem_1_source = """
+      -module(#{statem_1}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, init/1, ready/3, start_link/1]).
+      start_link(Parent) -> gen_statem:start_link(#{statem_1}, Parent, []).
+      callback_mode() -> state_functions.
+      init(Parent) -> {ok, ready, {Parent, 0}}.
+      ready({call, From}, next, {Parent, N}) ->
+        Actions = [{change_callback_module, #{statem_2}}, {reply, From, {first, N}}],
+        {next_state, ready, {Parent, N + 1}, Actions}.
+      """
+
+      statem_2_source = """
+      -module(#{statem_2}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, init/1, ready/3]).
+      callback_mode() -> state_functions.
+      init(_) -> ignore.
+      ready({call, From}, next, {Parent, N}) ->
+        gen_statem:reply(From, {second, N}),
+        {next_state, ready, {Parent, N + 1}, {push_callback_module, #{statem_3}}}.
+      """
+
+      statem_3_source = """
+      -module(#{statem_3}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, handle_event/4, init/1, terminate/3]).
+      callback_mode() -> handle_event_function.
+      init(_) -> ignore.
+      handle_event({call, From}, next, ready, {Parent, N}) ->
+        {keep_state, {Parent, N + 1}, [pop_callback_module, {reply, From, {third, N}}]}.
+      terminate(Reason, State, {Parent, N}) -> Parent ! {terminated, Reason, State, N}.
+      """
+
+      write_beams(
+        [{statem_1, statem_1_source}, {statem_2, statem_2_source}, {statem_3, statem_3_source}],
+        tmp_dir
+      )
+
+      source = """
+      -module(otp_bundles_test_erlang_statem_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{statem_1}:start_link(self()),
+        Replies = [gen_statem:call(Pid, next) || _ <- [1, 2, 3, 4]],
+        ok = gen_statem:stop(Pid),
+        {Replies, receive {terminated, _, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [{statem_1, :start_link, 1}, {:gen_statem, :call, 2}, {:gen_statem, :stop, 1}]
+
+      assert_all_reached(mfas, [
+        {statem_2, :callback_mode, 0},
+        {statem_2, :ready, 3},
+        {statem_3, :callback_mode, 0},
+        {statem_3, :handle_event, 4},
+        {statem_3, :terminate, 3}
+      ])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {[first: 0, second: 1, third: 2, second: 3], {:terminated, :normal, :ready, 4}}
+             ]
+    end
+
+    test "gen_statem whose init/1 switches to another module", %{tmp_dir: tmp_dir} do
+      statem_1 = :otp_bundles_test_erlang_init_statem_1
+      statem_2 = :otp_bundles_test_erlang_init_statem_2
+
+      statem_1_source = """
+      -module(#{statem_1}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, init/1, start_link/0]).
+      start_link() -> gen_statem:start_link(#{statem_1}, [], []).
+      callback_mode() -> state_functions.
+      init([]) -> {ok, ready, 5, [{change_callback_module, #{statem_2}}]}.
+      """
+
+      statem_2_source = """
+      -module(#{statem_2}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, init/1, ready/3]).
+      callback_mode() -> state_functions.
+      init(_) -> ignore.
+      ready({call, From}, get, N) -> {keep_state_and_data, [{reply, From, N}]}.
+      """
+
+      write_beams([{statem_1, statem_1_source}, {statem_2, statem_2_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_init_statem_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{statem_1}:start_link(),
+        {gen_statem:call(Pid, get), gen_statem:stop(Pid)}.
+      """
+
+      mfas = [{statem_1, :start_link, 0}, {:gen_statem, :call, 2}, {:gen_statem, :stop, 1}]
+
+      assert_all_reached(mfas, [{statem_2, :callback_mode, 0}, {statem_2, :ready, 3}])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [ok: {5, :ok}]
+    end
+
+    test "gen_statem that switches to a module with no behaviour attribute", %{tmp_dir: tmp_dir} do
+      statem_1 = :otp_bundles_test_erlang_declared_statem
+      statem_2 = :otp_bundles_test_erlang_undeclared_statem
+
+      statem_1_source = """
+      -module(#{statem_1}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, init/1, ready/3, start_link/1]).
+      start_link(Parent) -> gen_statem:start_link(#{statem_1}, Parent, []).
+      callback_mode() -> state_functions.
+      init(Parent) -> {ok, ready, Parent}.
+      ready({call, From}, next, _) ->
+        {keep_state_and_data, [{change_callback_module, #{statem_2}}, {reply, From, first}]}.
+      """
+
+      statem_2_source = """
+      -module(#{statem_2}).
+      -export([callback_mode/0, handle_event/4, terminate/3]).
+      callback_mode() -> handle_event_function.
+      handle_event({call, From}, next, ready, _) -> {keep_state_and_data, [{reply, From, second}]}.
+      terminate(Reason, State, Parent) -> Parent ! {terminated, Reason, State}.
+      """
+
+      write_beams([{statem_1, statem_1_source}, {statem_2, statem_2_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_undeclared_statem_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{statem_1}:start_link(self()),
+        Replies = [gen_statem:call(Pid, next) || _ <- [1, 2]],
+        ok = gen_statem:stop(Pid),
+        {Replies, receive {terminated, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [{statem_1, :start_link, 1}, {:gen_statem, :call, 2}, {:gen_statem, :stop, 1}]
+
+      assert_all_reached(mfas, [
+        {statem_2, :callback_mode, 0},
+        {statem_2, :handle_event, 4},
+        {statem_2, :terminate, 3}
+      ])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {[:first, :second], {:terminated, :normal, :ready}}
+             ]
+    end
+
+    test "gen_event handler that swaps itself for another one", %{tmp_dir: tmp_dir} do
+      handler_1 = :otp_bundles_test_erlang_handler_1
+      handler_2 = :otp_bundles_test_erlang_handler_2
+      handler_3 = :otp_bundles_test_erlang_handler_3
+
+      handler_1_source = """
+      -module(#{handler_1}).
+      -behaviour(gen_event).
+      -export([add/1, handle_call/2, handle_event/2, init/1, terminate/2]).
+      add(Pid) -> gen_event:add_handler(Pid, #{handler_1}, first).
+      init(X) -> {ok, [X]}.
+      handle_event(swap, State) -> {swap_handler, args_1, State, #{handler_2}, second}.
+      handle_call(_, State) -> {ok, State, State}.
+      terminate(Args, State) -> [{terminated, Args} | State].
+      """
+
+      handler_2_source = """
+      -module(#{handler_2}).
+      -behaviour(gen_event).
+      -export([handle_call/2, handle_event/2, init/1, terminate/2]).
+      init({X, State}) -> {ok, [X | State]}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_call(swap, State) -> {swap_handler, State, args_2, State, {#{handler_3}, 1}, third}.
+      terminate(Args, State) -> [{terminated, Args} | State].
+      """
+
+      handler_3_source = """
+      -module(#{handler_3}).
+      -behaviour(gen_event).
+      -export([handle_call/2, handle_event/2, init/1]).
+      init({X, State}) -> {ok, [X | State]}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_call(state, State) -> {ok, State, State}.
+      """
+
+      write_beams(
+        [
+          {handler_1, handler_1_source},
+          {handler_2, handler_2_source},
+          {handler_3, handler_3_source}
+        ],
+        tmp_dir
+      )
+
+      source = """
+      -module(otp_bundles_test_erlang_handler_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = gen_event:start_link(),
+        ok = #{handler_1}:add(Pid),
+        ok = gen_event:sync_notify(Pid, swap),
+        ok = gen_event:sync_notify(Pid, a),
+        Reply = gen_event:call(Pid, #{handler_2}, swap),
+        ok = gen_event:sync_notify(Pid, b),
+        {Reply, gen_event:call(Pid, {#{handler_3}, 1}, state), gen_event:stop(Pid)}.
+      """
+
+      mfas = [
+        {handler_1, :add, 1},
+        {:gen_event, :call, 3},
+        {:gen_event, :start_link, 0},
+        {:gen_event, :stop, 1},
+        {:gen_event, :sync_notify, 2}
+      ]
+
+      assert_all_reached(mfas, [
+        {handler_2, :handle_call, 2},
+        {handler_2, :handle_event, 2},
+        {handler_2, :init, 1},
+        {handler_2, :terminate, 2},
+        {handler_3, :handle_call, 2},
+        {handler_3, :handle_event, 2},
+        {handler_3, :init, 1}
+      ])
+
+      reply = [:a, :second, {:terminated, :args_1}, :first]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {reply, [:b, :third, {:terminated, :args_2} | reply], :ok}
+             ]
+    end
+
+    test "server module that a server only names in its data is not reached", %{tmp_dir: tmp_dir} do
+      server = :otp_bundles_test_erlang_data_server
+      statem = :otp_bundles_test_erlang_data_statem
+
+      statem_source = """
+      -module(#{statem}).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, init/1, ready/3, start_link/0]).
+      start_link() -> gen_statem:start_link(#{statem}, [], []).
+      callback_mode() -> state_functions.
+      init([]) -> {ok, ready, #{server}}.
+      ready({call, From}, _, _) -> {keep_state_and_data, [{reply, From, {module, #{server}}}]}.
+      """
+
+      write_beams([{server, server_source(server)}, {statem, statem_source}], tmp_dir)
+
+      reached_mfas = reached_mfas([{statem, :start_link, 0}])
+
+      assert {statem, :ready, 3} in reached_mfas
+      refute Enum.any?(reached_mfas, &(elem(&1, 0) == server))
     end
 
     test "module that only an atom names is not reached", %{tmp_dir: tmp_dir} do

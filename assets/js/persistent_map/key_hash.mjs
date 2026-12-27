@@ -6,7 +6,8 @@ import DeepWalk, {MAX_DEPTH} from "../deep_walk.mjs";
 import Type from "../type.mjs";
 
 // The 32-bit hash a persistent map's trie places its keys by. Keys that
-// KeyOrder says are equal hash equal. Each term feeds 32-bit words into a
+// KeyOrder says are equal hash equal, apart from references with different
+// numbers of ID words (see #feedReference). Each term feeds 32-bit words into a
 // murmur3-style mixing step, starting with a tag for its type, so that 1 and
 // 1.0 hash differently, and a finalizer spreads the bits of the result. Atoms
 // hash by their AtomOrder number, the way the BEAM hashes atoms by their index
@@ -262,6 +263,17 @@ export default class KeyHash {
     return KeyHash.#feedWords(state, term.segments);
   }
 
+  // Two references that differ only by zeros at the end of their ID words, like
+  // [5] and [5, 0], are equal, since the BEAM counts a missing word as zero. But
+  // when the BEAM hashes a reference, it also hashes the number of words, so it
+  // keeps the two as separate keys in big maps, in all ETS tables but
+  // ordered_set ones and in :persistent_term. That looks like a bug in OTP, see
+  // https://github.com/erlang/otp/issues/12512. We copy it on purpose, to give
+  // the same results as the server. Once OTP fixes it, feed
+  // Type.significantIdWords() here instead of all the words.
+  //
+  // Only references decoded from bytes or text written by hand can differ this
+  // way, since make_ref/0 always gives the same number of words.
   static #feedReference(state, reference) {
     state = KeyHash.#feedString(state, reference.node);
     state = KeyHash.#mix(state, reference.creation | 0);

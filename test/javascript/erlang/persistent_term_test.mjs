@@ -10,6 +10,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
+import MemorySize from "../../../assets/js/memory_size.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -115,14 +116,18 @@ describe("Erlang_Persistent_Term", () => {
       put(Type.atom("a"), Type.integer(1));
       put(Type.atom("b"), Type.float(1.5));
 
-      // The slot, the key string and the {key, value} tuple.
-      const entrySize = 24 + (12 + 4) + (24 + 2 * 4);
+      const keyStringSize = (name) =>
+        MemorySize.stringSize(Type.encodeHashedKey(Type.atom(name)));
+
+      // The slots, the key strings and the {key, value} tuples.
+      const entrySizes =
+        2 * 24 + keyStringSize("a") + keyStringSize("b") + 2 * (24 + 2 * 4);
 
       assert.deepStrictEqual(
         info(),
         Type.map([
           [Type.atom("count"), Type.integer(2)],
-          [Type.atom("memory"), Type.integer(2 * entrySize + 32)],
+          [Type.atom("memory"), Type.integer(entrySizes + 32)],
         ]),
       );
     });
@@ -164,6 +169,42 @@ describe("Erlang_Persistent_Term", () => {
       assert.deepStrictEqual(put(key, Type.integer(234)), Type.atom("ok"));
       assert.deepStrictEqual(get(key, Type.nil()), Type.integer(234));
     });
+  });
+
+  // Client-only, with no Elixir consistency twin: the BEAM probes its hash table, so it finds the
+  // equal key by chance now and then.
+  describe("references that differ only by trailing zero ID words", () => {
+    const get1 = Erlang_Persistent_Term["get/1"];
+    const putNew = Erlang_Persistent_Term["put_new/2"];
+    const refWithWords = (idWords) => Type.reference("a@host", 1, idWords);
+    const value1 = Type.integer(123);
+    const value2 = Type.integer(234);
+
+    for (const [name, buildKey] of [
+      ["top-level", refWithWords],
+      ["inside a tuple", (idWords) => Type.tuple([key, refWithWords(idWords)])],
+    ]) {
+      it(`are different keys, ${name}`, () => {
+        put(buildKey([5]), value1);
+
+        assert.deepStrictEqual(get(buildKey([5]), Type.nil()), value1);
+        assert.deepStrictEqual(get1(buildKey([5])), value1);
+
+        assert.deepStrictEqual(get(buildKey([5, 0]), Type.nil()), Type.nil());
+        assertBoxedFalse(erase(buildKey([5, 0])));
+
+        assertBoxedError(
+          () => get1(buildKey([5, 0])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "no persistent term stored with this key"),
+        );
+
+        putNew(buildKey([5, 0]), value2);
+
+        assert.deepStrictEqual(get1(buildKey([5])), value1);
+        assert.deepStrictEqual(get1(buildKey([5, 0])), value2);
+      });
+    }
   });
 
   describe("put_new/2", () => {

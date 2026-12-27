@@ -5,8 +5,10 @@ defmodule Hologram.Test.StdlibPageTest do
   import Hologram.Test.StdlibPage
 
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.Fixtures.Stdlib.FirstByName
   alias Hologram.Test.Fixtures.Stdlib.Helper
   alias Hologram.Test.Fixtures.Stdlib.Required
+  alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.StdlibSuite
 
   @moduletag :skip_on_windows
@@ -44,7 +46,13 @@ defmodule Hologram.Test.StdlibPageTest do
       {"functions", functions_js} = List.first(scripts)
       {"runner", runner_js} = List.last(scripts)
 
-      for {module, name, arity} <- [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] do
+      ex_unit_mfas =
+        for module <- [FirstByName, SecondByName],
+            arity <- 0..2,
+            do: {module, :__ex_unit__, arity}
+
+      for {module, name, arity} <-
+            [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] ++ ex_unit_mfas do
         assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
       end
 
@@ -501,7 +509,7 @@ defmodule Hologram.Test.StdlibPageTest do
     }
 
     const arg = Type.list([Type.tuple([Type.atom("my_arg"), Type.integer(1)])]);
-    const run = {callbacks: #{callbacks_js}, configs: [arg]};
+    const run = {callbacks: #{callbacks_js}, configs: [arg], kind: "otp"};
     const answers = [];
 
     for (const [functionName, name] of #{Jason.encode!(calls)}) {
