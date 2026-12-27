@@ -979,6 +979,29 @@ defmodule Hologram.Compiler.QueryExtractorTest do
       end
     end
 
+    test "locates a refusal in a part of a function with no line of its own at the function", %{
+      ir_plt: ir_plt
+    } do
+      fixture = "test/elixir/support/fixtures/compiler/query_extractor/module_151.ex"
+      fn_line = source_line(fixture, "fn last ->")
+      run_line = source_line(fixture, "|> Enum.map(function)")
+      call_line = source_line(fixture, "run_function(function, [1, 2])")
+
+      expected_msg =
+        normalize_newlines("""
+        #{fixture}:#{fn_line}: derived field :refusal_in_fn_part_without_line in Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152 uses Hologram.Compiler.IR.Comprehension - the construct is not resolvable at build time yet
+
+            #{@app} #{fixture}:#{fn_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.value_lister/0
+            #{@app} #{fixture}:#{run_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.run_function/2
+            #{@app} #{fixture}:#{call_line}: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module151.refusal_in_fn_part_without_line/1
+            #{@app} lib/my_app/member.ex:69: Hologram.Test.Fixtures.Compiler.QueryExtractor.Module152.__derived_definition__/1\
+        """)
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        derived_definition(Module152, :refusal_in_fn_part_without_line, ir_plt)
+      end
+    end
+
     # A capture is equal to any other of its function, so it holds no line of its own.
     test "locates a refusal of a captured function's arguments where the capture is called", %{
       ir_plt: ir_plt
