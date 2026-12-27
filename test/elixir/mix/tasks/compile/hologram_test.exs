@@ -10786,7 +10786,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       edit_entity_component.("other 1")
       edit_incremental_source(IncrementalBuild.Page1, using_page_source)
+
+      # Listed again, since the setup lists the components before this one exists, and only the
+      # listed ones are validated.
+      opts = Keyword.put(opts, :component_modules, list_test_components())
+
       build_from_scratch(opts)
+      assert Map.has_key?(cache_state().template_modules, IncrementalBuild.EntityComponent)
       assert page_bundle_js(IncrementalBuild.Page1) =~ "my secret"
 
       edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "no component"))
