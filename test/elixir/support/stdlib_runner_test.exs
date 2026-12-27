@@ -492,6 +492,23 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/protocol_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               "test uses the file's implementation": :passed,
+               "test uses a built-in implementation": :passed,
+               "test finds no implementation for a struct without one": :passed,
+               "test dispatches the file's own protocol": :passed,
+               "test raises without the list of implementations": :passed,
+               "test answers as an unconsolidated protocol": :passed
+             ]
+    end
+
     test "opens the scope of an ExUnit module again after a test that hangs",
          %{tmp_dir: tmp_dir} do
       # A test passes only while the scope of its module is open.

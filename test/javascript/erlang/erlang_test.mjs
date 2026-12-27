@@ -33091,6 +33091,11 @@ describe("Erlang", () => {
         assertInfo(process.pid, "current_stacktrace", Type.list());
       });
 
+      // Client-only
+      it("a standard output device", () => {
+        assertInfo(StandardDevices.userPid, "current_stacktrace", Type.list());
+      });
+
       it("gives one entry for the equal frames in a row of a recursive call", () => {
         ["outer", "inner", "inner", "inner"].forEach((functionName) =>
           ERTS.callStack.push(buildFrame(functionName)),
@@ -33518,16 +33523,145 @@ describe("Erlang", () => {
     });
 
     // Client-only
-    it("throws when the build doesn't ship the scheduler, also for an invalid item", () => {
-      ERTS.scheduler = null;
+    describe("when the build doesn't ship the scheduler", () => {
+      beforeEach(() => {
+        ERTS.scheduler = null;
+      });
 
-      for (const item of [Type.atom("links"), atomA]) {
-        assert.throw(
-          () => process_info(ERTS.INIT_PID, item),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
+      it("gives the current stacktrace of the root process", () => {
+        ERTS.callStack.push({
+          module: "my_module",
+          moduleIsAtom: true,
+          function: "my_fun",
+          arityOrArgs: 1,
+          file: "my_module.erl",
+          line: 3,
+          errorInfo: null,
+          hidden: false,
+        });
+
+        assertInfo(
+          ERTS.INIT_PID,
+          "current_stacktrace",
+          Type.list([
+            Type.tuple([
+              Type.atom("my_module"),
+              Type.atom("my_fun"),
+              integer1,
+              Type.list([
+                Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+                Type.tuple([Type.atom("line"), integer3]),
+              ]),
+            ]),
+          ]),
         );
-      }
+      });
+
+      it("gives the dictionary of the root process", () => {
+        const dictionary = Type.atom("dictionary");
+        ERTS.processDictionary.put(atomA, integer1);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          "dictionary",
+          Type.list([Type.tuple([atomA, integer1])]),
+        );
+
+        assertInfo(ERTS.INIT_PID, Type.tuple([dictionary, atomA]), integer1);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          Type.tuple([dictionary, atomB]),
+          Type.atom("undefined"),
+        );
+      });
+
+      it("gives the other items of the root process", () => {
+        for (const [name, expected] of [
+          ["current_function", Type.atom("undefined")],
+          ["heap_size", integer0],
+          [
+            "initial_call",
+            Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+          ],
+          ["links", Type.list()],
+          ["message_queue_len", integer0],
+          ["messages", Type.list()],
+          ["reductions", integer0],
+          ["stack_size", integer0],
+          ["status", Type.atom("running")],
+          ["trap_exit", Type.boolean(false)],
+        ]) {
+          assertInfo(ERTS.INIT_PID, name, expected);
+        }
+
+        const registeredName = Type.atom("registered_name");
+
+        assert.deepStrictEqual(
+          process_info(ERTS.INIT_PID, registeredName),
+          Type.list(),
+        );
+
+        assert.deepStrictEqual(
+          process_info(ERTS.INIT_PID, Type.list([registeredName])),
+          Type.list([Type.tuple([registeredName, Type.list()])]),
+        );
+      });
+
+      it("gives the items of a list in its order", () => {
+        const status = Type.atom("status");
+        const links = Type.atom("links");
+
+        assert.deepStrictEqual(
+          process_info(ERTS.INIT_PID, Type.list([status, links])),
+          Type.list([
+            Type.tuple([status, Type.atom("running")]),
+            Type.tuple([links, Type.list()]),
+          ]),
+        );
+      });
+
+      it("takes a copy of the root process's PID", () => {
+        const {node, segments} = ERTS.INIT_PID;
+
+        assertInfo(
+          Type.pid(node, segments.slice()),
+          "status",
+          Type.atom("running"),
+        );
+      });
+
+      it("returns :undefined for any other PID of the client's node", () => {
+        for (const pid of [Scheduler.pidFor(9), StandardDevices.userPid]) {
+          for (const item of ["current_stacktrace", "links", "memory"]) {
+            assert.deepStrictEqual(
+              process_info(pid, Type.atom(item)),
+              Type.atom("undefined"),
+            );
+          }
+        }
+      });
+
+      it("raises ArgumentError if the item is invalid", () => {
+        for (const pid of [ERTS.INIT_PID, Scheduler.pidFor(9)]) {
+          assertInvalid([pid, atomA], invalidItemMsg);
+        }
+      });
+
+      it("raises ArgumentError if the first argument is not a PID", () => {
+        assertInvalid(
+          [atomA, Type.atom("links")],
+          buildArgumentErrorMsg(1, "not a pid"),
+        );
+      });
+
+      it("throws the error of a function that isn't ported for another valid item", () => {
+        assert.throw(
+          () => process_info(ERTS.INIT_PID, Type.atom("memory")),
+          HologramInterpreterError,
+          "Function :erlang.process_info/2 is not yet ported for the :memory item.\n",
+        );
+      });
     });
   });
 
@@ -33857,6 +33991,167 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace, stacktrace);
     });
 
+    it("adds an empty location to an entry with an arity and no location", () => {
+      const stacktrace = Type.list([
+        Type.tuple([Type.atom("my_mod"), Type.atom("my_fun"), Type.integer(2)]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.integer(2),
+            Type.list(),
+          ]),
+        ]),
+      );
+    });
+
+    it("adds an empty location to an entry with args and no location", () => {
+      const stacktrace = Type.list([
+        Type.tuple([
+          Type.atom("my_mod"),
+          Type.atom("my_fun"),
+          Type.list([Type.integer(1), Type.integer(2)]),
+        ]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1), Type.integer(2)]),
+            Type.list(),
+          ]),
+        ]),
+      );
+    });
+
+    it("adds an empty location to a fun entry with no location", () => {
+      const fun = clauseFunFixture(0, [], contextFixture());
+
+      const stacktrace = Type.list([Type.tuple([fun, Type.integer(0)])]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([Type.tuple([fun, Type.integer(0), Type.list()])]),
+      );
+    });
+
+    it("completes only the entries with no location in a mixed stacktrace", () => {
+      const fun = clauseFunFixture(0, [], contextFixture());
+
+      const entryWithLocation = Type.tuple([
+        Type.atom("my_mod"),
+        Type.atom("my_fun"),
+        Type.integer(2),
+        Type.list([Type.tuple([Type.atom("line"), Type.integer(7)])]),
+      ]);
+
+      const funEntryWithLocation = Type.tuple([
+        fun,
+        Type.integer(0),
+        Type.list([Type.tuple([Type.atom("line"), Type.integer(7)])]),
+      ]);
+
+      const stacktrace = Type.list([
+        entryWithLocation,
+        Type.tuple([Type.atom("my_mod"), Type.atom("my_fun"), Type.integer(1)]),
+        funEntryWithLocation,
+        Type.tuple([fun, Type.integer(0)]),
+      ]);
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list([
+          entryWithLocation,
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.integer(1),
+            Type.list(),
+          ]),
+          funEntryWithLocation,
+          Type.tuple([fun, Type.integer(0), Type.list()]),
+        ]),
+      );
+    });
+
+    // Client-only
+    it("completes and cuts to 8 entries a stacktrace of entries with no location", () => {
+      const arities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+      const stacktrace = Type.list(
+        arities.map((arity) =>
+          Type.tuple([
+            Type.atom("my_mod"),
+            Type.atom("my_fun"),
+            Type.integer(arity),
+          ]),
+        ),
+      );
+
+      let caught;
+
+      try {
+        raise(Type.atom("error"), Type.atom("my_reason"), stacktrace);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace,
+        Type.list(
+          arities
+            .slice(0, 8)
+            .map((arity) =>
+              Type.tuple([
+                Type.atom("my_mod"),
+                Type.atom("my_fun"),
+                Type.integer(arity),
+                Type.list(),
+              ]),
+            ),
+        ),
+      );
+    });
+
     it("preserves an empty stacktrace", () => {
       const stacktrace = Type.list();
 
@@ -33980,7 +34275,31 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
 
-    it("returns :badarg when a stacktrace entry has an invalid size", () => {
+    it("returns :badarg when a stacktrace entry is an empty tuple", () => {
+      const stacktrace = Type.list([Type.tuple([])]);
+
+      const result = raise(
+        Type.atom("error"),
+        Type.atom("my_reason"),
+        stacktrace,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("returns :badarg when a stacktrace entry is a 1-element tuple", () => {
+      const stacktrace = Type.list([Type.tuple([Type.atom("my_mod")])]);
+
+      const result = raise(
+        Type.atom("error"),
+        Type.atom("my_reason"),
+        stacktrace,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("returns :badarg when a 2-element stacktrace entry's first element is not a fun", () => {
       const stacktrace = Type.list([
         Type.tuple([Type.atom("my_mod"), Type.atom("my_fun")]),
       ]);
@@ -33994,7 +34313,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
 
-    it("returns :badarg when a 3-element stacktrace entry's first element is not a fun", () => {
+    it("returns :badarg when a 3-element stacktrace entry has neither a fun nor a module and a function", () => {
       const stacktrace = Type.list([
         Type.tuple([Type.atom("my_mod"), Type.integer(0), Type.list()]),
       ]);
