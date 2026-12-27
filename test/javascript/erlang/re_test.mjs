@@ -4406,6 +4406,103 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises plain ArgumentError on parse error with a charlist subject and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.charlist("a"), Type.bitstring("("), [Type.atom("unicode")]),
+      );
+    });
+
+    it("raises plain ArgumentError on parse error in a charlist pattern with the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("a"), Type.charlist("("), [Type.atom("unicode")]),
+      );
+    });
+
+    it("raises plain ArgumentError on invalid UTF-8 subject with a charlist pattern and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Bitstring.fromBytes([255]), Type.charlist("("), [
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-binary bitstring subject with a charlist pattern and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring([0, 0, 1]), Type.charlist("a"), [
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-binary bitstring pattern with a charlist subject and the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.charlist("a"), Type.bitstring([0, 0, 1]), [
+          Type.atom("unicode"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-binary bitstring subject in a global run with the unicode option", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring([0, 0, 1]), Type.bitstring("a"), [
+          Type.atom("unicode"),
+          Type.atom("global"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-iodata subject in a global run", () => {
+      assertPlainRunError(() =>
+        run(Type.atom("abc"), Type.bitstring("a"), [Type.atom("global")]),
+      );
+    });
+
+    it("raises plain ArgumentError on non-iodata subject in a global run with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.atom("abc"), compilePattern("a"), [Type.atom("global")]),
+      );
+    });
+
+    it("raises ArgumentError on non-iodata subject with a compiled UTF verb pattern", () => {
+      assertRunError(
+        () => run(Type.atom("abc"), compilePattern("(*UTF)a")),
+        1,
+        "not an iodata term",
+      );
+    });
+
+    it("raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option", () => {
+      assertRunError(
+        () =>
+          run(Bitstring.fromBytes([255]), Type.bitstring("("), [
+            Type.atom("unicode"),
+            Type.atom("global"),
+          ]),
+        2,
+        "could not parse regular expression\nmissing closing parenthesis on character 1",
+      );
+    });
+
+    it("raises ArgumentError on invalid option with a charlist subject and the unicode option", () => {
+      assertRunError(
+        () =>
+          run(Type.charlist("a"), Type.bitstring("a"), [
+            Type.atom("unicode"),
+            Type.atom("banana"),
+          ]),
+        3,
+        "invalid options",
+      );
+    });
+
+    it("raises ArgumentError on non-chardata pattern with a charlist subject and the unicode option", () => {
+      assertRunError(
+        () => run(Type.charlist("a"), Type.atom("x"), [Type.atom("unicode")]),
+        2,
+        "neither an iodata term nor a compiled regular expression",
+      );
+    });
+
     it("raises plain ArgumentError on invalid UTF-8 subject with a unicode compiled pattern", () => {
       const compiled = compilePattern("é", [Type.atom("unicode")]);
 
@@ -4968,6 +5065,111 @@ describe("Erlang_Re", () => {
           file: null,
           line: null,
           errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an offset beyond the subject with a charlist subject and the unicode option", () => {
+      const subject = Type.charlist("abc");
+      const pattern = Type.bitstring("a");
+      const options = Type.list([Type.atom("unicode"), offsetOption(10)]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an invalid UTF-8 binary subject in a global run with the unicode option", () => {
+      const subject = Bitstring.fromBytes([255]);
+      const pattern = Type.bitstring("a");
+      const options = Type.list([Type.atom("unicode"), Type.atom("global")]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args on an invalid capture spec in a global run", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("a");
+      const options = Type.list([
+        Type.atom("global"),
+        captureOption(Type.atom("bad_kind")),
+      ]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, pattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, pattern, options]),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
+    it("error frame carries args and error_info on a compile option in a global run with a compiled pattern", () => {
+      const subject = Type.bitstring("a");
+      const compiledPattern = compilePattern("a");
+      const options = Type.list([Type.atom("global"), Type.atom("caseless")]);
+
+      let caught;
+
+      try {
+        Erlang_Re["run/3"](subject, compiledPattern, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "re",
+          function: "run",
+          arityOrArgs: Type.list([subject, compiledPattern, options]),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+          ]),
         },
       ]);
     });

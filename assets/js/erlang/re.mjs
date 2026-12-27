@@ -562,30 +562,39 @@ const Erlang_Re = {
       };
     };
 
-    // Used where validation has already passed for the subject and pattern
-    // and no badopt cause applies, so the formatter derives no bullets and
-    // the message stays the plain "argument error".
+    // Every raise goes through here. The formatter recomputes the per-argument
+    // bullets from the frame args, like the server's must_be_iodata and
+    // must_be_regexp probes do. A raise without error_info gets no bullets, so
+    // its message is the plain "argument error".
     const raiseArgumentError = () => {
-      Interpreter.raiseBifError("badarg", "re", "run", [
-        subject,
-        pattern,
-        options,
-      ]);
-    };
-
-    // Char data conversion failures mirror the server's split: a binary
-    // term fails inside the BIF, which raises with stdlib error_info,
-    // while any other term fails inside OTP's urun wrapper, whose frame
-    // carries no error_info. A binary subject that the wrapper converts,
-    // since it returns captures as lists, is raised for at that conversion.
-    const raiseCharDataError = (term) => {
       Interpreter.raiseBifError(
         "badarg",
         "re",
         "run",
         [subject, pattern, options],
-        Type.isBitstring(term) ? "erl_stdlib_errors" : null,
+        raisesFromWrapper() ? null : "erl_stdlib_errors",
+        optionsValid ? null : "badopt",
       );
+    };
+
+    // Tells whether the server raises from one of OTP's wrappers in re.erl,
+    // which drop the error_info, and not from the BIF. The BIF checks the
+    // options first. It hands the call over to urun before a raw pattern
+    // compiles, and a global run to grun after that.
+    const raisesFromWrapper = () => {
+      if (!optionsValid) return false;
+
+      // The BIF itself rejects compile options given with a compiled pattern.
+      // It rejects a changed newline or bsr option only at the match, which a
+      // global run does from the wrapper.
+      if (
+        registryEntry !== null &&
+        (compileOnlyOptionUsed || acc.unicodeOption)
+      ) {
+        return false;
+      }
+
+      return usesUnicodeWrapper() || (isGlobal && entry !== null);
     };
 
     // Resolves the offset option to a JS string start position. The offset
@@ -793,6 +802,33 @@ const Erlang_Re = {
         ? ERTS.regex.textFromBinary(subject, true)
         : ERTS.regex.charDataToText(subject);
 
+    // Tells whether the server runs the call through OTP's urun wrapper, which
+    // converts the char data that isn't a bitstring, and returns the captures as
+    // lists in a run that isn't global. A UTF verb in the pattern doesn't count
+    // as unicode mode here.
+    const usesUnicodeWrapper = () => {
+      const capturesLists =
+        captureOption !== null &&
+        Type.tupleSize(captureOption) === 3 &&
+        Interpreter.isStrictlyEqual(
+          Type.tupleGet(captureOption, 2),
+          Type.atom("list"),
+        );
+
+      const subjectNeedsWrapper =
+        !Type.isBitstring(subject) || (capturesLists && !isGlobal);
+
+      if (registryEntry !== null) {
+        return registryEntry.unicodeOption && subjectNeedsWrapper;
+      }
+
+      return (
+        acc.unicodeOption &&
+        (Type.isList(pattern) ||
+          (Type.isBitstring(pattern) && subjectNeedsWrapper))
+      );
+    };
+
     // The offset map of the subject's unicode mode text, made on first use
     let offsetMapOfSubject = null;
 
@@ -894,18 +930,7 @@ const Erlang_Re = {
 
     // --- Combined validation errors ---
 
-    // The formatter recomputes the per-argument bullets from the frame
-    // args, like the server's must_be_iodata and must_be_regexp probes do.
-    if (subjectInvalid || patternInvalid || !optionsValid) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "re",
-        "run",
-        [subject, pattern, options],
-        "erl_stdlib_errors",
-        optionsValid ? null : "badopt",
-      );
-    }
+    if (subjectInvalid || patternInvalid || !optionsValid) raiseArgumentError();
 
     if (patternRaisesArgumentError) raiseArgumentError();
 
@@ -928,58 +953,27 @@ const Erlang_Re = {
     if (entry === null) {
       acc.engineOpts.unicode = true;
 
-      // With report_errors, invalid UTF-8 in a binary pattern is a compile
-      // error, not a conversion failure
-      const compilesFromBinary = reportErrors && Type.isBinary(pattern);
-
-      // The server returns captures as lists from OTP's urun wrapper, which
-      // converts the subject itself. In a global run the wrapper isn't used.
-      const capturesListsInWrapper =
-        !isGlobal &&
-        captureOption !== null &&
-        Type.tupleSize(captureOption) === 3 &&
-        Interpreter.isStrictlyEqual(
-          Type.tupleGet(captureOption, 2),
-          Type.atom("list"),
-        );
-
-      // The subject char data converts before the pattern compiles, except for
-      // a bitstring subject of a pattern compiled from its binary, which
-      // converts after it unless the wrapper returns the captures as lists
-      if (
-        !compilesFromBinary ||
-        !Type.isBitstring(subject) ||
-        capturesListsInWrapper
-      ) {
+      // The wrapper converts the subject before the pattern compiles. Without
+      // the wrapper the pattern compiles first.
+      if (usesUnicodeWrapper()) {
         subjectText = subjectCharDataToText();
 
-        if (subjectText === null) {
-          // This raise comes from the wrapper, so it carries no error_info
-          if (compilesFromBinary) {
-            Interpreter.raiseBifError(
-              "badarg",
-              "re",
-              "run",
-              [subject, pattern, options],
-              null,
-            );
-          }
-
-          raiseCharDataError(subject);
-        }
+        if (subjectText === null) raiseArgumentError();
       }
 
-      let patternText = null;
+      let result;
 
-      if (!compilesFromBinary) {
-        patternText = ERTS.regex.charDataToText(pattern);
+      if (Type.isBinary(pattern)) {
+        // Invalid UTF-8 in a binary pattern is a compile error, not a
+        // conversion failure
+        result = ERTS.regexCompiler.compileBinary(pattern, acc.engineOpts);
+      } else {
+        const patternText = ERTS.regex.charDataToText(pattern);
 
-        if (patternText === null) raiseCharDataError(pattern);
+        if (patternText === null) raiseArgumentError();
+
+        result = ERTS.regexCompiler.compileText(patternText, acc.engineOpts);
       }
-
-      const result = compilesFromBinary
-        ? ERTS.regexCompiler.compileBinary(pattern, acc.engineOpts)
-        : ERTS.regexCompiler.compileText(patternText, acc.engineOpts);
 
       if (result.error) {
         if (reportErrors) {
@@ -989,9 +983,6 @@ const Erlang_Re = {
           );
         }
 
-        // The formatter recomputes the parse-error bullet by compiling the
-        // pattern with default options, like the server's must_be_regexp
-        // probe does.
         raiseArgumentError();
       }
 
@@ -1001,8 +992,8 @@ const Erlang_Re = {
     // --- Capture spec (validation phase) ---
 
     // The spec content is validated before matching, so an invalid spec
-    // raises even when the subject wouldn't match. The server doesn't raise
-    // then for an invalid capture type in a global run.
+    // raises even when the subject wouldn't match. The server doesn't always
+    // raise for an invalid capture type in a global run or in the urun wrapper.
     const {captureKind, captureTargets, captureType} = parseCaptureSpec();
 
     // --- Subject resolution ---
@@ -1011,7 +1002,7 @@ const Erlang_Re = {
       if (entry.unicode) {
         subjectText = subjectCharDataToText();
 
-        if (subjectText === null) raiseCharDataError(subject);
+        if (subjectText === null) raiseArgumentError();
       } else {
         subjectText = ERTS.regex.textFromBinary(subjectBinary, false);
       }

@@ -2057,6 +2057,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises plain ArgumentError on parse error with a charlist subject and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(~c"a", "(", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on parse error in a charlist pattern with the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("a", ~c"(", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 subject with a charlist pattern and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, ~c"(", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on non-binary bitstring subject with a charlist pattern and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<1::3>>, ~c"a", [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on non-binary bitstring pattern with a charlist subject and the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(~c"a", <<1::3>>, [:unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on non-binary bitstring subject in a global run with the unicode option" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<1::3>>, "a", [:unicode, :global])
+      end
+    end
+
+    test "raises plain ArgumentError on non-iodata subject in a global run" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(:abc, "a", [:global])
+      end
+    end
+
+    test "raises plain ArgumentError on non-iodata subject in a global run with a compiled pattern" do
+      {:ok, compiled} = :re.compile("a")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(:abc, compiled, [:global])
+      end
+    end
+
+    test "raises ArgumentError on non-iodata subject with a compiled UTF verb pattern" do
+      {:ok, compiled} = :re.compile("(*UTF)a")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :re.run(:abc, compiled, []) end
+    end
+
+    test "raises ArgumentError on parse error with an invalid UTF-8 subject in a global run with the unicode option" do
+      expected_msg =
+        build_argument_error_msg(
+          2,
+          "could not parse regular expression\nmissing closing parenthesis on character 1"
+        )
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :re.run(<<255>>, "(", [:unicode, :global])
+      end
+    end
+
+    test "raises ArgumentError on invalid option with a charlist subject and the unicode option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid options"),
+                   fn -> :re.run(~c"a", "a", [:unicode, :banana]) end
+    end
+
+    test "raises ArgumentError on non-chardata pattern with a charlist subject and the unicode option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     2,
+                     "neither an iodata term nor a compiled regular expression"
+                   ),
+                   fn -> :re.run(~c"a", :x, [:unicode]) end
+    end
+
     test "raises plain ArgumentError on invalid UTF-8 subject with a unicode compiled pattern" do
       {:ok, compiled} = :re.compile("é", [:unicode])
 
@@ -2450,6 +2535,76 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       # client doesn't mirror.
       assert {:re, :run, ["abc", [0xD800], [:unicode]], location} = wrap_term(top_frame)
       assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an offset beyond the subject with a charlist subject and the unicode option" do
+      subject = wrap_term(~c"abc")
+      opts = [:unicode, {:offset, 10}]
+
+      top_frame =
+        try do
+          :re.run(subject, "a", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [^subject, "a", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an invalid UTF-8 binary subject in a global run with the unicode option" do
+      subject = wrap_term(<<255>>)
+      opts = [:unicode, :global]
+
+      top_frame =
+        try do
+          :re.run(subject, "a", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [^subject, "a", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args on an invalid capture spec in a global run" do
+      subject = wrap_term("abc")
+      opts = [:global, {:capture, :bad_kind}]
+
+      top_frame =
+        try do
+          :re.run(subject, "a", opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      # The server implements this function in Erlang code inside re.erl, so its frame
+      # location also carries the corresponding file and line, which the
+      # client doesn't mirror.
+      assert {:re, :run, [^subject, "a", ^opts], location} = wrap_term(top_frame)
+      assert location[:error_info] == nil
+    end
+
+    test "error frame carries args and error_info on a compile option in a global run with a compiled pattern" do
+      {:ok, compiled_pattern} = :re.compile("a")
+      options = wrap_term([:global, :caseless])
+
+      top_frame =
+        try do
+          :re.run("a", compiled_pattern, options)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:re, :run, ["a", compiled_pattern, [:global, :caseless]],
+                [error_info: %{module: :erl_stdlib_errors}]}
     end
 
     test "error frame carries args and error_info on an invalid UTF-8 binary subject with a unicode compiled pattern" do
