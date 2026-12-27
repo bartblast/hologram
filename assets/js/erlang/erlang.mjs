@@ -3,7 +3,6 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Ets from "../erlang/ets.mjs";
-import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
 import ERTS from "../erts.mjs";
@@ -6446,10 +6445,17 @@ const Erlang = {
 
   // Start is_map_key/2
   "is_map_key/2": (key, map) => {
-    return Erlang_Maps["is_key/2"](key, map);
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "erlang", "is_map_key", [
+        key,
+        map,
+      ]);
+    }
+
+    return Type.boolean(Type.mapHas(map, key));
   },
   // End is_map_key/2
-  // Deps: [:maps.is_key/2]
+  // Deps: []
 
   // Start is_number/1
   "is_number/1": (term) => {
@@ -7218,10 +7224,23 @@ const Erlang = {
 
   // Start map_get/2
   "map_get/2": (key, map) => {
-    return Erlang_Maps["get/2"](key, map);
+    if (!Type.isMap(map)) {
+      Interpreter.raiseBifError(["badmap", map], "erlang", "map_get", [
+        key,
+        map,
+      ]);
+    }
+
+    const value = Type.mapGet(map, key);
+
+    if (value !== undefined) {
+      return value;
+    }
+
+    Interpreter.raiseBifError(["badkey", key], "erlang", "map_get", [key, map]);
   },
   // End map_get/2
-  // Deps: [:maps.get/2]
+  // Deps: []
 
   // Start map_size/1
   "map_size/1": (map) => {

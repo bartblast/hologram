@@ -11914,6 +11914,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "raises BadMapError if the second argument is not a map" do
       assert_error BadMapError, build_bad_map_error_msg(:abc), {:erlang, :is_map_key, [:x, :abc]}
     end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:b)
+
+      top_frame =
+        try do
+          :erlang.is_map_key(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_map_key, [:a, :b], @erts_info}
+    end
   end
 
   describe "is_number/1" do
@@ -14113,6 +14126,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "raises KeyError if the map doesn't contain the given key" do
       assert_error KeyError, build_key_error_msg(:a, %{}), {:erlang, :map_get, [:a, %{}]}
+    end
+
+    test "error frame carries args and error_info" do
+      map = wrap_term(:b)
+
+      top_frame =
+        try do
+          :erlang.map_get(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_get, [:a, :b], @erts_info}
+    end
+
+    test "error frame carries args and error_info for a missing key" do
+      map = wrap_term(%{b: 2})
+
+      top_frame =
+        try do
+          :erlang.map_get(:a, map)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_get, [:a, %{b: 2}], @erts_info}
     end
   end
 

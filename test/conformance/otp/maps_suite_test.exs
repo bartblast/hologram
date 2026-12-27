@@ -7,9 +7,6 @@ defmodule Hologram.Conformance.OTP.MapsSuiteTest do
       called: [:maps],
       failing:
         [
-          {"expects the errors of maps:get/2 and maps:is_key/2, called by a module name known only " <>
-             "at run time, to name them, and the client's always name erlang:map_get/2 and " <>
-             "erlang:is_map_key/2, as in calls the compiler sees", [:error_info]},
           {"overflows the browser's stack until compiled code can pause (#2304)",
            [:t_intersect, :t_iterator_1, :t_iterator_2, :t_merge_with]},
           {"spawns a process, which the client can't do yet (#2304)",

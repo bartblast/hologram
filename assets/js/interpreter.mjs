@@ -1630,7 +1630,7 @@ export default class Interpreter {
   // the raise site, so the frame is present in every environment. It stands
   // in place of the port function's own dispatch frame - the BEAM shows the
   // BIF frame, not both - which also lets it carry a different identity
-  // (e.g. :maps.get/2 reporting as :erlang.map_get/2).
+  // (e.g. :lists.flatmap/2 reporting as :erlang.++/2).
   // To keep raise sites small, the reason is given unboxed and args is a
   // plain array of boxed terms. A non-null cause is an unboxed atom or a
   // boxed term planted as the error_info map's cause entry, refining the

@@ -21234,6 +21234,20 @@ describe("Erlang", () => {
         buildBadMapErrorMsg(atomAbc),
       );
     });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_map_key(atomA, atomB);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_map_key", Type.list([atomA, atomB])),
+      ]);
+    });
   });
 
   describe("is_number/1", () => {
@@ -25770,6 +25784,36 @@ describe("Erlang", () => {
         "KeyError",
         buildKeyErrorMsg(key, map),
       );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        map_get(atomA, atomB);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_get", Type.list([atomA, atomB])),
+      ]);
+    });
+
+    it("error frame carries args and error_info for a missing key", () => {
+      const mapB2 = Type.map([[atomB, integer2]]);
+
+      let caught;
+
+      try {
+        map_get(atomA, mapB2);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("map_get", Type.list([atomA, mapB2])),
+      ]);
     });
   });
 
