@@ -4329,6 +4329,138 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("accepts newline option equal to the default with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts newline option equal to the compile option with a compiled pattern", () => {
+      const result = run(
+        Type.bitstring("abc"),
+        compilePattern("abc", [
+          Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+        ]),
+        [Type.tuple([Type.atom("newline"), Type.atom("crlf")])],
+      );
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts newline option equal to the newline verb with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("(*CRLF)abc"), [
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on newline option equal to a compile option beaten by a verb", () => {
+      assertPlainRunError(() =>
+        run(
+          Type.bitstring("abc"),
+          compilePattern("(*CRLF)abc", [
+            Type.tuple([Type.atom("newline"), Type.atom("cr")]),
+          ]),
+          [Type.tuple([Type.atom("newline"), Type.atom("cr")])],
+        ),
+      );
+    });
+
+    it("accepts changed newline option followed by an unchanged one with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.tuple([Type.atom("newline"), Type.atom("cr")]),
+        Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on unchanged newline option followed by a changed one with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+          Type.tuple([Type.atom("newline"), Type.atom("cr")]),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on compile option next to an unchanged newline option with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.tuple([Type.atom("newline"), Type.atom("lf")]),
+          Type.atom("caseless"),
+        ]),
+      );
+    });
+
+    it("accepts bsr option equal to the default with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.atom("bsr_unicode"),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts bsr option equal to the compile option with a compiled pattern", () => {
+      const result = run(
+        Type.bitstring("abc"),
+        compilePattern("abc", [Type.atom("bsr_anycrlf")]),
+        [Type.atom("bsr_anycrlf")],
+      );
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("accepts bsr option equal to the bsr verb with a compiled pattern", () => {
+      const result = run(
+        Type.bitstring("abc"),
+        compilePattern("(*BSR_ANYCRLF)abc"),
+        [Type.atom("bsr_anycrlf")],
+      );
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on bsr option equal to a compile option beaten by a verb", () => {
+      assertPlainRunError(() =>
+        run(
+          Type.bitstring("abc"),
+          compilePattern("(*BSR_UNICODE)abc", [Type.atom("bsr_anycrlf")]),
+          [Type.atom("bsr_anycrlf")],
+        ),
+      );
+    });
+
+    it("accepts changed bsr option followed by an unchanged one with a compiled pattern", () => {
+      const result = run(Type.bitstring("abc"), compilePattern("abc"), [
+        Type.atom("bsr_anycrlf"),
+        Type.atom("bsr_unicode"),
+      ]);
+
+      assertMatchResult(result, [[0, 3]]);
+    });
+
+    it("raises plain ArgumentError on unchanged bsr option followed by a changed one with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.atom("bsr_unicode"),
+          Type.atom("bsr_anycrlf"),
+        ]),
+      );
+    });
+
+    it("raises plain ArgumentError on compile option next to an unchanged bsr option with a compiled pattern", () => {
+      assertPlainRunError(() =>
+        run(Type.bitstring("abc"), compilePattern("abc"), [
+          Type.atom("bsr_unicode"),
+          Type.atom("caseless"),
+        ]),
+      );
+    });
+
     it("raises ArgumentError on invalid newline type with a compiled pattern", () => {
       assertRunError(
         () =>

@@ -2076,6 +2076,102 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "accepts newline option equal to the default with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [{:newline, :lf}]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts newline option equal to the compile option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc", [{:newline, :crlf}])
+
+      assert :re.run("abc", compiled, [{:newline, :crlf}]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts newline option equal to the newline verb with a compiled pattern" do
+      {:ok, compiled} = :re.compile("(*CRLF)abc")
+
+      assert :re.run("abc", compiled, [{:newline, :crlf}]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on newline option equal to a compile option beaten by a verb" do
+      {:ok, compiled} = :re.compile("(*CRLF)abc", [{:newline, :cr}])
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [{:newline, :cr}])
+      end
+    end
+
+    test "accepts changed newline option followed by an unchanged one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [{:newline, :cr}, {:newline, :lf}]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on unchanged newline option followed by a changed one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [{:newline, :lf}, {:newline, :cr}])
+      end
+    end
+
+    test "raises plain ArgumentError on compile option next to an unchanged newline option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [{:newline, :lf}, :caseless])
+      end
+    end
+
+    test "accepts bsr option equal to the default with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [:bsr_unicode]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts bsr option equal to the compile option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc", [:bsr_anycrlf])
+
+      assert :re.run("abc", compiled, [:bsr_anycrlf]) == {:match, [{0, 3}]}
+    end
+
+    test "accepts bsr option equal to the bsr verb with a compiled pattern" do
+      {:ok, compiled} = :re.compile("(*BSR_ANYCRLF)abc")
+
+      assert :re.run("abc", compiled, [:bsr_anycrlf]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on bsr option equal to a compile option beaten by a verb" do
+      {:ok, compiled} = :re.compile("(*BSR_UNICODE)abc", [:bsr_anycrlf])
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [:bsr_anycrlf])
+      end
+    end
+
+    test "accepts changed bsr option followed by an unchanged one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert :re.run("abc", compiled, [:bsr_anycrlf, :bsr_unicode]) == {:match, [{0, 3}]}
+    end
+
+    test "raises plain ArgumentError on unchanged bsr option followed by a changed one with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [:bsr_unicode, :bsr_anycrlf])
+      end
+    end
+
+    test "raises plain ArgumentError on compile option next to an unchanged bsr option with a compiled pattern" do
+      {:ok, compiled} = :re.compile("abc")
+
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("abc", compiled, [:bsr_unicode, :caseless])
+      end
+    end
+
     test "raises ArgumentError on invalid newline type with a compiled pattern" do
       {:ok, compiled} = :re.compile("a")
 

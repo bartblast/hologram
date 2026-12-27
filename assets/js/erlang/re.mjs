@@ -407,6 +407,22 @@ const Erlang_Re = {
       return {captureKind, captureTargets, captureType};
     };
 
+    // Tells whether the last newline or bsr option given differs from what the
+    // pattern was compiled with, where a verb beats the compile option.
+    const newlineOrBsrChanged = (compiled) => {
+      const {bsr_anycrlf: bsrAnycrlf, newline} = acc.engineOpts;
+
+      const compiledBsrAnycrlf =
+        compiled.startOptionSettings.bsr_anycrlf ??
+        compiled.opts.bsr_anycrlf ??
+        false;
+
+      return (
+        (newline !== undefined && newline !== compiled.newlineType) ||
+        (bsrAnycrlf !== undefined && bsrAnycrlf !== compiledBsrAnycrlf)
+      );
+    };
+
     // Parses the :re.run options list. Later occurrences win for the capture,
     // offset and limit options. optionsValid turns false on the first invalid
     // option.
@@ -434,7 +450,6 @@ const Erlang_Re = {
         matchLimitRecursion: undefined,
       };
 
-      let dualOptionUsed = false;
       let offsetOption = null;
       let optionsValid = Type.isProperList(options);
       let reportErrors = false;
@@ -524,10 +539,6 @@ const Erlang_Re = {
               compileOnlyOptionUsed = true;
               break;
 
-            case "dual":
-              dualOptionUsed = true;
-              break;
-
             case "invalid":
               optionsValid = false;
               break;
@@ -541,7 +552,6 @@ const Erlang_Re = {
         acc,
         captureOption,
         compileOnlyOptionUsed,
-        dualOptionUsed,
         isGlobal,
         limitOptions,
         offsetOption,
@@ -798,7 +808,6 @@ const Erlang_Re = {
       acc,
       captureOption,
       compileOnlyOptionUsed,
-      dualOptionUsed,
       isGlobal,
       limitOptions,
       offsetOption,
@@ -889,11 +898,14 @@ const Erlang_Re = {
 
     if (patternRaisesArgumentError) raiseArgumentError();
 
-    // Compile options, including the dual newline and bsr options, don't
-    // apply to an already compiled pattern
+    // Compile options don't apply to an already compiled pattern. The newline
+    // and bsr options are allowed when they don't change what the pattern was
+    // compiled with.
     if (
       registryEntry !== null &&
-      (compileOnlyOptionUsed || dualOptionUsed || acc.unicodeOption)
+      (compileOnlyOptionUsed ||
+        acc.unicodeOption ||
+        newlineOrBsrChanged(registryEntry.compiled))
     ) {
       raiseArgumentError();
     }
