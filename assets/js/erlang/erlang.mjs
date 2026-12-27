@@ -5926,7 +5926,6 @@ const Erlang = {
 
     // Every loaded BEAM module exports module_info/0 and module_info/1,
     // so they're reported for every module on the client too.
-    // Calling them on the client still raises undef.
     if (name === "module_info" && (arityValue === 0n || arityValue === 1n)) {
       return Type.boolean(true);
     }
@@ -5971,6 +5970,88 @@ const Erlang = {
     return Type.list(keys);
   },
   // End get_keys/1
+  // Deps: []
+
+  // The client can have a module without its info, which ships only with the module's module_info/0
+  // or module_info/1. Then it raises undef for that function, like a call to any function that isn't
+  // in the bundle.
+  // Start get_module_info/1
+  "get_module_info/1": (module) => {
+    if (
+      !Type.isAtom(module) ||
+      typeof Interpreter.moduleProxy(module) === "undefined"
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "get_module_info", [
+        module,
+      ]);
+    }
+
+    const info = Interpreter.moduleInfo(Type.atomToString(module));
+
+    if (info === undefined) {
+      Interpreter.raiseUndefinedFunctionError(module, "module_info", []);
+    }
+
+    return Type.keywordList([
+      [Type.atom("module"), module],
+      ...["exports", "attributes", "compile", "md5"].map((itemName) => [
+        Type.atom(itemName),
+        info[itemName],
+      ]),
+    ]);
+  },
+  // End get_module_info/1
+  // Deps: []
+
+  // Start get_module_info/2
+  "get_module_info/2": (module, item) => {
+    const validItems = new Set([
+      "attributes",
+      "compile",
+      "exports",
+      "functions",
+      "md5",
+      "module",
+      "native",
+      "native_addresses",
+      "nifs",
+    ]);
+
+    if (
+      !Type.isAtom(module) ||
+      typeof Interpreter.moduleProxy(module) === "undefined" ||
+      !Type.isAtom(item) ||
+      !validItems.has(Type.atomToString(item))
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "get_module_info", [
+        module,
+        item,
+      ]);
+    }
+
+    const itemName = Type.atomToString(item);
+
+    // These are the same for every module, so they need no info from the bundle.
+    switch (itemName) {
+      case "module":
+        return module;
+
+      case "native":
+        return Type.boolean(false);
+
+      case "native_addresses":
+        return Type.list();
+    }
+
+    const info = Interpreter.moduleInfo(Type.atomToString(module));
+
+    if (info === undefined) {
+      Interpreter.raiseUndefinedFunctionError(module, "module_info", [item]);
+    }
+
+    return info[itemName];
+  },
+  // End get_module_info/2
   // Deps: []
 
   // Start group_leader/0

@@ -5480,6 +5480,92 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineModuleInfo()", () => {
+    const attributes = Type.keywordList([
+      [Type.atom("vsn"), Type.list([Type.integer(1)])],
+    ]);
+
+    const compile = Type.keywordList([
+      [Type.atom("version"), Type.charlist("9.0")],
+    ]);
+
+    const md5 = Type.bitstring("0123456789abcdef");
+    const buildTerms = () => [attributes, compile, md5];
+
+    const fun = (name, arity) =>
+      Type.tuple([Type.atom(name), Type.integer(arity)]);
+
+    it("registers the module's info", () => {
+      Interpreter.defineModuleInfo(
+        "define_module_info_test_1",
+        ["fun_c", 2, 1, "fun_a", 0, 0, "fun_b", 1, 1],
+        ["fun_b", 1, "fun_a", 0],
+        buildTerms,
+      );
+
+      assert.deepStrictEqual(
+        Interpreter.moduleInfo("define_module_info_test_1"),
+        {
+          attributes,
+          compile,
+          exports: Type.list([fun("fun_c", 2), fun("fun_b", 1)]),
+          functions: Type.list([
+            fun("fun_c", 2),
+            fun("fun_a", 0),
+            fun("fun_b", 1),
+          ]),
+          md5,
+          nifs: Type.list([fun("fun_b", 1), fun("fun_a", 0)]),
+        },
+      );
+    });
+
+    it("module without functions and NIFs", () => {
+      Interpreter.defineModuleInfo(
+        "define_module_info_test_2",
+        [],
+        [],
+        buildTerms,
+      );
+
+      const info = Interpreter.moduleInfo("define_module_info_test_2");
+
+      assert.deepStrictEqual(info.exports, Type.list());
+      assert.deepStrictEqual(info.functions, Type.list());
+      assert.deepStrictEqual(info.nifs, Type.list());
+    });
+
+    it("builds the terms once, when the info is first read", () => {
+      const spy = sinon.spy(buildTerms);
+
+      Interpreter.defineModuleInfo("define_module_info_test_3", [], [], spy);
+      sinon.assert.notCalled(spy);
+
+      Interpreter.moduleInfo("define_module_info_test_3");
+      Interpreter.moduleInfo("define_module_info_test_3");
+      sinon.assert.calledOnce(spy);
+    });
+
+    it("the same module can be defined again", () => {
+      const define = () =>
+        Interpreter.defineModuleInfo(
+          "define_module_info_test_4",
+          ["fun_a", 0, 1],
+          [],
+          buildTerms,
+        );
+
+      define();
+      const info = Interpreter.moduleInfo("define_module_info_test_4");
+      define();
+
+      assert.deepStrictEqual(
+        Interpreter.moduleInfo("define_module_info_test_4"),
+        info,
+      );
+    });
+  });
+
   describe("defineNativeRecord()", () => {
     const fieldNames = [Type.atom("x"), Type.atom("y")];
     const defaults = [Type.integer(0n), undefined];
@@ -14474,6 +14560,12 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("moduleInfo()", () => {
+    it("returns undefined when the module's info isn't registered", () => {
+      assert.isUndefined(Interpreter.moduleInfo("module_info_test"));
+    });
+  });
+
   describe("moduleJsName()", () => {
     describe("boxed alias argument", () => {
       it("Elixir module alias without camel case segments", () => {
@@ -16602,6 +16694,11 @@ describe("Interpreter", () => {
     const structHint =
       "The browser has an entity type's __struct__ functions from the data model, and loads another struct type's when a struct of the type or the type's module reaches it from the server, or when the page's client code names the type. It loads none for a module that client code builds from a string.";
 
+    const moduleInfoHints = [
+      "A module's module_info/0 is bundled only when client code names the module in the call, such as MyModule.module_info().",
+      "A module's module_info/1 is bundled only when client code names the module in the call, such as MyModule.module_info(:exports) or MyModule.__info__(:attributes).",
+    ];
+
     beforeEach(() => {
       Interpreter.maybeInitModuleProxy("Aaa.Bbb", "Elixir_Aaa_Bbb");
       delete globalThis.Elixir_MyModule;
@@ -16727,6 +16824,34 @@ describe("Interpreter", () => {
           ),
         "UndefinedFunctionError",
         `function Ccc.Ddd.__struct__/1 is undefined (module Ccc.Ddd is not available). ${structHint}`,
+      );
+    });
+
+    it("adds a hint of its own when the function is module_info of a module the client has", () => {
+      for (const args of [[], [Type.atom("md5")]]) {
+        assertBoxedError(
+          () =>
+            Interpreter.raiseUndefinedFunctionError(
+              Type.alias("Aaa.Bbb"),
+              "module_info",
+              args,
+            ),
+          "UndefinedFunctionError",
+          `function Aaa.Bbb.module_info/${args.length} is undefined or private. ${moduleInfoHints[args.length]}`,
+        );
+      }
+    });
+
+    it("adds no hint when the function is module_info of a module the client doesn't have", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.raiseUndefinedFunctionError(
+            Type.alias("Ccc.Ddd"),
+            "module_info",
+            [],
+          ),
+        "UndefinedFunctionError",
+        "function Ccc.Ddd.module_info/0 is undefined (module Ccc.Ddd is not available)",
       );
     });
 
