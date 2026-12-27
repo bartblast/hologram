@@ -13,7 +13,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   @missing_program {:spawn_executable, "/nosuch_hologram"}
 
+  # Fails unless the function raises badarg, with its own name and args in the top frame.
+  defp assert_counters_badarg(function, args) do
+    {error, top_frame} =
+      try do
+        apply(:erts_internal, function, args)
+        flunk("nothing raised")
+      catch
+        :error, error ->
+          [top_frame | _rest] = __STACKTRACE__
+          {error, top_frame}
+      end
+
+    assert error == :badarg
+
+    assert top_frame ==
+             {:erts_internal, function, args, [error_info: %{module: :erl_erts_errors}]}
+  end
+
+  defp assert_wrong_counters_indexes(function, ref, other_args) do
+    for index <- [0, -1, 4, 2 ** 64, 1.0, :abc] do
+      assert_counters_badarg(function, [ref, index | other_args])
+    end
+  end
+
+  defp assert_wrong_counters_refs(function, other_args) do
+    atomics_ref = :erts_internal.atomics_new(3, 1)
+
+    for ref <- [:abc, make_ref(), atomics_ref, :ets.new(:my_table, [])] do
+      assert_counters_badarg(function, [ref | other_args])
+    end
+  end
+
+  defp assert_wrong_counters_values(function, ref, values) do
+    :erts_internal.counters_put(ref, 1, 5)
+
+    for value <- values do
+      assert_counters_badarg(function, [ref, 1, value])
+    end
+
+    assert :erts_internal.counters_get(ref, 1) == 5
+  end
+
   defp closed_port, do: port("0.99999")
+
+  defp counters_array(_context) do
+    [ref: :erts_internal.counters_new(3)]
+  end
 
   defp dead_pid do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
@@ -302,6 +348,66 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "counters_add/3" do
+    setup :counters_array
+
+    test "adds to the counter at the index only", %{ref: ref} do
+      assert :erts_internal.counters_add(ref, 2, 5) == :ok
+      assert :erts_internal.counters_add(ref, 2, -7) == :ok
+
+      assert :erts_internal.counters_get(ref, 1) == 0
+      assert :erts_internal.counters_get(ref, 2) == -2
+      assert :erts_internal.counters_get(ref, 3) == 0
+    end
+
+    test "wraps around at both ends", %{ref: ref} do
+      :erts_internal.counters_put(ref, 1, 2 ** 63 - 1)
+      :erts_internal.counters_add(ref, 1, 1)
+      assert :erts_internal.counters_get(ref, 1) == -(2 ** 63)
+
+      :erts_internal.counters_add(ref, 1, -1)
+      assert :erts_internal.counters_get(ref, 1) == 2 ** 63 - 1
+    end
+
+    test "takes any signed or unsigned 64-bit increment", %{ref: ref} do
+      :erts_internal.counters_add(ref, 1, 2 ** 64 - 1)
+      assert :erts_internal.counters_get(ref, 1) == -1
+
+      :erts_internal.counters_add(ref, 2, -(2 ** 63))
+      assert :erts_internal.counters_get(ref, 2) == -(2 ** 63)
+    end
+
+    test "raises ArgumentError if the first argument is not a reference of a counters array" do
+      assert_wrong_counters_refs(:counters_add, [1, 1])
+    end
+
+    test "raises ArgumentError if the index is not valid", %{ref: ref} do
+      assert_wrong_counters_indexes(:counters_add, ref, [1])
+    end
+
+    test "raises ArgumentError and keeps the counter if the value is not valid", %{ref: ref} do
+      assert_wrong_counters_values(:counters_add, ref, [-(2 ** 63) - 1, 2 ** 64, 1.0, :abc])
+    end
+  end
+
+  describe "counters_get/2" do
+    setup :counters_array
+
+    test "returns 0 for each counter of a new array", %{ref: ref} do
+      for index <- 1..3 do
+        assert :erts_internal.counters_get(ref, index) == 0
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not a reference of a counters array" do
+      assert_wrong_counters_refs(:counters_get, [1])
+    end
+
+    test "raises ArgumentError if the index is not valid", %{ref: ref} do
+      assert_wrong_counters_indexes(:counters_get, ref, [])
+    end
+  end
+
   describe "counters_info/1" do
     # The BEAM's memory depends on the number of schedulers, while the client has one.
     test "returns the size and the memory of the array" do
@@ -375,6 +481,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert top_frame ==
                {:erts_internal, :counters_new, [0], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "counters_put/3" do
+    setup :counters_array
+
+    test "puts the lowest and the highest value", %{ref: ref} do
+      for value <- [-(2 ** 63), 2 ** 63 - 1] do
+        assert :erts_internal.counters_put(ref, 1, value) == :ok
+        assert :erts_internal.counters_get(ref, 1) == value
+      end
+    end
+
+    test "puts the value at the index only", %{ref: ref} do
+      :erts_internal.counters_put(ref, 3, 5)
+
+      assert :erts_internal.counters_get(ref, 1) == 0
+      assert :erts_internal.counters_get(ref, 2) == 0
+      assert :erts_internal.counters_get(ref, 3) == 5
+    end
+
+    test "raises ArgumentError if the first argument is not a reference of a counters array" do
+      assert_wrong_counters_refs(:counters_put, [1, 1])
+    end
+
+    test "raises ArgumentError if the index is not valid", %{ref: ref} do
+      assert_wrong_counters_indexes(:counters_put, ref, [1])
+    end
+
+    test "raises ArgumentError and keeps the counter if the value is not valid", %{ref: ref} do
+      assert_wrong_counters_values(:counters_put, ref, [-(2 ** 63) - 1, 2 ** 63, 1.0, :abc])
     end
   end
 

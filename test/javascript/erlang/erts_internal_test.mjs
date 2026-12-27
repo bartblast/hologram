@@ -437,6 +437,177 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("counters arrays", () => {
+    const add = Erlang_Erts_Internal["counters_add/3"];
+    const get = Erlang_Erts_Internal["counters_get/2"];
+    const put = Erlang_Erts_Internal["counters_put/3"];
+
+    const ok = Type.atom("ok");
+
+    const max = Type.integer(2n ** 63n - 1n);
+    const maxUnsigned = Type.integer(2n ** 64n - 1n);
+    const min = Type.integer(-(2n ** 63n));
+    const minusOne = Type.integer(-1);
+    const one = Type.integer(1);
+    const three = Type.integer(3);
+    const two = Type.integer(2);
+    const zero = Type.integer(0);
+
+    const belowMin = Type.integer(-(2n ** 63n) - 1n);
+    const pastMax = Type.integer(2n ** 63n);
+    const pastMaxUnsigned = Type.integer(2n ** 64n);
+
+    let ref;
+
+    beforeEach(() => {
+      ref = Erlang_Erts_Internal["counters_new/1"](three);
+    });
+
+    // Fails unless the function raises badarg, with its own name and args in the top frame.
+    const assertBadarg = (functionName, args) => {
+      let caught = null;
+
+      try {
+        Erlang_Erts_Internal[`${functionName}/${args.length}`](...args);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.instanceOf(caught, HologramBoxedError);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("badarg"));
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: functionName,
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    };
+
+    // The other args are valid.
+    const testWrongRefOrIndex = (functionName, otherArgs) => {
+      it("raises ArgumentError if the first argument is not a reference of a counters array", () => {
+        const wrongRefs = [
+          Type.atom("abc"),
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+          Erlang_Erts_Internal["atomics_new/2"](three, one),
+          ERTS.registerNativeObject({}),
+        ];
+
+        for (const wrongRef of wrongRefs) {
+          assertBadarg(functionName, [wrongRef, one, ...otherArgs]);
+        }
+      });
+
+      it("raises ArgumentError if the index is not valid", () => {
+        const indexes = [
+          zero,
+          minusOne,
+          Type.integer(4),
+          pastMaxUnsigned,
+          Type.float(1.0),
+          Type.atom("abc"),
+        ];
+
+        for (const index of indexes) {
+          assertBadarg(functionName, [ref, index, ...otherArgs]);
+        }
+      });
+    };
+
+    const testWrongValue = (functionName, values) => {
+      it("raises ArgumentError and keeps the counter if the value is not valid", () => {
+        put(ref, one, Type.integer(5));
+
+        for (const value of values) {
+          assertBadarg(functionName, [ref, one, value]);
+        }
+
+        assert.deepStrictEqual(get(ref, one), Type.integer(5));
+      });
+    };
+
+    describe("counters_add/3", () => {
+      it("adds to the counter at the index only", () => {
+        assert.deepStrictEqual(add(ref, two, Type.integer(5)), ok);
+        assert.deepStrictEqual(add(ref, two, Type.integer(-7)), ok);
+
+        assert.deepStrictEqual(get(ref, one), zero);
+        assert.deepStrictEqual(get(ref, two), Type.integer(-2));
+        assert.deepStrictEqual(get(ref, three), zero);
+      });
+
+      it("wraps around at both ends", () => {
+        put(ref, one, max);
+        add(ref, one, one);
+        assert.deepStrictEqual(get(ref, one), min);
+
+        add(ref, one, minusOne);
+        assert.deepStrictEqual(get(ref, one), max);
+      });
+
+      it("takes any signed or unsigned 64-bit increment", () => {
+        add(ref, one, maxUnsigned);
+        assert.deepStrictEqual(get(ref, one), minusOne);
+
+        add(ref, two, min);
+        assert.deepStrictEqual(get(ref, two), min);
+      });
+
+      testWrongRefOrIndex("counters_add", [one]);
+
+      testWrongValue("counters_add", [
+        belowMin,
+        pastMaxUnsigned,
+        Type.float(1.0),
+        Type.atom("abc"),
+      ]);
+    });
+
+    describe("counters_get/2", () => {
+      it("returns 0 for each counter of a new array", () => {
+        for (const index of [one, two, three]) {
+          assert.deepStrictEqual(get(ref, index), zero);
+        }
+      });
+
+      testWrongRefOrIndex("counters_get", []);
+    });
+
+    describe("counters_put/3", () => {
+      it("puts the lowest and the highest value", () => {
+        for (const value of [min, max]) {
+          assert.deepStrictEqual(put(ref, one, value), ok);
+          assert.deepStrictEqual(get(ref, one), value);
+        }
+      });
+
+      it("puts the value at the index only", () => {
+        put(ref, three, Type.integer(5));
+
+        assert.deepStrictEqual(get(ref, one), zero);
+        assert.deepStrictEqual(get(ref, two), zero);
+        assert.deepStrictEqual(get(ref, three), Type.integer(5));
+      });
+
+      testWrongRefOrIndex("counters_put", [one]);
+
+      testWrongValue("counters_put", [
+        belowMin,
+        pastMax,
+        Type.float(1.0),
+        Type.atom("abc"),
+      ]);
+    });
+  });
+
   describe("counters_info/1", () => {
     const countersInfo = Erlang_Erts_Internal["counters_info/1"];
     const countersNew = Erlang_Erts_Internal["counters_new/1"];

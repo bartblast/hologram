@@ -173,6 +173,42 @@ const Erlang_Erts_Internal = {
   // End cmp_term/2
   // Deps: []
 
+  // Start counters_add/3
+  "counters_add/3": (ref, index, increment) => {
+    const counter = Erlang_Atomics["_get_atomic/3"](ref, index, "counters");
+    const value = Erlang_Atomics["_get_increment/1"](increment);
+
+    if (counter === null || value === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_add", [
+        ref,
+        index,
+        increment,
+      ]);
+    }
+
+    counter.array[counter.offset] += value;
+
+    return Type.atom("ok");
+  },
+  // End counters_add/3
+  // Deps: [:atomics._get_atomic/3, :atomics._get_increment/1]
+
+  // Start counters_get/2
+  "counters_get/2": (ref, index) => {
+    const counter = Erlang_Atomics["_get_atomic/3"](ref, index, "counters");
+
+    if (counter === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_get", [
+        ref,
+        index,
+      ]);
+    }
+
+    return Type.integer(counter.array[counter.offset]);
+  },
+  // End counters_get/2
+  // Deps: [:atomics._get_atomic/3]
+
   // Start counters_info/1
   "counters_info/1": (ref) => {
     const array = Erlang_Atomics["_get_array/2"](ref, "counters");
@@ -231,6 +267,30 @@ const Erlang_Erts_Internal = {
   },
   // End counters_new/1
   // Deps: []
+
+  // Start counters_put/3
+  "counters_put/3": (ref, index, term) => {
+    const counter = Erlang_Atomics["_get_atomic/3"](ref, index, "counters");
+
+    const value =
+      counter === null
+        ? null
+        : Erlang_Atomics["_get_value/2"](counter.array, term);
+
+    if (value === null) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "counters_put", [
+        ref,
+        index,
+        term,
+      ]);
+    }
+
+    counter.array[counter.offset] = value;
+
+    return Type.atom("ok");
+  },
+  // End counters_put/3
+  // Deps: [:atomics._get_atomic/3, :atomics._get_value/2]
 
   // The client never has distribution started, so there's no node to create a channel from.
   // Start create_dist_channel/3

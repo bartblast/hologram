@@ -87,8 +87,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "match_spec_SUITE",
        "persistent_term_SUITE",
        "unique_SUITE"
-     ]},
-    {"#2990, counters", ["counters_SUITE"]}
+     ]}
   ]
 
   test "every emulator suite has a test file or is on one of the lists" do

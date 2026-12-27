@@ -1095,6 +1095,81 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # Runs the calls that take an array, which the :counters test can't make. info_size/1 leaves out the
+  # memory, as that of a write_concurrency array depends on the number of schedulers. wrong_ref/3 gives
+  # the reference of an array the tag of the other kind.
+  test ":counters with arrays", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(counters_with_arrays).
+    -export([run/2, info_size/1, error/3, wrong_ref/3]).
+
+    run(Opts, Calls) ->
+        Ref = counters:new(3, Opts),
+        {[apply(counters, Function, [Ref | Args]) || {Function, Args} <- Calls],
+         [counters:get(Ref, Index) || Index <- [1, 2, 3]]}.
+
+    info_size(Opts) -> maps:get(size, counters:info(counters:new(3, Opts))).
+
+    error(Opts, Function, Args) -> apply(counters, Function, [counters:new(3, Opts) | Args]).
+
+    wrong_ref(Opts, Function, Args) ->
+        Array =
+            case counters:new(3, Opts) of
+                {atomics, Ref} -> {write_concurrency, Ref};
+                {write_concurrency, Ref} -> {atomics, Ref}
+            end,
+        apply(counters, Function, [Array | Args]).
+    """
+
+    calls =
+      for opts <- [[:atomics], [:write_concurrency]],
+          call <- [
+            run: [opts, [put: [1, 5], add: [1, 2], get: [1], add: [2, -10], sub: [3, 4]]],
+            # wraps around at both ends
+            run: [
+              opts,
+              [put: [1, 2 ** 63 - 1], add: [1, 1], get: [1], sub: [1, 1], add: [2, 2 ** 64 - 1]]
+            ],
+            info_size: [opts],
+            error: [opts, :add, [0, 1]],
+            error: [opts, :add, [1, 2 ** 64]],
+            error: [opts, :add, [1, :abc]],
+            error: [opts, :get, [4]],
+            error: [opts, :get, [:abc]],
+            error: [opts, :put, [4, 1]],
+            error: [opts, :put, [1, 2 ** 63]],
+            error: [opts, :put, [1, :abc]],
+            error: [opts, :sub, [4, 1]],
+            error: [opts, :sub, [1, 2 ** 64]],
+            error: [opts, :sub, [1, :abc]],
+            wrong_ref: [opts, :add, [1, 1]],
+            wrong_ref: [opts, :get, [1]],
+            wrong_ref: [opts, :info, []],
+            wrong_ref: [opts, :put, [1, 1]],
+            wrong_ref: [opts, :sub, [1, 1]]
+          ] do
+        call
+      end
+
+    {:atomics, atomics_binary, _atomics_path} = :code.get_object_code(:atomics)
+    {:counters, counters_binary, _counters_path} = :code.get_object_code(:counters)
+
+    ported = [
+      {:atomics, :add, 3},
+      {:atomics, :add_get, 3},
+      {:atomics, :compare_exchange, 4},
+      {:atomics, :exchange, 3},
+      {:atomics, :get, 2},
+      {:atomics, :info, 1},
+      {:atomics, :put, 3}
+    ]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [atomics_binary, counters_binary],
+      ported: ported
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
       groups?: true,
