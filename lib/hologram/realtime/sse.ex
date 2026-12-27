@@ -1006,7 +1006,7 @@ defmodule Hologram.Realtime.SSE do
         {:cont, conn}
 
       # Whatever the pump doesn't recognise goes to the server's adapter, which is the only
-      # part that knows how a departed client shows up here.
+      # part that knows what the server sends here.
       message ->
         handle_adapter_message(conn, adapter, message)
     end
@@ -1872,9 +1872,9 @@ defmodule Hologram.Realtime.SSE do
   end
 
   defp handle_adapter_message(conn, adapter, message) do
-    case adapter.handle_message(message) do
+    case adapter.handle_message(conn, message) do
+      {:cont, conn} -> {:cont, conn}
       :closed -> {:halt, conn}
-      :ignore -> {:cont, conn}
     end
   end
 

@@ -2,10 +2,12 @@ defmodule HologramSyncTests.ConsistencyTest do
   # async: false - a run truncates the shared tables and serves every client from this node.
   use HologramSyncTests.TestCase, async: false
 
+  alias Hologram.DB.QueryCache
   alias HologramSyncTests.Consistency.Plan
   alias HologramSyncTests.Consistency.Report
   alias HologramSyncTests.Consistency.Run
   alias HologramSyncTests.Entities.Card
+  alias HologramSyncTests.QueryCacheWithoutChecks
 
   @trace_dir Path.expand("../tmp/sync_consistency", __DIR__)
 
@@ -16,30 +18,24 @@ defmodule HologramSyncTests.ConsistencyTest do
   # value from before the batch (check 4), and every batch a client sent was applied exactly once
   # or refused, as its answer and the server's record say (check 5). The plan comes from the seed:
   # SYNC_SEED, ExUnit's by default.
+  #
+  # The rows carry the permission verdicts, and the role grants are synced, only in a build that
+  # checks permissions in the browser, so the same plan runs against each kind of build.
   @tag :randomized
   @tag timeout: :infinity
   test "clients converge on what they may read and never receive what they may not" do
-    options = Plan.options()
-    plan = Plan.generate(options.seed, options.steps)
+    assert QueryCache.permission_checking?()
 
-    for run <- 1..options.runs do
-      outcome =
-        try do
-          Run.run(plan, base_url())
-        catch
-          kind, reason ->
-            kind
-            |> Exception.format(reason, __STACKTRACE__)
-            |> Report.crash_message(options, run)
-            |> flunk()
-        end
+    run_plan("with_permission_checks")
+  end
 
-      if Report.failed?(outcome) do
-        path = Report.write(outcome, plan, run, @trace_dir)
+  @tag :randomized
+  @tag timeout: :infinity
+  test "clients of a build without permission checks converge and receive only what they may read" do
+    QueryCacheWithoutChecks.install()
+    refute QueryCache.permission_checking?()
 
-        flunk(Report.message(outcome, options, run, path))
-      end
-    end
+    run_plan("without_permission_checks")
   end
 
   test "a run that raises names the seed, the replay and the error" do
@@ -340,5 +336,30 @@ defmodule HologramSyncTests.ConsistencyTest do
     assert trace =~
              ~s(1 batch-1 sent at [10, 20]: update Card card-1 %{"title" => "mine"} - confirmed ) <>
                ~s(after 2 sends at 30: %{"status" => "confirmed"})
+  end
+
+  # The traces go to a folder of the given mode, since each mode runs the same seed.
+  defp run_plan(mode) do
+    options = Plan.options()
+    plan = Plan.generate(options.seed, options.steps)
+
+    for run <- 1..options.runs do
+      outcome =
+        try do
+          Run.run(plan, base_url())
+        catch
+          kind, reason ->
+            kind
+            |> Exception.format(reason, __STACKTRACE__)
+            |> Report.crash_message(options, run)
+            |> flunk()
+        end
+
+      if Report.failed?(outcome) do
+        path = Report.write(outcome, plan, run, Path.join(@trace_dir, mode))
+
+        flunk(Report.message(outcome, options, run, path))
+      end
+    end
   end
 end

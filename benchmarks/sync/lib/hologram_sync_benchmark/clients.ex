@@ -219,8 +219,8 @@ defmodule HologramSyncBenchmark.Clients do
   end
 
   @doc """
-  Fetches the given clients' session cookies, at most `concurrency` at a time, and returns :ok,
-  raising when any couldn't get one: preparing is the harness's part, untimed, so a failure there
+  Prepares the given clients (see `Client.prepare/1`), at most `concurrency` at a time, and returns
+  :ok, raising when any couldn't be prepared: that's the harness's part, untimed, so a failure there
   says the run can't measure anything rather than that the server is slow to sync.
   """
   @spec prepare_all!([pid], pos_integer) :: :ok
@@ -230,8 +230,8 @@ defmodule HologramSyncBenchmark.Clients do
         :ok
 
       [{_client, reason} | _more] = failures ->
-        raise "#{length(failures)} of #{length(clients)} clients couldn't get a session " <>
-                "cookie, the first because of #{inspect(reason)}"
+        raise "#{length(failures)} of #{length(clients)} clients couldn't be prepared, the " <>
+                "first because of #{inspect(reason)}"
     end
   end
 

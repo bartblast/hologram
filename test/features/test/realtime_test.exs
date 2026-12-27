@@ -185,6 +185,30 @@ defmodule HologramFeatureTests.RealtimeTest do
       assert_text(session_1, css("#received-widget"), "delivered to widget")
       refute_text(session_2, css("#received-widget"), "delivered to widget", wait_time: 1_000)
     end
+
+    # Over HTTP/2, which the browser speaks only when HOLOGRAM_FEATURE_TESTS_HTTPS is set, Chrome
+    # gives a stream 6 MB of room to send and then grants more as it reads. Waiting for each message
+    # to show leaves the stream idle when a grant comes, and it must take the grant then too.
+    feature "goes on after the stream sent more than the browser's window", %{session: session} do
+      session =
+        session
+        |> visit(Page1)
+        |> wait_for_own_subscription(@channel_1)
+
+      instance_id = current_instance_id(session)
+      sse_pid = await_live_sse_pid(instance_id)
+      padding = String.duplicate("x", 1_000_000)
+
+      for number <- 1..10 do
+        message = "message #{number} of 10"
+        Realtime.broadcast_action(@channel_1, :show, message: message, padding: padding)
+
+        assert_text(session, css("#received"), message)
+      end
+
+      # A stream that broke off would be replaced by a new one, with a new window.
+      assert await_live_sse_pid(instance_id) == sse_pid
+    end
   end
 
   describe "broadcast exclusions" do
@@ -645,6 +669,38 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> assert_text(css("#received-page"), "delivered")
       |> refute_text(css("#received-component-1"), "delivered", wait_time: 1_000)
       |> refute_text(css("#received-component-2"), "delivered", wait_time: 1_000)
+    end
+
+    feature "from outside a handler (a user id of another type leaves the subscription alone)", %{
+      session: session
+    } do
+      # Page37 logs in as user 1 and subscribes to @channel_42 under that user. User "1" is
+      # another user, so only the removal for 1 drops the subscription.
+      session
+      |> visit(Page37)
+      |> click(button("Log in"))
+      |> wait_for_user_id(1)
+      |> click(button("Subscribe"))
+      |> wait_for_own_subscription(@channel_42)
+
+      # There's no drop to wait for here. One sent by mistake would reach the connection before
+      # the broadcast does, since both come from this process.
+      Realtime.unsubscribe_all({:user, "1"}, @channel_42)
+      Realtime.broadcast_action(@channel_42, :count, message: "kept")
+
+      assert_text(session, css("#counts"), "[kept: 1]")
+
+      Realtime.unsubscribe_all({:user, 1}, @channel_42)
+      wait_for_no_subscription(session, @channel_42)
+
+      Realtime.broadcast_action(@channel_42, :count, message: "blocked")
+
+      # The page still gets broadcasts, so the earlier one would have shown by the time this does.
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
+
+      session
+      |> assert_text(css("#counts"), "[later: 1]")
+      |> refute_text(css("#counts"), "blocked")
     end
   end
 

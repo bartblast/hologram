@@ -12,6 +12,7 @@ defmodule Hologram.Query.ShapeTest do
   alias Hologram.Test.Fixtures.Query.Shape.Module3
   alias Hologram.Test.Fixtures.Query.Shape.Module4
   alias Hologram.Test.Fixtures.Query.Shape.Module5
+  alias Hologram.Test.Fixtures.Query.Shape.Module6
 
   defp recorded_shapes(module) do
     attributes = module.__info__(:attributes)
@@ -89,6 +90,21 @@ defmodule Hologram.Query.ShapeTest do
                  {Entity2, [filter: [[b: {:in, 1..3}]]]},
                  {Entity2, [filter: [[b: {:in, 1..3}]], take: [2]]},
                  {Entity2, [trust: [], filter: [[b: {:>=, -1}, c: {:==, "x"}]]]}
+               ])
+    end
+
+    test "records the chains of a derived field starting at an alias or a module attribute" do
+      filter_a = {:filter, [[a: {:==, true}]]}
+      filter_b = {:filter, [[b: {:==, 1}]]}
+
+      assert recorded_shapes(Module6) ==
+               Enum.sort([
+                 {Entity2, [filter_a]},
+                 {Entity2, [filter_a, sort: [:created_at]]},
+                 {Entity2, [filter_a, sort: [:created_at], take: [5]]},
+                 {Entity2, [filter_b]},
+                 {Entity2, [filter_b, sort: [:a]]},
+                 {Entity2, [filter_b, sort: [:a], take: [5]]}
                ])
     end
 
@@ -176,7 +192,7 @@ defmodule Hologram.Query.ShapeTest do
       assert replay({Entity2, [filter: [[unknown: {:==, 1}]]]}) == :error
     end
 
-    test "returns :error when the alias names no entity type" do
+    test "returns :error when the chain starts at no entity type" do
       assert replay({Enum, [take: [1]]}) == :error
     end
   end
