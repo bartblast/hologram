@@ -210,6 +210,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert statuses == [
                gets_other_state: :passed,
                gets_reductions: :passed,
+               gets_regex_yield_coverage: :passed,
                gets_switch: :passed,
                sets_state: :passed
              ]

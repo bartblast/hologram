@@ -39,6 +39,7 @@ export const deps = {
 
 const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
 const REDUCTIONS_LEFT = Type.atom("reds_left");
+const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears only the
@@ -102,8 +103,9 @@ function defineApplicationControl() {
 // ported. A case turns the switch on and then sets things the client doesn't have, like the reductions
 // a process has left, while what it checks can still hold. So setting always succeeds and does
 // nothing, and the switch always reads as on. The reductions left always read as 4000, a full slice on
-// the BEAM, since the client never pauses in the middle of a function to use them up. Any other state
-// raises, since the client has no answer.
+// the BEAM, since the client never pauses in the middle of a function to use them up. The count of the
+// places where a regex yields always reads as undefined, as on a regular build of the BEAM, since only a
+// debug build keeps it. Any other state raises, since the client has no answer.
 function defineInternalState() {
   Interpreter.defineErlangFunction(
     "erts_debug",
@@ -112,6 +114,10 @@ function defineInternalState() {
     (item) => {
       if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
         return Type.integer(4000);
+      }
+
+      if (Interpreter.isStrictlyEqual(item, REGEX_YIELD_COVERAGE)) {
+        return Type.atom("undefined");
       }
 
       if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
