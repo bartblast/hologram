@@ -185,6 +185,30 @@ defmodule HologramFeatureTests.RealtimeTest do
       assert_text(session_1, css("#received-widget"), "delivered to widget")
       refute_text(session_2, css("#received-widget"), "delivered to widget", wait_time: 1_000)
     end
+
+    # Over HTTP/2, which the browser speaks only when HOLOGRAM_FEATURE_TESTS_HTTPS is set, Chrome
+    # gives a stream 6 MB of room to send and then grants more as it reads. Waiting for each message
+    # to show leaves the stream idle when a grant comes, and it must take the grant then too.
+    feature "goes on after the stream sent more than the browser's window", %{session: session} do
+      session =
+        session
+        |> visit(Page1)
+        |> wait_for_own_subscription(@channel_1)
+
+      instance_id = current_instance_id(session)
+      sse_pid = await_live_sse_pid(instance_id)
+      padding = String.duplicate("x", 1_000_000)
+
+      for number <- 1..10 do
+        message = "message #{number} of 10"
+        Realtime.broadcast_action(@channel_1, :show, message: message, padding: padding)
+
+        assert_text(session, css("#received"), message)
+      end
+
+      # A stream that broke off would be replaced by a new one, with a new window.
+      assert await_live_sse_pid(instance_id) == sse_pid
+    end
   end
 
   describe "broadcast exclusions" do

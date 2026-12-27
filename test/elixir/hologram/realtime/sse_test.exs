@@ -14,6 +14,7 @@ defmodule Hologram.Realtime.SSETest do
   alias Hologram.Realtime
   alias Hologram.Realtime.Handshake
   alias Hologram.Realtime.Receipt
+  alias Hologram.Realtime.SSE.Adapters
   alias Hologram.Realtime.SubscriptionRegistry
   alias Hologram.Realtime.Tombstone
   alias Hologram.Runtime.ReplicaIdentity
@@ -303,6 +304,19 @@ defmodule Hologram.Realtime.SSETest do
     end)
 
     System.put_env("HOLOGRAM_ENV", env)
+  end
+
+  # A conn of an HTTP/2 stream on Bandit, with the given room left to send. The test process stands
+  # in for the connection's.
+  defp put_bandit_http2_stream(conn, send_window_size) do
+    stream = %Bandit.HTTP2.Stream{
+      connection_pid: self(),
+      send_window_size: send_window_size,
+      state: :remote_closed,
+      stream_id: 1
+    }
+
+    %{conn | adapter: {Bandit.Adapter, %{transport: stream}}}
   end
 
   # Stands in for a sync session as far as a stream sees one: it is linked, as the session a stream
@@ -1228,6 +1242,16 @@ defmodule Hologram.Realtime.SSETest do
       send(self(), :goodbye)
 
       assert {:halt, ^conn} = process_drain_message(conn, "my-session", nil, adapter: Module1)
+    end
+
+    test "continues on the conn the adapter returns", %{conn: conn} do
+      http2_conn = put_bandit_http2_stream(conn, 100)
+      send(self(), {:bandit, {:send_window_update, 50}})
+
+      assert {:cont, updated_conn} =
+               process_drain_message(http2_conn, "my-session", nil, adapter: Adapters.Bandit)
+
+      assert {Bandit.Adapter, %{transport: %{send_window_size: 150}}} = updated_conn.adapter
     end
 
     test "halts when the drain is over", %{conn: conn} do
@@ -3905,6 +3929,16 @@ defmodule Hologram.Realtime.SSETest do
       Phoenix.PubSub.broadcast(Hologram.PubSub, topic, :hello)
 
       refute_receive :hello
+    end
+  end
+
+  describe "process_message/4 on a message the adapter handles" do
+    test "continues on the conn the adapter returns" do
+      conn = put_bandit_http2_stream(prepared_test_conn(), 100)
+      send(self(), {:bandit, {:send_window_update, 50}})
+
+      assert {:cont, updated_conn} = process_message(conn, nil, nil, adapter: Adapters.Bandit)
+      assert {Bandit.Adapter, %{transport: %{send_window_size: 150}}} = updated_conn.adapter
     end
   end
 
