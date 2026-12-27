@@ -913,6 +913,9 @@ defmodule Hologram.Regex.AutoPossessifier do
     matcher("\\#{if negated?, do: "P", else: "p"}{#{name}}", caseless_opts(caseless?))
   end
 
+  # The name comes from a pattern that compiles, and the regex holds a single item, so matching it
+  # can't backtrack.
+  # sobelow_skip ["DOS.Regex"]
   defp script?(name) do
     match?({:ok, _regex}, :re.compile("\\p{scx:#{name}}", [:unicode]))
   end
@@ -922,6 +925,8 @@ defmodule Hologram.Regex.AutoPossessifier do
   defp caseless_opts(false), do: []
 
   # Returns a function that tells whether the given pattern of one item matches a code point.
+  # A single item can't backtrack, so no pattern makes the regex slow.
+  # sobelow_skip ["DOS.Regex"]
   defp matcher(source, opts) do
     {:ok, regex} = :re.compile(source, [:dollar_endonly, :unicode | opts])
 
@@ -1052,6 +1057,8 @@ defmodule Hologram.Regex.AutoPossessifier do
       Enum.any?(@high_variants_of_low_chars, folds?)
   end
 
+  # The regex holds a single class, so matching it can't backtrack.
+  # sobelow_skip ["DOS.Regex"]
   defp class_regex(items, negated?, state) do
     mode_opts = for {opt, true} <- [ucp: state.ucp?, unicode: state.unicode?], do: opt
     ascii_options = Enum.map_join(state.ascii, &"(?a#{&1})")
