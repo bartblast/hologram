@@ -659,7 +659,7 @@ defmodule Hologram.Compiler.Transformer do
   end
 
   defp transform_anonymous_function_clause(
-         {:->, _meta_1, [[{:when, _meta_2, params_and_guards}], body]},
+         {:->, meta_1, [[{:when, _meta_2, params_and_guards}], body]},
          context
        ) do
     {guards, params} = List.pop_at(params_and_guards, -1)
@@ -667,15 +667,17 @@ defmodule Hologram.Compiler.Transformer do
     %IR.FunctionClause{
       params: transform_list(params, %{context | pattern?: true}),
       guards: transform_guards(guards, context),
-      body: transform(body, context)
+      body: transform(body, context),
+      line: meta_1[:line]
     }
   end
 
-  defp transform_anonymous_function_clause({:->, _meta, [params, body]}, context) do
+  defp transform_anonymous_function_clause({:->, meta, [params, body]}, context) do
     %IR.FunctionClause{
       params: transform_list(params, %{context | pattern?: true}),
       guards: [],
-      body: transform(body, context)
+      body: transform(body, context),
+      line: meta[:line]
     }
   end
 
