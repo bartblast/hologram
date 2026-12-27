@@ -195,6 +195,30 @@ defmodule Hologram.Compiler.Bytecode.ModuleInfoCallsTest do
     defp list_in_body(body), do: list(function(:f, 0, body))
   end
 
+  describe "list_term_calls/1" do
+    test "the import of a regex's exported pattern" do
+      assert list_term_calls([%{a: ~r/ab/E}]) == [{:re, :import, 1}]
+      assert list_term_calls(:re_exported_pattern) == []
+    end
+
+    test "gives each function once, nested ones too" do
+      term = [&Enum.count/1, {:a, %{b: &Enum.sum/1}}, (&Enum.count/1) | &Enum.max/1]
+
+      assert list_term_calls(term) == [{Enum, :max, 1}, {Enum, :count, 1}, {Enum, :sum, 1}]
+    end
+
+    test "gives module_info/1 along with a fun of __info__/1" do
+      assert list_term_calls(&Enum.__info__/1) == [
+               {Enum, :__info__, 1},
+               {Enum, :module_info, 1}
+             ]
+    end
+
+    test "gives nothing for a term without funs" do
+      assert list_term_calls([:a, {Enum, :count, 1}, "b", 1]) == []
+    end
+  end
+
   test "module_info_call?/1" do
     assert module_info_call?({:erlang, :get_module_info, 1})
     assert module_info_call?({:erlang, :get_module_info, 2})

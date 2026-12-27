@@ -106,9 +106,14 @@ defmodule Hologram.Compiler.Bytecode do
     * `attributes` has no `external_resource`, which holds paths, and none of the attributes whose
       name starts with `__hologram_`, which are Hologram's own.
 
-  An attribute whose value can't be written as JS, like a reference, is left out too. For a module
-  that's preloaded into the VM, like `:erlang`, the server gives no attributes, no compile info and
-  another MD5 than its BEAM file's, so the info has the same.
+  In an Elixir module's attributes, the server-only defaults in entity structs, the options of
+  server-only attributes and the values policy rules compare attributes with are hidden, as in its
+  functions (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults`).
+
+  An attribute whose value can't be written as JS, like a reference, is left out too. The functions
+  that the other attributes hold captures of count as called by `module_info/0,1`, so the client has
+  them. For a module that's preloaded into the VM, like `:erlang`, the server gives no attributes, no
+  compile info and another MD5 than its BEAM file's, so the info has the same.
 
   The NIFs are the ones in the module's `-nifs` list, so there are none without one. The server lists
   the ones that the loaded C library defines, which can be fewer than the list, or some where there's
@@ -301,7 +306,9 @@ defmodule Hologram.Compiler.Bytecode do
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). A function that asks for a
   module's info with `erlang:get_module_info/1,2` or `__info__/1` also calls the module's
   `module_info/0` or `module_info/1`, which brings the info into the bundle (see
-  `Hologram.Compiler.Bytecode.ModuleInfoCalls`). A function that can need the
+  `Hologram.Compiler.Bytecode.ModuleInfoCalls`). `module_info/0,1` themselves also call the functions
+  that the attributes they give on the client hold captures of, and `:re.import/1` when one holds a
+  regex with the `E` modifier. A function that can need the
   code only some option values need has a sign of it among its calls (see
   `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
@@ -325,10 +332,15 @@ defmodule Hologram.Compiler.Bytecode do
       |> Enum.map_reduce(module_context, &function_calls(&1, &2, beam_file.exports, table))
 
     option_signs = OptionCalls.list(beam_file.functions, beam_file.module)
+    attribute_calls = attribute_calls(beam_file)
 
     Map.new(calls, fn
-      {function, :unsupported} -> {function, :unsupported}
-      {function, calls} -> {function, Enum.into(Map.get(option_signs, function, []), calls)}
+      {function, :unsupported} ->
+        {function, :unsupported}
+
+      {function, calls} ->
+        added = Map.get(option_signs, function, []) ++ Map.get(attribute_calls, function, [])
+        {function, Enum.into(added, calls)}
     end)
   end
 
@@ -503,6 +515,23 @@ defmodule Hologram.Compiler.Bytecode do
     else
       MapSet.new()
     end
+  end
+
+  # What module_info/0,1 call because of the attributes in the module's info on the client: the
+  # functions they hold captures of, with the signs of their options, and the import of the regexes in
+  # them. A module or a {module, function, args} tuple in an attribute doesn't mean that code calls it.
+  defp attribute_calls(%BeamFile{info: nil}), do: %{}
+
+  defp attribute_calls(%BeamFile{info: info, module: module}) do
+    calls =
+      module
+      |> client_attributes(info)
+      |> ModuleInfoCalls.list_term_calls()
+
+    Map.new([0, 1], fn arity ->
+      signs = OptionCalls.list_fun_signs(calls, {module, :module_info, arity})
+      {{:module_info, arity}, calls ++ signs}
+    end)
   end
 
   # The module_info/0,1 of the modules whose info this function asks for in another way, which bring
@@ -1050,12 +1079,17 @@ defmodule Hologram.Compiler.Bytecode do
     if module in :erlang.pre_loaded() do
       [[], [], module.module_info(:md5)]
     else
-      attributes =
-        Enum.filter(info.attributes, fn {name, _value} = attribute ->
-          public_attribute?(name) and encodable?(attribute)
-        end)
+      [client_attributes(module, info), Keyword.take(info.compile, [:version]), info.md5]
+    end
+  end
 
-      [attributes, Keyword.take(info.compile, [:version]), info.md5]
+  defp client_attributes(module, info) do
+    if module in :erlang.pre_loaded() do
+      []
+    else
+      Enum.filter(info.attributes, fn {name, _value} = attribute ->
+        public_attribute?(name) and encodable?(attribute)
+      end)
     end
   end
 

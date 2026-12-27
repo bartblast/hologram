@@ -150,8 +150,11 @@ defmodule Hologram.Compiler.CompiledErlang do
   from a pruned BEAM. The pruned code needs no other info: the dispatcher's clauses only name the
   implementations, and the local functions it calls are compiled along with it.
 
-  A rewritten module keeps the server's identity: the BEAM file's MD5 and `info` are the original
-  binary's. So does each lambda the original makes a fun of that runs the same code there, apart
+  The `info` is the original binary's, with the same defaults, options and values hidden in its attributes
+  (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide_attributes/2`).
+
+  A rewritten module keeps the server's identity: the BEAM file's MD5 is the original binary's. So
+  does each lambda the original makes a fun of that runs the same code there, apart
   from the hidden values it holds (see `Hologram.Compiler.Bytecode.LambdaMatching`): its funs are
   made with the index and old uniq it has in the original, and the funs the server makes of it find
   their code on the client.
@@ -171,15 +174,20 @@ defmodule Hologram.Compiler.CompiledErlang do
       |> ServerOnlyDefaults.hide()
       |> ProtocolDispatcher.prune(dropped_impls)
 
-    case rewritten do
-      ^binary ->
-        BeamFile.read(binary)
+    beam_file =
+      case rewritten do
+        ^binary ->
+          BeamFile.read(binary)
 
-      rewritten ->
-        rewritten
-        |> BeamFile.read()
-        |> keep_fun_identity(binary)
-    end
+        rewritten ->
+          rewritten
+          |> BeamFile.read()
+          |> keep_fun_identity(binary)
+      end
+
+    attributes = ServerOnlyDefaults.hide_attributes(beam_file.info.attributes, binary)
+
+    %{beam_file | info: %{beam_file.info | attributes: attributes}}
   end
 
   @doc """

@@ -19,6 +19,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
+  alias Hologram.Entity.ServerOnly
   alias Hologram.Framework
   alias Hologram.NativeRecord
   alias Hologram.Policy
@@ -181,6 +182,19 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     :code.purge(module)
     :code.delete(module)
 
+    binary
+  end
+
+  # Compiles a module that names the given type only in a persisted attribute, nested in other values,
+  # and writes its BEAM to the dir, which goes on the code path. Returns the BEAM.
+  defp write_struct_attribute(module, type, dir) do
+    binary =
+      compile_source(module, """
+      Module.register_attribute(__MODULE__, :blank, persist: true)
+      @blank {1, [%#{inspect(type)}{}]}
+      """)
+
+    write_binary(binary, module, dir)
     binary
   end
 
@@ -372,6 +386,70 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert hidden.info.md5 != original.info.md5
 
       assert beam_file(binary).info == original.info
+    end
+
+    # Only the persisted attributes hold the values in the first module, so its code isn't rewritten.
+    test "hides server-only values in the persisted attributes of the module info" do
+      for {name, functions} <- [
+            {:compiled_erlang_test_attributes_only, ""},
+            {:compiled_erlang_test_attributes_and_code, "def opts, do: @opts"}
+          ] do
+        binary =
+          compile_source(name, """
+          for name <- [:opts, :plain, :rule, :tuple] do
+            Module.register_attribute(__MODULE__, name, persist: true)
+          end
+
+          @opts [server_only: true, default: "secret-1", max: 7001]
+          @plain [default: "public"]
+          @rule {:read, nil, nil, [code: {:==, "secret-2"}], nil, nil}
+          @tuple {:code, :string, [server_only: true, default: "secret-3"]}
+
+          #{functions}
+          """)
+
+        original = BeamFile.read(binary)
+        result = beam_file(binary)
+
+        assert result.md5 == original.md5
+        assert Map.delete(result.info, :attributes) == Map.delete(original.info, :attributes)
+
+        assert Keyword.take(result.info.attributes, [:opts, :plain, :rule, :tuple]) == [
+                 opts: [server_only: true, default: %ServerOnly{}],
+                 plain: [default: "public"],
+                 rule: [{:read, nil, nil, [code: {:==, %ServerOnly{}}], nil, nil}],
+                 tuple: [
+                   {:code, :string,
+                    [server_only: true, default: %ServerOnly{__meta__: %{field: :code}}]}
+                 ]
+               ]
+
+        js = Bytecode.compile(result)
+
+        assert js =~ "defineModuleInfo"
+        assert js =~ "public"
+        for text <- ["secret-", "7001"], do: refute(js =~ text)
+      end
+    end
+
+    @tag :tmp_dir
+    test "hides the server-only defaults of a struct only a persisted attribute holds", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_attributes_struct
+      type = __MODULE__.AttributesStructType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      binary = write_struct_attribute(module, type, tmp_dir)
+      result = beam_file(binary)
+
+      assert [{1, [%{label: nil, token: %ServerOnly{__meta__: %{field: :token}}}]}] =
+               result.info.attributes[:blank]
+
+      js = Bytecode.compile(result)
+
+      assert js =~ "defineModuleInfo"
+      refute js =~ "token-default"
     end
 
     test "keeps the server's fun identities when it hides a copy of an attribute's options" do
@@ -953,6 +1031,23 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       compile_entity_type(type, ~s/default: "token-default", server_only: true/)
       write_struct_builder(module, type, tmp_dir)
       %{digest: digest, named_types: named_types} = info(module, js_dir)
+
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+
+      assert digest(module, named_types, js_dir) != digest
+    end
+
+    @tag :tmp_dir
+    test "changes with the default of a server-only attribute of an entity type only a persisted attribute holds",
+         %{js_dir: js_dir, tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_digest_attribute
+      type = __MODULE__.DigestAttributeType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_attribute(module, type, tmp_dir)
+      %{digest: digest, named_types: named_types} = info(module, js_dir)
+
+      assert digest(module, named_types, js_dir) == digest
 
       compile_entity_type(type, ~s/default: "other-default", server_only: true/)
 
@@ -1625,6 +1720,24 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       write_struct_builder(other_module, other_type, tmp_dir)
 
       entries = Map.new([module, other_module], &{&1, info(&1, @erlang_js_dir)})
+
+      compile_entity_type(type, ~s/default: "other-default", server_only: true/)
+
+      assert {[^module], _new_stamps} = list_changed(entries, @erlang_js_dir)
+    end
+
+    @tag :tmp_dir
+    test "lists a module that names a changed type only in a persisted attribute", %{
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      type = __MODULE__.ListChangedAttributeType
+
+      compile_entity_type(type, ~s/default: "token-default", server_only: true/)
+      write_struct_attribute(module, type, tmp_dir)
+      entries = %{module => info(module, @erlang_js_dir)}
+
+      assert {[], _new_stamps} = list_changed(entries, @erlang_js_dir)
 
       compile_entity_type(type, ~s/default: "other-default", server_only: true/)
 

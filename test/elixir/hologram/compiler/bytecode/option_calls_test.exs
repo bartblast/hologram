@@ -55,6 +55,11 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
 
   defp move(value, index), do: {:move, value, {:x, index}}
 
+  test "list_fun_signs/2" do
+    assert list_fun_signs([{:lists, :reverse, 1}, {:io, :format, 2}], @caller) == @heavy
+    assert list_fun_signs([{:lists, :reverse, 1}], @caller) == []
+  end
+
   describe "list/2, calls" do
     test "literal in a register" do
       for {format, signs} <- [{"~s", []}, {~c"~s", []}, {"~p", @heavy}, {~c"~p", @heavy}] do

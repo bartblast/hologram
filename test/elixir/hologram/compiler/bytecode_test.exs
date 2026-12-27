@@ -2065,6 +2065,72 @@ defmodule Hologram.Compiler.BytecodeTest do
       end
     end
 
+    test "the functions a module's attributes hold captures of, for module_info/0,1 only" do
+      base_calls = info_calls([])
+
+      attributes = [
+        direct: [&String.upcase/1],
+        nested: [%{a: [{:b, &Enum.reverse/1}, (&Enum.count/1) | &Enum.sum/1]}],
+        info_key: [&Enum.__info__/1]
+      ]
+
+      funs = [
+        {String, :upcase, 1},
+        {Enum, :reverse, 1},
+        {Enum, :count, 1},
+        {Enum, :sum, 1},
+        {Enum, :__info__, 1},
+        {Enum, :module_info, 1}
+      ]
+
+      calls = info_calls(attributes)
+
+      for function <- [module_info: 0, module_info: 1] do
+        assert calls[function] == Enum.into(funs, base_calls[function])
+      end
+
+      assert calls[{:f, 0}] == base_calls[{:f, 0}]
+    end
+
+    if NativeRecord.supported?() do
+      test "the functions a native record in a module's attributes holds captures of" do
+        record = NativeRecord.from_parts(:m, :point, true, x: [&String.upcase/1])
+        calls = info_calls(custom: [record])
+
+        assert MapSet.member?(calls[{:module_info, 0}], {String, :upcase, 1})
+      end
+    end
+
+    test "the signs of the captures in a module's attributes and the import of a regex there" do
+      calls = info_calls(custom: [&:io_lib.format/2, ~r/ab/E])[{:module_info, 0}]
+
+      for call <- [{:io_lib, :format, 2}, {:option, :pretty_print}, {:re, :import, 1}] do
+        assert MapSet.member?(calls, call)
+      end
+    end
+
+    test "nothing for what isn't a capture in a module's attributes" do
+      attributes = [behaviour: [Enum], custom: [{String, :upcase, 1}, {String, :upcase, ["a"]}]]
+
+      assert info_calls(attributes) == info_calls([])
+    end
+
+    test "nothing for captures in attributes the client doesn't get" do
+      attributes = [
+        __hologram_anything__: [&String.upcase/1],
+        external_resource: [&String.upcase/1],
+        custom: [{&String.upcase/1, self()}]
+      ]
+
+      assert info_calls(attributes) == info_calls([])
+
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+      beam_file = BeamFile.read(binary)
+      info = %{beam_file.info | attributes: [custom: [&String.upcase/1]]}
+
+      assert list_calls(%{beam_file | info: info}) == list_calls(beam_file)
+    end
+
     test "signs that a function can need option code" do
       assert calls("""
              -export([by_name/2, heavy/1, light/1]).
@@ -2195,6 +2261,16 @@ defmodule Hologram.Compiler.BytecodeTest do
     defp stdlib_calls(module) do
       {^module, binary, _path} = :code.get_object_code(module)
       list_calls(BeamFile.read(binary))
+    end
+
+    # The calls of the functions of a module with the given attributes.
+    defp info_calls(attributes) do
+      beam_file =
+        "-module(info_calls_test).\n-export([f/0]).\nf() -> ok.\n"
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      list_calls(%{beam_file | info: %{beam_file.info | attributes: attributes}})
     end
 
     # The calls of each function of the given module body, sorted, without module_info/0,1.

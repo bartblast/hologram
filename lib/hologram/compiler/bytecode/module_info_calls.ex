@@ -52,12 +52,21 @@ defmodule Hologram.Compiler.Bytecode.ModuleInfoCalls do
       end)
 
     funs = collect_operand(instructions, [])
-
-    any_key_calls =
-      for {module, :__info__, 1} <- funs ++ NamedTargets.list(instructions),
-          do: {module, :module_info, 1}
+    any_key_calls = any_key_calls(funs ++ NamedTargets.list(instructions))
 
     Enum.uniq(calls ++ any_key_calls)
+  end
+
+  @doc """
+  Returns the functions whose external funs the given term holds, nested ones too, with the
+  `module_info/1` of each module whose `__info__/1` is among them, and `:re.import/1` when it holds
+  the exported pattern of a regex, which the client imports when the regex runs.
+  """
+  @spec list_term_calls(term) :: [mfa]
+  def list_term_calls(term) do
+    funs = collect_term(term, [])
+
+    Enum.uniq(funs ++ any_key_calls(funs))
   end
 
   @doc """
@@ -69,6 +78,10 @@ defmodule Hologram.Compiler.Bytecode.ModuleInfoCalls do
   def module_info_call?({_module, :__info__, 1}), do: true
 
   def module_info_call?(_call), do: false
+
+  defp any_key_calls(mfas) do
+    for {module, :__info__, 1} <- mfas, do: {module, :module_info, 1}
+  end
 
   defp calls({opcode, _arity, {:extfunc, module, function, arity}}, known)
        when opcode in [:call_ext, :call_ext_only],
@@ -100,6 +113,9 @@ defmodule Hologram.Compiler.Bytecode.ModuleInfoCalls do
 
   # A list may be improper.
   defp collect_term([head | tail], funs), do: collect_term(tail, collect_term(head, funs))
+
+  defp collect_term({:re_exported_pattern, _header, _source, _opts, _code}, funs),
+    do: [{:re, :import, 1} | funs]
 
   defp collect_term(term, funs) when is_tuple(term) do
     term
