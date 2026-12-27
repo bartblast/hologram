@@ -1025,6 +1025,9 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :get, 2},
       {:maps, :is_key, 2}
     ],
+    dispatch_class: [
+      {:erlang, :_binary_atom_text, 2}
+    ],
     erlang_term_printer_class: [
       {:erlang, :float_to_binary, 2}
     ],
