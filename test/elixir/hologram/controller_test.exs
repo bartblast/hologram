@@ -12340,6 +12340,30 @@ defmodule Hologram.ControllerTest do
       assert refreshed == []
     end
 
+    test "tells apart users whose ids differ only in type" do
+      token = Receipt.issue(:room_a, "page", "test-instance-id", 7)
+
+      verify = fn ->
+        {_bindings, refreshed} =
+          verify_and_refresh_receipts([token], "test-instance-id", "test-session-id", 7)
+
+        refreshed
+      end
+
+      for remove <- [
+            fn user_id -> Realtime.unsubscribe({:user, user_id}, :room_a, "page") end,
+            fn user_id -> Realtime.unsubscribe_all({:user, user_id}, :room_a) end
+          ] do
+        remove.("7")
+        assert [{:room_a, "page", _fresh_token}] = verify.()
+
+        remove.(7)
+        assert verify.() == []
+
+        :ets.delete_all_objects(Tombstone.ets_table_name())
+      end
+    end
+
     test "checks the tombstones of the request's instance only" do
       start_supervised!(Store)
 

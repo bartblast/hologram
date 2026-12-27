@@ -25,6 +25,15 @@ defmodule Hologram.RealtimeTest do
     :ok
   end
 
+  # Checks that the calls so far left no tombstone, no note and no message on the topics the test
+  # process is subscribed to.
+  defp assert_nothing_removed_or_sent do
+    refute_receive _message, 50
+
+    assert :ets.tab2list(Tombstone.ets_table_name()) == []
+    assert RemovalNotes.get({:notifications, "c1"}) == %{}
+  end
+
   # Runs the function in a process of the given instance.
   defp in_instance(instance, fun) do
     fn ->
@@ -845,6 +854,54 @@ defmodule Hologram.RealtimeTest do
       assert_receive {:purge, {{:user, 999}, :notifications, "c1"}, _binding_purged_at}
       assert_receive {:purge, {{:user, 999}, :notifications}, _channel_purged_at}
     end
+
+    test "tells apart users whose ids differ only in type" do
+      for {id, other_id} <- [{7, "7"}, {"7", 7}] do
+        own_topic = user_announce_topic(id)
+        other_topic = user_announce_topic(other_id)
+
+        :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, other_topic)
+        subscribe({:user, id}, :notifications, "c1")
+        refute_receive {:add_subscription, _channel, _cid}, 50
+        :ok = Phoenix.PubSub.unsubscribe(Hologram.PubSub, other_topic)
+
+        :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, own_topic)
+        subscribe({:user, id}, :notifications, "c1")
+        assert_receive {:add_subscription, :notifications, "c1"}
+        :ok = Phoenix.PubSub.unsubscribe(Hologram.PubSub, own_topic)
+      end
+    end
+
+    test "raises Hologram.MisuseError and does nothing on a user id no login can have" do
+      RemovalNotes.start()
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(7))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic("7"))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
+
+      for user_id <- [:"7", ~c"7", <<255, 254>>] do
+        assert_error Hologram.MisuseError,
+                     "User ID must be a UTF-8 string or an integer, but received #{inspect(user_id)}",
+                     fn -> subscribe({:user, user_id}, :notifications, "c1") end
+      end
+
+      assert_nothing_removed_or_sent()
+    end
+
+    test "does nothing for a nil user id" do
+      RemovalNotes.start()
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(""))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
+
+      assert subscribe({:user, nil}, :notifications, "c1") == :ok
+
+      assert_nothing_removed_or_sent()
+    end
+
+    test "raises ArgumentError on an invalid channel for a nil user id" do
+      assert_raise ArgumentError, fn ->
+        subscribe({:user, nil}, "string-channel", "c1")
+      end
+    end
   end
 
   describe "subscribe/3, after unsubscribe/3" do
@@ -983,6 +1040,54 @@ defmodule Hologram.RealtimeTest do
         unsubscribe({:user, 7}, "string-channel", "c1")
       end
     end
+
+    test "tells apart users whose ids differ only in type" do
+      for {id, other_id} <- [{7, "7"}, {"7", 7}] do
+        own_topic = user_announce_topic(id)
+        other_topic = user_announce_topic(other_id)
+
+        :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, other_topic)
+        unsubscribe({:user, id}, :notifications, "c1")
+        refute_receive {:drop_sub_receipts, _sub_keys}, 50
+        :ok = Phoenix.PubSub.unsubscribe(Hologram.PubSub, other_topic)
+
+        :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, own_topic)
+        unsubscribe({:user, id}, :notifications, "c1")
+        assert_receive {:drop_sub_receipts, [{:notifications, "c1"}]}
+        :ok = Phoenix.PubSub.unsubscribe(Hologram.PubSub, own_topic)
+      end
+    end
+
+    test "raises Hologram.MisuseError and does nothing on a user id no login can have" do
+      RemovalNotes.start()
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(7))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic("7"))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
+
+      for user_id <- [:"7", ~c"7", <<255, 254>>] do
+        assert_error Hologram.MisuseError,
+                     "User ID must be a UTF-8 string or an integer, but received #{inspect(user_id)}",
+                     fn -> unsubscribe({:user, user_id}, :notifications, "c1") end
+      end
+
+      assert_nothing_removed_or_sent()
+    end
+
+    test "does nothing for a nil user id" do
+      RemovalNotes.start()
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(""))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
+
+      assert unsubscribe({:user, nil}, :notifications, "c1") == :ok
+
+      assert_nothing_removed_or_sent()
+    end
+
+    test "raises ArgumentError on an invalid channel for a nil user id" do
+      assert_raise ArgumentError, fn ->
+        unsubscribe({:user, nil}, "string-channel", "c1")
+      end
+    end
   end
 
   describe "unsubscribe/3 and unsubscribe_all/2, in several instances" do
@@ -1068,6 +1173,54 @@ defmodule Hologram.RealtimeTest do
         unsubscribe_all({:user, 7}, "string-channel")
       end
     end
+
+    test "tells apart users whose ids differ only in type" do
+      for {id, other_id} <- [{7, "7"}, {"7", 7}] do
+        own_topic = user_announce_topic(id)
+        other_topic = user_announce_topic(other_id)
+
+        :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, other_topic)
+        unsubscribe_all({:user, id}, :notifications)
+        refute_receive {:drop_channel, _channel}, 50
+        :ok = Phoenix.PubSub.unsubscribe(Hologram.PubSub, other_topic)
+
+        :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, own_topic)
+        unsubscribe_all({:user, id}, :notifications)
+        assert_receive {:drop_channel, :notifications}
+        :ok = Phoenix.PubSub.unsubscribe(Hologram.PubSub, own_topic)
+      end
+    end
+
+    test "raises Hologram.MisuseError and does nothing on a user id no login can have" do
+      RemovalNotes.start()
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(7))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic("7"))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
+
+      for user_id <- [:"7", ~c"7", <<255, 254>>] do
+        assert_error Hologram.MisuseError,
+                     "User ID must be a UTF-8 string or an integer, but received #{inspect(user_id)}",
+                     fn -> unsubscribe_all({:user, user_id}, :notifications) end
+      end
+
+      assert_nothing_removed_or_sent()
+    end
+
+    test "does nothing for a nil user id" do
+      RemovalNotes.start()
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, user_announce_topic(""))
+      :ok = Phoenix.PubSub.subscribe(Hologram.PubSub, Tombstone.gossip_topic())
+
+      assert unsubscribe_all({:user, nil}, :notifications) == :ok
+
+      assert_nothing_removed_or_sent()
+    end
+
+    test "raises ArgumentError on an invalid channel for a nil user id" do
+      assert_raise ArgumentError, fn ->
+        unsubscribe_all({:user, nil}, "string-channel")
+      end
+    end
   end
 
   describe "unsubscribe_all/2, during a request" do
@@ -1087,6 +1240,19 @@ defmodule Hologram.RealtimeTest do
   describe "user_announce_topic/1" do
     test "encodes the user id" do
       assert user_announce_topic(7) == "hologram:announce:user:7"
+      assert user_announce_topic("abc") == "hologram:announce:user:abc"
+    end
+
+    test "gives a string that reads as an integer a topic of its own" do
+      assert user_announce_topic("7") == "hologram:announce:user_text:7"
+      assert user_announce_topic("-7") == "hologram:announce:user_text:-7"
+    end
+
+    test "keeps the plain topic for a string no integer is written as" do
+      assert user_announce_topic("007") == "hologram:announce:user:007"
+      assert user_announce_topic("+7") == "hologram:announce:user:+7"
+      assert user_announce_topic("-0") == "hologram:announce:user:-0"
+      assert user_announce_topic("7a") == "hologram:announce:user:7a"
     end
 
     test "starts with the instance's id for an instance that isn't the default one" do
@@ -1096,6 +1262,7 @@ defmodule Hologram.RealtimeTest do
       Instance.put_current(instance)
 
       assert user_announce_topic(7) == "#{instance.id}:hologram:announce:user:7"
+      assert user_announce_topic("7") == "#{instance.id}:hologram:announce:user_text:7"
     end
   end
 end
