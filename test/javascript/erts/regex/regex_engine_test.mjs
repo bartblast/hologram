@@ -397,6 +397,18 @@ describe("RegexEngine", () => {
     });
   });
 
+  it("errorPair()", () => {
+    const result = RegexEngine.errorPair("missing closing parenthesis", 1);
+
+    assert.deepEqual(
+      result,
+      Type.tuple([
+        Type.charlist("missing closing parenthesis"),
+        Type.integer(1),
+      ]),
+    );
+  });
+
   describe("match()", () => {
     it("matches on the native engine", () => {
       assert.deepEqual(match("b+c", "abbc"), {

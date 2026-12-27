@@ -32,10 +32,7 @@ const Erlang_Re = {
   // Start compile/2
   "compile/2": (pattern, options) => {
     const buildErrorTuple = (message, position) =>
-      Type.tuple([
-        Type.atom("error"),
-        Type.tuple([Type.charlist(message), Type.integer(position)]),
-      ]);
+      Type.tuple([Type.atom("error"), ERTS.regex.errorPair(message, position)]);
 
     const parsedOptions = ERTS.regex.parseCompileOptions(options);
 
@@ -334,6 +331,15 @@ const Erlang_Re = {
 
       return value >= 0n && value <= MAX_INT32;
     };
+
+    const buildCompileErrorTuple = (message, position) =>
+      Type.tuple([
+        Type.atom("error"),
+        Type.tuple([
+          Type.atom("compile"),
+          ERTS.regex.errorPair(message, position),
+        ]),
+      ]);
 
     // Validates the capture option and returns the capture kind, targets
     // and type.
@@ -850,6 +856,15 @@ const Erlang_Re = {
         );
 
         if (result.error) {
+          // The compile error beats the subject, capture spec and offset
+          // errors, but not an invalid option
+          if (reportErrors && optionsValid) {
+            return buildCompileErrorTuple(
+              result.error.message,
+              result.error.position,
+            );
+          }
+
           if (
             result.error.message === "using UTF is disabled by the application"
           ) {
@@ -917,32 +932,56 @@ const Erlang_Re = {
     if (entry === null) {
       acc.engineOpts.unicode = true;
 
-      // The subject char data converts before the pattern compiles
-      subjectText = subjectCharDataToText();
+      // With report_errors, invalid UTF-8 in a binary pattern is a compile
+      // error, not a conversion failure
+      const compilesFromBinary = reportErrors && Type.isBinary(pattern);
 
-      if (subjectText === null) raiseCharDataError(subject);
+      // The subject char data converts before the pattern compiles, except for
+      // a binary subject of a pattern compiled from its binary, which converts
+      // after it
+      if (!compilesFromBinary || !Type.isBitstring(subject)) {
+        subjectText = subjectCharDataToText();
 
-      const patternText = ERTS.regex.charDataToText(pattern);
+        if (subjectText === null) raiseCharDataError(subject);
+      }
 
-      if (patternText === null) raiseCharDataError(pattern);
+      let patternText = null;
 
-      // The option clash raises instead of returning a compile error tuple
-      if (acc.engineOpts.never_utf) raiseArgumentError();
+      if (!compilesFromBinary) {
+        patternText = ERTS.regex.charDataToText(pattern);
 
-      const result = ERTS.regexCompiler.compileText(
-        patternText,
-        acc.engineOpts,
-      );
+        if (patternText === null) raiseCharDataError(pattern);
+      }
 
-      // The formatter recomputes the parse-error bullet by compiling the
-      // pattern with default options, like the server's must_be_regexp
-      // probe does.
+      // Without report_errors the option clash raises instead of returning a
+      // compile error tuple
+      if (acc.engineOpts.never_utf) {
+        if (reportErrors) {
+          return buildCompileErrorTuple(
+            "using UTF is disabled by the application",
+            0,
+          );
+        }
+
+        raiseArgumentError();
+      }
+
+      const result = compilesFromBinary
+        ? ERTS.regexCompiler.compileBinary(pattern, acc.engineOpts)
+        : ERTS.regexCompiler.compileText(patternText, acc.engineOpts);
+
       if (result.error) {
-        Interpreter.raiseBifError("badarg", "re", "run", [
-          subject,
-          pattern,
-          options,
-        ]);
+        if (reportErrors) {
+          return buildCompileErrorTuple(
+            result.error.message,
+            result.error.position,
+          );
+        }
+
+        // The formatter recomputes the parse-error bullet by compiling the
+        // pattern with default options, like the server's must_be_regexp
+        // probe does.
+        raiseArgumentError();
       }
 
       entry = ERTS.regex.buildEntry(acc, result);

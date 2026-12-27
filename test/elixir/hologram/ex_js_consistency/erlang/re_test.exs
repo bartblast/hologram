@@ -1578,6 +1578,128 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("abc", "x", [:global, :report_errors]) == :nomatch
     end
 
+    test "returns a compile error with report_errors" do
+      assert :re.run("", "(", [:report_errors]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error of a global run with report_errors" do
+      assert :re.run("", "(", [:report_errors, :global]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error with byte error position in unicode mode with report_errors" do
+      assert :re.run("", "é(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 3}}}
+    end
+
+    test "returns a compile error of a charlist pattern in unicode mode with report_errors" do
+      assert :re.run("", ~c"é(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 3}}}
+    end
+
+    test "compile error wins over subject error in byte mode with report_errors" do
+      assert :re.run(:x, "(", [:report_errors]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over invalid UTF-8 subject in unicode mode with report_errors" do
+      assert :re.run(<<255>>, "(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over non-binary bitstring subject in unicode mode with report_errors" do
+      assert :re.run(<<1::1>>, "(", [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over offset error with report_errors" do
+      assert :re.run("", "(", [:report_errors, {:offset, 5}]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "compile error wins over capture spec error with report_errors" do
+      assert :re.run("", "(", [:report_errors, {:capture, :bogus}]) ==
+               {:error, {:compile, {~c"missing closing parenthesis", 1}}}
+    end
+
+    test "returns a compile error on UTF pattern verb with never_utf and report_errors" do
+      assert :re.run("", "(*UTF)a", [:report_errors, :never_utf]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 6}}}
+    end
+
+    test "returns a compile error on never_utf and unicode option clash with report_errors" do
+      assert :re.run("", "a", [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
+    end
+
+    test "never_utf and unicode option clash wins over invalid UTF-8 pattern with report_errors" do
+      assert :re.run("", <<255>>, [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
+    end
+
+    test "never_utf and unicode option clash wins over invalid UTF-8 subject with report_errors" do
+      assert :re.run(<<255>>, "a", [:report_errors, :never_utf, :unicode]) ==
+               {:error, {:compile, {~c"using UTF is disabled by the application", 0}}}
+    end
+
+    test "returns a compile error on invalid UTF-8 pattern in unicode mode with report_errors" do
+      assert :re.run("", <<255>>, [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"UTF-8 error: illegal byte (0xfe or 0xff)", 0}}}
+    end
+
+    test "returns a compile error on invalid UTF-8 pattern with a charlist subject in unicode mode with report_errors" do
+      assert :re.run(~c"ab", <<255>>, [:report_errors, :unicode]) ==
+               {:error, {:compile, {~c"UTF-8 error: illegal byte (0xfe or 0xff)", 0}}}
+    end
+
+    test "matches in unicode mode with report_errors" do
+      assert :re.run("éb", "b", [:report_errors, :unicode]) == {:match, [{2, 1}]}
+    end
+
+    test "raises plain ArgumentError on non-chardata subject in unicode mode with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(:x, "(", [:report_errors, :unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 subject in unicode mode with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, "a", [:report_errors, :unicode])
+      end
+    end
+
+    test "invalid UTF-8 subject with a charlist pattern wins over never_utf and unicode option clash with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run(<<255>>, ~c"a", [:report_errors, :never_utf, :unicode])
+      end
+    end
+
+    test "raises plain ArgumentError on invalid UTF-8 in pattern char data with report_errors" do
+      assert_error ArgumentError, "argument error", fn ->
+        :re.run("", ["a" | <<255>>], [:report_errors, :unicode])
+      end
+    end
+
+    test "raises ArgumentError on invalid option with report_errors" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {2,
+                      "could not parse regular expression\nmissing closing parenthesis on character 1"},
+                     {3, "invalid options"}
+                   ]),
+                   fn -> :re.run("", "(", [:report_errors, {:newline, :bogus}]) end
+    end
+
+    test "raises ArgumentError on non-iodata pattern with report_errors" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     2,
+                     "neither an iodata term nor a compiled regular expression"
+                   ),
+                   fn -> :re.run("", :x, [:report_errors]) end
+    end
+
     test "raises ArgumentError on non-iodata subject" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an iodata term"),
