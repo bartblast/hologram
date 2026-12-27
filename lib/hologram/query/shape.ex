@@ -6,7 +6,7 @@ defmodule Hologram.Query.Shape do
   # the server - DB.read/1 in a page, a command, a write batch or a job - is built at runtime, so the
   # build knows it only by the code that writes it. The stage macros record the shapes they stand
   # in, and the build replays them into the indexes those reads need (see
-  # Hologram.Compiler.build_index_needs/5).
+  # Hologram.Compiler.build_index_needs/3).
   #
   # Recorded into the module the stage is written in, under a persisted attribute, so the shapes
   # travel with its beam: the build reads them with the module's other facts (see
@@ -15,12 +15,12 @@ defmodule Hologram.Query.Shape do
   # Each stage macro records the chain it ends, so a pipe of three stages records three chains, the
   # shorter ones leading the longer - their needs are among the longer ones', which the index
   # selection serves with the same indexes. A chain is recorded only when it starts at an entity
-  # type - an alias, __MODULE__ or a module attribute holding one - and goes through stage calls
-  # alone, so a query held in a variable and a pinned predicate list record nothing: what they read
-  # is known only at runtime. An include holding a pin is left out of the chain rather than ending
-  # it, since what it adds is the needs of the sets it includes, not of the rows the chain reads -
-  # and a list keeps the entries that hold no pin. A shape is data only - the replay judges it
-  # against the entity types.
+  # type - an alias, __MODULE__, a module attribute holding one or a module already expanded - and
+  # goes through stage calls alone, so a query held in a variable and a pinned predicate list record
+  # nothing: what they read is known only at runtime. An include holding a pin is left out of the
+  # chain rather than ending it, since what it adds is the needs of the sets it includes, not of the
+  # rows the chain reads - and a list keeps the entries that hold no pin. A shape is data only - the
+  # replay judges it against the entity types.
   #
   # A chain is recorded in every module that writes one, whatever tier its function runs on, so a
   # query only the browser reads can add an index no server statement uses.
@@ -56,8 +56,8 @@ defmodule Hologram.Query.Shape do
   @doc """
   Records the shape of the given stage call - the stage's name and its arguments as written, the
   query first - into the module the given env is compiling, when the call ends a chain that starts
-  at an entity type alias. Records nothing outside an open module, and a shape the module already
-  holds once.
+  at an entity type - an alias, `__MODULE__`, a module attribute or a module already expanded.
+  Records nothing outside an open module, and a shape the module already holds once.
   """
   @spec record(atom, list(Macro.t()), Macro.Env.t()) :: :ok
   def record(stage, args, env) do
@@ -76,7 +76,7 @@ defmodule Hologram.Query.Shape do
 
   @doc """
   Replays the given shape through the query stages and returns the normalized query term, or
-  :error when a stage refuses it - the alias names no entity type, a name is not one the type
+  :error when a stage refuses it - the chain starts at no entity type, a name is not one the type
   declares, a placeholder stands where the stage takes only a value it knows.
   """
   @spec replay(t) :: {:ok, Hologram.Query.t()} | :error
@@ -116,6 +116,10 @@ defmodule Hologram.Query.Shape do
        when is_atom(name) and is_atom(context) do
     entity_head(Module.get_attribute(env.module, name))
   end
+
+  # A module already expanded, as in a derived field's body, where the alias or the module attribute
+  # is replaced before the stages expand (see Hologram.Component.Derived).
+  defp head(module, _env) when is_atom(module), do: entity_head(module)
 
   defp head(ast, env) do
     case stage_call(ast, env) do

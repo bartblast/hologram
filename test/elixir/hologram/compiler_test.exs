@@ -133,6 +133,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Policy.Readers.Module26, as: ReadersCrate
   alias Hologram.Test.Fixtures.Policy.Readers.Module27, as: ReadersShelf
   alias Hologram.Test.Fixtures.Policy.Readers.Module28, as: ReadersParcel
+  alias Hologram.Test.Fixtures.Query.Shape.Module6, as: QueryShapeModule6
   alias Hologram.Test.Fixtures.Role.Module1, as: RoleModule1
   alias Hologram.Test.Fixtures.Role.Module2, as: RoleModule2
   alias Hologram.Test.Fixtures.Template.Renderer.Module138, as: SessionUserComponent
@@ -4915,6 +4916,25 @@ defmodule Hologram.CompilerTest do
       query_shape = {Entity2, [filter: [[b: {:==, 1}]]]}
 
       assert index_need(@entity2_table, ["b"]) in index_needs([query_shape])
+    end
+
+    test "needs what a derived field's query reads, whether it starts at an alias or a module attribute" do
+      %{query_shapes: query_shapes} =
+        QueryShapeModule6
+        |> :code.which()
+        |> Reflection.beam_info()
+
+      alias_need = index_need(@entity2_table, ["a"], nil, ["created_at"])
+      attribute_need = index_need(@entity2_table, ["b"], nil, ["a"])
+
+      needs = index_needs(query_shapes)
+      other_needs = index_needs([])
+
+      assert alias_need in needs
+      assert attribute_need in needs
+
+      refute alias_need in other_needs
+      refute attribute_need in other_needs
     end
 
     test "needs what an entity type's read rules ask, whatever the code writes" do
