@@ -225,10 +225,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     {["switch (", discriminant, ") {\n", cases, "default: ", fail_jump, "\n}"], new_context}
   end
 
-  # The distinct tags of select_val's values, nil for a value that isn't a tagged literal.
+  # The distinct tags of select_val's values, nil for a value that isn't a tagged literal. The BEAM
+  # file holds an integer past 128 bits as a literal, which counts as an integer.
   defp value_tags(pairs) do
     pairs
     |> Enum.map(fn
+      [{:literal, value}, _label] when is_integer(value) -> :integer
       [{tag, _value}, _label] -> tag
       _pair -> nil
     end)

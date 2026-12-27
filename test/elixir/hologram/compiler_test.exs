@@ -3,7 +3,7 @@ defmodule Hologram.CompilerTest do
   use Hologram.DB
 
   import Hologram.Compiler
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_js: 4]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
 
   require Hologram.NativeRecord
 
@@ -5325,11 +5325,12 @@ defmodule Hologram.CompilerTest do
         {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
-        # not defined by its module
-        {module, :undefined, 0}
+        # in a module with no BEAM file
+        {:compiler_test_erlang_render_no_beam, :run, 0}
       ]
 
-      result = render.(mfas, [:atomics, :erlang, module], ir_plt)
+      modules = [:atomics, :compiler_test_erlang_render_no_beam, :erlang, module]
+      result = render.(mfas, modules, ir_plt)
 
       for {stub_module, function, arity} <- mfas do
         assert result =~
@@ -5337,6 +5338,98 @@ defmodule Hologram.CompilerTest do
       end
 
       assert erlang_iifes(result) == []
+    end
+
+    test "renders a stub for a function of a module with no Erlang info", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      result = render.([{:queue, :undefined, 0}], [], ir_plt)
+
+      assert result =~
+               ~s/Interpreter.defineNotImplementedErlangFunction("queue", "undefined", 0);/
+    end
+
+    test "renders nothing for a function its module doesn't define", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      result = render.([{:queue, :peek, 1}, {:queue, :undefined, 0}], [:queue], ir_plt)
+
+      assert defined_erlang_functions(result, :queue) == ["peek/1"]
+      refute result =~ ~s/"undefined"/
+    end
+
+    test "renders the port of a function its module doesn't define", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      mfas = [{:binary, :_aho_corasick_search, 3}, {:erlang, :_fun_identity, 1}]
+      result = render.(mfas, [:binary, :erlang], ir_plt)
+
+      for {module, function, arity} <- mfas do
+        refute function_exported?(module, function, arity)
+        assert result =~ JsCode.encode_erlang_function(module, function, arity, @erlang_js_dir)
+      end
+
+      refute result =~ "defineNotImplementedErlangFunction"
+    end
+
+    @tag :tmp_dir
+    test "raises undef for a function its module doesn't define, as on the BEAM", %{
+      ir_plt: ir_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      module = :compiler_test_erlang_undefined
+      other_module = :compiler_test_erlang_undefined_only
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_undefined).
+        -export([run/0]).
+        run() -> ok.
+        """,
+        module,
+        tmp_dir
+      )
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_undefined_only).
+        -export([unused/0]).
+        unused() -> ok.
+        """,
+        other_module,
+        tmp_dir
+      )
+
+      # The page holds a function of the first module and none of the second one.
+      mfas = [{module, :run, 0}, {module, :missing, 1}, {other_module, :missing, 2}]
+      js = render.(mfas, [module, other_module], ir_plt)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_erlang_undefined_caller).
+        -export([run/1, run_only/1]).
+        run(X) ->
+            ok = compiler_test_erlang_undefined:run(),
+            try compiler_test_erlang_undefined:missing(X)
+            catch C:R:St -> {C, R, hd(St)} end.
+        run_only(X) ->
+            try compiler_test_erlang_undefined_only:missing(X, b)
+            catch C:R:St -> {C, R, hd(St)} end.
+        """)
+
+      calls = [run: [:a], run_only: [:a]]
+      expected = run_beam(caller, calls)
+
+      assert expected == [
+               {:ok, {:error, :undef, {module, :missing, [:a], []}}},
+               {:ok, {:error, :undef, {other_module, :missing, [:a, :b], []}}}
+             ]
+
+      assert run_js(caller, calls, tmp_dir, setup_js: page_defs_js(js)) == expected
     end
 
     test "calls a hand-ported local function through the module proxy", %{

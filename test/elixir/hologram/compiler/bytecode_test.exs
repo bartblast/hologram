@@ -410,6 +410,20 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  @tag :tmp_dir
+  test "functions of a module that calls load_nif run like on the BEAM", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(load_nif_test).
+    -export([load/0, sum/1, wrap/1]).
+    load() -> erlang:load_nif("path", 0).
+    sum([X | T]) -> X + sum(T);
+    sum([]) -> 0.
+    wrap(X) -> F = fun(Y) -> {X, Y} end, [F(1), F(2)].
+    """
+
+    assert_runs_like_beam(source, [sum: [[1, 2, 3]], sum: [:a], wrap: [:b]], tmp_dir)
+  end
+
   test "looks up {opcode, name} before the opcode" do
     body = [{:test, :is_lt, {:f, 11}, [{:x, 0}, {:x, 1}]}, {:test, :is_nil, {:f, 11}, [{:x, 0}]}]
     beam_file = %{@beam_file | functions: [function(body)]}
@@ -2025,6 +2039,31 @@ defmodule Hologram.Compiler.BytecodeTest do
              f() -> receive X -> X end.
              g(X) -> lists:reverse(X).
              """) == %{{:f, 0} => :unsupported, {:g, 1} => [{:lists, :reverse, 1}]}
+    end
+
+    test "functions of a module that calls load_nif without a -nifs list" do
+      assert calls("""
+             -export([f/1, load/0]).
+             f(X) -> lists:reverse(X).
+             load() -> erlang:load_nif("path", 0).
+             """) == %{
+               {:f, 1} => [{:lists, :reverse, 1}],
+               {:load, 0} => [{:erlang, :load_nif, 2}]
+             }
+    end
+
+    test "functions of a module with a -nifs list" do
+      assert calls("""
+             -export([declared/1, f/1, load/0]).
+             -nifs([declared/1]).
+             declared(X) -> X.
+             f(X) -> lists:reverse(X).
+             load() -> erlang:load_nif("path", 0).
+             """) == %{
+               {:declared, 1} => :unsupported,
+               {:f, 1} => [{:lists, :reverse, 1}],
+               {:load, 0} => [{:erlang, :load_nif, 2}]
+             }
     end
 
     test "function with an instruction shape its family can't compile" do

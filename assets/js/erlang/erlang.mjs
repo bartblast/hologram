@@ -5292,20 +5292,22 @@ const Erlang = {
   // the case with stacktraces off.
   // Start error/3
   "error/3": (reason, args, options, raiser = null) => {
-    // Options that are not a list and options other than {:error_info, map}
-    // are ignored, mirroring the BEAM.
+    // The options count only when they are a proper list of {:error_info, map}
+    // tuples, and the last one wins. Otherwise all of them are ignored,
+    // mirroring the BEAM.
     let errorInfo = null;
 
-    if (Type.isList(options)) {
+    if (Type.isProperList(options)) {
       for (const option of Type.listItems(options)) {
         if (
-          Type.isTuple(option) &&
-          Type.tupleSize(option) === 2 &&
-          Type.isAtom(Type.tupleGet(option, 0)) &&
-          Type.atomToString(Type.tupleGet(option, 0)) === "error_info"
+          !Type.isRecordTuple(option, "error_info", 2) ||
+          !Type.isMap(Type.tupleGet(option, 1))
         ) {
-          errorInfo = Type.tupleGet(option, 1);
+          errorInfo = null;
+          break;
         }
+
+        errorInfo = Type.tupleGet(option, 1);
       }
     }
 
@@ -5797,6 +5799,7 @@ const Erlang = {
       "new_index",
       "new_uniq",
       "pid",
+      "refc",
       "type",
       "uniq",
     ]);
@@ -5849,6 +5852,8 @@ const Erlang = {
       name,
       arity,
       env: Type.list(identity.env),
+      // References to a fun aren't counted, so it's always the count of a fun just made.
+      refc: Type.integer(1),
       type: Type.atom("local"),
     };
 
