@@ -16,6 +16,10 @@ defmodule Hologram.Compiler.OtpBehaviours do
     terminate: 2
   ]
 
+  # The behaviours of Erlang modules whose callbacks all have fixed names. A :gen_statem module also has
+  # state functions, which can have any name.
+  @fixed_name_behaviours [:gen_event, :gen_server, :supervisor, :supervisor_bridge]
+
   # The functions of a page or a component that run on the server only.
   @server_handlers [command: 3, init: 3]
 
@@ -131,6 +135,22 @@ defmodule Hologram.Compiler.OtpBehaviours do
   """
   @spec restarts() :: [atom]
   def restarts, do: @restarts
+
+  @doc """
+  Returns the functions among the given exports of an Erlang module that OTP calls when the module is
+  started as a server or a running server switches to it, sorted. The module doesn't have to declare its
+  behaviour, so they are the callbacks of every OTP behaviour, except that the ones of `:gen_statem` are
+  there only when the module exports `callback_mode/0`, which every `:gen_statem` module has to.
+  """
+  @spec server_callbacks([{atom, arity}]) :: [{atom, arity}]
+  def server_callbacks(exports) do
+    behaviours =
+      if {:callback_mode, 0} in exports,
+        do: [:gen_statem | @fixed_name_behaviours],
+        else: @fixed_name_behaviours
+
+    callbacks(behaviours, exports)
+  end
 
   @doc """
   Returns the functions of a page or a component that run on the server only, as `{name, arity}` tuples.

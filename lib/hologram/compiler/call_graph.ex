@@ -277,8 +277,9 @@ defmodule Hologram.Compiler.CallGraph do
   # that hands it the message. Some of them are called only if they exist, so a missing
   # edge can go without an error. The functions of the three for code upgrades and for
   # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
-  # An Elixir module that declares an OTP behaviour gets its callbacks from its OTP
-  # vertex (see otp_vertex/1), so only the ones that declare none are listed here.
+  # A module gets its callbacks from its OTP vertex (see otp_vertex/1) when it's an
+  # Elixir module that declares an OTP behaviour or an Erlang module that code starts
+  # by name, like timer. Some of the edges listed here are found that way too.
   # Task.Supervisor has DynamicSupervisor start Task.Supervised with a message, which
   # doesn't name it. Its edges start at the function of Task.Supervisor that sends the
   # message. DynamicSupervisor.handle_call/3 names it too, with its args in a variable, so
@@ -378,12 +379,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :handle_info, 2}},
     {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :init, 1}},
     {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :terminate, 2}},
-    {{:timer, :do_start, 0}, {:timer, :start_link, 0}},
-    {{:timer, :start_link, 0}, {:timer, :handle_call, 3}},
-    {{:timer, :start_link, 0}, {:timer, :handle_cast, 2}},
-    {{:timer, :start_link, 0}, {:timer, :handle_info, 2}},
-    {{:timer, :start_link, 0}, {:timer, :init, 1}},
-    {{:timer, :start_link, 0}, {:timer, :terminate, 2}}
+    {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.
@@ -2606,16 +2602,17 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the vertex that leads to what OTP calls on the given module, when it only knows the module
-  at runtime: the callbacks of the module's OTP behaviours, like `GenServer` (see
-  `Hologram.Compiler.OtpBehaviours`), and `child_spec/1`. It's shaped like an MFA, of a function no
-  module defines.
+  at runtime: the module's OTP callbacks (see `Hologram.Compiler.OtpBehaviours`) and, for an Elixir
+  module, `child_spec/1`. It's shaped like an MFA, of a function no module defines. An Elixir module
+  has the callbacks of the OTP behaviours it declares, like `GenServer`. An Erlang module has every
+  export that can be an OTP callback, whether it declares a behaviour or not.
 
-  The module's own vertex has an edge to it when the module has OTP callbacks, so a page that names
-  the module holds them, however the name gets to OTP. So does a function that names the module as a
-  supervisor's child (see `Hologram.Compiler.OtpChildren`), whether the module has OTP callbacks or
-  only `child_spec/1`. The name of an Erlang module is often just an atom in some data, so it gives no
-  edge by itself: only a function that starts a server with the module, or makes a running one switch
-  to it, has one to its OTP vertex (see `Hologram.Compiler.OtpBehaviours.start_functions/0` and
+  An Elixir module's own vertex has an edge to it when the module has OTP callbacks, so a page that
+  names the module holds them, however the name gets to OTP. So does a function that names the module
+  as a supervisor's child (see `Hologram.Compiler.OtpChildren`), whether the module has OTP callbacks
+  or only `child_spec/1`. The name of an Erlang module is often just an atom in some data, so it gives
+  no edge by itself: only a function that starts a server with the module, or makes a running one
+  switch to it, has one to its OTP vertex (see `Hologram.Compiler.OtpBehaviours.start_functions/0` and
   `Hologram.Compiler.OtpBehaviours.switch_tuples/0`).
 
   It's a vertex of its own, so that the walks of server code and the ones that decide what waits can

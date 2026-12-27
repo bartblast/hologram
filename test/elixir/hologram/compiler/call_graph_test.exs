@@ -1607,7 +1607,7 @@ defmodule Hologram.Compiler.CallGraphTest do
             do: {from, {:supervisor, name, arity}}
 
       server_edges =
-        for {module, start_arity} <- [auth: 0, net_kernel: 1, timer: 0],
+        for {module, start_arity} <- [auth: 0, net_kernel: 1],
             {name, arity} <- callbacks,
             do: {{module, :start_link, start_arity}, {module, name, arity}}
 
