@@ -1003,9 +1003,14 @@ export default class Interpreter {
   // module is atom text (a JS string). functions is a flat JS array with the name, the arity and 1 or
   // 0 for exported of each function, and nifs one with the name and arity of each NIF, both in the
   // module's code order. buildTerms returns the attributes, compile and md5 terms, and isn't called
-  // until the info is read for the first time. Two bundles may register the same module, with the
-  // same data.
+  // until the info is read for the first time. The function names, which the NIFs are among, become
+  // atoms as the page loads, since on the server they exist once the module is loaded. Two bundles may
+  // register the same module, with the same data.
   static defineModuleInfo(module, functions, nifs, buildTerms) {
+    for (let i = 0; i < functions.length; i += 3) {
+      Type.atom(functions[i]);
+    }
+
     let info = null;
 
     const buildInfo = () => {

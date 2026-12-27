@@ -11,7 +11,9 @@ defmodule Hologram.Compiler.Bytecode do
   a fun of with `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its
   code, and keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs
   from with `Type.compiledFunctionOf`. The functions read the definitions only when they are called,
-  and nothing calls them while the IIFE runs. Each function takes its arguments as the registers
+  and nothing calls them while the IIFE runs. When the module's `module_info/0` or `module_info/1` is
+  among the functions, the IIFE ends with an `Interpreter.defineModuleInfo` call that registers what
+  they answer from (see "Module info"). Each function takes its arguments as the registers
   `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
   terms, and also binary match contexts and match positions, which aren't terms and never reach user
   code. A function without labels, jumps or a catch block is straight code. Any other function runs
@@ -93,6 +95,24 @@ defmodule Hologram.Compiler.Bytecode do
   can pause, since the catch block would find it still on the stack when a plain call raises. It
   asks the scheduler for the target's entry block first. With none, it makes the plain call in the
   same block and jumps over the code that pops what was saved, to a further case after it.
+
+  ## Module info
+
+  A module's info is what the server's `module_info/0,1` answer from (see
+  `Hologram.Compiler.Bytecode.BeamFile`), apart from what's left out because a bundle is public:
+
+    * `compile` has only the `version`, as for a module compiled with erlc's `deterministic` option,
+      so neither the source path nor the compiler options get out,
+    * `attributes` has no `external_resource`, which holds paths, and none of the attributes whose
+      name starts with `__hologram_`, which are Hologram's own.
+
+  An attribute whose value can't be written as JS, like a reference, is left out too. For a module
+  that's preloaded into the VM, like `:erlang`, the server gives no attributes, no compile info and
+  another MD5 than its BEAM file's, so the info has the same.
+
+  The NIFs are the ones in the module's `-nifs` list, so there are none without one. The server lists
+  the ones that the loaded C library defines, which can be fewer than the list, or some where there's
+  no list, but the client has no such library.
 
   ## Instruction families
 
@@ -251,6 +271,7 @@ defmodule Hologram.Compiler.Bytecode do
       Enum.map(beam_file.records, &record_js/1),
       functions_js,
       lambdas_js(context),
+      module_info_js(context, beam_file.info),
       "})();\n"
     ])
   end
@@ -964,6 +985,73 @@ defmodule Hologram.Compiler.Bytecode do
         {js, _context} = Context.constant(context, new_uniq)
         ", #{js}"
     end
+  end
+
+  defp module_info_js(_context, nil), do: []
+
+  defp module_info_js(context, info) do
+    if Map.has_key?(context.functions, {:module_info, 0}) or
+         Map.has_key?(context.functions, {:module_info, 1}),
+       do: define_module_info_js(context.module, info),
+       else: []
+  end
+
+  # The functions come with 1 or 0 for exported, so the exports aren't written twice. The terms are
+  # in a function, so nothing is built until the info is asked for.
+  defp define_module_info_js(module, info) do
+    functions_js =
+      Enum.map_join(info.functions, ", ", fn {name, arity} = function ->
+        exported = if function in info.exports, do: 1, else: 0
+        "#{encode_atom(name)}, #{arity}, #{exported}"
+      end)
+
+    nifs_js =
+      Enum.map_join(info.nifs, ", ", fn {name, arity} -> "#{encode_atom(name)}, #{arity}" end)
+
+    terms_js =
+      module
+      |> module_info_terms(info)
+      |> Enum.map_join(", ", &Constant.encode/1)
+
+    [
+      "Interpreter.defineModuleInfo(m, [",
+      functions_js,
+      "], [",
+      nifs_js,
+      "], () => [",
+      terms_js,
+      "]);\n"
+    ]
+  end
+
+  # The attributes, the compile info and the MD5 as the client gives them (see "Module info" in the
+  # module docs). A preloaded module is always loaded, so the running VM has its MD5.
+  defp module_info_terms(module, info) do
+    if module in :erlang.pre_loaded() do
+      [[], [], module.module_info(:md5)]
+    else
+      attributes =
+        Enum.filter(info.attributes, fn {name, _value} = attribute ->
+          public_attribute?(name) and encodable?(attribute)
+        end)
+
+      [attributes, Keyword.take(info.compile, [:version]), info.md5]
+    end
+  end
+
+  defp public_attribute?(:external_resource), do: false
+
+  defp public_attribute?(name) do
+    not (name
+         |> Atom.to_string()
+         |> String.starts_with?("__hologram_"))
+  end
+
+  defp encodable?(term) do
+    Constant.encode(term)
+    true
+  rescue
+    UnsupportedError -> false
   end
 
   defp default_js(:none), do: "undefined"

@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
+  alias Hologram.UI.Link
 
   @moduletag :tmp_dir
 
@@ -1441,6 +1442,100 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test "Tuple", %{tmp_dir: tmp_dir} do
     assert_module_runs_like_beam(Tuple, tmp_dir, other_modules: [:erlang])
+  end
+
+  describe "module_info/0,1" do
+    # The exports come in another order on the server, which gives them as the modules got loaded.
+    defp sort_exports({:ok, [{:module, _module} | _items] = info}),
+      do: {:ok, Keyword.update!(info, :exports, &Enum.sort/1)}
+
+    defp sort_exports(result), do: result
+
+    # What the client gives for each item of module_info/0, after comparing the ones it gives whole,
+    # and the results of module_info/1, with the server.
+    defp client_module_info(module, tmp_dir) do
+      {^module, binary, _path} = :code.get_object_code(module)
+      items = [:functions, :md5, :module, :native, :native_addresses, :nifs]
+      unknown_items = [:unknown, "md5", nil]
+
+      calls =
+        Enum.map(
+          items ++ unknown_items ++ [:attributes, :compile, :exports],
+          &{:module_info, [&1]}
+        )
+
+      js_results =
+        BytecodeRunner.run_js_with_stacktrace(
+          binary,
+          [{:module_info, []} | calls],
+          tmp_dir,
+          functions: MapSet.new(module_info: 0, module_info: 1),
+          module_info?: true
+        )
+
+      [{:ok, server_info} | server_results] =
+        binary
+        |> BytecodeRunner.run_beam_with_stacktrace([{:module_info, []} | calls])
+        |> Enum.map(&sort_exports/1)
+
+      [{:ok, client_info} | client_results] = Enum.map(js_results, &sort_exports/1)
+
+      same_count = length(items ++ unknown_items)
+
+      [calls, server_results, client_results]
+      |> Enum.zip()
+      |> Enum.take(same_count)
+      |> Enum.each(fn {call, server_result, client_result} ->
+        assert {call, compare(server_result, client_result, strict: true)} == {call, :same}
+      end)
+
+      assert Keyword.keys(client_info) == Keyword.keys(server_info)
+
+      for item <- [:module, :exports, :md5] do
+        assert client_info[item] == server_info[item]
+      end
+
+      assert [{:ok, attributes}, {:ok, compile}, {:ok, exports}] =
+               Enum.drop(client_results, same_count)
+
+      assert attributes == client_info[:attributes]
+      assert compile == client_info[:compile]
+      assert Enum.sort(exports) == client_info[:exports]
+
+      client_info
+    end
+
+    test "Erlang module", %{tmp_dir: tmp_dir} do
+      info = client_module_info(:lists, tmp_dir)
+
+      assert info[:attributes] == :lists.module_info(:attributes)
+      assert info[:compile] == [version: :lists.module_info(:compile)[:version]]
+    end
+
+    test "Elixir module", %{tmp_dir: tmp_dir} do
+      info = client_module_info(Enum, tmp_dir)
+
+      assert info[:attributes] == Enum.module_info(:attributes)
+      assert info[:compile] == [version: Enum.module_info(:compile)[:version]]
+    end
+
+    test "module with an attribute that isn't public", %{tmp_dir: tmp_dir} do
+      server_attributes = Link.module_info(:attributes)
+      assert Keyword.has_key?(server_attributes, :external_resource)
+
+      info = client_module_info(Link, tmp_dir)
+
+      assert info[:attributes] == Keyword.take(server_attributes, [:vsn, :behaviour])
+      assert Keyword.keys(info[:compile]) == [:version]
+    end
+
+    # The server answers for it differently from its BEAM file.
+    test "preloaded module with NIFs", %{tmp_dir: tmp_dir} do
+      info = client_module_info(:erl_tracer, tmp_dir)
+
+      assert info[:attributes] == []
+      assert info[:compile] == []
+    end
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see

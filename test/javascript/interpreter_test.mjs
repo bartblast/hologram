@@ -5546,6 +5546,25 @@ describe("Interpreter", () => {
       sinon.assert.calledOnce(spy);
     });
 
+    it("makes the function names atoms before the info is first read", () => {
+      const names = ["module_info_exported_fun", "module_info_private_nif"];
+
+      for (const name of names) {
+        assert.isNull(Type.existingAtom(name));
+      }
+
+      Interpreter.defineModuleInfo(
+        "define_module_info_test_5",
+        [names[0], 2, 1, names[1], 0, 0],
+        [names[1], 0],
+        buildTerms,
+      );
+
+      for (const name of names) {
+        assert.deepStrictEqual(Type.existingAtom(name), Type.atom(name));
+      }
+    });
+
     it("the same module can be defined again", () => {
       const define = () =>
         Interpreter.defineModuleInfo(

@@ -253,6 +253,8 @@ defmodule Hologram.Test.BytecodeRunner do
       ports of a build count as compiled (default: none). A call to a pausable function runs as a
       process, which starts at the function's entry. A call whose process is left waiting, with no
       timer pending, crashes
+    * `:module_info?` - whether to compile the main module's module_info/0,1 too, with the info they
+      answer from (default: `false`)
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
       ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
@@ -287,7 +289,10 @@ defmodule Hologram.Test.BytecodeRunner do
     timeout = timeout!(opts)
     validate_prepared_other_modules!(opts, pausables)
 
-    beam_file = without_module_info(beam_file(binary_or_beam_file))
+    read_beam_file = beam_file(binary_or_beam_file)
+
+    beam_file =
+      if opts[:module_info?], do: read_beam_file, else: without_module_info(read_beam_file)
 
     other_beam_files =
       opts

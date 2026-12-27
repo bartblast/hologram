@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   require Hologram.NativeRecord
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
@@ -2264,6 +2265,106 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     test "registers no lambda for a module without funs" do
       refute compile(@beam_file, @families) =~ "defineCompiledLambda"
+    end
+  end
+
+  describe "module info" do
+    @info %{
+      attributes: [vsn: [1], custom: ["a"]],
+      compile: [version: ~c"9.0", options: [:debug_info], source: ~c"/secret/m.erl"],
+      exports: [f: 0, module_info: 0, module_info: 1],
+      functions: [f: 0, "g \"x\"": 2, module_info: 0, module_info: 1],
+      md5: "0123456789abcdef",
+      nifs: ["g \"x\"": 2]
+    }
+
+    defp info_beam_file(functions, info) do
+      %BeamFile{
+        module: :m,
+        exports: MapSet.new(functions),
+        functions: Enum.map(functions, fn {name, arity} -> %{@g | name: name, arity: arity} end),
+        info: info
+      }
+    end
+
+    defp info_js(beam_file, opts \\ []) do
+      beam_file
+      |> compile(@families, opts)
+      |> String.split("\n")
+      |> Enum.filter(&(&1 =~ "defineModuleInfo"))
+    end
+
+    # The JS of the attributes, the compile info and the MD5.
+    defp info_terms_js(info) do
+      [js] = info_js(info_beam_file([module_info: 1], info))
+      [_functions_js, terms_js] = String.split(js, "() => ")
+
+      terms_js
+    end
+
+    test "is written last, with module_info/0 or module_info/1 among the functions" do
+      expected =
+        ~S/Interpreter.defineModuleInfo(m, ["f", 0, 1, "g \"x\"", 2, 0, "module_info", 0, 1, "module_info", 1, 1], ["g \"x\"", 2], () => [/ <>
+          ~S/Type.list([Type.tuple([Type.atom("vsn"), Type.list([1])]), Type.tuple([Type.atom("custom"), Type.list([Type.bitstring("a")])])]), / <>
+          ~S/Type.list([Type.tuple([Type.atom("version"), Type.list([57, 46, 48])])]), Type.bitstring("0123456789abcdef")]);/
+
+      for arity <- [0, 1] do
+        beam_file = info_beam_file([f: 0, module_info: arity], @info)
+
+        assert info_js(beam_file) == [expected]
+
+        assert beam_file
+               |> compile(@families)
+               |> String.ends_with?(expected <> "\n})();\n")
+      end
+    end
+
+    test "isn't written without module_info/0,1 among the functions" do
+      assert info_js(info_beam_file([f: 0], @info)) == []
+
+      beam_file = info_beam_file([f: 0, module_info: 0, module_info: 1], @info)
+
+      assert info_js(beam_file, functions: MapSet.new(f: 0)) == []
+      assert info_js(beam_file, external: MapSet.new(module_info: 0, module_info: 1)) == []
+    end
+
+    test "isn't written for a BEAM file built by hand" do
+      assert info_js(info_beam_file([module_info: 0], nil)) == []
+    end
+
+    test "leaves out the attributes that aren't public" do
+      attributes = [
+        external_resource: ["/secret/a.txt"],
+        __hologram_anything__: [1],
+        hologram_app: [2]
+      ]
+
+      assert info_terms_js(%{@info | attributes: attributes, compile: []}) ==
+               ~s/[Type.list([Type.tuple([Type.atom("hologram_app"), Type.list([2])])]), Type.list([]), Type.bitstring("0123456789abcdef")]);/
+    end
+
+    test "leaves out an attribute whose value can't be written as JS" do
+      attributes = [a: [1], b: [%{c: [make_ref()]}], d: [self()]]
+
+      assert info_terms_js(%{@info | attributes: attributes, compile: []}) ==
+               ~s/[Type.list([Type.tuple([Type.atom("a"), Type.list([1])])]), Type.list([]), Type.bitstring("0123456789abcdef")]);/
+    end
+
+    test "has the running VM's values for a preloaded module" do
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+      beam_file = BeamFile.read(binary)
+      assert beam_file.info.attributes != []
+
+      [js] =
+        beam_file
+        |> compile(families(), functions: MapSet.new(module_info: 0))
+        |> String.split("\n")
+        |> Enum.filter(&(&1 =~ "defineModuleInfo"))
+
+      md5 = :zlib.module_info(:md5)
+      md5_js = Constant.encode(md5)
+
+      assert String.ends_with?(js, "() => [Type.list([]), Type.list([]), #{md5_js}]);")
     end
   end
 

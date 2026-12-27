@@ -4,8 +4,9 @@ defmodule Hologram.Conformance.ERTS.ModuleInfoSuiteTest do
   test "module_info_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "module_info_SUITE"}, tmp_dir,
       failing: [
-        {"asks for a module's info with module_info/0,1 or erlang:get_module_info/1,2, and the " <>
-           "bundles don't have it yet (#2973)", [:exports, :functions, :info, :nifs]},
+        {"asks the code server, which the client doesn't have (#2318), for the module's BEAM file, " <>
+           "and past that wants the compiler options, which the client leaves out on purpose",
+         [:info]},
         {"compiles code at runtime, and the client doesn't have the compiler", [:deleted]}
       ]
     )
