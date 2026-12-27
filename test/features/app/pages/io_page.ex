@@ -31,6 +31,7 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="inspect"> Inspect term </button>
       <button $click="inspect_to_unknown_device"> Inspect to unknown device </button>
       <button $click="inspect_wide_term"> Inspect wide term </button>
+      <button $click="inspect_with_deprecated_option"> Inspect with deprecated option </button>
       <button $click="inspect_with_label"> Inspect with label </button>
       <button $click="list_narrow_page"> List narrow page </button>
       <button $click="list_page"> List page </button>
@@ -144,6 +145,13 @@ defmodule HologramFeatureTests.IOPage do
     |> Enum.to_list()
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
     |> IO.inspect()
+
+    component
+  end
+
+  def action(:inspect_with_deprecated_option, _params, component) do
+    # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+    IO.inspect(~c"abc", char_lists: :as_lists)
 
     component
   end
