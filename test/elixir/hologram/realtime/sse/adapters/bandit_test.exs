@@ -3,23 +3,82 @@ defmodule Hologram.Realtime.SSE.Adapters.BanditTest do
 
   import Hologram.Realtime.SSE.Adapters.Bandit
 
-  describe "handle_message/1" do
-    test "closes the stream on an HTTP/2 stream reset" do
-      assert handle_message({:bandit, {:rst_stream, 8}}) == :closed
+  @max_window_size 2_147_483_647
+
+  # The test process stands in for the connection's, so anything Bandit writes lands in its mailbox.
+  defp http2_conn(send_window_size) do
+    stream = %Bandit.HTTP2.Stream{
+      connection_pid: self(),
+      send_window_size: send_window_size,
+      state: :remote_closed,
+      stream_id: 1
+    }
+
+    %Plug.Conn{adapter: {Bandit.Adapter, %{transport: stream}}}
+  end
+
+  defp send_window_size(%Plug.Conn{adapter: {Bandit.Adapter, %{transport: stream}}}) do
+    stream.send_window_size
+  end
+
+  describe "handle_message/2" do
+    setup do
+      [conn: Plug.Test.conn(:get, "/")]
     end
 
-    test "closes the stream on a socket close and hands the message back to the socket's owner" do
-      assert handle_message({:tcp_closed, :dummy_socket}) == :closed
+    test "closes the stream on an HTTP/2 stream reset", %{conn: conn} do
+      assert handle_message(conn, {:bandit, {:rst_stream, 8}}) == :closed
+    end
+
+    test "closes the stream on a socket close and hands the message back to the socket's owner",
+         %{conn: conn} do
+      assert handle_message(conn, {:tcp_closed, :dummy_socket}) == :closed
       assert_received {:tcp_closed, :dummy_socket}
     end
 
-    test "closes the stream on bytes from the socket and hands them back to the socket's owner" do
-      assert handle_message({:tcp, :dummy_socket, "stray bytes"}) == :closed
+    test "closes the stream on bytes from the socket and hands them back to the socket's owner",
+         %{conn: conn} do
+      assert handle_message(conn, {:tcp, :dummy_socket, "stray bytes"}) == :closed
       assert_received {:tcp, :dummy_socket, "stray bytes"}
     end
 
-    test "ignores any other message" do
-      assert handle_message(:some_unknown_message) == :ignore
+    test "passes an HTTP/2 window update on to Bandit" do
+      conn = http2_conn(100)
+
+      assert {:cont, updated_conn} = handle_message(conn, {:bandit, {:send_window_update, 50}})
+
+      assert send_window_size(updated_conn) == 150
+      refute_received _message
+    end
+
+    test "passes on every HTTP/2 window update when several are waiting" do
+      conn = http2_conn(100)
+      send(self(), {:bandit, {:send_window_update, 7}})
+
+      assert {:cont, conn_1} = handle_message(conn, {:bandit, {:send_window_update, 50}})
+
+      assert_received {:bandit, {:send_window_update, _delta}} = waiting_update
+      assert {:cont, conn_2} = handle_message(conn_1, waiting_update)
+
+      assert send_window_size(conn_2) == 157
+      refute_received _message
+    end
+
+    test "closes the stream when an HTTP/2 stream reset is ahead of a window update" do
+      conn = http2_conn(100)
+      send(self(), {:bandit, {:rst_stream, 8}})
+
+      assert handle_message(conn, {:bandit, {:send_window_update, 50}}) == :closed
+    end
+
+    test "closes the stream when an HTTP/2 window update overflows the window" do
+      conn = http2_conn(@max_window_size)
+
+      assert handle_message(conn, {:bandit, {:send_window_update, 1}}) == :closed
+    end
+
+    test "ignores any other message", %{conn: conn} do
+      assert handle_message(conn, :some_unknown_message) == {:cont, conn}
     end
   end
 
