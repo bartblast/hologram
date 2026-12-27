@@ -10247,7 +10247,7 @@ notify(%SomeLib.Error{schema: User})
 
 If nothing else ships the reflection function, a call in the struct's protocol implementation then raises an `UndefinedFunctionError` on the client. For an exception, `Exception.message/1` returns a fallback text that starts with "got UndefinedFunctionError" instead of the message. To fix it, name the type in the function that broadcasts, or call the reflection function on a module held in a variable somewhere in client code.
 
-A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
+A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client. If nothing rescues the error, the error report in the browser says why. A rescued error has only the server's message, which says that the function is undefined or private. Name the function in the call, or reference it anywhere in client-reachable code.
 
 ##### Module Info
 
