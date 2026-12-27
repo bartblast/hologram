@@ -646,6 +646,38 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> refute_text(css("#received-component-1"), "delivered", wait_time: 1_000)
       |> refute_text(css("#received-component-2"), "delivered", wait_time: 1_000)
     end
+
+    feature "from outside a handler (a user id of another type leaves the subscription alone)", %{
+      session: session
+    } do
+      # Page37 logs in as user 1 and subscribes to @channel_42 under that user. User "1" is
+      # another user, so only the removal for 1 drops the subscription.
+      session
+      |> visit(Page37)
+      |> click(button("Log in"))
+      |> wait_for_user_id(1)
+      |> click(button("Subscribe"))
+      |> wait_for_own_subscription(@channel_42)
+
+      # There's no drop to wait for here. One sent by mistake would reach the connection before
+      # the broadcast does, since both come from this process.
+      Realtime.unsubscribe_all({:user, "1"}, @channel_42)
+      Realtime.broadcast_action(@channel_42, :count, message: "kept")
+
+      assert_text(session, css("#counts"), "[kept: 1]")
+
+      Realtime.unsubscribe_all({:user, 1}, @channel_42)
+      wait_for_no_subscription(session, @channel_42)
+
+      Realtime.broadcast_action(@channel_42, :count, message: "blocked")
+
+      # The page still gets broadcasts, so the earlier one would have shown by the time this does.
+      Realtime.broadcast_action(@channel_41, :count, message: "later")
+
+      session
+      |> assert_text(css("#counts"), "[later: 1]")
+      |> refute_text(css("#counts"), "blocked")
+    end
   end
 
   describe "subscriptions across navigation" do
