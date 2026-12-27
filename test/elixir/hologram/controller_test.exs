@@ -59,6 +59,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module115
   alias Hologram.Test.Fixtures.Controller.Module116
+  alias Hologram.Test.Fixtures.Controller.Module117
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -9378,6 +9379,24 @@ defmodule Hologram.ControllerTest do
       # rendered on this path at all - nor the markers its values would be written at.
       refute tree_json =~ "hologram-boot-data"
       refute tree_json =~ "hologram-fill"
+    end
+
+    test "carries a render of a binary that isn't valid UTF-8" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module117, :dummy_module_117_digest)
+
+      conn =
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module117"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module117)
+
+      assert conn.status == 200
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert [["div", ["title", "a\uFFFDb", "$key", _key], ["a\uFFFDb"]]] = response["tree"]
+
+      # The state keeps the bytes, only the tree replaces them.
+      assert conn.resp_body =~ ~s(["avalue","b0ff"])
     end
 
     test "marks a page payload as page data" do

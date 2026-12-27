@@ -38,6 +38,11 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
     assert String.replace(output, ~r/\e\[\d+m/, "") =~ "warning: #{expected}\n\n"
   end
 
+  defp inspect_output(term, opts) do
+    # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+    capture_io(fn -> IO.inspect(:stdio, term, opts) end)
+  end
+
   # Checks the lines right under the message. The ones of the test's own callers follow them.
   defp assert_current_stacktrace(fun, expected_entries) do
     output = capture_io(:stderr, fun)
@@ -237,6 +242,52 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert_error ArgumentError, "argument error", fn ->
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
         IO.inspect(:user, 1, label: [:x])
+      end
+    end
+
+    test "width: defaults to 80" do
+      text_36 = String.duplicate("a", 36)
+      text_37 = String.duplicate("a", 37)
+
+      assert inspect_output([text_36, text_36], []) == ~s'["#{text_36}", "#{text_36}"]\n'
+      assert inspect_output([text_37, text_36], []) == ~s'["#{text_37}",\n "#{text_36}"]\n'
+    end
+
+    test "width: given" do
+      assert inspect_output([1, 2, 3], width: 9) == "[1, 2, 3]\n"
+      assert inspect_output([1, 2, 3], width: 8) == "[1, 2,\n 3]\n"
+    end
+
+    test "width: :infinity" do
+      text_36 = String.duplicate("a", 36)
+      text_37 = String.duplicate("a", 37)
+
+      assert inspect_output([text_37, text_36], width: :infinity) ==
+               ~s'["#{text_37}", "#{text_36}"]\n'
+    end
+
+    test "width: is followed whatever pretty is" do
+      for pretty <- [true, false, :abc] do
+        assert inspect_output([1, 2, 3], pretty: pretty, width: 8) == "[1, 2,\n 3]\n"
+      end
+    end
+
+    test "width: doesn't count the label" do
+      assert inspect_output([1, 2, 3], label: "abc", width: 9) == "abc: [1, 2, 3]\n"
+      assert inspect_output([1, 2, 3], label: "abc", width: 8) == "abc: [1, 2,\n 3]\n"
+    end
+
+    # The server's message goes on with the function's clause
+    test "width: raises FunctionClauseError if it's invalid" do
+      expected_msg =
+        "Inspect.Algebra.format/2"
+        |> build_function_clause_error_msg([{:doc_group, "1", :normal}, :abc])
+        |> Regex.escape()
+        |> then(&Regex.compile!("^" <> &1))
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:stdio, 1, wrap_term(width: :abc))
       end
     end
 
