@@ -1028,7 +1028,8 @@ defmodule Hologram.Compiler.CallGraph do
   # remove_ported_vertices/1), so each caller of the port gets the edge in its place.
   @manually_ported_elixir_mfa_edges [
     {{IO, :inspect, 3}, {:io, :put_chars, 2}},
-    {{String, :contains?, 2}, {:binary, :match, 2}}
+    {{String, :contains?, 2}, {:binary, :match, 2}},
+    {{String, :replace, 3}, {String, :replace, 4}}
   ]
 
   @mfas_used_by_all_pages_and_components [

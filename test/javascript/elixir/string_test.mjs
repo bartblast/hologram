@@ -4,6 +4,7 @@ import {
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -12,7 +13,6 @@ import Elixir_String from "../../../assets/js/elixir/string.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 
 defineRuntimeGlobals();
 
@@ -877,36 +877,131 @@ describe("Elixir_String", () => {
       });
     });
 
-    // TODO: remove when String.replace/3 is fully implemented.
-    describe("client-only behaviour", () => {
-      it("non-binary pattern arg", () => {
-        const pattern = Type.atom("ab");
+    // Client-only, on the server String.replace/3 always calls String.replace/4. The unit tests load
+    // no compiled code, so what the compiled String.replace/4 returns and raises is covered by the
+    // differential test of String.
+    describe("hand-over to the compiled String.replace/4", () => {
+      const returned = Type.bitstring("returned");
+      let compiledReplace, originalGlobal;
 
-        assert.throw(
-          () => replace(subject, pattern, replacement),
-          HologramInterpreterError,
-          "using String.replace/3 pattern argument other than non-empty binary is not yet implemented in Hologram",
+      beforeEach(() => {
+        originalGlobal = globalThis.Elixir_String;
+        compiledReplace = sinon.stub().returns(returned);
+        globalThis.Elixir_String = {"replace/4": compiledReplace};
+      });
+
+      afterEach(() => {
+        CallStack.reset();
+
+        if (originalGlobal === undefined) {
+          delete globalThis.Elixir_String;
+        } else {
+          globalThis.Elixir_String = originalGlobal;
+        }
+      });
+
+      const assertHandedOver = (pattern, replacement) => {
+        assert.equal(replace(subject, pattern, replacement), returned);
+
+        sinon.assert.calledOnceWithExactly(
+          compiledReplace,
+          subject,
+          pattern,
+          replacement,
+          Type.list(),
+        );
+      };
+
+      it("empty pattern", () => {
+        assertHandedOver(Type.bitstring(""), replacement);
+      });
+
+      it("list pattern", () => {
+        assertHandedOver(Type.list([pattern]), replacement);
+      });
+
+      it("compiled pattern", () => {
+        assertHandedOver(
+          Erlang_Binary["compile_pattern/1"](pattern),
+          replacement,
         );
       });
 
-      it("empty binary pattern arg", () => {
-        const pattern = Type.bitstring("");
+      it("struct pattern", () => {
+        assertHandedOver(Type.struct("Regex", []), replacement);
+      });
 
-        assert.throw(
-          () => replace(subject, pattern, replacement),
-          HologramInterpreterError,
-          "using String.replace/3 pattern argument other than non-empty binary is not yet implemented in Hologram",
+      it("invalid pattern", () => {
+        assertHandedOver(Type.atom("ab"), replacement);
+      });
+
+      it("non-binary bitstring pattern", () => {
+        assertHandedOver(Type.bitstring([1, 0, 1]), replacement);
+      });
+
+      it("function replacement", () => {
+        assertHandedOver(
+          pattern,
+          Type.compiledFunction(
+            Type.atom("my_module"),
+            "-my_fun/0-fun-0-",
+            1,
+            0,
+            0,
+            [],
+            (match) => match,
+          ),
         );
       });
 
-      it("non-binary replacement arg", () => {
-        const replacement = Type.atom("xy");
+      it("invalid replacement", () => {
+        assertHandedOver(pattern, Type.atom("xy"));
+      });
 
-        assert.throw(
-          () => replace(subject, pattern, replacement),
-          HologramInterpreterError,
-          "using String.replace/3 replacement argument other than binary is not yet implemented in Hologram",
+      it("non-binary bitstring replacement", () => {
+        assertHandedOver(pattern, Type.bitstring([1, 0, 1]));
+      });
+
+      it("hides the frame of String.replace/3", () => {
+        CallStack.reset();
+
+        CallStack.push({
+          module: "String",
+          function: "replace",
+          arityOrArgs: 3,
+          file: null,
+          line: null,
+          errorInfo: null,
+        });
+
+        replace(subject, Type.list([pattern]), replacement);
+
+        assert.isTrue(CallStack.peek().hidden);
+      });
+
+      it("isn't made for a non-empty binary pattern and a binary replacement", () => {
+        replace(subject, pattern, replacement);
+        replace(Bitstring.fromBytes([255]), pattern, replacement);
+
+        sinon.assert.notCalled(compiledReplace);
+      });
+
+      it("isn't made for a non-binary subject", () => {
+        const subject = Type.atom("abc");
+        const patterns = Type.list([pattern]);
+
+        assertBoxedError(
+          () => replace(subject, patterns, replacement),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("String.replace/4", [
+            subject,
+            patterns,
+            replacement,
+            Type.list(),
+          ]),
         );
+
+        sinon.assert.notCalled(compiledReplace);
       });
     });
 

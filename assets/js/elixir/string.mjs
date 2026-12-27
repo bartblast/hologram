@@ -1,7 +1,6 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
-import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -184,6 +183,7 @@ const Elixir_String = {
   },
 
   // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
+  // Deps: [String.replace/4]
   "replace/3": function (subject, pattern, replacement) {
     if (!Type.isBinary(subject)) {
       Interpreter.raiseFunctionClauseError("String", "replace", 4, [
@@ -194,15 +194,20 @@ const Elixir_String = {
       ]);
     }
 
-    if (!Type.isBinary(pattern) || Bitstring.isEmpty(pattern)) {
-      throw new HologramInterpreterError(
-        "using String.replace/3 pattern argument other than non-empty binary is not yet implemented in Hologram",
-      );
-    }
+    // The compiled function takes the other patterns and replacements, and raises for the wrong ones.
+    // It's on the global, which this module's constant hides.
+    if (
+      !Type.isBinary(pattern) ||
+      Bitstring.isEmpty(pattern) ||
+      !Type.isBinary(replacement)
+    ) {
+      Interpreter.markTailCall();
 
-    if (!Type.isBinary(replacement)) {
-      throw new HologramInterpreterError(
-        "using String.replace/3 replacement argument other than binary is not yet implemented in Hologram",
+      return globalThis.Elixir_String["replace/4"](
+        subject,
+        pattern,
+        replacement,
+        Type.list(),
       );
     }
 

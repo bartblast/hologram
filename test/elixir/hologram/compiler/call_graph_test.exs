@@ -8524,6 +8524,24 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Compiler.list_regex_scripts(runtime_mfas, pattern_makers) == []
     end
+
+    test "finds no regex in a page that calls String.replace/3", %{
+      full_call_graph: full_call_graph
+    } do
+      page_mfas =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module14, :action, 3}, {String, :replace, 3})
+        |> remove_manually_ported_mfas()
+        |> list_page_mfas_with_analysis(Module14)
+
+      # Without it, the page would run no regex and the check below would prove nothing.
+      assert {Regex, :replace, 4} in page_mfas
+
+      pattern_makers = list_pattern_makers(full_call_graph)
+
+      assert Compiler.list_regex_scripts(page_mfas, pattern_makers) == []
+    end
   end
 
   describe "list_runtime_entry_mfas/0" do
@@ -8575,10 +8593,16 @@ defmodule Hologram.Compiler.CallGraphTest do
         {"erts/scheduler.mjs", "erlang.hibernate/3"}
       ]
 
-      assert called_for_blocks -- calls == []
+      # The callers of the port that calls it ship it (see @manually_ported_elixir_mfa_edges in
+      # Hologram.Compiler.CallGraph).
+      shipped_by_callers = [{"elixir/string.mjs", "binary.match/2"}]
+
+      exempt = called_for_blocks ++ shipped_by_callers
+
+      assert exempt -- calls == []
 
       assert Enum.reject(calls, fn {_path, mfa} = call ->
-               call in called_for_blocks or MapSet.member?(entry_mfas, mfa)
+               call in exempt or MapSet.member?(entry_mfas, mfa)
              end) == []
     end
   end
@@ -8650,6 +8674,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {:erlang, :unregister, 1} in result
       refute {:erts_internal, :group_leader, 2} in result
       refute {:io, :put_chars, 2} in result
+    end
+
+    # Only an app that calls String.replace/3 pays for it.
+    test "excludes the function the port of String.replace/3 calls", %{runtime_mfas: result} do
+      refute {String, :replace, 4} in result
     end
 
     # Only an app whose code reaches a function of IO.ANSI that returns escape codes pays for it.
@@ -10811,6 +10840,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       assert Enum.filter(1..2, &reaches?.({Module5, :my_fun, &1})) == [2]
+    end
+
+    test "reaches String.replace/4 from the callers of String.replace/3", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {String, :trim, 1})
+        |> add_edge({Module5, :my_fun, 3}, {String, :replace, 3})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {String, :replace, 4} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter([1, 3], &reaches?.({Module5, :my_fun, &1})) == [3]
     end
 
     test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",
