@@ -6433,7 +6433,7 @@ defmodule Hologram.CompilerTest do
     end
 
     # A segment size read from the pattern, then a UTF-16 segment.
-    test "aren't registered for a function with a pattern the client can't match", %{
+    test "aren't registered for a function with a pattern the clause head matcher can't match", %{
       render: render
     } do
       mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_6, 1}]
