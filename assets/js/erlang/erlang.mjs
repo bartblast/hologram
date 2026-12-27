@@ -5097,16 +5097,10 @@ const Erlang = {
     let text = "";
 
     if (Type.isBinary(string)) {
-      text = Bitstring.toText(string);
-
       // The BEAM writes the bytes as they are, and a terminal shows the invalid ones as U+FFFD. Each
       // call is decoded on its own here, so a character split between two calls prints as U+FFFD
       // too, where a terminal would show the character.
-      if (text === false) {
-        text = new TextDecoder("utf-8", {ignoreBOM: true}).decode(
-          Bitstring.toBytes(string),
-        );
-      }
+      text = Bitstring.toDisplayText(string);
     } else if (Type.isProperList(string)) {
       for (const codePoint of Type.listItems(string)) {
         if (
@@ -8776,6 +8770,10 @@ const Erlang = {
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
+
+        // The client has no thread library to describe.
+        case "ethread_info":
+          return Type.list();
 
         case "max_integer":
           return Type.maxInteger();

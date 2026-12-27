@@ -1009,6 +1009,82 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # The sizes are given, since the BEAM aborts when it can't allocate an array, and the run would draw
+  # them from any positive integers.
+  test ":atomics", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_modes(:atomics, tmp_dir,
+      args: atomics_args(),
+      calls: 0
+    )
+  end
+
+  # Runs the calls that take a reference of an array, which the :atomics test can't make.
+  test ":atomics with arrays", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(atomics_with_arrays).
+    -export([run/2, error/2]).
+
+    run(Opts, Calls) ->
+        Ref = atomics:new(3, Opts),
+        {[apply(atomics, Function, [Ref | Args]) || {Function, Args} <- Calls],
+         [atomics:get(Ref, Index) || Index <- [1, 2, 3]]}.
+
+    error(Function, Args) -> apply(atomics, Function, [atomics:new(3, []) | Args]).
+    """
+
+    calls = [
+      run: [
+        [],
+        [
+          info: [],
+          put: [1, 5],
+          add: [1, 2],
+          add_get: [1, -10],
+          sub: [2, 4],
+          sub_get: [2, -1],
+          exchange: [3, 7],
+          compare_exchange: [3, 7, 8],
+          compare_exchange: [3, 7, 9]
+        ]
+      ],
+      # wraps around at both ends
+      run: [
+        [signed: true],
+        [put: [1, 2 ** 63 - 1], add_get: [1, 1], sub_get: [1, 1], sub: [2, -(2 ** 63) + 1]]
+      ],
+      run: [
+        [signed: false],
+        [info: [], sub_get: [1, 1], add_get: [1, 1], sub: [2, 1], exchange: [3, 2 ** 64 - 1]]
+      ],
+      error: [:add, [0, 1]],
+      error: [:add_get, [1, 2 ** 64]],
+      error: [:compare_exchange, [1, 0, 2 ** 63]],
+      error: [:exchange, [1, :abc]],
+      error: [:get, [4]],
+      error: [:put, [1, -(2 ** 63) - 1]],
+      error: [:sub, [4, 1]],
+      error: [:sub, [1, :abc]],
+      error: [:sub_get, [1, 2 ** 64]]
+    ]
+
+    {:atomics, atomics_binary, _path} = :code.get_object_code(:atomics)
+
+    ported = [
+      {:atomics, :add, 3},
+      {:atomics, :add_get, 3},
+      {:atomics, :compare_exchange, 4},
+      {:atomics, :exchange, 3},
+      {:atomics, :get, 2},
+      {:atomics, :info, 1},
+      {:atomics, :put, 3}
+    ]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [atomics_binary],
+      ported: ported
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
       groups?: true,
@@ -2244,6 +2320,29 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       ],
       &MadeFun.build(arity, &1)
     )
+  end
+
+  # An array is a reference, which no arg can be, so sub/3 and sub_get/3 only raise.
+  defp atomics_args do
+    %{
+      {:new, 2} => [
+        [1, []],
+        [10, [signed: true]],
+        [10, [signed: false]],
+        [1, [signed: false, signed: true]],
+        [0, []],
+        [-1, []],
+        [:abc, []],
+        [2 ** 61, []],
+        [2 ** 64, []],
+        [1, [signed: :abc]],
+        [1, [:signed]],
+        [1, :abc],
+        [1, [{:signed, true} | :abc]]
+      ],
+      {:sub, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]],
+      {:sub_get, 3} => [[:not_ref, 1, 1], [:not_ref, 1, :abc]]
+    }
   end
 
   # A state is a reference, which no arg can be, so these only raise.

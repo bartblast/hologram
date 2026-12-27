@@ -11,6 +11,7 @@ import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_claus
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
+import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
@@ -631,7 +632,7 @@ function defineElixirStringCharsModule() {
   return {
     "to_string/1": (term) => {
       if (Type.isAtom(term) || Type.isBinary(term) || Type.isNumber(term)) {
-        return Type.bitstring(Renderer.toText(term));
+        return Renderer.toBitstring(term);
       }
 
       return Type.bitstring("Dummy String.Chars protocol result");
@@ -703,6 +704,7 @@ export function defineRuntimeGlobals() {
   // to off, matching how the suite ran before the shadow call stack existed.
   globalThis.Hologram.config ??= {
     errorOverlay: false,
+    inspectLimit: 200,
     liveReload: false,
     stacktraces: false,
   };
@@ -718,6 +720,7 @@ export function defineRuntimeGlobals() {
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
+  defineGlobalModule("Erlang_Atomics", Erlang_Atomics);
   defineGlobalModule("Erlang_Beam_Lib", Erlang_Beam_Lib);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);

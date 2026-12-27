@@ -16,7 +16,20 @@ defmodule Hologram.ExJsConsistency.Elixir.KernelTest do
   end
 
   # Also see interpreter "inspect" consistency tests
-  test "inspect/2" do
-    assert Kernel.inspect(%{b: 2, a: 1}, custom_options: [sort_maps: true]) == "%{a: 1, b: 2}"
+  describe "inspect/2" do
+    test "follows the options" do
+      assert Kernel.inspect(%{b: 2, a: 1}, custom_options: [sort_maps: true]) == "%{a: 1, b: 2}"
+    end
+
+    # The server's message goes on with the function's clause
+    test "raises FunctionClauseError if the options aren't a list" do
+      expected_msg =
+        "Kernel.inspect/2"
+        |> build_function_clause_error_msg([1, :abc])
+        |> Regex.escape()
+        |> then(&Regex.compile!("^" <> &1))
+
+      assert_error FunctionClauseError, expected_msg, {Kernel, :inspect, [1, :abc]}
+    end
   end
 end

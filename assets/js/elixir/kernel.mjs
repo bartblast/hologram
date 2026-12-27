@@ -12,6 +12,13 @@ const Elixir_Kernel = {
   },
 
   "inspect/2": (term, opts) => {
+    if (!Type.isList(opts)) {
+      Interpreter.raiseFunctionClauseError("Kernel", "inspect", 2, [
+        term,
+        opts,
+      ]);
+    }
+
     return Type.bitstring(Interpreter.inspect(term, opts));
   },
 };

@@ -5352,14 +5352,14 @@ defmodule Hologram.CompilerTest do
         # implemented in C
         {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
-        {:atomics, :get, 2},
+        {:erl_ddll, :try_load, 3},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # in a module with no BEAM file
         {:compiler_test_erlang_render_no_beam, :run, 0}
       ]
 
-      modules = [:atomics, :compiler_test_erlang_render_no_beam, :erlang, module]
+      modules = [:compiler_test_erlang_render_no_beam, :erl_ddll, :erlang, module]
       result = render.(mfas, modules, ir_plt)
 
       for {stub_module, function, arity} <- mfas do
@@ -8564,7 +8564,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: true, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -8589,7 +8589,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
              )
     end
 
@@ -8761,7 +8761,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -8793,7 +8793,8 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert js =~ ~r/globalThis\.Hologram\.config = \{errorOverlay: \w+, liveReload: false, /
+      assert js =~
+               ~r/globalThis\.Hologram\.config = \{errorOverlay: \w+, inspectLimit: \d+, liveReload: false, /
     end
 
     test "no JS imports", %{
@@ -10214,13 +10215,13 @@ defmodule Hologram.CompilerTest do
       end)
     end
 
-    test "names the error overlay, live reload, write batch limit and client stack traces settings" do
+    test "names the error overlay, inspect limit, live reload, write batch limit and client stack traces settings" do
       Application.put_env(:hologram, :client_error_overlay, true)
       Application.put_env(:hologram, :client_stacktraces, false)
       System.put_env("HOLOGRAM_ENV", "test")
 
       assert client_config() ==
-               "{errorOverlay: true, liveReload: true, maxBatchSize: 8000000, stacktraces: false}"
+               "{errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false}"
     end
 
     test "moves with the error overlay setting" do

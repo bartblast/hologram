@@ -3,9 +3,11 @@
 import {
   assert,
   assertBoxedError,
+  buildArgumentErrorMsg,
   defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import Dispatch from "../../assets/js/dispatch.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -232,6 +234,35 @@ describe("Dispatch", () => {
           target: defaultTarget,
           delay: Type.integer(0),
         }),
+      );
+    });
+
+    it("multiple chunks, raises ArgumentError for a name that isn't valid UTF-8", () => {
+      // Example: $click="a{<<0xFF>>}b"
+      const specDom = Type.keywordList([
+        [Type.atom("text"), Type.bitstring("a")],
+        [Type.atom("expression"), Type.tuple([Bitstring.fromBytes([0xff])])],
+        [Type.atom("text"), Type.bitstring("b")],
+      ]);
+
+      assertBoxedError(
+        () => Dispatch.fromSpecDom(specDom, defaultTarget, eventParam),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid UTF8 encoding"),
+      );
+    });
+
+    it("multiple chunks, raises SystemLimitError for a too long name that isn't valid UTF-8", () => {
+      // Example: $click="aaa{<<0xFF>>}"
+      const specDom = Type.keywordList([
+        [Type.atom("text"), Type.bitstring("a".repeat(255))],
+        [Type.atom("expression"), Type.tuple([Bitstring.fromBytes([0xff])])],
+      ]);
+
+      assertBoxedError(
+        () => Dispatch.fromSpecDom(specDom, defaultTarget, eventParam),
+        "SystemLimitError",
+        "a system limit has been reached",
       );
     });
 

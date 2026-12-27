@@ -40,6 +40,7 @@ export default [
         Elixir_Map: "readonly",
         Elixir_String_Chars: "readonly",
         Erlang: "readonly",
+        Erlang_Atomics: "readonly",
         Erlang_Binary: "readonly",
         Erlang_Code: "readonly",
         Erlang_Erl_Stdlib_Errors: "readonly",
