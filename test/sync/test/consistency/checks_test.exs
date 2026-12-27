@@ -300,6 +300,32 @@ defmodule HologramSyncTests.Consistency.ChecksTest do
     end
   end
 
+  describe "verdicts" do
+    setup do
+      %{
+        judged: %{"$verdicts" => %{"read:a" => true, "rename:b" => false}, "name" => "board"},
+        unjudged: %{"name" => "board"}
+      }
+    end
+
+    test "show in the diff when wrong", %{judged: judged} do
+      wrong = put_in(judged, ["$verdicts", "rename:b"], true)
+
+      assert Checks.diff(%{Board => %{"b-1" => wrong}}, %{Board => %{"b-1" => judged}}) ==
+               [{:fields, Board, "b-1", judged, wrong}]
+    end
+
+    test "show in the diff when missing", %{judged: judged, unjudged: unjudged} do
+      assert Checks.diff(%{Board => %{"b-1" => unjudged}}, %{Board => %{"b-1" => judged}}) ==
+               [{:fields, Board, "b-1", judged, unjudged}]
+    end
+
+    test "show in the diff when none are expected", %{judged: judged, unjudged: unjudged} do
+      assert Checks.diff(%{Board => %{"b-1" => judged}}, %{Board => %{"b-1" => unjudged}}) ==
+               [{:fields, Board, "b-1", unjudged, judged}]
+    end
+  end
+
   # Check 3. Tag "t" is created holding serial 5 and tag "u" after it holding 9, and every user
   # reads both.
   describe "below_final/4" do

@@ -15,6 +15,7 @@ defmodule HologramSyncTests.Consistency.Model do
   alias Hologram.DB.Codec
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
+  alias Hologram.Policy
   alias Hologram.Query
   alias HologramSyncTests.Entities.Board
   alias HologramSyncTests.Entities.Card
@@ -53,6 +54,9 @@ defmodule HologramSyncTests.Consistency.Model do
   Returns the rows of each type the given user may read in the given state, keyed by id, each with
   its fields and, for a card and a tag, the ids of the other side of their pairs it may read, sorted
   - what a client of the user holds once it's caught up. Nil is an anonymous session.
+
+  A row of a type the server sends verdicts on holds them too, under `"$verdicts"`, when the build
+  checks permissions in the browser.
   """
   @spec expected(state, String.t() | nil) :: %{module => %{String.t() => map}}
   def expected(state, user_id) do
@@ -61,7 +65,7 @@ defmodule HologramSyncTests.Consistency.Model do
         for {id, fields} <- Map.fetch!(state.rows, type),
             readable?(state, user_id, type, id),
             into: %{},
-            do: {id, Map.merge(fields, sets(state, user_id, type, id))}
+            do: {id, expected_row(state, user_id, type, id, fields)}
 
       {type, rows}
     end)
@@ -149,6 +153,15 @@ defmodule HologramSyncTests.Consistency.Model do
   @spec types() :: list(module)
   def types do
     if QueryCache.permission_checking?(), do: Enum.sort(@state_types), else: Enum.sort(@types)
+  end
+
+  defp expected_row(state, user_id, type, id, fields) do
+    row = Map.merge(fields, sets(state, user_id, type, id))
+
+    case verdicts(state, user_id, type, id, fields) do
+      none when none == %{} -> row
+      verdicts -> Map.put(row, "$verdicts", verdicts)
+    end
   end
 
   defp member?(state, space_id, user_id) do
@@ -244,6 +257,34 @@ defmodule HologramSyncTests.Consistency.Model do
   end
 
   defp tags_table, do: DB.join_table_name(Card, :tags)
+
+  # The answer to an operation the server sends its verdict on, for a row the user may read. An
+  # operation with no clause here raises, so a rule added to the app can't go unchecked.
+  defp verdict(_state, _user_id, type, :read, _id, _row) when type in [Board, Notice, Space],
+    do: true
+
+  defp verdict(state, user_id, Board, operation, _id, row)
+       when operation in [:rename, {:update, :name}] do
+    row["archived"] == false and member?(state, row["space_id"], user_id)
+  end
+
+  defp verdict(state, user_id, Board, operation, id, row)
+       when operation in [:archive, {:update, :archived}] do
+    viewer?(state, user_id, id) and member?(state, row["space_id"], user_id)
+  end
+
+  # Only the keys are the library's, since each holds a digest of its rules.
+  defp verdicts(state, user_id, type, id, row) do
+    if QueryCache.permission_checking?() do
+      type
+      |> Policy.verdict_operations()
+      |> Map.new(fn {key, operation} ->
+        {key, verdict(state, user_id, type, operation, id, row)}
+      end)
+    else
+      %{}
+    end
+  end
 
   defp viewer?(state, user_id, board_id) do
     MapSet.member?(state.grants, {user_id, board_id}) or

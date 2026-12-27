@@ -19,6 +19,14 @@ defmodule HologramSyncTests.Entities.Board do
 
   allow :read_roles, to: :viewer
 
+  # The one rule whose verdict both a grant and a membership can move. Nothing the test writes goes
+  # through it.
+  allow :update,
+    as: :archive,
+    only: [archived],
+    to: :viewer,
+    when: any(member <- space.members, member.user_id == user_id())
+
   allow :update,
     as: :rename,
     only: [name],

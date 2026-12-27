@@ -11,6 +11,7 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
+  alias Hologram.Policy
   alias Hologram.Sync.Cursor
   alias Hologram.Sync.Sessions
   alias Hologram.Test.SyncClient
@@ -21,9 +22,12 @@ defmodule HologramSyncTests.Consistency.ClientTest do
   alias HologramSyncTests.Consistency.Writer
   alias HologramSyncTests.Entities.Board
   alias HologramSyncTests.Entities.Card
+  alias HologramSyncTests.Entities.Notice
+  alias HologramSyncTests.Entities.NoticeBlock
   alias HologramSyncTests.Entities.Space
   alias HologramSyncTests.Entities.SpaceMember
   alias HologramSyncTests.Entities.Tag
+  alias HologramSyncTests.Entities.User
 
   setup do
     truncate_tables()
@@ -901,6 +905,103 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     assert Client.failures(client) == []
   end
 
+  test "a client receives a row's verdicts with it", %{users: [member | _users]} do
+    client = start_client(member.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+    [board] = read_where(Board, :name, "open")
+
+    assert board_verdicts(client, board.id) == %{
+             :archive => false,
+             :read => true,
+             :rename => true,
+             {:update, :archived} => false,
+             {:update, :name} => true
+           }
+
+    store = Client.store(client)
+
+    for type <- [Notice, Space], {_id, row} <- store[type] do
+      assert Map.values(row["$verdicts"]) == [true]
+    end
+
+    for type <- [Card, NoticeBlock, SpaceMember, Tag, User], {_id, row} <- store[type] do
+      refute Map.has_key?(row, "$verdicts")
+    end
+  end
+
+  test "a patch moves the verdicts a lost membership takes", %{
+    users: [_member, _viewer, wide_viewer, _outsider]
+  } do
+    join_space!(wide_viewer, "open")
+
+    assert board_verdicts_after(wide_viewer, fn _board -> delete_membership!(wide_viewer) end) ==
+             %{
+               :archive => false,
+               :read => true,
+               :rename => false,
+               {:update, :archived} => false,
+               {:update, :name} => false
+             }
+  end
+
+  test "a patch moves the verdicts a revoked grant takes", %{users: [member | _users]} do
+    [board] = read_where(Board, :name, "open")
+    Auth.grant_role(member, :viewer, board)
+
+    assert board_verdicts_after(member, &Auth.revoke_role(member, :viewer, &1)) == %{
+             :archive => false,
+             :read => true,
+             :rename => true,
+             {:update, :archived} => false,
+             {:update, :name} => true
+           }
+  end
+
+  test "a patch moves the verdicts a revoked type-wide grant takes", %{
+    users: [_member, _viewer, wide_viewer, _outsider]
+  } do
+    join_space!(wide_viewer, "open")
+
+    assert board_verdicts_after(wide_viewer, fn _board ->
+             Auth.revoke_role(wide_viewer, :viewer, Board)
+           end) == %{
+             :archive => false,
+             :read => true,
+             :rename => true,
+             {:update, :archived} => false,
+             {:update, :name} => true
+           }
+  end
+
+  # The frames are sent by hand, so no fill follows to bring the verdicts back.
+  test "a client forgets its verdicts on a resync that can make them wrong, and no other", %{
+    users: [member | _users]
+  } do
+    for {reason, forgets?} <- [
+          {"policy_digest", true},
+          {"cursor", true},
+          {"rebuild", true},
+          {"gap_too_large", false},
+          {"retention", false}
+        ] do
+      client = start_client(member.id)
+
+      Client.connect(client)
+      assert Checks.await_converged(client, member.id, 5_000) == :ok
+
+      store = Client.store(client)
+      send_frame(client, request_id(client), "sync_resync", %{reason: reason})
+
+      expected = if forgets?, do: without_verdicts(store), else: store
+
+      assert without_verdicts(store) != store
+      assert Client.store(client) == expected, "#{reason} leaves other verdicts"
+    end
+  end
+
   # Once the type-wide grant is gone, the replay names the card only by the keep list.
   test "a client cut inside a batch drops a pair naming a row a grant had reached", %{
     users: [_member, _viewer, _wide_viewer, outsider]
@@ -1284,6 +1385,59 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     |> Enum.sort()
   end
 
+  # The verdicts the client holds on a board, by operation.
+  defp board_verdicts(client, id) do
+    held = Client.store(client)[Board][id]["$verdicts"]
+
+    for {key, operation} <- Policy.verdict_operations(Board),
+        into: %{},
+        do: {operation, Map.fetch!(held, key)}
+  end
+
+  # A client of the given user, holding the open board, and the verdicts it holds on it once the
+  # given function took some of its user's access away: told in a patch, with the board's values as
+  # they were.
+  defp board_verdicts_after(user, take_access) do
+    [board] = read_where(Board, :name, "open")
+    client = start_client(user.id)
+
+    Client.connect(client)
+    assert Checks.await_converged(client, user.id, 5_000) == :ok
+
+    assert board_verdicts(client, board.id) == %{
+             :archive => true,
+             :read => true,
+             :rename => true,
+             {:update, :archived} => true,
+             {:update, :name} => true
+           }
+
+    values = Map.delete(Client.store(client)[Board][board.id], "$verdicts")
+    received = length(received_ops(client))
+
+    take_access.(board)
+    assert Checks.await_converged(client, user.id, 5_000) == :ok
+
+    ops =
+      client
+      |> received_ops()
+      |> Enum.drop(received)
+
+    assert {"patch_entity", wire_type(Board)} in ops
+    refute {"put_entity", wire_type(Board)} in ops
+    assert Map.delete(Client.store(client)[Board][board.id], "$verdicts") == values
+    assert resync_reasons(client) == []
+    assert Client.failures(client) == []
+
+    board_verdicts(client, board.id)
+  end
+
+  defp join_space!(user, name) do
+    [space] = read_where(Space, :name, name)
+
+    create!(SpaceMember, space_id: space.id, user_id: user.id)
+  end
+
   defp landings_since(client, landed) do
     client
     |> Client.landings()
@@ -1459,6 +1613,12 @@ defmodule HologramSyncTests.Consistency.ClientTest do
     type
     |> DB.read()
     |> Enum.filter(&(Map.fetch!(&1, field) == value))
+  end
+
+  defp without_verdicts(store) do
+    Map.new(store, fn {type, rows} ->
+      {type, Map.new(rows, fn {id, row} -> {id, Map.delete(row, "$verdicts")} end)}
+    end)
   end
 
   defp wire_type(type) do
